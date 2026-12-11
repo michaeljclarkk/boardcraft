@@ -17,6 +17,8 @@ use gpui_kit::{
 };
 
 mod calendar;
+mod chart_map;
+mod charts;
 mod kanban;
 mod offline;
 mod settings;
@@ -277,6 +279,10 @@ pub(super) struct ViewScreen {
     report: Option<MapReport>,
     kanban: kanban::KanbanState,
     calendar: calendar::CalendarState,
+    charts: charts::ChartsState,
+    embedded_map: bool,
+    chart_map_fullscreen: bool,
+    chart_input_blocked: bool,
     loading: bool,
     error: Option<String>,
     generation: u64,
@@ -329,11 +335,30 @@ impl ViewScreen {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let saved = &report.saved_view;
-        if report.board_id != self.board
-            || report.view_id != self.view.id
-            || saved.id != report.view_id
-            || saved.revision != report.view_revision
+        self.accept_saved_definition(
+            report.board_id,
+            report.view_id,
+            report.view_revision,
+            &report.saved_view,
+            report.matched_items,
+            w,
+            cx,
+        )
+    }
+    fn accept_saved_definition(
+        &mut self,
+        board: Uuid,
+        view: Uuid,
+        revision: i64,
+        saved: &SavedView,
+        matched_items: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if board != self.board
+            || view != self.view.id
+            || saved.id != view
+            || saved.revision != revision
             || saved.kind != self.view.kind
             || saved.settings.is_none()
         {
@@ -358,7 +383,7 @@ impl ViewScreen {
         if self.draft.is_none() && previous.search != current.search {
             self.publish_query(w, cx);
         }
-        if report.matched_items > 50_000 && previous != current {
+        if matched_items > 50_000 && previous != current {
             if self.is_date_view() {
                 self.calendar.report = None;
             } else {
@@ -440,6 +465,12 @@ impl ViewScreen {
     fn is_kanban(&self) -> bool {
         self.view.kind == ViewKind::Kanban
     }
+    fn map_input_blocked(&self) -> bool {
+        self.presentation.is_touch() && (self.settings.is_some() || self.chart_input_blocked)
+    }
+    fn is_charts(&self) -> bool {
+        self.view.kind == ViewKind::Charts
+    }
     fn is_date_view(&self) -> bool {
         matches!(
             self.view.kind,
@@ -456,6 +487,13 @@ impl ViewScreen {
         self.view.id
     }
     fn effective_settings(&self) -> &ViewSettings {
+        if self.is_charts() && self.charts.preview_suspended {
+            return self
+                .view
+                .settings
+                .as_ref()
+                .expect("Charts settings initialized");
+        }
         self.draft.as_ref().map_or_else(
             || {
                 self.view
@@ -470,6 +508,11 @@ impl ViewScreen {
         self.effective_settings().clone()
     }
     pub(super) fn current_search(&self) -> &str {
+        if self.is_charts() {
+            if let Some(search) = &self.charts.query_search {
+                return search;
+            }
+        }
         &self.effective_settings().search
     }
     pub(super) fn configuration_note(&self) -> Option<String> {
@@ -479,6 +522,9 @@ impl ViewScreen {
     pub(super) fn restore_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.is_kanban() {
             self.load_kanban_entry_drafts(w, cx);
+        }
+        if self.is_charts() {
+            self.load_chart_drafts(w, cx);
         }
         let map = cx.weak_entity();
         w.defer(cx, move |w, cx| {
@@ -602,6 +648,9 @@ impl ViewScreen {
     }
 
     fn preview_settings(&mut self, settings: ViewSettings, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_charts() {
+            self.charts.preview_suspended = false;
+        }
         let revision = self
             .draft
             .as_ref()
@@ -613,6 +662,9 @@ impl ViewScreen {
     }
 
     fn discard_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_charts() {
+            self.charts.preview_suspended = false;
+        }
         self.draft = None;
         self.publish_query(w, cx);
         self.persist_draft(w, cx);
@@ -620,6 +672,9 @@ impl ViewScreen {
     }
 
     fn accept_saved(&mut self, saved: SavedView, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_charts() {
+            self.charts.preview_suspended = false;
+        }
         self.view = saved;
         self.draft = None;
         self.publish_query(w, cx);
@@ -646,7 +701,9 @@ impl ViewScreen {
                 Err(error) => (None, Some(error)),
             }
         };
-        let kind = if view.kind == ViewKind::Timeline {
+        let kind = if view.kind == ViewKind::Charts {
+            "charts"
+        } else if view.kind == ViewKind::Timeline {
             "timeline"
         } else if view.kind == ViewKind::Gantt {
             "gantt"
@@ -658,6 +715,7 @@ impl ViewScreen {
             "map"
         };
         let draft_key = actor.map(|actor| format!("{kind}-view:{actor}:{board}:{}", view.id));
+        let charts = charts::ChartsState::new(actor, board, view.id);
         Self {
             owner,
             binding,
@@ -668,6 +726,10 @@ impl ViewScreen {
             report: None,
             kanban: kanban::KanbanState::new(actor, board),
             calendar: calendar::CalendarState::default(),
+            charts,
+            embedded_map: false,
+            chart_map_fullscreen: false,
+            chart_input_blocked: false,
             loading: true,
             error: None,
             generation: 0,
@@ -734,6 +796,10 @@ impl ViewScreen {
         if self.current_search() == query {
             return;
         }
+        if self.is_charts() {
+            self.set_chart_query(query, delay, w, cx);
+            return;
+        }
         let mut settings = self.settings_snapshot();
         settings.search = query;
         let revision = self
@@ -750,6 +816,13 @@ impl ViewScreen {
     }
 
     fn read(&mut self, delay: Duration, w: &mut Window, cx: &mut Context<Self>) {
+        if self.embedded_map {
+            return;
+        }
+        if self.is_charts() {
+            self.read_charts(delay, w, cx);
+            return;
+        }
         if self.is_date_view() {
             self.read_calendar(delay, w, cx);
             return;
@@ -834,7 +907,13 @@ impl ViewScreen {
         })
     }
     fn canvas_height(&self, w: &Window) -> Pixels {
-        if self.expanded {
+        if self.embedded_map && !self.expanded && !self.chart_map_fullscreen {
+            if w.viewport_size().width <= px(600.) {
+                px(330.)
+            } else {
+                px(380.)
+            }
+        } else if self.expanded || self.chart_map_fullscreen {
             (if self.presentation.is_touch() {
                 self.available_height.unwrap_or_default()
             } else {
@@ -1364,10 +1443,17 @@ impl ViewScreen {
                     }
                 });
             })
-            .on_pinch(cx.listener(|map, event: &PinchEvent, w, cx| map.pinch(event, w, cx)))
+            .on_pinch(cx.listener(|map, event: &PinchEvent, w, cx| {
+                if !map.map_input_blocked() {
+                    map.pinch(event, w, cx)
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|map, event: &MouseDownEvent, w, cx| {
+                    if map.map_input_blocked() {
+                        return;
+                    }
                     map.focus.focus(w, cx);
                     map.stop_inertia();
                     map.pinch = None;
@@ -1441,6 +1527,9 @@ impl ViewScreen {
                 }),
             )
             .on_scroll(cx.listener(|map, event: &ScrollEvent, w, cx| {
+                if map.map_input_blocked() {
+                    return;
+                }
                 if event.source == ScrollSource::Touch && map.pinch.is_none() {
                     let delta = event.delta.pixel_delta(w.rem_size());
                     map.pan(-f64::from(delta.x), -f64::from(delta.y), cx);
@@ -1504,7 +1593,7 @@ impl ViewScreen {
                             let _ = owner.update(cx, |map, cx| {
                                 use gpui_kit::TouchPhase;
                                 if event.phase == TouchPhase::Started {
-                                    if map.presentation.is_touch() && map.settings.is_some() {
+                                    if map.map_input_blocked() {
                                         return;
                                     }
                                     map.stop_inertia();
@@ -2065,6 +2154,10 @@ impl ViewScreen {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_charts() && self.charts.preview_suspended && self.draft.is_some() {
+            self.charts.preview_suspended = false;
+            self.read(Duration::from_millis(200), w, cx);
+        }
         if let Some(settings) = &self.settings {
             let snapshot = self.settings_snapshot();
             let touch = self.presentation.is_touch();
@@ -2194,6 +2287,9 @@ impl ViewScreen {
     }
 
     pub(super) fn prepare_navigation_back(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(map) = self.active_chart_map(cx) {
+            return map.update(cx, |map, cx| map.prepare_navigation_back(cx));
+        }
         if self.presentation.is_touch() && self.expanded && self.settings.is_none() {
             self.finish_fullscreen(cx);
             true
@@ -2203,6 +2299,9 @@ impl ViewScreen {
     }
 
     pub(super) fn dismiss_overlay(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_charts() && self.settings.is_none() && self.dismiss_charts_overlay(w, cx) {
+            return true;
+        }
         if self.calendar.month_popup {
             self.calendar.month_popup = false;
             cx.notify();
@@ -2276,6 +2375,9 @@ impl ViewScreen {
                 Section::ALL
                     .into_iter()
                     .filter(|section| {
+                        if self.is_charts() {
+                            return matches!(section, Section::Person | Section::Filters);
+                        }
                         self.presentation.is_touch()
                             || self.is_kanban()
                             || self.is_date_view()
@@ -2417,6 +2519,12 @@ impl ViewScreen {
 
 impl ViewScreen {
     fn render_content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.embedded_map {
+            return self.render_map_viewport(w, cx);
+        }
+        if self.is_charts() {
+            return self.render_charts(w, cx);
+        }
         if self.is_date_view() {
             return self.render_calendar(w, cx);
         }
@@ -2711,96 +2819,7 @@ impl ViewScreen {
             }
         }
         if self.report.is_some() {
-            card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        map_button("map-fit-all", "Fit all locations")
-                            .disabled(self.points().is_empty())
-                            .on_click(cx.listener(|map, _, w, cx| map.fit_all(w, cx))),
-                    )
-                    .when(self.report.is_some(), |row| {
-                        row.child(
-                            div()
-                                .id("map-location-count")
-                                .test_support()
-                                .text_xs()
-                                .child(format!(
-                                    "{} locations · OpenStreetMap",
-                                    self.points().len()
-                                )),
-                        )
-                    }),
-            );
-        }
-        if self.report.is_some() && self.background_error.is_some() {
-            card=card.child(div().id("map-background-error").role(Role::Status).flex().flex_wrap().items_center().gap_2().text_xs().p(rems(0.375)).child("The street map background is unavailable. Locations and their details remain available.")
-                .child(map_button("map-retry-background","Retry background").on_click(cx.listener(|map,_,_,cx|map.retry_background(cx)))));
-        }
-        card = card
-            .when(self.report.is_some(), |card| card.child(self.canvas(w, cx)))
-            .when(self.report.is_some() && self.camera.zoom > 6., |card| {
-                card.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Offline map · zoom 0–6"),
-                )
-            });
-        if self.points().iter().any(|point| {
-            point
-                .latitude
-                .parse::<f64>()
-                .is_ok_and(|latitude| latitude.abs() > MAX_LATITUDE)
-        }) {
-            card=card.child(div().text_xs().p(rems(0.375)).child("Polar locations appear at the map edge. Their exact stored coordinates are listed below."));
-        }
-        if self.report.is_some() && self.points().is_empty() {
-            card = card.child(
-                div()
-                    .id("map-empty")
-                    .test_support()
-                    .role(Role::Status)
-                    .text_xs()
-                    .p(rems(0.375))
-                    .child("No matching items have a stored location."),
-            );
-        }
-        let selected = self.selected_points();
-        if !selected.is_empty() {
-            let label = if selected.len() == 1 {
-                selected[0].name.clone()
-            } else {
-                format!("{} selected locations", selected.len())
-            };
-            card =
-                card.child(
-                    div()
-                        .id("map-selection")
-                        .test_support()
-                        .role(Role::Status)
-                        .aria_label(label.clone())
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap_2()
-                        .text_size(rems(0.8125))
-                        .child(label)
-                        .child(map_button("map-show-all", "Show all locations").on_click(
-                            cx.listener(|map, _, _, cx| {
-                                map.selected.clear();
-                                map.details_open = false;
-                                map.page = 0;
-                                cx.notify();
-                            }),
-                        )),
-                );
-        }
-        if self.report.is_some() {
-            card = card.child(self.details(w, cx));
+            card = card.child(self.render_map_viewport(w, cx));
         }
         if let Some(report) = &self.report {
             let matching = format!("{} matching items", report.matched_items);
@@ -3067,6 +3086,7 @@ impl Render for ViewScreen {
             .child(content)
             .when(self.presentation.is_touch() && !native_foreground, |view| {
                 view.children(self.native_fullscreen(cx))
+                    .children(self.native_charts(cx))
                     .children(self.native_settings(cx))
             })
             .into_any_element()
@@ -3113,6 +3133,7 @@ impl SelectItem for LocationChoice {
 }
 
 struct MapSettings {
+    widget_filter: bool,
     owner: WeakEntity<ViewScreen>,
     accepted: SavedView,
     location: Entity<SelectState<Vec<LocationChoice>>>,
@@ -3269,6 +3290,7 @@ impl MapSettings {
             }
         });
         Self {
+            widget_filter: false,
             owner,
             accepted,
             location,
@@ -3682,6 +3704,9 @@ impl MapSettings {
 
 impl Render for MapSettings {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.widget_filter {
+            return self.render_editor(w, cx);
+        }
         let location = self.location.read(cx).selected_value().copied().flatten();
         let kanban = self.accepted.kind == ViewKind::Kanban;
         let calendar = matches!(
@@ -3694,7 +3719,9 @@ impl Render for MapSettings {
                 .map_or((0, false, None, None), |owner| {
                     let map = owner.read(cx);
                     (
-                        if map.is_date_view() {
+                        if map.is_charts() {
+                            self.facet_match_count().unwrap_or(0)
+                        } else if map.is_date_view() {
                             map.calendar
                                 .report
                                 .as_ref()
@@ -3866,6 +3893,7 @@ impl Render for MapSettings {
             );
         }
         let saved_issues = if kanban
+            || self.accepted.kind == ViewKind::Charts
             || matches!(
                 self.accepted.kind,
                 ViewKind::Calendar | ViewKind::Timeline | ViewKind::Gantt
@@ -4097,16 +4125,26 @@ impl Table {
             self.presentation.is_touch() && (w.has_active_sheet(cx) || w.has_active_dialog(cx));
         let dock = self.dock_visible
             && !native_foreground
+            && !(self.presentation.is_touch() && map.read(cx).chart_title_focused(w, cx))
             && !self.views_open
             && self.filter_dialog.is_none()
             && self.editor.is_none()
             && self.automation_panel.is_none()
             && map.read(cx).settings.is_none();
-        let expanded = map.read(cx).expanded;
+        let expanded = {
+            let screen = map.read(cx);
+            screen.expanded
+                || screen
+                    .active_chart_map(cx)
+                    .is_some_and(|embedded| embedded.read(cx).expanded)
+        };
+        let chart_overlay = map.read(cx).has_chart_overlay();
         let visual = map.read(cx).kind() != ViewKind::Map;
-        let calendar_modal = map.read(cx).is_date_view()
-            && self.presentation.is_touch()
-            && (map.read(cx).settings.is_some() || map.read(cx).calendar.month_popup);
+        let calendar_modal = self.presentation.is_touch()
+            && (chart_overlay
+                || (map.read(cx).is_charts() && map.read(cx).settings.is_some())
+                || (map.read(cx).is_date_view()
+                    && (map.read(cx).settings.is_some() || map.read(cx).calendar.month_popup)));
         let measured_map = map.downgrade();
         let safe_bottom = self.safe_bottom;
         let touch = self.presentation.is_touch();
@@ -4233,6 +4271,35 @@ impl Table {
                             map.content_bounds = Some(available);
                             cx.notify();
                         }
+                        let active_context = map.chart_active_context();
+                        let blocked = map.settings.is_some() || native_foreground;
+                        let embedded_maps: Vec<_> = map
+                            .charts
+                            .maps
+                            .iter()
+                            .map(|(key, entity)| (key.clone(), entity.clone()))
+                            .collect();
+                        for (key, embedded) in embedded_maps {
+                            embedded.update(cx, |embedded, cx| {
+                                let input_blocked = blocked || !key.starts_with(active_context);
+                                if embedded.chart_input_blocked != input_blocked {
+                                    embedded.chart_input_blocked = input_blocked;
+                                    if input_blocked {
+                                        embedded.stop_inertia();
+                                        embedded.dragging = None;
+                                        embedded.pinch = None;
+                                    }
+                                    cx.notify();
+                                }
+                                if embedded.available_height != Some(height)
+                                    || embedded.content_bounds != Some(available)
+                                {
+                                    embedded.available_height = Some(height);
+                                    embedded.content_bounds = Some(available);
+                                    cx.notify();
+                                }
+                            });
+                        }
                     });
                 }
             })
@@ -4266,7 +4333,7 @@ impl Table {
                     .right_0()
                     .bottom(self.safe_bottom)
                     .child(self.find_dock(w, cx));
-                if touch && expanded {
+                if touch && (expanded || chart_overlay) {
                     gpui_kit::deferred(overlay)
                         .with_priority(20)
                         .into_any_element()

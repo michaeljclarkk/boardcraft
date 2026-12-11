@@ -600,6 +600,17 @@ impl BoardTransport for BrowserSessionTransport {
             session::read_visual_report(&s.binding, board, view, &query, &s.executor).await
         })
     }
+    fn read_chart_report(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        query: VisualQuery,
+    ) -> BoardFuture<ChartReport> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::read_chart_report(&s.binding, board, view, &query, &s.executor).await
+        })
+    }
     fn read_view_facets(&self, board: Uuid, query: ViewFacetsQuery) -> BoardFuture<ViewFacets> {
         let s = self.clone();
         Box::pin(

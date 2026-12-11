@@ -80,6 +80,540 @@ fn payload(reply: &Value, field: &str) -> Value {
 }
 
 #[test]
+fn charts_reports_keep_complete_memberships_metrics_and_canonical_previews() {
+    use boardcraft_mobile_edit_client::{
+        ChartAggregationKind, ChartDateBucket, ChartWidgetDefinition, ChartWidgetKind, EditClient,
+        EditError, SaveVisualView, ViewKind, ViewSettings, ViewValidation, VisualQuery,
+    };
+    let f = Fixture::with_titles(["Alpha", "Bravo"]);
+    let owner = f.seed_account("charts-owner", "password", Role::Owner);
+    let member = f.seed_account("charts-member", "password", Role::Member);
+    f.set_creator(owner);
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "charts-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Charts',0,true,false)",&[&workspace,&owner]).unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Charts',position=0 WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    db.execute("INSERT INTO personal_profiles(account_id,time_zone,week_start) VALUES($1,'America/Los_Angeles','sunday')",&[&owner]).unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND kind='status'",
+            &[&f.board],
+        )
+        .unwrap()
+        .get(0);
+    let (number, people, date, timeline, location, formula) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    for (id, kind, position) in [
+        (number, "number", 1_i64),
+        (people, "people", 2),
+        (date, "date", 3),
+        (timeline, "timeline", 4),
+        (location, "location", 5),
+        (formula, "formula", 6),
+    ] {
+        db.execute("INSERT INTO board_columns(id,board_id,title,kind,position,formula_expression) VALUES($1,$2,$3,$3,$4,CASE WHEN $3='formula' THEN '0' END)",&[&id,&f.board,&kind,&position]).unwrap();
+    }
+    db.execute(
+        "UPDATE board_columns SET formula_expression=$2 WHERE id=$1",
+        &[&formula, &format!("{{{number}}} * 2")],
+    )
+    .unwrap();
+    let ids = [
+        FIRST,
+        SECOND,
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    ];
+    for (position, id) in ids.iter().enumerate().skip(2) {
+        db.execute("INSERT INTO board_items(id,board_id,group_id,title,position) VALUES($1,$2,'main',$3,$4)",&[id,&f.board,&format!("Item {position}"),&(position as i64)]).unwrap();
+    }
+    for (index, id) in ids.iter().enumerate() {
+        if let Some(value) = ["-10.5", "0", "20.25", "100"].get(index) {
+            db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,number_value) VALUES($1,$2,$3,'number',1,$4::text::numeric)",&[&f.board,&number,id,value]).unwrap();
+        }
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,people) VALUES($1,$2,$3,'people',1,$4)",&[&f.board,&people,id,&vec![owner.to_string(),member.to_string(),owner.to_string()]]).unwrap();
+    }
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,value) VALUES($1,$2,$3,'status',1,'working')",&[&f.board,&status,&FIRST]).unwrap();
+    db.execute(
+        "UPDATE status_labels SET color='#df8800' WHERE column_id=$1 AND key='working'",
+        &[&status],
+    )
+    .unwrap();
+    let initial: ChartWidgetDefinition = serde_json::from_value(
+        json!({"id":"chart","name":"Chart","kind":"bar","breakdown_column_id":status}),
+    )
+    .unwrap();
+    let mut settings = ViewSettings::default();
+    settings.chart_widgets = vec![initial.clone()];
+    let id = Uuid::new_v4();
+    let saved = client
+        .save_visual_view(
+            f.board,
+            &SaveVisualView::new(id, "Chart".into(), 0, ViewKind::Charts, settings.clone()),
+        )
+        .unwrap();
+    assert_eq!(
+        saved.settings.as_ref().unwrap().chart_widgets,
+        settings.chart_widgets
+    );
+    let before_report: String = db
+        .query_one("SELECT CURRENT_TIMESTAMP::text", &[])
+        .unwrap()
+        .get(0);
+    let baseline = client
+        .read_chart_report(f.board, id, &VisualQuery::saved())
+        .unwrap();
+    assert_eq!(baseline.saved_view, saved);
+    assert_eq!(baseline.time_zone, "Australia/Brisbane");
+    assert!(baseline.evaluated_at.ends_with("+10:00"));
+    let timestamp_checks = db
+        .query_one(
+            "SELECT $1::text::timestamptz AT TIME ZONE $2 = left($1::text,26)::timestamp,
+             $1::text::timestamptz BETWEEN $3::text::timestamptz AND CURRENT_TIMESTAMP",
+            &[&baseline.evaluated_at, &baseline.time_zone, &before_report],
+        )
+        .unwrap();
+    assert!(
+        timestamp_checks.get::<_, bool>(0),
+        "Report clock must match its declared zone."
+    );
+    assert!(
+        timestamp_checks.get::<_, bool>(1),
+        "Offset timestamp must preserve the captured instant."
+    );
+    assert!(baseline.policy.contains("complete matching active board"));
+    assert_eq!(
+        (
+            baseline.widgets[0].matched_items,
+            baseline.widgets[0].plotted_items,
+            baseline.widgets[0].total
+        ),
+        (5, 1, 1.0)
+    );
+    assert_eq!(baseline.widgets[0].series[0].points[0].color, "#df8800");
+    let viewer = f.seed_account("charts-viewer", "password", Role::Viewer);
+    for actor in [member, viewer] {
+        db.execute(
+            "INSERT INTO workspace_members(workspace_id,account_id) VALUES($1,$2)",
+            &[&workspace, &actor],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+            &[&f.board, &actor],
+        )
+        .unwrap();
+    }
+    for login in ["charts-member", "charts-viewer"] {
+        let other_token = sign_in(&f.schema.config, login, "password").unwrap();
+        let other = EditClient::with_bearer(host.port, other_token.encoded()).unwrap();
+        assert_eq!(
+            other
+                .read_chart_report(f.board, id, &VisualQuery::saved())
+                .unwrap()
+                .saved_view,
+            saved
+        );
+        assert_eq!(
+            other.save_visual_view(
+                f.board,
+                &SaveVisualView::new(
+                    id,
+                    "Forbidden".into(),
+                    1,
+                    ViewKind::Charts,
+                    settings.clone()
+                )
+            ),
+            Err(EditError::PermissionDenied)
+        );
+    }
+    let mut preview = settings.clone();
+    preview.chart_widgets[0].include_empty = true;
+    let full = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(preview.clone()))
+        .unwrap();
+    assert_eq!(full.saved_view, saved);
+    assert_eq!(full.widgets[0].total, 5.0);
+    assert_eq!(full.widgets[0].series[0].points[1].label, "Empty");
+    assert_eq!(full.widgets[0].series[0].points[1].value, 4.0);
+    assert!(
+        !client
+            .list_views(f.board)
+            .unwrap()
+            .iter()
+            .find(|view| view.id == id)
+            .unwrap()
+            .settings
+            .as_ref()
+            .unwrap()
+            .chart_widgets[0]
+            .include_empty
+    );
+    let peer = client
+        .save_visual_view(
+            f.board,
+            &SaveVisualView::new(
+                id,
+                "Accepted peer".into(),
+                1,
+                ViewKind::Charts,
+                settings.clone(),
+            ),
+        )
+        .unwrap();
+    let refreshed = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(preview))
+        .unwrap();
+    assert_eq!(refreshed.saved_view, peer);
+    assert_eq!(refreshed.view_revision, 2);
+    assert_eq!(refreshed.widgets[0].total, 5.0);
+    assert_eq!(
+        client.save_visual_view(
+            f.board,
+            &SaveVisualView::new(id, "Stale".into(), 1, ViewKind::Charts, settings.clone())
+        ),
+        Err(EditError::Conflict)
+    );
+    let retried = client
+        .save_visual_view(
+            f.board,
+            &SaveVisualView::new(
+                id,
+                "Lost create".into(),
+                0,
+                ViewKind::Charts,
+                settings.clone(),
+            ),
+        )
+        .unwrap();
+    assert_eq!(retried, peer);
+    for (index, item) in ids.iter().enumerate().skip(1) {
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,value) VALUES($1,$2,$3,'status',1,$4)",&[&f.board,&status,item,&if index<3 {"working"}else{"done"}]).unwrap();
+    }
+    let mut widgets = Vec::new();
+    for aggregation in [
+        ChartAggregationKind::Count,
+        ChartAggregationKind::Sum,
+        ChartAggregationKind::Average,
+        ChartAggregationKind::Min,
+        ChartAggregationKind::Max,
+        ChartAggregationKind::Median,
+    ] {
+        let mut definition = initial.clone();
+        definition.id = format!("{aggregation:?}");
+        definition.aggregation = aggregation;
+        definition.value_column_id =
+            (aggregation != ChartAggregationKind::Count).then(|| number.to_string());
+        widgets.push(definition);
+    }
+    settings.chart_widgets = widgets;
+    let metrics = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+        .unwrap();
+    for (widget, expected) in metrics
+        .widgets
+        .iter()
+        .zip([5.0, 109.75, 27.4375, -10.5, 100.0, 10.125])
+    {
+        assert!(widget.issues.is_empty(), "{:?}", widget.issues);
+        assert!((widget.total - expected).abs() < 1e-8);
+        assert_eq!(widget.matched_items, 5);
+        assert_eq!(
+            widget.plotted_items,
+            if widget.id == "Count" { 5 } else { 4 }
+        );
+    }
+    let mut memberships = initial.clone();
+    memberships.breakdown_column_id = Some(people.to_string());
+    memberships.aggregation = ChartAggregationKind::Sum;
+    memberships.value_column_id = Some(number.to_string());
+    settings.chart_widgets = vec![memberships.clone()];
+    let report = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+        .unwrap();
+    assert_eq!(report.widgets[0].total, 219.5);
+    assert_eq!(report.widgets[0].plotted_items, 4);
+    assert_eq!(report.widgets[0].series[0].points.len(), 2);
+    memberships.breakdown_column_id = Some(status.to_string());
+    memberships.stack_column_id = Some(people.to_string());
+    settings.chart_widgets = vec![memberships.clone()];
+    let stacked = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+        .unwrap();
+    assert_eq!(stacked.widgets[0].series.len(), 2);
+    assert_eq!(stacked.widgets[0].total, 219.5);
+    memberships.kind = ChartWidgetKind::Number;
+    memberships.value_column_id = Some(formula.to_string());
+    settings.chart_widgets = vec![memberships.clone()];
+    let calculated = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+        .unwrap();
+    assert_eq!(calculated.widgets[0].total, 219.5); // Missing Number formula input is zero.
+    let child = Uuid::new_v4();
+    db.execute("INSERT INTO board_items(id,board_id,group_id,title,position,parent_item_id) VALUES($1,$2,'main','Child',9,$3)",&[&child,&f.board,&FIRST]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,number_value) VALUES($1,$2,$3,'number',1,7)",&[&f.board,&number,&child]).unwrap();
+    memberships.include_subitems = true;
+    settings.chart_widgets = vec![memberships.clone()];
+    assert_eq!(
+        client
+            .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+            .unwrap()
+            .widgets[0]
+            .total,
+        233.5
+    );
+    db.execute(
+        "UPDATE board_columns SET formula_scope=1 WHERE id=$1",
+        &[&formula],
+    )
+    .unwrap();
+    let scoped = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+        .unwrap();
+    assert_eq!(scoped.widgets[0].total, 219.5);
+    assert!(scoped.widgets[0].issues[0].contains("1 items"));
+    db.execute("UPDATE board_items SET state=1 WHERE id=$1", &[&FIRST])
+        .unwrap();
+    assert_eq!(
+        client
+            .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+            .unwrap()
+            .widgets[0]
+            .matched_items,
+        4
+    );
+    db.execute("UPDATE board_items SET state=0 WHERE id=$1", &[&FIRST])
+        .unwrap();
+    for (item, value) in [
+        (FIRST, "2024-12-29"),
+        (SECOND, "2024-12-30"),
+        (ids[2], "2025-01-01"),
+        (ids[3], "2025-04-01"),
+    ] {
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,date_value,time_value) VALUES($1,$2,$3,'date',1,$4::text::date,'23:59')",&[&f.board,&date,&item,&value]).unwrap();
+    }
+    for (bucket, keys) in [
+        (
+            ChartDateBucket::Day,
+            vec!["", "2024-12-29", "2024-12-30", "2025-01-01", "2025-04-01"],
+        ),
+        (
+            ChartDateBucket::Week,
+            vec!["", "2024-12-23", "2024-12-30", "2025-03-31"],
+        ),
+        (
+            ChartDateBucket::Month,
+            vec!["", "2024-12-01", "2025-01-01", "2025-04-01"],
+        ),
+        (
+            ChartDateBucket::Quarter,
+            vec!["", "2024-10-01", "2025-01-01", "2025-04-01"],
+        ),
+        (ChartDateBucket::Year, vec!["", "2024-01-01", "2025-01-01"]),
+    ] {
+        let mut definition = initial.clone();
+        definition.breakdown_column_id = None;
+        definition.date_column_id = Some(date.to_string());
+        definition.date_bucket = bucket;
+        definition.include_empty = true;
+        settings.chart_widgets = vec![definition];
+        let report = client
+            .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+            .unwrap();
+        assert_eq!(
+            report.widgets[0].series[0]
+                .points
+                .iter()
+                .map(|point| point.key.as_str())
+                .collect::<Vec<_>>(),
+            keys
+        );
+        assert_eq!(report.widgets[0].series[0].points[0].label, "No Date");
+    }
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,timeline_start,timeline_end) VALUES($1,$2,$3,'timeline',1,'2026-11-30','2026-12-04')",&[&f.board,&timeline,&FIRST]).unwrap();
+    settings.chart_widgets[0].date_column_id = Some(timeline.to_string());
+    settings.chart_widgets[0].date_bucket = ChartDateBucket::Day;
+    let report = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+        .unwrap();
+    assert_eq!(report.widgets[0].series[0].points[1].key, "2026-11-30");
+    db.execute(
+        "UPDATE board_columns SET formula_expression=$2 WHERE id=$1",
+        &[&formula, &format!("DAYS(TODAY(), {{{date}}}) + 1")],
+    )
+    .unwrap();
+    db.execute("UPDATE item_cells SET date_value=(CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Brisbane')::date WHERE item_id=$1 AND column_id=$2",&[&FIRST,&date]).unwrap();
+    let mut today_settings = ViewSettings::default();
+    let relative =
+        serde_json::from_value(json!({"column_id":date,"relative_date":"today"})).unwrap();
+    today_settings.filters = vec![relative];
+    today_settings.chart_widgets = vec![memberships.clone()];
+    let today_report = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(today_settings))
+        .unwrap();
+    assert_eq!(today_report.widgets[0].total, 1.0);
+    assert_eq!(today_report.widgets[0].matched_items, 1);
+    settings.chart_widgets = vec![memberships.clone()];
+    let missing_date = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+        .unwrap();
+    assert_eq!(missing_date.widgets[0].plotted_items, 4);
+    assert!(missing_date.widgets[0].issues[0].contains("2 items")); // Missing parent and child Date.
+    db.execute(
+        "UPDATE board_columns SET formula_expression='1 / 0' WHERE id=$1",
+        &[&formula],
+    )
+    .unwrap();
+    let failed = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+        .unwrap();
+    assert_eq!(failed.widgets[0].total, 0.0);
+    assert!(failed.widgets[0].series.is_empty());
+    db.execute(
+        "UPDATE board_columns SET formula_expression=$2 WHERE id=$1",
+        &[&formula, &format!("{{{number}}} * 2")],
+    )
+    .unwrap();
+    let map: ChartWidgetDefinition = serde_json::from_value(
+        json!({"id":"map","name":"Map","kind":"map","breakdown_column_id":location}),
+    )
+    .unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,location_address,location_latitude,location_longitude) VALUES($1,$2,$3,'location',1,'Brisbane','-27.47','153.02')",&[&f.board,&location,&FIRST]).unwrap();
+    settings.chart_widgets = vec![map.clone()];
+    let mapped = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+        .unwrap();
+    assert_eq!(mapped.widgets[0].total, 1.0);
+    assert_eq!(
+        mapped.widgets[0].map_points.as_ref().unwrap()[0].name,
+        "Alpha"
+    );
+    let derived = boardcraft_mobile_edit_client::MapReport::from_chart(&mapped, &mapped.widgets[0]);
+    assert_eq!(derived.view_id, id);
+    assert_eq!(derived.points.len(), 1);
+    let mut invalid = map.clone();
+    invalid.include_empty = true;
+    settings.chart_widgets = vec![invalid];
+    assert_eq!(
+        client.read_chart_report(f.board, id, &VisualQuery::preview(settings.clone())),
+        Err(EditError::ViewValidation(ViewValidation::ChartMap))
+    );
+    settings.chart_widgets = vec![initial.clone(), initial.clone()];
+    assert_eq!(
+        client.save_visual_view(
+            f.board,
+            &SaveVisualView::new(
+                id,
+                "Duplicate".into(),
+                2,
+                ViewKind::Charts,
+                settings.clone()
+            )
+        ),
+        Err(EditError::ViewValidation(ViewValidation::ChartWidget))
+    );
+    db.execute("UPDATE board_columns SET state=2 WHERE id=$1", &[&status])
+        .unwrap();
+    let unavailable = client
+        .read_chart_report(f.board, id, &VisualQuery::saved())
+        .unwrap();
+    assert!(unavailable.widgets[0].series.is_empty());
+    assert!(!unavailable.widgets[0].issues.is_empty());
+    db.execute("UPDATE board_columns SET state=0 WHERE id=$1", &[&status])
+        .unwrap();
+    // Regular SQL aggregates cover the full board beyond the visual census boundary.
+    db.execute("INSERT INTO board_items(id,board_id,group_id,title,position) SELECT gen_random_uuid(),$1,'main','Bulk',generate_series(10,50010)",&[&f.board]).unwrap();
+    let mut count = initial;
+    count.kind = ChartWidgetKind::Number;
+    count.breakdown_column_id = None;
+    settings.chart_widgets = vec![count];
+    let complete = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+        .unwrap();
+    assert_eq!(complete.widgets[0].matched_items, 50006);
+    assert_eq!(complete.widgets[0].total, 50006.0);
+    memberships.include_subitems = false;
+    settings.chart_widgets = vec![memberships.clone()];
+    let capped = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+        .unwrap();
+    assert!(capped.widgets[0].series.is_empty());
+    assert_eq!(capped.widgets[0].total, 0.0);
+    assert!(capped.widgets[0].issues[0].contains("10,000"));
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,number_value) SELECT board_id,$2,id,'number',1,1 FROM board_items WHERE board_id=$1 AND title='Bulk' ORDER BY position,id LIMIT 10000",&[&f.board,&number]).unwrap();
+    settings.search = "Bulk".into();
+    settings.filters = vec![
+        serde_json::from_value(json!({"column_id":number,"operator":"is_not_empty"})).unwrap(),
+    ];
+    let exact = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+        .unwrap();
+    assert!(
+        exact.widgets[0].issues.is_empty(),
+        "{:?}",
+        exact.widgets[0].issues
+    );
+    assert_eq!(exact.widgets[0].matched_items, 10000);
+    assert_eq!(exact.widgets[0].total, 20000.0);
+    let mut references = vec![number];
+    for index in 0..24_i64 {
+        let dependency = Uuid::new_v4();
+        db.execute("INSERT INTO board_columns(id,board_id,title,kind,position) VALUES($1,$2,'Dependency','number',$3)",&[&dependency,&f.board,&(index+7)]).unwrap();
+        references.push(dependency);
+    }
+    let expression = references
+        .iter()
+        .map(|id| format!("{{{id}}}"))
+        .collect::<Vec<_>>()
+        .join("+");
+    db.execute(
+        "UPDATE board_columns SET formula_expression=$2 WHERE id=$1",
+        &[&formula, &expression],
+    )
+    .unwrap();
+    let dependency_cap = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+        .unwrap();
+    assert!(dependency_cap.widgets[0].series.is_empty());
+    assert!(dependency_cap.widgets[0].issues[0].contains("250,000 dependency"));
+    settings = ViewSettings::default();
+    settings.chart_widgets = vec![map];
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,location_address,location_latitude,location_longitude) SELECT board_id,$2,id,'location',1,'Stored','0','0' FROM board_items WHERE board_id=$1 AND title='Bulk' ORDER BY position,id LIMIT 10000",&[&f.board,&location]).unwrap();
+    let map_cap = client
+        .read_chart_report(f.board, id, &VisualQuery::preview(settings.clone()))
+        .unwrap();
+    assert_eq!(map_cap.widgets[0].matched_items, 50006);
+    assert_eq!(map_cap.widgets[0].total, 0.0);
+    assert!(map_cap.widgets[0].map_points.as_ref().unwrap().is_empty());
+    assert!(map_cap.widgets[0].issues[0].contains("10,000"));
+    settings.search = "Alpha".into();
+    assert_eq!(
+        client
+            .read_chart_report(f.board, id, &VisualQuery::preview(settings))
+            .unwrap()
+            .widgets[0]
+            .total,
+        1.0
+    );
+}
+
+#[test]
 fn interval_visual_reports_share_complete_census_and_canonical_date_settings() {
     use boardcraft_mobile_edit_client::{
         EditClient, EditError, SaveVisualView, ViewKind, ViewSettings, ViewValidation, VisualQuery,

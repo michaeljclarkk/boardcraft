@@ -1,13 +1,13 @@
 //! Same-origin transport; the host alone holds the account bearer.
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
-    ColumnSaveError, ColumnState, ColumnTable, CreateColumn, CreateKanbanItem, EditError,
-    FileEntry, FilePage, GroupSelection, MAXIMUM_FILE_BYTES, MainTableGroup, MainTableRead,
-    MapQuery, MapReport, NameEdit, RangeSelection, RecoveryRequest, RemoveColumnFile,
-    ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SaveMapView, SaveVisualView,
-    SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable, TableCommand,
-    TableWindow, TypedCell, UploadColumnFile, ViewFacets, ViewFacetsQuery, ViewFilters,
-    ViewPrincipal, VisualQuery, VisualReport,
+    ChartReport, ColumnSaveError, ColumnState, ColumnTable, CreateColumn, CreateKanbanItem,
+    EditError, FileEntry, FilePage, GroupSelection, MAXIMUM_FILE_BYTES, MainTableGroup,
+    MainTableRead, MapQuery, MapReport, NameEdit, RangeSelection, RecoveryRequest,
+    RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SaveMapView,
+    SaveVisualView, SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable,
+    TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFacets, ViewFacetsQuery,
+    ViewFilters, ViewPrincipal, VisualQuery, VisualReport,
 };
 use boardcraft_mobile_edit_client::{
     ChangeDecoder, ChangeEvent, ChangeTimeSession, ConnectionBoardPage, ConnectionCell,
@@ -1276,6 +1276,34 @@ pub(super) async fn read_visual_report(
                 | boardcraft_mobile_edit_client::ViewKind::Timeline
                 | boardcraft_mobile_edit_client::ViewKind::Gantt
         )
+        || report.saved_view.settings.is_none()
+    {
+        return Err(EditError::Transport);
+    }
+    Ok(report)
+}
+pub(super) async fn read_chart_report(
+    binding: &str,
+    board: Uuid,
+    view: Uuid,
+    query: &VisualQuery,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ChartReport, EditError> {
+    let (report, _) = request::<ChartReport>(
+        binding,
+        "POST",
+        &format!("/navigation/boards/{board}/views/{view}/charts"),
+        body(query)?,
+        executor,
+    )
+    .await?;
+    if report.board_id != board
+        || report.view_id != view
+        || report.view_revision < 1
+        || report.board_revision < 1
+        || report.saved_view.id != view
+        || report.saved_view.revision != report.view_revision
+        || report.saved_view.kind != boardcraft_mobile_edit_client::ViewKind::Charts
         || report.saved_view.settings.is_none()
     {
         return Err(EditError::Transport);

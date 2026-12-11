@@ -1584,7 +1584,7 @@ fn is_view_settings_route(method: &Method, path: &str) -> bool {
         (Method::Post, ["navigation", "boards", _, "views", _, "map"])
             | (
                 Method::Post,
-                ["navigation", "boards", _, "views", _, "visual"]
+                ["navigation", "boards", _, "views", _, "visual" | "charts"]
             )
             | (
                 Method::Post,
@@ -1610,6 +1610,7 @@ fn view_settings_route(
         Report(Uuid, views::MapQuery),
         Save(views::MapViewDraft),
         Visual(Uuid, views::VisualQuery),
+        Charts(Uuid, views::VisualQuery),
         SaveVisual(views::VisualViewDraft),
         CreateKanban(Uuid, views::CreateKanbanItem),
         Facets(views::ViewFacetsQuery),
@@ -1629,6 +1630,10 @@ fn view_settings_route(
         .ok_or(404u16)?;
     // Buffer a bounded draft before taking the board's database locks.
     let request = match (req.method(), parts.as_slice()) {
+        (Method::Post, ["navigation", "boards", _, "views", view, "charts"]) => Request::Charts(
+            Uuid::parse_str(view).map_err(|_| 404u16)?,
+            read_json_limit(req, MAP_SETTINGS_REQUEST_LIMIT)?,
+        ),
         (Method::Post, ["navigation", "boards", _, "views", view, "visual"]) => Request::Visual(
             Uuid::parse_str(view).map_err(|_| 404u16)?,
             read_json_limit(req, MAP_SETTINGS_REQUEST_LIMIT)?,
@@ -1687,6 +1692,10 @@ fn view_settings_route(
         error => ApiError::Status(view_error(error)),
     };
     let body = match request {
+        Request::Charts(view, query) => serde_json::to_vec(
+            &views::chart_report(&mut tx, board, account.id, view, query).map_err(map_error)?,
+        )
+        .expect("serializable chart report"),
         Request::Visual(view, query) => {
             let context = visual_context(&mut tx, account.id)?;
             serde_json::to_vec(

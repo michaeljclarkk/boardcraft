@@ -1,6 +1,8 @@
 use super::*;
 use postgres::types::ToSql;
 use std::collections::{BTreeMap, HashSet};
+mod charts;
+pub(super) use charts::chart_report;
 
 #[derive(Clone)]
 struct Label {
@@ -66,7 +68,17 @@ impl Schema {
         Ok(Self {
             columns,
             groups,
-            people: view_principals(db, board, actor, retained)?,
+            people: view_principals(
+                db,
+                board,
+                actor,
+                &retained
+                    .iter()
+                    .cloned()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            )?,
         })
     }
 
@@ -133,10 +145,17 @@ pub(super) fn validate(
     saving: bool,
 ) -> Result<(), ViewError> {
     let filters = leaves(settings)?;
-    let retained = filters
+    let mut retained = filters
         .iter()
         .flat_map(|filter| filter.values.iter().cloned())
         .collect::<Vec<_>>();
+    for widget in &settings.chart_widgets {
+        retained.extend(
+            leaves(&widget.query_settings())?
+                .into_iter()
+                .flat_map(|filter| filter.values.clone()),
+        );
+    }
     let schema = Schema::read(db, board, actor, &retained)?;
     validate_schema(&schema, settings, &filters, saving)
 }
@@ -148,7 +167,8 @@ fn validate_schema(
     _saving: bool,
 ) -> Result<(), ViewError> {
     use ViewFilterOperator::*;
-    if settings.sorts.len() > 10
+    if settings.chart_widgets.len() > 30
+        || settings.sorts.len() > 10
         || settings.search.encode_utf16().count() > 240
         || settings
             .configuration_note
@@ -175,6 +195,74 @@ fn validate_schema(
     identities(&settings.group_ids, true)?;
     identities(&settings.hidden_column_ids, false)?;
     identities(&settings.column_order, false)?;
+    let mut widget_ids = HashSet::new();
+    for widget in &settings.chart_widgets {
+        if widget.id.trim().is_empty()
+            || widget.id.encode_utf16().count() > 100
+            || !widget_ids.insert(&widget.id)
+            || widget.name.trim().is_empty()
+            || widget.name.encode_utf16().count() > 160
+            || widget
+                .configuration_note
+                .as_ref()
+                .is_some_and(|note| note.encode_utf16().count() > 2000)
+        {
+            return Err(rejected("view_chart_widget"));
+        }
+        let widget_settings = widget.query_settings();
+        let widget_filters = leaves(&widget_settings)?;
+        validate_schema(schema, &widget_settings, &widget_filters, _saving)?;
+        if widget.kind == ChartWidgetKind::Map {
+            if widget
+                .breakdown_column_id
+                .as_ref()
+                .is_none_or(|id| schema.kind(id).ok() != Some("location"))
+            {
+                return Err(rejected("view_chart_location"));
+            }
+            if widget.date_column_id.is_some()
+                || widget.stack_column_id.is_some()
+                || widget.value_column_id.is_some()
+                || widget.aggregation != ChartAggregationKind::Count
+                || widget.include_empty
+            {
+                return Err(rejected("view_chart_map"));
+            }
+            continue;
+        }
+        if widget.aggregation != ChartAggregationKind::Count && widget.value_column_id.is_none() {
+            return Err(rejected("view_chart_value"));
+        }
+        if let Some(id) = &widget.value_column_id {
+            if !matches!(schema.kind(id)?, "number" | "formula") {
+                return Err(rejected("view_chart_value"));
+            }
+        }
+        if widget.kind != ChartWidgetKind::Number
+            && widget.breakdown_column_id.is_none()
+            && widget.date_column_id.is_none()
+        {
+            return Err(rejected("view_chart_axis"));
+        }
+        if let Some(id) = &widget.breakdown_column_id {
+            if matches!(schema.kind(id)?, "formula" | "files" | "doc") {
+                return Err(rejected("view_chart_axis"));
+            }
+        }
+        if let Some(id) = &widget.date_column_id {
+            if schema.kind(id)? != "date" {
+                return Err(rejected("view_chart_date"));
+            }
+        }
+        if let Some(id) = &widget.stack_column_id {
+            if !matches!(
+                schema.kind(id)?,
+                "people" | "status" | "dropdown" | "text" | "checkbox"
+            ) {
+                return Err(rejected("view_chart_stack"));
+            }
+        }
+    }
     for filter in filters {
         if filter.values.len() > 100
             || filter
@@ -831,8 +919,19 @@ impl<'a> Query<'a> {
         )
     }
     fn where_clause(&mut self, board: BoardId, settings: &ViewSettings) -> String {
+        self.where_with_subitems(board, settings, false)
+    }
+    fn where_with_subitems(
+        &mut self,
+        board: BoardId,
+        settings: &ViewSettings,
+        include_subitems: bool,
+    ) -> String {
         let board = self.parameter(board.as_uuid());
-        let mut clauses=vec![format!("i.board_id={board}"),"i.state=0".into(),"i.parent_item_id IS NULL".into(),"EXISTS(SELECT 1 FROM board_groups g WHERE g.board_id=i.board_id AND g.id=i.group_id AND g.active AND NOT g.deleted)".into()];
+        let mut clauses=vec![format!("i.board_id={board}"),"i.state=0".into(),"EXISTS(SELECT 1 FROM board_groups g WHERE g.board_id=i.board_id AND g.id=i.group_id AND g.active AND NOT g.deleted)".into()];
+        clauses.push(if include_subitems {
+            "(i.parent_item_id IS NULL OR EXISTS(SELECT 1 FROM board_items parent WHERE parent.board_id=i.board_id AND parent.id=i.parent_item_id AND parent.state=0))".into()
+        } else { "i.parent_item_id IS NULL".into() });
         if !settings.group_ids.is_empty() {
             for id in &settings.group_ids {
                 if self.schema.groups.get(id).is_none_or(|(_, active)| !active) {
@@ -1166,20 +1265,40 @@ pub(super) fn map_report(
     if !report.issues.is_empty() {
         return Ok(report);
     }
+    let (matched, points, issues) = map_points(
+        db,
+        &mut query,
+        &predicate,
+        settings.location_column_id.expect("validated location"),
+        None,
+    )?;
+    report.matched_items = matched;
+    report.points = points;
+    report.issues.extend(issues);
+    Ok(report)
+}
+
+fn map_points(
+    db: &mut impl GenericClient,
+    query: &mut Query<'_>,
+    predicate: &str,
+    column: Uuid,
+    note: Option<&str>,
+) -> Result<(usize, Vec<MapPoint>, Vec<String>), ViewError> {
     let count = db
         .query_one(
             &format!("SELECT count(*) FROM board_items i WHERE {predicate}"),
             &query.parameters(),
         )
         .map_err(ViewError::Database)?;
-    report.matched_items = count.get::<_, i64>(0) as usize;
-    let column = query.parameter(settings.location_column_id.expect("validated location"));
+    let matched = count.get::<_, i64>(0) as usize;
+    let column = query.parameter(column);
     let rows=db.query(&format!("SELECT i.id,i.title,v.location_address,v.location_latitude,v.location_longitude FROM board_items i JOIN item_cells v ON v.board_id=i.board_id AND v.item_id=i.id AND v.column_id={column} WHERE {predicate} AND v.location_latitude IS NOT NULL AND v.location_longitude IS NOT NULL ORDER BY i.id LIMIT 10001"),&query.parameters()).map_err(ViewError::Database)?;
     if rows.len() > 10_000 {
-        report.issues.push("This map has more than 10,000 locations. Add filters before displaying it; no partial map is shown.".into());
-        return Ok(report);
+        return Ok((matched, Vec::new(), vec!["This map has more than 10,000 locations. Add filters before displaying it; no partial map is shown.".into()]));
     }
     let mut invalid = 0;
+    let mut points = Vec::new();
     for row in rows {
         let address = row.get::<_, Option<String>>(2).unwrap_or_default();
         let latitude: String = row.get(3);
@@ -1191,7 +1310,7 @@ pub(super) fn map_report(
             invalid += 1;
             continue;
         }
-        report.points.push(MapPoint {
+        points.push(MapPoint {
             id: row.get(0),
             name: row.get(1),
             address,
@@ -1199,10 +1318,14 @@ pub(super) fn map_report(
             longitude,
         });
     }
-    if invalid > 0 {
-        report.issues.push(format!("{invalid} locations have invalid stored coordinates or no address and are omitted. Correct their Location cells to display them."));
+    let mut issues = Vec::new();
+    if let Some(note) = note.filter(|note| !note.trim().is_empty()) {
+        issues.push(note.to_owned());
     }
-    Ok(report)
+    if invalid > 0 {
+        issues.push(format!("{invalid} locations have invalid stored coordinates or no address and are omitted. Correct their Location cells to display them."));
+    }
+    Ok((matched, points, issues))
 }
 
 pub fn view_facets(

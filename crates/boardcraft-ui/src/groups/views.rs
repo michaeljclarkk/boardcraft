@@ -477,6 +477,7 @@ struct SaveDraft {
 
 fn new_visual_settings(
     kind: boardcraft_mobile_edit_client::ViewKind,
+    view: Uuid,
     columns: &[boardcraft_mobile_edit_client::BoardColumn],
 ) -> boardcraft_mobile_edit_client::ViewSettings {
     use boardcraft_mobile_edit_client::{ViewKind, ViewSettings};
@@ -484,7 +485,7 @@ fn new_visual_settings(
     let source = columns
         .iter()
         .filter(|column| match kind {
-            ViewKind::Kanban => column.kind == ColumnKind::Status,
+            ViewKind::Kanban | ViewKind::Charts => column.kind == ColumnKind::Status,
             ViewKind::Calendar | ViewKind::Timeline | ViewKind::Gantt => {
                 matches!(column.kind, ColumnKind::Date | ColumnKind::Timeline)
             }
@@ -499,6 +500,17 @@ fn new_visual_settings(
         }
         ViewKind::Calendar | ViewKind::Timeline | ViewKind::Gantt => {
             settings.date_column_id = source
+        }
+        ViewKind::Charts => {
+            let mut widget = boardcraft_mobile_edit_client::ChartWidgetDefinition::default();
+            widget.id = format!("{view}-chart");
+            widget.name = "Chart".into();
+            widget.kind = boardcraft_mobile_edit_client::ChartWidgetKind::Bar;
+            widget.aggregation = boardcraft_mobile_edit_client::ChartAggregationKind::Count;
+            widget.date_bucket = boardcraft_mobile_edit_client::ChartDateBucket::Week;
+            widget.breakdown_column_id =
+                Some(source.map_or_else(|| "$name".to_owned(), |id| id.to_string()));
+            settings.chart_widgets.push(widget);
         }
         ViewKind::Map => {
             settings.configuration_note =
@@ -721,6 +733,7 @@ impl ViewsDialog {
             boardcraft_mobile_edit_client::ViewKind::Timeline => "Timeline",
             boardcraft_mobile_edit_client::ViewKind::Gantt => "Gantt",
             boardcraft_mobile_edit_client::ViewKind::Kanban => "Kanban",
+            boardcraft_mobile_edit_client::ViewKind::Charts => "Chart",
             _ => "Map",
         };
         let name = self.name.read(cx).value().trim().to_owned();
@@ -730,6 +743,7 @@ impl ViewsDialog {
                 boardcraft_mobile_edit_client::ViewKind::Calendar
                     | boardcraft_mobile_edit_client::ViewKind::Timeline
                     | boardcraft_mobile_edit_client::ViewKind::Gantt
+                    | boardcraft_mobile_edit_client::ViewKind::Charts
             ) {
             label.to_owned()
         } else {
@@ -741,6 +755,7 @@ impl ViewsDialog {
                 let owner = owner.read(cx);
                 new_visual_settings(
                     kind,
+                    self.proposed,
                     owner
                         .columns
                         .accepted
@@ -985,6 +1000,19 @@ impl Render for ViewsDialog {
                         .disabled(self.pending || self.uncertain.is_some())
                         .on_click(cx.listener(|dialog, _, w, cx| {
                             dialog.add_visual(boardcraft_mobile_edit_client::ViewKind::Gantt, w, cx)
+                        })),
+                )
+                .child(
+                    Button::new("add-charts-view")
+                        .with_size(self.control_size(cx))
+                        .label("Add Chart")
+                        .disabled(self.pending || self.uncertain.is_some())
+                        .on_click(cx.listener(|dialog, _, w, cx| {
+                            dialog.add_visual(
+                                boardcraft_mobile_edit_client::ViewKind::Charts,
+                                w,
+                                cx,
+                            )
                         })),
                 )
                 .child(div().font_semibold().child("Save current view"))
@@ -1460,17 +1488,49 @@ mod tests {
             column(3, "timeline", 1),
         ];
         for kind in [ViewKind::Calendar, ViewKind::Timeline, ViewKind::Gantt] {
-            let settings = new_visual_settings(kind, &columns);
+            let settings = new_visual_settings(kind, Uuid::from_u128(9), &columns);
             assert_eq!(settings.date_column_id, Some(Uuid::from_u128(3)));
             assert_eq!(settings.end_date_column_id, None);
             assert_eq!(settings.configuration_note, None);
-            let missing = new_visual_settings(kind, &columns[..1]);
+            let missing = new_visual_settings(kind, Uuid::from_u128(9), &columns[..1]);
             assert_eq!(missing.date_column_id, None);
             assert_eq!(missing.configuration_note, None);
         }
-        let kanban = new_visual_settings(ViewKind::Kanban, &columns);
+        let kanban = new_visual_settings(ViewKind::Kanban, Uuid::from_u128(9), &columns);
         assert_eq!(kanban.status_column_id, Some(Uuid::from_u128(1)));
         assert_eq!(kanban.group_by_column_id, kanban.status_column_id);
+    }
+
+    #[test]
+    fn chart_creation_uses_one_stable_bar_widget_and_canonical_name_breakdown() {
+        use boardcraft_mobile_edit_client::{
+            ChartAggregationKind, ChartDateBucket, ChartWidgetKind, ViewKind,
+        };
+        let view = Uuid::from_u128(29);
+        let columns: Vec<boardcraft_mobile_edit_client::BoardColumn> = serde_json::from_value(serde_json::json!([
+            {"id":Uuid::from_u128(3),"title":"Later status","kind":"status","position":3,"width":160,"revision":1},
+            {"id":Uuid::from_u128(4),"title":"First status","kind":"status","position":1,"width":160,"revision":1}
+        ])).unwrap();
+        let settings = new_visual_settings(ViewKind::Charts, view, &columns);
+        assert_eq!(settings.chart_widgets.len(), 1);
+        let widget = &settings.chart_widgets[0];
+        assert_eq!(widget.id, format!("{view}-chart"));
+        assert_eq!(widget.name, "Chart");
+        assert_eq!(widget.kind, ChartWidgetKind::Bar);
+        assert_eq!(widget.aggregation, ChartAggregationKind::Count);
+        assert_eq!(widget.date_bucket, ChartDateBucket::Week);
+        assert_eq!(
+            widget.breakdown_column_id,
+            Some(Uuid::from_u128(4).to_string())
+        );
+        assert!(!widget.include_empty && !widget.include_subitems);
+        assert_eq!(settings.configuration_note, None);
+        let fallback = new_visual_settings(ViewKind::Charts, view, &[]);
+        assert_eq!(
+            fallback.chart_widgets[0].breakdown_column_id.as_deref(),
+            Some("$name")
+        );
+        assert_eq!(fallback.chart_widgets[0].id, widget.id);
     }
 
     fn statuses() -> StatusTable {
@@ -1752,6 +1812,7 @@ mod tests {
                 )),
                 cx,
             );
+            assert!(w.find("add-charts-view").visible());
             assert!(w.find("close-views").visible());
             w.click("close-views", cx);
             assert!(!table.read(cx).views_open);

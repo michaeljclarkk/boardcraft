@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 45
+percent: 60
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -19,6 +19,8 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [ ] All supported views.
 
 ## Notes
+
+2026-12-11: Charts now has one shared Rust dashboard/editor for Bar, Pie, Donut, Line, Area, Stacked bar, Numbers and the existing offline Map viewport. Final Windows, Chrome and dedicated Pixel builds agree on Status1/4, five matches/plotted/total, four locations and Capacity sum25. All six calculations were compared with Tuesday; final Windows reads Count5, Sum25, Average6.25, Median5, Min−5 and Max20. Android saved Numbers; Chrome moved it before Map and Android restored the order, observed by Windows. Final phone title focus hides the dock, disclosure blur restores it, dashboard pan reaches controls and embedded Map width matches the reference. Nine Charts checks, six reused-control regressions, client/HTTP checks, formatting and all three builds pass. Views **45 → 60%** after visible verification. Rotated stacked labels, native select-focused dock suppression, shell/theme geometry and broader live variants remain open; Forms and full catalogue/creation/order/defaults are next. [Charts evidence](../docs/workflows.md#2026-12-11--charts-on-the-linked-demo-boards). Concurrent `/root/kanban_ui`, `/root/kanban_platform` and `/root/views_rules`, all GPT-6.1 Sol high.
 
 2026-12-11: Timeline and Gantt now share Calendar's retained state, month controls, complete census, settings, personal drafts and revision review in the same Rust `ViewScreen`. Final Windows, Chrome and dedicated Pixel builds visibly show four December rows, inclusive North/Sydney ranges, London's reversed-date warning and one unscheduled item. November shows only Sydney on day 30; Today restores December. Phone pan reaches day 31 with the 260px item column pinned; bar/name item opens and Back retain the horizontal position. Chrome's personal title search survives Timeline → Gantt → Timeline without affecting Gantt; Discard restores the saved definition. Source Timeline/Gantt differ only in bar corners and Gantt explanatory copy, not a dependency engine. Focused client/HTTP and final five shared UI checks pass; all three builds pass. Views **35 → 45%** after visible verification. Native month-input appearance, small disclosure/shell/theme differences, live large-page/permission/regional variants, Charts, Forms and full catalogue/order/defaults remain open. [Interval evidence](../docs/workflows.md#2026-12-11--timeline-and-gantt-on-the-linked-demo-boards). Concurrent sessions `/root/kanban_ui` and `/root/kanban_platform`, plus `/root/views_rules`, all GPT-6.1 Sol high.
 

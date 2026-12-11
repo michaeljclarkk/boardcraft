@@ -477,6 +477,11 @@ fn build(
             &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
             Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().unwrap_or_else(||"null".into())})),
         ),
+        ("POST", ["navigation", "boards", board, "views", view, "charts"]) => call(
+            "chartReport", "query",
+            &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
+            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().unwrap_or_else(||"null".into())})),
+        ),
         ("POST", ["navigation", "boards", board, "views", view, "kanban", "items"]) => call(
             "createKanbanItem", "mutation",
             &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
@@ -1216,7 +1221,7 @@ fn call(
         document.push(')');
     }
     if let Some(selection) = selection_for(field) {
-        if field == "visualReport" {
+        if matches!(field, "visualReport" | "chartReport") {
             document.push_str(selection.strip_suffix('}').expect("object selection"));
             document.push_str(" savedView");
             document.push_str(selection_for("savedViews").expect("saved view selection"));
@@ -1245,7 +1250,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "{id boardId revision name kind groupId phoneColumnId reportedByColumnId ",
         "messageColumnId enabled hasToken actorId createdBy}"
     );
-    const VIEW: &str = "{id name filter shared owner kind settings{search locationColumnId statusColumnId dateColumnId endDateColumnId configurationNote filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}} sorts{columnId direction statusSort} groupIds hiddenColumnIds columnOrder columnWidths{columnId width} collapsedGroupIds presentation groupByColumnId showEmptyGroups groupByStatusSort groupByDirection} revision filters{statusValues includeEmptyStatus groupIds}}";
+    const VIEW: &str = "{id name filter shared owner kind settings{chartWidgets{id name kind groupIds filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}}} breakdownColumnId dateColumnId stackColumnId aggregation valueColumnId dateBucket includeEmpty includeSubitems configurationNote} search locationColumnId statusColumnId dateColumnId endDateColumnId configurationNote filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}} sorts{columnId direction statusSort} groupIds hiddenColumnIds columnOrder columnWidths{columnId width} collapsedGroupIds presentation groupByColumnId showEmptyGroups groupByStatusSort groupByDirection} revision filters{statusValues includeEmptyStatus groupIds}}";
     const COLUMNS: &str = "{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}}";
     const STATUS_CHOICE: &str = "{key label color state}";
     const STATUS_CELL: &str = "{itemId revision value}";
@@ -1313,6 +1318,9 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "savedViews" | "saveView" | "saveMapView" | "saveVisualView" => Some(VIEW),
         "visualReport" => Some(
             "{boardId viewId viewRevision boardRevision matchedItems lanes{id name color total} cards{id name revision groupId statusLabelId people startDate endDate color} issues peopleColumnId peopleColumnName today timeZone weekStart}",
+        ),
+        "chartReport" => Some(
+            "{boardId viewId viewRevision boardRevision evaluatedAt timeZone policy widgets{id name kind total matchedItems plottedItems issues mapPoints{id name address latitude longitude} series{id name color points{key label value color}}}}",
         ),
         "mapReport" => Some(
             "{boardId viewId viewRevision matchedItems points{id name address latitude longitude} issues evaluatedAt timeZone}",
@@ -1637,7 +1645,10 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
         _ => payload.clone(),
     };
     let value = cell_payloads_to_client_wire(graphql_keys_to_snake(value));
-    let value = if matches!(call.field, "createMyWorkItem" | "visualReport") {
+    let value = if matches!(
+        call.field,
+        "createMyWorkItem" | "visualReport" | "chartReport"
+    ) {
         // These DTOs retain `name`; table snapshots project item names to `title`.
         value
     } else {
@@ -2048,6 +2059,77 @@ mod tests {
     };
     use serde_json::{Value, json};
     use uuid::Uuid;
+
+    #[test]
+    fn chart_operations_keep_definitions_metrics_map_names_and_preview_privacy() {
+        let board = Uuid::from_u128(1);
+        let view = Uuid::from_u128(2);
+        let query = json!({"settings":{"chart_widgets":[{"id":"draft","name":"Draft metric","kind":"number","aggregation":"median","value_column_id":Uuid::from_u128(3)}]}});
+        let read = translate(
+            "POST",
+            &format!("/navigation/boards/{board}/views/{view}/charts"),
+            Some(&query),
+        )
+        .unwrap();
+        assert_eq!(read.field, "chartReport");
+        assert!(read.document.contains("savedView{id name"));
+        assert!(read.document.contains("chartWidgets{id name kind"));
+        assert!(
+            read.document
+                .contains("mapPoints{id name address latitude longitude}")
+        );
+        assert_eq!(
+            read.document.chars().filter(|c| *c == '{').count(),
+            read.document.chars().filter(|c| *c == '}').count()
+        );
+        let reply = json!({"data":{"chartReport":{
+            "boardId":board,"viewId":view,"viewRevision":2,"boardRevision":9,
+            "savedView":{"id":view,"name":"Accepted","filter":"","shared":true,"owner":board,"kind":"charts","revision":2,"filters":{},"settings":{"chartWidgets":[{"id":"saved","name":"Original","kind":"bar","breakdownColumnId":"$group"}]}},
+            "evaluatedAt":"2026-12-11T01:02:03Z","timeZone":"Australia/Brisbane","policy":"Complete matching board",
+            "widgets":[{"id":"draft","name":"Draft metric","kind":"number","total":-10.125,"matchedItems":5,"plottedItems":4,"issues":[],
+                "series":[{"id":"items","name":"Draft metric","color":"#579bfc","points":[{"key":"items","label":"Items","value":-10.125,"color":"#579bfc"}]}],
+                "mapPoints":null},
+                {"id":"map","name":"Map","kind":"map","total":1.0,"matchedItems":5,"plottedItems":1,"issues":[],"series":[],
+                "mapPoints":[{"id":Uuid::from_u128(4),"name":"Exact item name","address":"Brisbane","latitude":"-27.47","longitude":"153.02"}]}]
+        }}});
+        let (report, _) = decode::<crate::ChartReport>(&read, &reply).unwrap();
+        assert_eq!(report.saved_view.kind, crate::ViewKind::Charts);
+        assert_eq!(
+            report.saved_view.settings.as_ref().unwrap().chart_widgets[0].id,
+            "saved"
+        );
+        assert_eq!(report.widgets[0].id, "draft");
+        assert_eq!(report.widgets[0].total, -10.125);
+        assert_eq!(
+            report.widgets[1].map_points.as_ref().unwrap()[0].name,
+            "Exact item name"
+        );
+        let mut missing = reply;
+        missing["data"]["chartReport"]
+            .as_object_mut()
+            .unwrap()
+            .remove("savedView");
+        assert!(matches!(
+            decode::<crate::ChartReport>(&read, &missing),
+            Err(EditError::Transport)
+        ));
+        let draft = crate::SaveVisualView::new(
+            view,
+            "Chart".into(),
+            2,
+            crate::ViewKind::Charts,
+            crate::ViewSettings::default(),
+        );
+        let save = translate(
+            "PUT",
+            &format!("/navigation/boards/{board}/visual-views"),
+            Some(&serde_json::to_value(draft).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(save.field, "saveVisualView");
+        let input: Value = serde_json::from_str(save.variables["input"].as_str().unwrap()).unwrap();
+        assert_eq!(input["kind"], "charts");
+    }
 
     #[test]
     fn visual_operations_keep_view_identity_dates_and_card_revision() {

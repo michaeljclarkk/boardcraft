@@ -1089,7 +1089,7 @@ fn clipped_interval(start: i64, end: i64, month: (i64, i64)) -> Option<(usize, u
 fn interval_radius(gantt: bool) -> gpui_kit::Rems {
     rems(if gantt { 0.1875 } else { 0.75 })
 }
-fn grouped_number(value: usize) -> String {
+pub(super) fn grouped_number(value: usize) -> String {
     let digits = value.to_string();
     let mut formatted = String::new();
     for (index, digit) in digits.chars().enumerate() {

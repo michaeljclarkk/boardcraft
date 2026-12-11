@@ -7,6 +7,71 @@ use uuid::Uuid;
 
 mod query;
 mod settings;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct ChartPoint {
+    pub key: String,
+    pub label: String,
+    pub value: f64,
+    pub color: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct ChartSeries {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub points: Vec<ChartPoint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct ChartWidgetResult {
+    pub id: String,
+    pub name: String,
+    pub kind: ChartWidgetKind,
+    pub total: f64,
+    pub matched_items: usize,
+    pub plotted_items: usize,
+    pub series: Vec<ChartSeries>,
+    pub issues: Vec<String>,
+    pub map_points: Option<Vec<MapPoint>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct ChartReport {
+    pub board_id: Uuid,
+    pub view_id: Uuid,
+    pub view_revision: i64,
+    pub saved_view: SavedView,
+    pub board_revision: i64,
+    pub evaluated_at: String,
+    pub time_zone: String,
+    pub policy: String,
+    pub widgets: Vec<ChartWidgetResult>,
+}
+
+pub fn chart_report(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    account: Uuid,
+    view: Uuid,
+    query: VisualQuery,
+) -> Result<ChartReport, ViewError> {
+    let saved = list(db, board, account)?
+        .into_iter()
+        .find(|saved| saved.id == view && saved.kind == "charts")
+        .ok_or(ViewError::Missing)?;
+    let preview = query.settings.is_some();
+    let settings = query
+        .settings
+        .or_else(|| saved.settings.clone())
+        .ok_or(ViewError::Invalid)?;
+    query::chart_report(db, board, account, saved, &settings, preview)
+}
 pub use query::{view_facets, view_principals};
 pub use settings::*;
 
@@ -214,7 +279,7 @@ pub fn save_visual_view(
 ) -> Result<SavedView, ViewError> {
     if !matches!(
         draft.kind.as_str(),
-        "kanban" | "calendar" | "timeline" | "gantt"
+        "kanban" | "calendar" | "timeline" | "gantt" | "charts"
     ) {
         return Err(ViewError::Invalid);
     }
@@ -544,7 +609,7 @@ pub struct MapQuery {
     pub settings: Option<ViewSettings>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct MapPoint {
     pub id: Uuid,
     pub name: String,

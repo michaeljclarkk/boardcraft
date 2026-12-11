@@ -299,6 +299,12 @@ impl Editors {
 }
 
 impl MapSettings {
+    pub(super) fn facet_match_count(&self) -> Option<usize> {
+        self.editors
+            .facets
+            .as_ref()
+            .map(|facets| facets.matched_items)
+    }
     fn button(&self, id: impl Into<gpui_kit::ElementId>, cx: &App) -> Button {
         Button::new(id).when(self.touch(cx), |button| button.min_h(rems(2.75)))
     }
@@ -309,7 +315,12 @@ impl MapSettings {
         self.owner
             .upgrade()
             .map_or_else(ViewSettings::default, |owner| {
-                owner.read(cx).settings_snapshot()
+                let owner = owner.read(cx);
+                if self.widget_filter {
+                    owner.chart_filter_snapshot()
+                } else {
+                    owner.settings_snapshot()
+                }
             })
     }
     fn columns(&self, cx: &App) -> Vec<BoardColumn> {
@@ -408,9 +419,14 @@ impl MapSettings {
             return;
         }
         self.dirty = true;
-        let _ = self
-            .owner
-            .update(cx, |map, cx| map.preview_settings(next, w, cx));
+        let widget_filter = self.widget_filter;
+        let _ = self.owner.update(cx, |map, cx| {
+            if widget_filter {
+                map.edit_chart_filters(next, w, cx);
+            } else {
+                map.preview_settings(next, w, cx);
+            }
+        });
         self.sync_editors(w, cx);
         self.refresh_facets(w, cx);
         cx.notify();
@@ -1182,7 +1198,7 @@ impl MapSettings {
         };
         let map = owner.read(cx);
         let (binding, board) = (map.binding.clone(), map.board);
-        let settings = map.settings_snapshot();
+        let settings = self.snapshot(cx);
         let mut ids: Vec<_> = map
             .columns
             .iter()
@@ -1380,7 +1396,7 @@ impl MapSettings {
         };
         let map = owner.read(cx);
         let (binding, board) = (map.binding.clone(), map.board);
-        let snapshot = map.settings_snapshot();
+        let snapshot = self.snapshot(cx);
         let people_columns: HashSet<_> = map
             .columns
             .iter()
@@ -1759,31 +1775,40 @@ impl MapSettings {
             .px_4()
             .border_b_1()
             .border_color(cx.theme().border)
-            .children(Section::ALL.into_iter().map(|section| {
-                self.button(format!("map-section-{}", section.key()), cx)
-                    .label(section.label())
-                    .ghost()
-                    .border_0()
-                    .line_height(gpui_kit::relative(1.2))
-                    .when(self.section == section, |mut button| {
-                        button.style().box_shadow = Some(vec![
-                            gpui_kit::BoxShadow::new(px(0.), px(-2.), cx.theme().link).inset(),
-                        ]);
-                        button
-                            .bg(cx.theme().selection)
-                            .text_color(cx.theme().foreground)
+            .children(
+                Section::ALL
+                    .into_iter()
+                    .filter(|section| {
+                        self.accepted.kind != ViewKind::Charts
+                            || matches!(section, Section::Person | Section::Filters)
                     })
-                    .selected(self.section == section)
-                    .toggled(self.section == section)
-                    .min_h(rems(2.75))
-                    .px_3()
-                    .py_2()
-                    .flex_none()
-                    .disabled(self.saving)
-                    .on_click(cx.listener(move |settings, _, w, cx| {
-                        settings.change_section(section, w, cx)
-                    }))
-            }))
+                    .map(|section| {
+                        self.button(format!("map-section-{}", section.key()), cx)
+                            .label(section.label())
+                            .ghost()
+                            .border_0()
+                            .line_height(gpui_kit::relative(1.2))
+                            .when(self.section == section, |mut button| {
+                                button.style().box_shadow = Some(vec![
+                                    gpui_kit::BoxShadow::new(px(0.), px(-2.), cx.theme().link)
+                                        .inset(),
+                                ]);
+                                button
+                                    .bg(cx.theme().selection)
+                                    .text_color(cx.theme().foreground)
+                            })
+                            .selected(self.section == section)
+                            .toggled(self.section == section)
+                            .min_h(rems(2.75))
+                            .px_3()
+                            .py_2()
+                            .flex_none()
+                            .disabled(self.saving)
+                            .on_click(cx.listener(move |settings, _, w, cx| {
+                                settings.change_section(section, w, cx)
+                            }))
+                    }),
+            )
             .into_any_element()
     }
     pub(super) fn switch_filters(&self, cx: &mut Context<Self>) -> AnyElement {

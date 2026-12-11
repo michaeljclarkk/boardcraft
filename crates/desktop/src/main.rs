@@ -23,6 +23,8 @@ assets::icon_assets!(
         Search,
         ListFilter,
         Calendar,
+        ChartPie,
+        ListOrdered,
         Check,
         Asterisk,
         User,

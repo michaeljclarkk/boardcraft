@@ -4,6 +4,77 @@ use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ChartWidgetKind {
+    #[default]
+    Bar,
+    Pie,
+    Number,
+    StackedBar,
+    Line,
+    Area,
+    Donut,
+    Map,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartAggregationKind {
+    #[default]
+    Count,
+    Sum,
+    Average,
+    Min,
+    Max,
+    Median,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartDateBucket {
+    #[default]
+    Week,
+    Day,
+    Month,
+    Quarter,
+    Year,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ChartWidgetDefinition {
+    pub id: String,
+    pub name: String,
+    pub kind: ChartWidgetKind,
+    pub group_ids: Vec<String>,
+    pub filters: Vec<ViewFilter>,
+    pub filter_mode: ViewFilterMode,
+    pub filter_group: Option<ViewFilterGroup>,
+    pub breakdown_column_id: Option<String>,
+    pub date_column_id: Option<String>,
+    pub stack_column_id: Option<String>,
+    pub aggregation: ChartAggregationKind,
+    pub value_column_id: Option<String>,
+    pub date_bucket: ChartDateBucket,
+    pub include_empty: bool,
+    pub include_subitems: bool,
+    pub configuration_note: Option<String>,
+}
+
+impl ChartWidgetDefinition {
+    pub(super) fn query_settings(&self) -> ViewSettings {
+        ViewSettings {
+            group_ids: self.group_ids.clone(),
+            filters: self.filters.clone(),
+            filter_mode: self.filter_mode,
+            filter_group: self.filter_group.clone(),
+            ..ViewSettings::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ViewFilterMode {
     #[default]
     All,
@@ -146,6 +217,7 @@ impl ViewColumnWidth {
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ViewSettings {
+    pub chart_widgets: Vec<ChartWidgetDefinition>,
     pub search: String,
     pub location_column_id: Option<Uuid>,
     pub status_column_id: Option<Uuid>,
