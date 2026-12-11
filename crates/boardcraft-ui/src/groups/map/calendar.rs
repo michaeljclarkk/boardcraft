@@ -4,6 +4,7 @@ use super::*;
 use boardcraft_mobile_edit_client::{UserWeekStart, VisualItem, VisualQuery, VisualReport};
 use gpui_kit::base::{CalendarState as MonthPickerState, CalendarView, Date};
 use gpui_kit::component::calendar::Calendar as MonthPicker;
+use gpui_kit::component::input::InputEditsEvent;
 use gpui_kit::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 
 const NATIVE_LAST_YEAR: i64 = 275760;
@@ -12,6 +13,20 @@ const NATIVE_MONTH_WINDOW: usize = 4096;
 const NATIVE_ROW_REMS: f32 = 3.75;
 const NATIVE_MONTH_NAMES: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+const DESKTOP_MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 struct NativeMonthState {
@@ -33,6 +48,13 @@ enum MonthWheel {
     Year,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum DesktopMonthPart {
+    #[default]
+    Month,
+    Year,
+}
+
 #[derive(Default)]
 pub(super) struct CalendarState {
     pub(super) report: Option<VisualReport>,
@@ -45,7 +67,11 @@ pub(super) struct CalendarState {
     unscheduled_open: bool,
     jump_today: bool,
     month_input: Option<Entity<InputState>>,
-    _month_events: Option<Subscription>,
+    _month_events: Vec<Subscription>,
+    month_part: DesktopMonthPart,
+    month_typeahead_part: DesktopMonthPart,
+    month_typeahead: String,
+    month_typed_at: Option<web_time::Instant>,
     month_control_focus: Option<FocusHandle>,
     _month_control_events: Vec<Subscription>,
     month_picker: Option<Entity<MonthPickerState>>,
@@ -111,6 +137,11 @@ mod tests {
         assert_eq!(civil_key(sunday[0]).as_deref(), Some("2024-01-28"));
         assert_eq!(monday.len(), 42);
         assert!(monday.contains(&day_key("2024-02-29").unwrap()));
+        let low_year = month_days((2, 11), UserWeekStart::Monday);
+        assert_eq!(civil_key(low_year[0]).as_deref(), Some("1902-10-27"));
+        assert_eq!(civil_key(low_year[41]).as_deref(), Some("1902-12-07"));
+        assert_eq!(civil_date(calendar_utc_day(99, 12, 1)), (2000, 1, 1));
+        assert_eq!(civil_date(calendar_utc_day(100, -1, 1)), (99, 12, 1));
         assert!(day_key("2023-02-29").is_none());
         assert_eq!(
             item_range(&item(1, Some("2024-03-02"), Some("2024-03-01"))),
@@ -172,11 +203,30 @@ mod tests {
             w.click("calendar-previous-month", cx);
             assert_eq!(screen.read(cx).calendar.month, Some((2024, 2)));
             w.click("calendar-go-month", cx);
-            w.press("secondary-a", cx);
-            w.input("2025-07", cx);
+            w.press("left", cx);
         })
         .unwrap();
         cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.input("7", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.press("right", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        for (digit, year) in [("2", 2), ("0", 20), ("2", 202), ("5", 2025)] {
+            cx.update_window(window, |_, w, cx| w.input(digit, cx))
+                .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, _, cx| {
+                let screen = table.read(cx).map_view.clone().unwrap();
+                assert_eq!(screen.read(cx).calendar.month, Some((year, 7)));
+            })
+            .unwrap();
+        }
         cx.update_window(window, |_, w, cx| {
             let screen = table.read(cx).map_view.clone().unwrap();
             assert_eq!(screen.read(cx).calendar.month, Some((2025, 7)));
@@ -770,6 +820,8 @@ mod tests {
                     }
                     let input = w.find("calendar-go-month").bounds();
                     let trigger = w.find("calendar-open-month-picker").bounds();
+                    assert!((input.size.width - px(136.)).abs() < px(1.));
+                    assert!((input.size.height - px(28.)).abs() < px(1.));
                     assert!(w.find("calendar-open-month-picker").visible());
                     assert!(trigger.left() >= px(0.) && trigger.right() <= w.viewport_size().width
                         && trigger.top() >= px(0.) && trigger.bottom() <= w.viewport_size().height,
@@ -877,7 +929,7 @@ mod tests {
                     let screen = table.read(cx).map_view.clone().unwrap();
                     assert_eq!(screen.read(cx).calendar.month, Some((2025, 7)));
                     w.render_frame(cx);
-                    assert_eq!(w.find("calendar-go-month").value(), Some("2025-07"));
+                    assert_eq!(w.find("calendar-go-month").value(), Some("July 2025"));
                     if screen.read(cx).calendar.month_popup {
                         w.press("escape", cx);
                         w.render_frame(cx);
@@ -895,17 +947,196 @@ mod tests {
                     assert!(!screen.read(cx).calendar.month_popup);
                     assert!(w.try_find("calendar-month-picker").is_none());
                     assert_eq!(screen.read(cx).calendar.month, Some((2025, 7)));
-                    w.click("calendar-go-month", cx);
-                    w.press("secondary-a", cx);
-                    w.input("2026-11", cx);
+                    let input = screen.read(cx).calendar.month_input.clone().unwrap();
+                    let year = input.read(cx).range_to_bounds(&(5..9)).unwrap();
+                    w.pointer_down(year.center(), MouseButton::Left, cx);
+                    w.pointer_up(year.center(), MouseButton::Left, cx);
                 })
                 .unwrap();
                 cx.run_until_parked();
+                for (key, text, year) in [
+                    (None, Some("2"), 2),
+                    (Some("home"), None, 2),
+                    (None, Some("0"), 20),
+                    (None, Some("2"), 202),
+                    (None, Some("6"), 2026),
+                ] {
+                    cx.update_window(window, |_, w, cx| {
+                        if let Some(key) = key {
+                            w.press(key, cx);
+                        }
+                        if let Some(text) = text {
+                            w.input(text, cx);
+                        }
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                    cx.update_window(window, |_, w, cx| {
+                        let screen = table.read(cx).map_view.clone().unwrap();
+                        let input = screen.read(cx).calendar.month_input.clone().unwrap();
+                        w.render_frame(cx);
+                        assert_eq!(screen.read(cx).calendar.month, Some((year, 7)));
+                        assert_eq!(input.read(cx).value().as_str(), format!("July {year:04}"));
+                        assert_eq!(input.read(cx).selected_range(), 5..9);
+                    })
+                    .unwrap();
+                }
+                cx.update_window(window, |_, w, cx| {
+                    let screen = table.read(cx).map_view.clone().unwrap();
+                    let input = screen.read(cx).calendar.month_input.clone().unwrap();
+                    let month = input.read(cx).range_to_bounds(&(0..4)).unwrap();
+                    w.pointer_down(month.center(), MouseButton::Left, cx);
+                    w.pointer_up(month.center(), MouseButton::Left, cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, _, cx| {
+                    let screen = table.read(cx).map_view.clone().unwrap();
+                    let input = screen.read(cx).calendar.month_input.clone().unwrap();
+                    assert_eq!(input.read(cx).selected_range(), 0..4);
+                })
+                .unwrap();
+                for (key, text, month, range) in [
+                    (None, Some("n"), (2026, 11), 0..8),
+                    (Some("home"), None, (2026, 11), 0..8),
+                    (Some("end"), None, (2026, 11), 0..8),
+                    (Some("right"), None, (2026, 11), 9..13),
+                    (Some("home"), None, (2026, 11), 9..13),
+                    (Some("end"), None, (2026, 11), 9..13),
+                    (Some("up"), None, (2027, 11), 9..13),
+                    (Some("down"), None, (2026, 11), 9..13),
+                    (Some("left"), None, (2026, 11), 0..8),
+                    (None, Some("1"), (2026, 1), 0..7),
+                    (None, Some("2"), (2026, 12), 0..8),
+                    (Some("up"), None, (2026, 1), 0..7),
+                    (Some("down"), None, (2026, 12), 0..8),
+                    (Some("right"), None, (2026, 12), 9..13),
+                    (Some("left"), None, (2026, 12), 0..8),
+                    (None, Some("j"), (2026, 1), 0..7),
+                    (None, Some("j"), (2026, 6), 0..4),
+                    (None, Some("j"), (2026, 7), 0..4),
+                    (Some("right"), None, (2026, 7), 5..9),
+                    (Some("left"), None, (2026, 7), 0..4),
+                    (None, Some("2"), (2026, 2), 0..8),
+                    (Some("right"), None, (2026, 2), 9..13),
+                    (Some("left"), None, (2026, 2), 0..8),
+                    (None, Some("1"), (2026, 1), 0..7),
+                    (None, Some("2"), (2026, 12), 0..8),
+                    (Some("right"), None, (2026, 12), 9..13),
+                    (Some("left"), None, (2026, 12), 0..8),
+                    (None, Some("n"), (2026, 11), 0..8),
+                ] {
+                    cx.update_window(window, |_, w, cx| {
+                        if let Some(key) = key {
+                            w.press(key, cx);
+                        }
+                        if let Some(text) = text {
+                            w.input(text, cx);
+                        }
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                    cx.update_window(window, |_, w, cx| {
+                        let screen = table.read(cx).map_view.clone().unwrap();
+                        let input = screen.read(cx).calendar.month_input.clone().unwrap();
+                        w.render_frame(cx);
+                        assert_eq!(
+                            screen.read(cx).calendar.month,
+                            Some(month),
+                            "{kind:?}: key={key:?}, text={text:?}"
+                        );
+                        assert_eq!(
+                            input.read(cx).selected_range(),
+                            range,
+                            "{kind:?}: key={key:?}, text={text:?}"
+                        );
+                    })
+                    .unwrap();
+                }
+                for (delay, month) in [(999, 11), (1001, 10)] {
+                    cx.executor().advance_clock(Duration::from_millis(delay));
+                    cx.update_window(window, |_, w, cx| w.input("o", cx))
+                        .unwrap();
+                    cx.run_until_parked();
+                    cx.update_window(window, |_, _, cx| {
+                        let screen = table.read(cx).map_view.clone().unwrap();
+                        assert_eq!(screen.read(cx).calendar.month, Some((2026, month)));
+                    })
+                    .unwrap();
+                }
+                for (key, focus, range) in [
+                    ("tab", "calendar-go-month", Some(8..12)),
+                    ("tab", "calendar-open-month-picker", None),
+                    ("tab", "calendar-view-settings", None),
+                    ("shift-tab", "calendar-open-month-picker", None),
+                    ("shift-tab", "calendar-go-month", Some(8..12)),
+                    ("shift-tab", "calendar-go-month", Some(0..7)),
+                    ("shift-tab", "calendar-next-month", None),
+                    ("tab", "calendar-go-month", Some(0..7)),
+                    ("right", "calendar-go-month", Some(8..12)),
+                ] {
+                    cx.update_window(window, |_, w, cx| w.press(key, cx))
+                        .unwrap();
+                    cx.run_until_parked();
+                    cx.update_window(window, |_, w, cx| {
+                        let screen = table.read(cx).map_view.clone().unwrap();
+                        let input = screen.read(cx).calendar.month_input.clone().unwrap();
+                        w.render_frame(cx);
+                        if let Some(range) = range {
+                            assert!(input.read(cx).focus_handle(cx).is_focused(w));
+                            assert_eq!(input.read(cx).selected_range(), range);
+                        } else {
+                            assert_eq!(w.find(focus).focused(), Some(true));
+                            assert!(!input.read(cx).focus_handle(cx).is_focused(w));
+                        }
+                    })
+                    .unwrap();
+                }
+                for (key, text, month) in [
+                    (Some("backspace"), None, (2026, 10)),
+                    (None, Some("1"), (1, 10)),
+                    (None, Some("0"), (10, 10)),
+                    (None, Some("0"), (100, 10)),
+                    (None, Some("0"), (1000, 10)),
+                    (None, Some("0"), (1000, 10)),
+                    (None, Some("x"), (1000, 10)),
+                    (Some("left"), None, (1000, 10)),
+                    (None, Some("n"), (1000, 11)),
+                    (Some("right"), None, (1000, 11)),
+                    (None, Some("2"), (2, 11)),
+                    (None, Some("0"), (20, 11)),
+                    (None, Some("2"), (202, 11)),
+                    (None, Some("6"), (2026, 11)),
+                ] {
+                    cx.update_window(window, |_, w, cx| {
+                        if let Some(key) = key {
+                            w.press(key, cx);
+                        }
+                        if let Some(text) = text {
+                            w.input(text, cx);
+                        }
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                    cx.update_window(window, |_, _, cx| {
+                        let screen = table.read(cx).map_view.clone().unwrap();
+                        let input = screen.read(cx).calendar.month_input.clone().unwrap();
+                        assert_eq!(
+                            screen.read(cx).calendar.month,
+                            Some(month),
+                            "{kind:?}: key={key:?}, text={text:?}"
+                        );
+                        assert_eq!(
+                            input.read(cx).value().as_str(),
+                            desktop_month_caption(month)
+                        );
+                    })
+                    .unwrap();
+                }
                 cx.update_window(window, |_, w, cx| {
                     let screen = table.read(cx).map_view.clone().unwrap();
                     w.render_frame(cx);
-                    assert_eq!(screen.read(cx).calendar.month, Some((2026, 11)));
-                    assert_eq!(w.find("calendar-go-month").value(), Some("2026-11"));
+                    assert_eq!(w.find("calendar-go-month").value(), Some("November 2026"));
                     assert!(screen.read(cx).calendar_month_control_focused(w, cx));
                     assert!(w.try_find("map-find-dock-overlay").is_none());
                     assert_eq!(
@@ -928,6 +1159,49 @@ mod tests {
                             .entity_id(),
                         retained.1
                     );
+                    w.press("left", cx);
+                    w.press("right", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| w.input("2", cx))
+                    .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    let screen = table.read(cx).map_view.clone().unwrap();
+                    w.render_frame(cx);
+                    assert_eq!(screen.read(cx).calendar.month, Some((2, 11)));
+                    assert_eq!(w.find("calendar-go-month").value(), Some("November 0002"));
+                    if kind == ViewKind::Calendar {
+                        assert!(w.find("calendar-day-1902-10-27").visible());
+                        let last_day = w.find("calendar-day-1902-12-07");
+                        let reveal = (last_day.bounds().bottom() - w.viewport_size().height
+                            + px(24.))
+                        .max(px(0.));
+                        w.scroll(
+                            "content-scroll",
+                            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), -reveal)),
+                            cx,
+                        );
+                        w.render_frame(cx);
+                        let last_day = w.find("calendar-day-1902-12-07");
+                        assert!(
+                            last_day.visible(),
+                            "last day {:?}, viewport {:?}",
+                            last_day.bounds(),
+                            w.viewport_size()
+                        );
+                        w.scroll(
+                            "content-scroll",
+                            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), reveal)),
+                            cx,
+                        );
+                        w.render_frame(cx);
+                    }
+                    w.click("calendar-next-month", cx);
+                    assert_eq!(screen.read(cx).calendar.month, Some((1902, 12)));
+                    w.click("calendar-previous-month", cx);
+                    assert_eq!(screen.read(cx).calendar.month, Some((1902, 11)));
                 })
                 .unwrap();
             }
@@ -1623,24 +1897,27 @@ fn day_key(value: &str) -> Option<i64> {
     Some(civil_days(year, month, day))
 }
 fn month_name((year, month): (i64, i64)) -> String {
-    let name = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ][(month - 1) as usize];
+    let name = DESKTOP_MONTH_NAMES[(month - 1) as usize];
     format!("{name} {year}")
 }
+fn desktop_month_caption((year, month): (i64, i64)) -> String {
+    format!("{} {year:04}", DESKTOP_MONTH_NAMES[month as usize - 1])
+}
+fn calendar_utc_day(year: i64, zero_based_month: i64, day: i64) -> i64 {
+    let year = if (0..=99).contains(&year) {
+        year + 1900
+    } else {
+        year
+    };
+    civil_days(
+        year + zero_based_month.div_euclid(12),
+        zero_based_month.rem_euclid(12) + 1,
+        1,
+    ) + day
+        - 1
+}
 fn month_days((year, month): (i64, i64), week: UserWeekStart) -> [i64; 42] {
-    let first = civil_days(year, month, 1);
+    let first = calendar_utc_day(year, month - 1, 1);
     let offset = match week {
         UserWeekStart::Monday => (first + 3).rem_euclid(7),
         UserWeekStart::Sunday => (first + 4).rem_euclid(7),
@@ -1825,39 +2102,51 @@ impl ViewScreen {
         if self.presentation.is_touch() || self.calendar.month_input.is_some() {
             return;
         }
-        let value = self.calendar.month.map_or(String::new(), |(year, month)| {
-            format!("{year:04}-{month:02}")
-        });
-        let input = cx.new(|cx| {
-            InputState::new(w, cx)
-                .placeholder("YYYY-MM")
-                .default_value(value)
-        });
-        let events = cx.subscribe_in(&input, w, |screen, input, event, _, cx| {
+        let value = self
+            .calendar
+            .month
+            .map_or(String::new(), desktop_month_caption);
+        let input = cx.new(|cx| InputState::new(w, cx).default_value(value));
+        let focus_events = cx.subscribe_in(&input, w, |screen, _, event, w, cx| {
+            if matches!(event, InputEvent::Focus) {
+                if w.last_input_was_keyboard() {
+                    screen.calendar.month_part = if w.modifiers().shift {
+                        DesktopMonthPart::Year
+                    } else {
+                        DesktopMonthPart::Month
+                    };
+                }
+                screen.select_desktop_month_part(cx);
+            }
+            if matches!(event, InputEvent::Blur) {
+                screen.calendar.month_typeahead.clear();
+                screen.calendar.month_typed_at = None;
+            }
             if matches!(event, InputEvent::Focus | InputEvent::Blur) {
                 cx.notify();
             }
-            if !matches!(event, InputEvent::Change) {
-                return;
-            }
-            let value = input.read(cx).value();
-            if value.len() != 7 {
-                return;
-            }
-            let Some((year, month, _)) = week_parts(&format!("{value}-01")) else {
-                return;
-            };
-            if screen.calendar.month != Some((year, month)) {
-                screen.calendar.jump_today = false;
-                screen.calendar.month = Some((year, month));
-                screen.calendar.selected = None;
-                screen.calendar.date_page = 0;
-                screen.calendar.interval_page = 0;
-                cx.notify();
-            }
+        });
+        let edit_events =
+            cx.subscribe_in(&input, w, |screen, _, event: &InputEditsEvent, w, cx| {
+                for (edit, after) in event.edits() {
+                    let replacement = after.slice(edit.start_byte..edit.new_end_byte).to_string();
+                    let separator = after.to_string().find(' ').unwrap_or(after.len());
+                    let part = if edit.start_byte <= separator {
+                        DesktopMonthPart::Month
+                    } else {
+                        DesktopMonthPart::Year
+                    };
+                    screen.edit_desktop_month_part(part, &replacement, w, cx);
+                }
+            });
+        let owner = cx.weak_entity();
+        let key_events = cx.intercept_keystrokes(move |event, w, cx| {
+            let _ = owner.update(cx, |screen, cx| {
+                screen.desktop_month_key(&event.keystroke, w, cx)
+            });
         });
         self.calendar.month_input = Some(input);
-        self.calendar._month_events = Some(events);
+        self.calendar._month_events = vec![focus_events, edit_events, key_events];
         let picker = cx.new(|cx| MonthPickerState::new(w, cx).year_range((1, 10000)));
         let events = cx.observe_in(&picker, w, |screen, picker, w, cx| {
             if !screen.calendar.month_popup {
@@ -1879,22 +2168,229 @@ impl ViewScreen {
         self.calendar.month_picker = Some(picker);
         self.calendar._picker_events = Some(events);
     }
+    fn select_desktop_month_part(&self, cx: &mut Context<Self>) {
+        if let (Some(input), Some((_, month))) = (&self.calendar.month_input, self.calendar.month) {
+            let length = DESKTOP_MONTH_NAMES[month as usize - 1].len();
+            let range = match self.calendar.month_part {
+                DesktopMonthPart::Month => 0..length,
+                DesktopMonthPart::Year => length + 1..length + 5,
+            };
+            input.update(cx, |input, cx| input.set_selected_range(range, cx));
+        }
+    }
+    fn commit_desktop_month(&mut self, month: (i64, i64), w: &mut Window, cx: &mut Context<Self>) {
+        if self.calendar.month != Some(month) {
+            self.calendar.month = Some(month);
+            self.calendar.jump_today = false;
+            self.calendar.selected = None;
+            self.calendar.date_page = 0;
+            self.calendar.interval_page = 0;
+        }
+        self.sync_calendar_month(w, cx);
+        cx.notify();
+    }
+    fn edit_desktop_month_part(
+        &mut self,
+        part: DesktopMonthPart,
+        replacement: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.presentation.is_touch() {
+            return;
+        }
+        let now = cx.background_executor().now();
+        if self.calendar.month_typeahead_part != part
+            || self
+                .calendar
+                .month_typed_at
+                .is_none_or(|last| now.duration_since(last) > Duration::from_secs(1))
+        {
+            self.calendar.month_typeahead.clear();
+        }
+        self.calendar.month_typeahead_part = part;
+        self.calendar.month_typed_at = Some(now);
+        if replacement.is_empty() {
+            self.calendar.month_typeahead.clear();
+        }
+        for character in replacement.chars() {
+            let Some((year, month)) = self.calendar.month else {
+                break;
+            };
+            let next = match part {
+                DesktopMonthPart::Year if character.is_ascii_digit() => {
+                    self.calendar.month_typeahead.push(character);
+                    self.calendar
+                        .month_typeahead
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|year| (1..=9999).contains(year))
+                        .map(|year| (year, month))
+                }
+                DesktopMonthPart::Month if character.is_ascii_digit() => {
+                    if !self
+                        .calendar
+                        .month_typeahead
+                        .chars()
+                        .all(|ch| ch.is_ascii_digit())
+                    {
+                        self.calendar.month_typeahead.clear();
+                    }
+                    self.calendar.month_typeahead.push(character);
+                    self.calendar
+                        .month_typeahead
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|month| (1..=12).contains(month))
+                        .map(|month| (year, month))
+                }
+                DesktopMonthPart::Month if character.is_ascii_alphabetic() => {
+                    let character = character.to_ascii_lowercase();
+                    let repeated = self.calendar.month_typeahead == character.to_string();
+                    if !self
+                        .calendar
+                        .month_typeahead
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphabetic())
+                    {
+                        self.calendar.month_typeahead.clear();
+                    }
+                    if !repeated {
+                        self.calendar.month_typeahead.push(character);
+                    }
+                    let candidates: Vec<usize> = DESKTOP_MONTH_NAMES
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, name)| {
+                            name.to_ascii_lowercase()
+                                .starts_with(&self.calendar.month_typeahead)
+                                .then_some(index)
+                        })
+                        .collect();
+                    let index = if self.calendar.month_typeahead.len() == 1 {
+                        candidates
+                            .iter()
+                            .copied()
+                            .find(|index| *index + 1 > month as usize)
+                            .or_else(|| candidates.first().copied())
+                    } else {
+                        candidates.first().copied()
+                    };
+                    index.map(|index| (year, index as i64 + 1))
+                }
+                _ => None,
+            };
+            if let Some(next) = next {
+                self.commit_desktop_month(next, w, cx);
+            }
+        }
+        self.sync_calendar_month(w, cx);
+    }
+    fn desktop_month_pointer_up(
+        &mut self,
+        event: &gpui_kit::MouseUpEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.presentation.is_touch() || self.calendar.month_popup {
+            return;
+        }
+        let Some(input) = &self.calendar.month_input else {
+            return;
+        };
+        let state = input.read(cx);
+        if !state.focus_handle(cx).is_focused(w) || !state.input_bounds().contains(&event.position)
+        {
+            return;
+        }
+        let Some((_, month)) = self.calendar.month else {
+            return;
+        };
+        let length = DESKTOP_MONTH_NAMES[month as usize - 1].len();
+        let year = state.range_to_bounds(&(length + 1..length + 5));
+        self.calendar.month_part = if year.is_some_and(|bounds| event.position.x >= bounds.left()) {
+            DesktopMonthPart::Year
+        } else {
+            DesktopMonthPart::Month
+        };
+        self.calendar.month_typeahead.clear();
+        self.calendar.month_typed_at = None;
+        self.select_desktop_month_part(cx);
+    }
+    fn desktop_month_key(
+        &mut self,
+        keystroke: &gpui_kit::Keystroke,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_date_view() || self.presentation.is_touch() || self.calendar.month_popup {
+            return;
+        }
+        let Some(input) = &self.calendar.month_input else {
+            return;
+        };
+        if !input.read(cx).focus_handle(cx).is_focused(w) {
+            return;
+        }
+        let Some((year, month)) = self.calendar.month else {
+            return;
+        };
+        let key = keystroke.key.as_str();
+        if matches!(key, "home" | "end") {
+            self.select_desktop_month_part(cx);
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        let select_all =
+            key == "a" && (keystroke.modifiers.control || keystroke.modifiers.platform);
+        match key {
+            "left" => self.calendar.month_part = DesktopMonthPart::Month,
+            "right" => self.calendar.month_part = DesktopMonthPart::Year,
+            "up" | "down" => {
+                let step = if key == "up" { 1 } else { -1 };
+                let next = match self.calendar.month_part {
+                    DesktopMonthPart::Month => (year, (month - 1 + step).rem_euclid(12) + 1),
+                    DesktopMonthPart::Year => ((year + step).clamp(1, 9999), month),
+                };
+                self.commit_desktop_month(next, w, cx);
+            }
+            "tab" => match (self.calendar.month_part, keystroke.modifiers.shift) {
+                (DesktopMonthPart::Month, false) => {
+                    self.calendar.month_part = DesktopMonthPart::Year
+                }
+                (DesktopMonthPart::Year, true) => {
+                    self.calendar.month_part = DesktopMonthPart::Month
+                }
+                (_, false) => w.focus_next(cx),
+                (_, true) => w.focus_prev(cx),
+            },
+            _ if select_all => {}
+            _ => return,
+        }
+        self.calendar.month_typeahead.clear();
+        self.calendar.month_typed_at = None;
+        self.select_desktop_month_part(cx);
+        cx.stop_propagation();
+        w.prevent_default();
+    }
     fn sync_calendar_month(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let (Some(input), Some((year, month))) =
             (&self.calendar.month_input, self.calendar.month)
         {
-            let value = format!("{year:04}-{month:02}");
+            let value = desktop_month_caption((year, month));
             if input.read(cx).value().as_str() != value {
                 input.update(cx, |input, cx| input.set_value(value, w, cx));
             }
         }
+        self.select_desktop_month_part(cx);
     }
     fn shift_calendar_month(&mut self, shift: i64, w: &mut Window, cx: &mut Context<Self>) {
         let Some((year, month)) = self.calendar.month else {
             return;
         };
-        let shifted = year * 12 + month - 1 + shift;
-        let next = (shifted.div_euclid(12), shifted.rem_euclid(12) + 1);
+        let (year, month, _) = civil_date(calendar_utc_day(year, month - 1 + shift, 1));
+        let next = (year, month);
         if !(1..=9999).contains(&next.0) {
             return;
         }
@@ -2782,12 +3278,25 @@ impl ViewScreen {
                 .on_click(cx.listener(|screen, _, w, cx| screen.open_native_month_picker(w, cx)))
                 .into_any_element()
         } else {
-            Input::new(self.calendar.month_input.as_ref().unwrap())
-                .id("calendar-go-month")
-                .aria_label("Go to month")
-                .w(rems(7.5))
-                .small()
-                .suffix(self.calendar_month_picker(cx))
+            div()
+                .id("calendar-desktop-month-control")
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|screen, event, w, cx| {
+                        screen.desktop_month_pointer_up(event, w, cx)
+                    }),
+                )
+                .child(
+                    Input::new(self.calendar.month_input.as_ref().unwrap())
+                        .id("calendar-go-month")
+                        .aria_label("Go to month")
+                        .w(rems(8.5))
+                        .min_h(rems(1.75))
+                        .small()
+                        .text_xs()
+                        .pl(rems(0.3125))
+                        .suffix(self.calendar_month_picker(cx)),
+                )
                 .into_any_element()
         };
         let month_button = |id: &'static str, label: &'static str| {

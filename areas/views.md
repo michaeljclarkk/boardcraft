@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 96
+percent: 97
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -19,6 +19,8 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [ ] All supported views.
 
 ## Notes
+
+2026-12-12: Desktop month segments raise verified Views **96 →97%**. Calendar/Timeline/Gantt retain one InputState and canonical month in shared calendar.rs. The136×28 field now uses12px full English month/year segments, actual pointer selection, pre-action keyboard routing, numeric/prefix replacement, year prefixes, year-preserving month arrows and native-style Tab order/re-entry. Immutable edit metadata keeps queued changes attached to their original segment. Home/End preserve selection and the pending year. Source's local Date.UTC remapping for years1–99 is matched in Calendar grids/toolbar shifts without changing global date parsing. Final Windows/Chrome verify November, year2/1902 grid,2026 restoration, arrows, September fit, Tab re-entry and popup Escape; Windows Timeline and Chrome Gantt verify November/Sydney and December restoration. Final signed Pixel C verifies native November staging/Set, December restoration and dock focus. Five focused checks pass5.14s, formatting and all builds pass. Concurrent `/root/kanban_ui` and `/root/kanban_platform`, plus read-only `/root/views_rules`, all GPT-6.1 Sol high; no failed agent calls. Remaining first-load person-zone month, OS presentation/locale, historical interval bounds and earlier area gaps prevent100%. [Segment evidence](../docs/workflows.md#2026-12-12--desktop-month-segments).
 
 2026-12-12: The staged native month dialog raises verified Views **95 →96%**. Calendar/Timeline/Gantt share one retained Rust draft and canonical month; mobile uses the existing Base Dialog/scroll/input controls, while Windows/browser keep their desktop field and picker. Final signed Pixel C visibly verifies tentative November/Cancel, November Set and December restoration, editable year10000 and blur recentering, month-prefix completion, range rollback, Clear, native Back, outside dismissal, dock restoration and a touch drag into February2027 without changing the board. Source comparison corrected the backdrop, corners, title size, divider window and system-font inheritance. Final Windows/Chrome accept November and preserve December/popup Escape. Four focused GPUI checks pass2.71s across all3 kinds × both presentations; formatting and all builds pass. Concurrent `/root/kanban_ui` and `/root/kanban_platform`, plus read-only `/root/views_rules`, all GPT-6.1 Sol high; both editing agents stopped/restarted for the Base Dialog contract, no failed agent calls. Desktop segmented input, native font tracking/weight and motion, first-load month initialization, locale/rotation and earlier area gaps remain explicit. [Native month evidence](../docs/workflows.md#2026-12-12--staged-native-month-dialog).
 
