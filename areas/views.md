@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 91
+percent: 92
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -19,6 +19,8 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [ ] All supported views.
 
 ## Notes
+
+2026-12-11: The Chart editor's Map Locations section now follows Tuesday's direct compact layout, **91 →92%** after Windows, Chrome and dedicated Pixel CU. One shared SelectState keeps its natural measured option width and20px trigger beside the14px label; the paragraph has14px margins and no extra accordion inset. Other chart fields retain their padded stacked layout. Matching1280px desktop windows and the existing phone fixture show the corrected row; popup/Escape, current-value confirmation, retained focus and native dock restoration remain functional. All nine Charts tests pass1.14s, including fitting/wrapping geometry with the GPUI test font; formatting and all three builds pass. Concurrent `/root/kanban_ui` and `/root/kanban_platform`, GPT-6.1 Sol high. [Location evidence](../docs/workflows.md#2026-12-11--map-widget-location-layout). Catalogue keyboard Tab entry and successful rename focus are next; earlier rotated-label/native-popup/OS/shell gaps remain.
 
 2026-12-11: Chart selector focus closes one recorded native behavior gap, **90 →91%**. The shared editor now derives editing from title or any live selector's dynamic focus handle; existing subscriptions keep popup/list/trigger transitions current without another Boolean or renderer. CU on Tuesday and signed Rust A verified dock visible after title blur → hidden while Location popup opens → hidden after confirming current Location → visible on disclosure blur. Final Windows/Chrome open and dismiss the same selector with their desktop layout; Bar1/4, Map4 and Numbers25 remain. Nine Charts tests, formatting and all builds pass. Expanded Map Location is still incorrectly stacked/padded compared with source's compact inline row; that is next. Concurrent `/root/kanban_ui` and `/root/kanban_platform`, GPT-6.1 Sol high, no failed calls. [Focus evidence](../docs/workflows.md#2026-12-11--chart-selector-focus-and-native-dock).
 

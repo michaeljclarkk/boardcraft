@@ -1,5 +1,16 @@
 # Workflow and gap register
 
+## 2026-12-11 — Map widget Location layout
+
+| Check | Observed result |
+| --- | --- |
+| Reference | Tuesday `ChartWidgetEditor.tsx` puts the Map Location label/select directly inside Locations, without the padded chart-accordion-fields wrapper used by axis/value/stack fields. CU on the linked Chart fixture confirmed the intrinsic inline selector,14px foreground paragraph/margins and adjacent Include subitems. Source and Rust desktop windows were both1280px wide; existing phone reference remains the same456px emulator window. |
+| Shared Rust correction | `charts/editor.rs` reuses the existing retained SelectState and one local Location-options helper. Natural width is measured from all option labels at14px plus caret padding; the20px trigger shares the label row and wraps when needed. Only Map removes extra16px inset/gaps and uses direct14px paragraph/margins. No shell renderer, stored options copy, dependency or crate. |
+| Windows/Chrome | Final Windows and actual Chrome Reload opened Map Settings on the same four-point fixture. Label/select share the row, with compact height, natural width, foreground paragraph and direct content inset. Both opened the same choices and dismissed with Escape, retaining trigger focus, then closed without saving. Dashboard still shows Bar1/4, Map4 and Numbers25. |
+| Android | Signed Location A installed with sign-in preserved only after checking Tuesday_Test_Pixel_16G/emulator-5556/boot1/x86_64. Home → Venues → Chart, horizontal pan → Map Settings. Collapsing Chart type showed the corrected inline row at approximatelyy569 and Groups711, close to source561/708. Opening Location hid the dock; confirming current Location kept focus/dock hidden; Locations blur restored dock. Closing retained the unchanged Map. |
+| Checks/artifacts | All nine focused Charts tests pass1.14s. Geometry checks retain20px height, measured intrinsic width, no extra inset and14px paragraph margins. The first same-row assertion failed twice because NoopTextSystem uses fixed0.6em glyphs wider than production Figtree; diagnostics identified that difference. The test now verifies a wrapped desktop row and a fitting420px mobile row, without changing production layout or introducing a text system. All three builds and root/Android formatting pass. WASM `boardcraft-web-2820f8ff7dbf91a8_bg.wasm`176,085,153 bytes; Windows170,548,736 bytes; signed `D:/RustdayDev/views-chart-location-20261212a.apk`165,716,536 bytes. Host restarted with the final bundle. |
+| Ownership/remaining | Concurrent `/root/kanban_ui` (editor.rs) and `/root/kanban_platform` (tests.rs), GPT-6.1 Sol high; parent integration/build/CU. No failed agent calls. Views **91 →92%** after visible verification. Selected catalogue tab Tab entry and successful rename focus are concrete next corrections. Rotated labels, native popup appearance, Kanban profile images/touch observations, localized month controls, Forms OS/preview and earlier shell/link/broader live gaps remain; not100%. |
+
 ## 2026-12-11 — Chart selector focus and native dock
 
 | Check | Observed result |
