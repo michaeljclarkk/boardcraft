@@ -27,6 +27,8 @@ assets::icon_assets!(
         Asterisk,
         User,
         ChevronDown,
+        ChevronLeft,
+        ChevronRight,
         ExternalLink,
         Star,
         StarFill,

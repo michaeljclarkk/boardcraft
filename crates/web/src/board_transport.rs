@@ -589,15 +589,15 @@ impl BoardTransport for BrowserSessionTransport {
             async move { session::map_report(&s.binding, board, view, &query, &s.executor).await },
         )
     }
-    fn read_kanban_report(
+    fn read_visual_report(
         &self,
         board: Uuid,
         view: Uuid,
-        query: KanbanQuery,
-    ) -> BoardFuture<KanbanReport> {
+        query: VisualQuery,
+    ) -> BoardFuture<VisualReport> {
         let s = self.clone();
         Box::pin(async move {
-            session::read_kanban_report(&s.binding, board, view, &query, &s.executor).await
+            session::read_visual_report(&s.binding, board, view, &query, &s.executor).await
         })
     }
     fn read_view_facets(&self, board: Uuid, query: ViewFacetsQuery) -> BoardFuture<ViewFacets> {
@@ -622,10 +622,10 @@ impl BoardTransport for BrowserSessionTransport {
             async move { session::save_map_view(&s.binding, board, &input, &s.executor).await },
         )
     }
-    fn save_kanban_view(&self, board: Uuid, input: SaveKanbanView) -> BoardFuture<SavedView> {
+    fn save_visual_view(&self, board: Uuid, input: SaveVisualView) -> BoardFuture<SavedView> {
         let s = self.clone();
         Box::pin(
-            async move { session::save_kanban_view(&s.binding, board, &input, &s.executor).await },
+            async move { session::save_visual_view(&s.binding, board, &input, &s.executor).await },
         )
     }
     fn create_kanban_item(

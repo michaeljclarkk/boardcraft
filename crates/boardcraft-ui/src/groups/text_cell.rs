@@ -894,7 +894,7 @@ fn date_summary(value: Option<&DateValue>, presentation: &UserPresentation) -> S
 }
 // ISO weeks are pure civil arithmetic: a week key is always its Monday date
 // key, and every conversion stays inside the years 0001-9999.
-fn civil_days(year: i64, month: i64, day: i64) -> i64 {
+pub(super) fn civil_days(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let year_of_era = year - era * 400;
@@ -903,7 +903,7 @@ fn civil_days(year: i64, month: i64, day: i64) -> i64 {
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
 }
-fn civil_date(days: i64) -> (i64, i64, i64) {
+pub(super) fn civil_date(days: i64) -> (i64, i64, i64) {
     let days = days + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days - era * 146_097;
@@ -920,7 +920,7 @@ fn civil_date(days: i64) -> (i64, i64, i64) {
     };
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
-fn week_parts(key: &str) -> Option<(i64, i64, i64)> {
+pub(super) fn week_parts(key: &str) -> Option<(i64, i64, i64)> {
     let bytes = key.as_bytes();
     if bytes.len() != 10
         || bytes[4] != b'-'

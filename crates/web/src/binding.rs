@@ -141,6 +141,7 @@ fn draft_key(key: &str) -> Result<(), ()> {
         .strip_prefix("status-labels:")
         .or_else(|| key.strip_prefix("map-view:"))
         .or_else(|| key.strip_prefix("kanban-view:"))
+        .or_else(|| key.strip_prefix("calendar-view:"))
     {
         (suffix, 3)
     } else if let Some(suffix) = key

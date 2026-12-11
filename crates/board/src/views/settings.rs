@@ -149,6 +149,8 @@ pub struct ViewSettings {
     pub search: String,
     pub location_column_id: Option<Uuid>,
     pub status_column_id: Option<Uuid>,
+    pub date_column_id: Option<Uuid>,
+    pub end_date_column_id: Option<Uuid>,
     pub configuration_note: Option<String>,
     pub filters: Vec<ViewFilter>,
     pub filter_mode: ViewFilterMode,

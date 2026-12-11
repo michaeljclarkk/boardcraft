@@ -560,6 +560,8 @@ pub(crate) enum GqlViewKind {
     Map,
     #[graphql(name = "kanban")]
     Kanban,
+    #[graphql(name = "calendar")]
+    Calendar,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
@@ -709,6 +711,8 @@ pub(crate) struct GqlViewSettings {
     pub search: String,
     pub location_column_id: Option<Uuid>,
     pub status_column_id: Option<Uuid>,
+    pub date_column_id: Option<Uuid>,
+    pub end_date_column_id: Option<Uuid>,
     pub configuration_note: Option<String>,
     pub filters: Vec<GqlViewFilter>,
     pub filter_mode: GqlViewFilterMode,
@@ -784,29 +788,46 @@ pub(crate) struct GqlKanbanLane {
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
-#[graphql(name = "KanbanCard")]
-pub(crate) struct GqlKanbanCard {
+#[graphql(name = "VisualItem")]
+pub(crate) struct GqlVisualItem {
     pub id: Uuid,
     pub name: String,
     pub revision: i32,
     pub group_id: String,
     pub status_label_id: Option<String>,
     pub people: Vec<String>,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub color: String,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
-#[graphql(name = "KanbanReport")]
-pub(crate) struct GqlKanbanReport {
+#[graphql(name = "VisualReport")]
+pub(crate) struct GqlVisualReport {
     pub board_id: Uuid,
     pub view_id: Uuid,
     pub view_revision: i32,
+    pub saved_view: GqlSavedView,
     pub board_revision: i32,
     pub matched_items: i32,
     pub lanes: Vec<GqlKanbanLane>,
-    pub cards: Vec<GqlKanbanCard>,
+    pub cards: Vec<GqlVisualItem>,
     pub people_column_id: Option<Uuid>,
     pub people_column_name: Option<String>,
     pub issues: Vec<String>,
+    pub today: String,
+    pub time_zone: String,
+    pub week_start: GqlUserWeekStart,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "UserWeekStart")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlUserWeekStart {
+    #[graphql(name = "monday")]
+    Monday,
+    #[graphql(name = "sunday")]
+    Sunday,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

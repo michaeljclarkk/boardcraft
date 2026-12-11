@@ -337,6 +337,17 @@ fn validate_schema(
     {
         return Err(rejected("view_kanban"));
     }
+    for column in [settings.date_column_id, settings.end_date_column_id]
+        .into_iter()
+        .flatten()
+    {
+        if schema.kind(&column.to_string())? != "date" {
+            return Err(rejected("view_date_column"));
+        }
+    }
+    if settings.end_date_column_id.is_some() && settings.date_column_id.is_none() {
+        return Err(rejected("view_end_date"));
+    }
     if settings.group_by_column_id.is_none() {
         identities(&settings.collapsed_group_ids, true)?;
     } else {
@@ -429,6 +440,29 @@ struct Query<'a> {
 }
 
 impl<'a> Query<'a> {
+    fn item_date(&mut self, column: Option<Uuid>, end: bool) -> String {
+        let Some(column) = column else {
+            return "NULL::text".into();
+        };
+        let timeline = self
+            .schema
+            .columns
+            .get(&column.to_string())
+            .is_some_and(|column| column.kind == "timeline");
+        let field = if timeline {
+            if end {
+                "timeline_end"
+            } else {
+                "timeline_start"
+            }
+        } else {
+            "date_value"
+        };
+        let column = self.parameter(column);
+        format!(
+            "(SELECT v.{field}::text FROM item_cells v WHERE v.board_id=i.board_id AND v.item_id=i.id AND v.column_id={column})"
+        )
+    }
     fn status_bucket(&mut self, id: Uuid) -> String {
         let (value, _) = self.scalar(&id.to_string());
         let column = self.parameter(id);
@@ -849,11 +883,27 @@ impl<'a> Query<'a> {
         }
         if let Some(id) = settings.status_column_id {
             let id = id.to_string();
+            self.column(&id);
             if self
-                .column(&id)
+                .schema
+                .columns
+                .get(&id)
                 .is_none_or(|column| column.kind != "status")
             {
                 self.issue("The view's status column is unavailable or no longer a Status column. Update the view.".into());
+            }
+        }
+        for id in [settings.date_column_id, settings.end_date_column_id]
+            .into_iter()
+            .flatten()
+        {
+            let id = id.to_string();
+            self.column(&id);
+            if self
+                .schema.columns.get(&id)
+                .is_none_or(|column| if column.active {query_kind(&column.kind)} else {column.kind.as_str()} != "date")
+            {
+                self.issue("The view's date column is unavailable or no longer a Date or Timeline column. Update the view.".into());
             }
         }
         clauses
@@ -864,15 +914,15 @@ impl<'a> Query<'a> {
     }
 }
 
-pub(super) fn kanban_report(
+pub(super) fn visual_report(
     db: &mut impl GenericClient,
     board: BoardId,
     actor: Uuid,
-    view: Uuid,
-    revision: i64,
+    saved: SavedView,
     settings: &ViewSettings,
     preview: bool,
-) -> Result<KanbanReport, ViewError> {
+    context: VisualContext,
+) -> Result<VisualReport, ViewError> {
     let filters = leaves(settings)?;
     let retained = filters
         .iter()
@@ -886,15 +936,21 @@ pub(super) fn kanban_report(
     let predicate = query.where_clause(board, settings);
     let predicate_parameters = query.parameters.len();
     let order = query.order(settings);
-    if settings.status_column_id.is_none()
-        || settings.group_by_column_id != settings.status_column_id
+    let kanban = saved.kind == "kanban";
+    if kanban
+        && (settings.status_column_id.is_none()
+            || settings.group_by_column_id != settings.status_column_id)
     {
         query.issue("Choose a Status column and use the same column for Kanban grouping.".into());
     }
-    let mut report = KanbanReport {
+    if !kanban && settings.date_column_id.is_none() {
+        query.issue("Choose a Date or Timeline column to configure this view.".into());
+    }
+    let mut report = VisualReport {
         board_id: board.as_uuid(),
-        view_id: view,
-        view_revision: revision,
+        view_id: saved.id,
+        view_revision: saved.revision,
+        saved_view: saved,
         board_revision: db
             .query_one(
                 "SELECT revision FROM boards WHERE id=$1",
@@ -908,6 +964,9 @@ pub(super) fn kanban_report(
         people_column_id: None,
         people_column_name: None,
         issues: query.issues.clone(),
+        today: context.today,
+        time_zone: context.time_zone,
+        week_start: context.week_start,
     };
     if !report.issues.is_empty() {
         return Ok(report);
@@ -938,8 +997,22 @@ pub(super) fn kanban_report(
         report.people_column_id=Some(person.get(0));
         report.people_column_name=Some(person.get(1));
     }
-    let status = settings.status_column_id.expect("validated status");
-    let bucket = query.status_bucket(status);
+    let bucket = settings
+        .status_column_id
+        .map_or_else(|| "''::text".into(), |status| query.status_bucket(status));
+    let start = query.item_date(settings.date_column_id, false);
+    let timeline = settings
+        .date_column_id
+        .and_then(|id| schema.columns.get(&id.to_string()))
+        .is_some_and(|column| column.kind == "timeline");
+    let end = query.item_date(
+        if timeline {
+            settings.date_column_id
+        } else {
+            settings.end_date_column_id
+        },
+        timeline,
+    );
     let people = if let Some(person) = report.people_column_id {
         let person = query.parameter(person);
         format!(
@@ -948,12 +1021,22 @@ pub(super) fn kanban_report(
     } else {
         "'{}'::text[]".into()
     };
-    let rows=db.query(&format!("SELECT i.id,i.title,i.revision,i.group_id,{bucket},{people} FROM board_items i WHERE {predicate} ORDER BY {order} LIMIT 50001"),&query.parameters()).map_err(ViewError::Database)?;
+    let rows=db.query(&format!("SELECT i.id,i.title,i.revision,i.group_id,{bucket},{people},{start},{end},COALESCE((SELECT g.colour FROM board_groups g WHERE g.board_id=i.board_id AND g.id=i.group_id),'#579bfc') FROM board_items i WHERE {predicate} ORDER BY {order} LIMIT 50001"),&query.parameters()).map_err(ViewError::Database)?;
     let mut counts = BTreeMap::<String, usize>::new();
     for row in rows {
         let status: String = row.get(4);
         *counts.entry(status.clone()).or_default() += 1;
-        report.cards.push(KanbanCard {
+        let color = settings
+            .status_column_id
+            .and_then(|column| schema.columns.get(&column.to_string()))
+            .and_then(|column| {
+                column
+                    .labels
+                    .iter()
+                    .find(|label| label.id == status && !status.is_empty())
+            })
+            .map_or_else(|| row.get(8), |label| label.color.clone());
+        report.cards.push(VisualItem {
             id: row.get(0),
             name: row.get(1),
             revision: row.get(2),
@@ -964,8 +1047,15 @@ pub(super) fn kanban_report(
                 Some(status)
             },
             people: row.get(5),
+            start_date: row.get(6),
+            end_date: row.get(7),
+            color,
         });
     }
+    if !kanban {
+        return Ok(report);
+    }
+    let status = settings.status_column_id.expect("validated status");
     let column = &schema.columns[&status.to_string()];
     let mut labels = column
         .labels

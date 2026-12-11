@@ -475,6 +475,36 @@ struct SaveDraft {
     kind: boardcraft_mobile_edit_client::ViewKind,
 }
 
+fn new_visual_settings(
+    kind: boardcraft_mobile_edit_client::ViewKind,
+    columns: &[boardcraft_mobile_edit_client::BoardColumn],
+) -> boardcraft_mobile_edit_client::ViewSettings {
+    use boardcraft_mobile_edit_client::{ViewKind, ViewSettings};
+    let mut settings = ViewSettings::default();
+    let source = columns
+        .iter()
+        .filter(|column| match kind {
+            ViewKind::Kanban => column.kind == ColumnKind::Status,
+            ViewKind::Calendar => matches!(column.kind, ColumnKind::Date | ColumnKind::Timeline),
+            _ => false,
+        })
+        .min_by_key(|column| (column.position, column.id))
+        .map(|column| column.id);
+    match kind {
+        ViewKind::Kanban => {
+            settings.status_column_id = source;
+            settings.group_by_column_id = source;
+        }
+        ViewKind::Calendar => settings.date_column_id = source,
+        ViewKind::Map => {
+            settings.configuration_note =
+                Some("Choose a Location column in Settings to configure this map.".into())
+        }
+        _ => {}
+    }
+    settings
+}
+
 pub(super) struct ViewsDialog {
     owner: WeakEntity<Table>,
     binding: session::Session,
@@ -628,9 +658,9 @@ impl ViewsDialog {
         let board = self.board;
         self.request = Some(cx.spawn_in(w, async move |dialog, cx| {
             let result = if let Some(settings)=draft.map_settings.clone() {
-                if draft.kind == boardcraft_mobile_edit_client::ViewKind::Kanban {
-                    let input=boardcraft_mobile_edit_client::SaveKanbanView::new(draft.id,draft.name.clone(),0,settings);
-                    session::save_kanban_view(&binding,board,&input,cx.background_executor()).await
+                if draft.kind != boardcraft_mobile_edit_client::ViewKind::Map {
+                    let input=boardcraft_mobile_edit_client::SaveVisualView::new(draft.id,draft.name.clone(),0,draft.kind,settings);
+                    session::save_visual_view(&binding,board,&input,cx.background_executor()).await
                 } else {
                     let input=boardcraft_mobile_edit_client::SaveMapView::new(draft.id,draft.name.clone(),0,settings);
                     session::save_map_view(&binding,board,&input,cx.background_executor()).await
@@ -682,50 +712,47 @@ impl ViewsDialog {
             self.proposed = Uuid::new_v4();
         }
         self.creation_kind = Some(kind);
-        let label = if kind == boardcraft_mobile_edit_client::ViewKind::Kanban {
-            "Kanban"
-        } else {
-            "Map"
+        let label = match kind {
+            boardcraft_mobile_edit_client::ViewKind::Calendar => "Calendar",
+            boardcraft_mobile_edit_client::ViewKind::Kanban => "Kanban",
+            _ => "Map",
         };
         let name = self.name.read(cx).value().trim().to_owned();
-        let name = if name.is_empty() {
+        let name = if name.is_empty() || kind == boardcraft_mobile_edit_client::ViewKind::Calendar {
             label.to_owned()
         } else {
             name
         };
-        let mut settings = boardcraft_mobile_edit_client::ViewSettings::default();
-        if kind == boardcraft_mobile_edit_client::ViewKind::Kanban {
-            settings.status_column_id = self.owner.upgrade().and_then(|owner| {
-                owner
-                    .read(cx)
-                    .columns
-                    .accepted
-                    .as_ref()
-                    .and_then(|columns| {
-                        columns
-                            .columns
-                            .iter()
-                            .filter(|column| column.kind == ColumnKind::Status)
-                            .min_by_key(|column| (column.position, column.id))
-                            .map(|column| column.id)
-                    })
-            });
-            settings.group_by_column_id = settings.status_column_id;
-        } else {
-            settings.configuration_note =
-                Some("Choose a Location column in Settings to configure this map.".into());
-        }
-        let draft =
-            boardcraft_mobile_edit_client::SaveMapView::new(self.proposed, name, 0, settings);
+        let settings = self.owner.upgrade().map_or_else(
+            boardcraft_mobile_edit_client::ViewSettings::default,
+            |owner| {
+                let owner = owner.read(cx);
+                new_visual_settings(
+                    kind,
+                    owner
+                        .columns
+                        .accepted
+                        .as_ref()
+                        .map_or(&[], |columns| columns.columns.as_slice()),
+                )
+            },
+        );
+        let draft = boardcraft_mobile_edit_client::SaveVisualView::new(
+            self.proposed,
+            name,
+            0,
+            kind,
+            settings,
+        );
         self.pending = true;
         self.notice = format!("Creating {label}\u{2026}");
         let (binding, board, id) = (self.binding.clone(), self.board, draft.id);
         self.request = Some(cx.spawn_in(w, async move |dialog, cx| {
-            let result = if kind == boardcraft_mobile_edit_client::ViewKind::Kanban {
-                let input = boardcraft_mobile_edit_client::SaveKanbanView::new(draft.id, draft.name.clone(), draft.expected_revision, draft.settings.clone());
-                session::save_kanban_view(&binding, board, &input, cx.background_executor()).await
+            let result = if kind == boardcraft_mobile_edit_client::ViewKind::Map {
+                let input = boardcraft_mobile_edit_client::SaveMapView::new(draft.id, draft.name.clone(), draft.expected_revision, draft.settings.clone());
+                session::save_map_view(&binding, board, &input, cx.background_executor()).await
             } else {
-                session::save_map_view(&binding, board, &draft, cx.background_executor()).await
+                session::save_visual_view(&binding, board, &draft, cx.background_executor()).await
             };
             let result = match result {
                 Ok(view) => Ok(view),
@@ -908,6 +935,19 @@ impl Render for ViewsDialog {
                         .on_click(cx.listener(|dialog, _, w, cx| {
                             dialog.add_visual(
                                 boardcraft_mobile_edit_client::ViewKind::Kanban,
+                                w,
+                                cx,
+                            )
+                        })),
+                )
+                .child(
+                    Button::new("add-calendar-view")
+                        .with_size(self.control_size(cx))
+                        .label("Add Calendar")
+                        .disabled(self.pending || self.uncertain.is_some())
+                        .on_click(cx.listener(|dialog, _, w, cx| {
+                            dialog.add_visual(
+                                boardcraft_mobile_edit_client::ViewKind::Calendar,
                                 w,
                                 cx,
                             )
@@ -1374,6 +1414,29 @@ mod tests {
         test::{TestEventExt, TestWindowExt},
     };
 
+    #[test]
+    fn calendar_creation_uses_first_date_or_timeline_and_keeps_missing_setup_explicit() {
+        use boardcraft_mobile_edit_client::{BoardColumn, ViewKind};
+        let column = |id: u128, kind: &str, position: i64| -> BoardColumn {
+            serde_json::from_value(serde_json::json!({"id":Uuid::from_u128(id),"title":kind,"kind":kind,"position":position,"width":160,"revision":1})).unwrap()
+        };
+        let columns = vec![
+            column(1, "status", 0),
+            column(2, "date", 2),
+            column(3, "timeline", 1),
+        ];
+        let settings = new_visual_settings(ViewKind::Calendar, &columns);
+        assert_eq!(settings.date_column_id, Some(Uuid::from_u128(3)));
+        assert_eq!(settings.end_date_column_id, None);
+        assert_eq!(settings.configuration_note, None);
+        let missing = new_visual_settings(ViewKind::Calendar, &columns[..1]);
+        assert_eq!(missing.date_column_id, None);
+        assert_eq!(missing.configuration_note, None);
+        let kanban = new_visual_settings(ViewKind::Kanban, &columns);
+        assert_eq!(kanban.status_column_id, Some(Uuid::from_u128(1)));
+        assert_eq!(kanban.group_by_column_id, kanban.status_column_id);
+    }
+
     fn statuses() -> StatusTable {
         StatusTable {
             column_id: Uuid::from_u128(500),
@@ -1642,6 +1705,7 @@ mod tests {
             );
             w.render_frame(cx);
             assert!(w.find("add-kanban-view").visible());
+            assert!(w.find("add-calendar-view").visible());
             assert!(w.find("close-views").visible());
             w.click("close-views", cx);
             assert!(!table.read(cx).views_open);
@@ -1667,10 +1731,14 @@ mod tests {
         let mut kanban_view = first.clone();
         kanban_view.id = Uuid::from_u128(704);
         kanban_view.kind = boardcraft_mobile_edit_client::ViewKind::Kanban;
+        let mut calendar_view = first.clone();
+        calendar_view.id = Uuid::from_u128(705);
+        calendar_view.kind = boardcraft_mobile_edit_client::ViewKind::Calendar;
         let views = vec![
             first.clone(),
             second.clone(),
             kanban_view.clone(),
+            calendar_view.clone(),
             table_view.clone(),
         ];
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -1697,7 +1765,8 @@ mod tests {
             for (active, next) in [
                 (&first, &second),
                 (&second, &kanban_view),
-                (&kanban_view, &table_view),
+                (&kanban_view, &calendar_view),
+                (&calendar_view, &table_view),
             ] {
                 cx.update_window(handle, |_, w, cx| {
                     table.update(cx, |table, cx| {
@@ -1713,7 +1782,7 @@ mod tests {
                         assert_eq!(
                             w.find(format!("saved-view-{}", view.id)).checked(),
                             Some(view.id == active.id),
-                            "identically named Map, Kanban and Table choices must not share selection"
+                            "identically named Map, Kanban, Calendar and Table choices must not share selection"
                         );
                     }
                     assert_eq!(w.find("saved-main-table").checked(), Some(false));

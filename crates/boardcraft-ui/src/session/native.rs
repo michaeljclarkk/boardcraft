@@ -13,15 +13,15 @@ use boardcraft_mobile_edit_client::{
     BoardIntegration, BoardRecord, BoardSummary, ButtonOutcome, CellEdit, ChangeBoardState,
     ColumnTable, CopyBoardStructure, CreateBoard, CreateColumn, CreateKanbanItem, CreateMyWorkItem,
     CreatedMyWorkItem, DirectoryUser, EditClient, EditError, FileEntry, FilePage, GroupSelection,
-    KanbanQuery, KanbanReport, MY_WORK_WEB_PATH, MainTableRead, MapQuery, MapReport, MoveBoard,
-    MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NameEdit, NotificationInbox,
-    PersonalProfile, QuickSearchKind, QuickSearchPage, RangeSelection, RecoveryRequest,
-    RemoveColumnFile, RenameBoard, ReorderColumns, SaveAutomationRule, SaveBoardIntegration,
-    SaveDropdownOptions, SaveKanbanView, SaveMapView, SaveMyWorkPreferences, SaveProfileTitle,
-    SaveStatusDefaults, SavedItem, SavedStatusLabel, SavedView, SetBoardAccess, SetBoardFolder,
-    SetBoardTemplate, SetColumnState, StatusCell, StatusDefaults, StatusEdit, StatusLabelEdit,
-    StatusLabels, StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFacets,
-    ViewFacetsQuery, ViewFilters, ViewPrincipal, WorkspaceDetails,
+    MY_WORK_WEB_PATH, MainTableRead, MapQuery, MapReport, MoveBoard, MyWorkData, MyWorkGroup,
+    MyWorkInput, MyWorkPreferences, NameEdit, NotificationInbox, PersonalProfile, QuickSearchKind,
+    QuickSearchPage, RangeSelection, RecoveryRequest, RemoveColumnFile, RenameBoard,
+    ReorderColumns, SaveAutomationRule, SaveBoardIntegration, SaveDropdownOptions, SaveMapView,
+    SaveMyWorkPreferences, SaveProfileTitle, SaveStatusDefaults, SaveVisualView, SavedItem,
+    SavedStatusLabel, SavedView, SetBoardAccess, SetBoardFolder, SetBoardTemplate, SetColumnState,
+    StatusCell, StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
+    TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFacets, ViewFacetsQuery,
+    ViewFilters, ViewPrincipal, VisualQuery, VisualReport, WorkspaceDetails,
 };
 use boardcraft_mobile_edit_client::{
     ChangeTimeSession, ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -191,6 +191,7 @@ impl NativeSessionTransport {
             .strip_prefix("status-labels:")
             .or_else(|| key.strip_prefix("map-view:"))
             .or_else(|| key.strip_prefix("kanban-view:"))
+            .or_else(|| key.strip_prefix("calendar-view:"))
         {
             (suffix, 3)
         } else if let Some(suffix) = key
@@ -712,16 +713,16 @@ impl BoardTransport for NativeSessionTransport {
     fn save_map_view(&self, board: Uuid, input: SaveMapView) -> BoardFuture<SavedView> {
         self.request(move |client| client.save_map_view(board, &input))
     }
-    fn read_kanban_report(
+    fn read_visual_report(
         &self,
         board: Uuid,
         view: Uuid,
-        query: KanbanQuery,
-    ) -> BoardFuture<KanbanReport> {
-        self.request(move |client| client.read_kanban_report(board, view, &query))
+        query: VisualQuery,
+    ) -> BoardFuture<VisualReport> {
+        self.request(move |client| client.read_visual_report(board, view, &query))
     }
-    fn save_kanban_view(&self, board: Uuid, input: SaveKanbanView) -> BoardFuture<SavedView> {
-        self.request(move |client| client.save_kanban_view(board, &input))
+    fn save_visual_view(&self, board: Uuid, input: SaveVisualView) -> BoardFuture<SavedView> {
+        self.request(move |client| client.save_visual_view(board, &input))
     }
     fn create_kanban_item(
         &self,
@@ -1242,6 +1243,32 @@ mod tests {
                 .is_err()
         );
         assert!(transport.draft_file("kanban-view:../draft").is_err());
+        let calendar_key = format!("calendar-view:{actor}:{board}:{column}");
+        let calendar_file = transport.draft_file(&calendar_key).unwrap();
+        assert_ne!(calendar_file, map_file);
+        assert_ne!(calendar_file, kanban_file);
+        let calendar_draft =
+            serde_json::json!({"date_column_id":column,"end_date_column_id":item}).to_string();
+        assert!(update_draft(&calendar_file, None, Some(calendar_draft.clone())).unwrap());
+        assert_eq!(
+            read_draft(&transport.draft_file(&calendar_key).unwrap()).unwrap(),
+            Some(calendar_draft.clone())
+        );
+        assert!(!update_draft(&calendar_file, None, None).unwrap());
+        assert!(update_draft(&calendar_file, Some(calendar_draft), None).unwrap());
+        assert_eq!(read_draft(&calendar_file).unwrap(), None);
+        assert!(
+            transport
+                .draft_file(&format!("calendar-view:{actor}:{board}"))
+                .is_err()
+        );
+        assert!(
+            transport
+                .draft_file(&format!("calendar-view:{actor}:{board}:{column}:extra"))
+                .is_err()
+        );
+        assert!(transport.draft_file("calendar-view:../draft").is_err());
+
         let entry_key = format!("item-entry:{actor}:{board}");
         let entry_file = transport.draft_file(&entry_key).unwrap();
         let other_actor = transport

@@ -4,13 +4,13 @@ pub use boardcraft_mobile_edit_client::ItemImportError;
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     CellValue, ChangeTimeSession, ColumnTable, CreateColumn, CreateKanbanItem, DirectoryUser,
-    EditError, FileEntry, FilePage, GroupSelection, KanbanQuery, KanbanReport, MainTableRead,
-    MapQuery, MapReport, NameEdit, RangeSelection, RecoveryRequest, RemoveColumnFile,
-    ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SaveKanbanView, SaveMapView,
-    SaveStatusDefaults, SavedItem, SavedStatusLabel, SavedView, SetColumnState, StatusCell,
-    StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
-    TableWindow, TimeSessionOutcome, TrackedHistory, TypedCell, UploadColumnFile, UserPresentation,
-    UserTimeFormat, ViewFacets, ViewFacetsQuery, ViewFilters, ViewPrincipal,
+    EditError, FileEntry, FilePage, GroupSelection, MainTableRead, MapQuery, MapReport, NameEdit,
+    RangeSelection, RecoveryRequest, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
+    SaveDropdownOptions, SaveMapView, SaveStatusDefaults, SaveVisualView, SavedItem,
+    SavedStatusLabel, SavedView, SetColumnState, StatusCell, StatusDefaults, StatusEdit,
+    StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TableWindow, TimeSessionOutcome,
+    TrackedHistory, TypedCell, UploadColumnFile, UserPresentation, UserTimeFormat, ViewFacets,
+    ViewFacetsQuery, ViewFilters, ViewPrincipal, VisualQuery, VisualReport,
 };
 pub use boardcraft_mobile_edit_client::{ColumnSaveError, ExtractionError};
 use boardcraft_mobile_edit_client::{
@@ -433,10 +433,10 @@ pub trait BoardTransport: AutomationTransport {
     fn save_map_view(&self, _: Uuid, _: SaveMapView) -> BoardFuture<SavedView> {
         Box::pin(async { Err(EditError::Transport) })
     }
-    fn read_kanban_report(&self, _: Uuid, _: Uuid, _: KanbanQuery) -> BoardFuture<KanbanReport> {
+    fn read_visual_report(&self, _: Uuid, _: Uuid, _: VisualQuery) -> BoardFuture<VisualReport> {
         Box::pin(async { Err(EditError::Transport) })
     }
-    fn save_kanban_view(&self, _: Uuid, _: SaveKanbanView) -> BoardFuture<SavedView> {
+    fn save_visual_view(&self, _: Uuid, _: SaveVisualView) -> BoardFuture<SavedView> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn create_kanban_item(&self, _: Uuid, _: Uuid, _: CreateKanbanItem) -> BoardFuture<SavedItem> {
@@ -589,16 +589,16 @@ impl Session {
             crate::workspace::BoardDestination::view(board, view).web_path()
         )
     }
-    pub fn read_kanban_report(
+    pub fn read_visual_report(
         &self,
         board: Uuid,
         view: Uuid,
-        query: KanbanQuery,
-    ) -> BoardFuture<KanbanReport> {
-        self.transport.read_kanban_report(board, view, query)
+        query: VisualQuery,
+    ) -> BoardFuture<VisualReport> {
+        self.transport.read_visual_report(board, view, query)
     }
-    pub fn save_kanban_view(&self, board: Uuid, input: SaveKanbanView) -> BoardFuture<SavedView> {
-        self.transport.save_kanban_view(board, input)
+    pub fn save_visual_view(&self, board: Uuid, input: SaveVisualView) -> BoardFuture<SavedView> {
+        self.transport.save_visual_view(board, input)
     }
     pub fn create_kanban_item(
         &self,
@@ -1520,14 +1520,14 @@ pub(crate) async fn map_report(
 ) -> Result<MapReport, EditError> {
     binding.map_report(board, view, query.clone()).await
 }
-pub(crate) async fn read_kanban_report(
+pub(crate) async fn read_visual_report(
     binding: &Session,
     board: Uuid,
     view: Uuid,
-    query: &KanbanQuery,
+    query: &VisualQuery,
     _: &BackgroundExecutor,
-) -> Result<KanbanReport, EditError> {
-    binding.read_kanban_report(board, view, query.clone()).await
+) -> Result<VisualReport, EditError> {
+    binding.read_visual_report(board, view, query.clone()).await
 }
 pub(crate) async fn read_view_facets(
     binding: &Session,
@@ -1559,13 +1559,13 @@ pub(crate) async fn save_map_view(
 ) -> Result<SavedView, EditError> {
     binding.save_map_view(board, input.clone()).await
 }
-pub(crate) async fn save_kanban_view(
+pub(crate) async fn save_visual_view(
     binding: &Session,
     board: Uuid,
-    input: &SaveKanbanView,
+    input: &SaveVisualView,
     _: &BackgroundExecutor,
 ) -> Result<SavedView, EditError> {
-    binding.save_kanban_view(board, input.clone()).await
+    binding.save_visual_view(board, input.clone()).await
 }
 pub(crate) async fn create_kanban_item(
     binding: &Session,
@@ -1738,16 +1738,16 @@ impl BoardTransport for FileFixtureTransport {
     fn save_map_view(&self, b: Uuid, input: SaveMapView) -> BoardFuture<SavedView> {
         self.fallback.save_map_view(b, input)
     }
-    fn read_kanban_report(
+    fn read_visual_report(
         &self,
         b: Uuid,
         v: Uuid,
-        query: KanbanQuery,
-    ) -> BoardFuture<KanbanReport> {
-        self.fallback.read_kanban_report(b, v, query)
+        query: VisualQuery,
+    ) -> BoardFuture<VisualReport> {
+        self.fallback.read_visual_report(b, v, query)
     }
-    fn save_kanban_view(&self, b: Uuid, input: SaveKanbanView) -> BoardFuture<SavedView> {
-        self.fallback.save_kanban_view(b, input)
+    fn save_visual_view(&self, b: Uuid, input: SaveVisualView) -> BoardFuture<SavedView> {
+        self.fallback.save_visual_view(b, input)
     }
     fn create_kanban_item(
         &self,

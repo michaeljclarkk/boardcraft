@@ -772,6 +772,13 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0074_kanban_views.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (74)", &[])?;
     }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=75", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0075_calendar_views.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (75)", &[])?;
+    }
     tx.commit()
 }
 

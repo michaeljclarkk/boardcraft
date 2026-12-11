@@ -1,12 +1,12 @@
 //! The shared status-lane presentation; platform shells only mount ViewScreen.
 use super::*;
 use boardcraft_mobile_edit_client::{
-    CreateKanbanItem, KanbanCard, KanbanLane, KanbanQuery, KanbanReport,
+    CreateKanbanItem, KanbanLane, VisualItem, VisualQuery, VisualReport,
 };
 
 #[derive(Default)]
 pub(super) struct KanbanState {
-    pub(super) report: Option<KanbanReport>,
+    pub(super) report: Option<VisualReport>,
     scope: Option<ViewSettings>,
     pages: HashMap<String, usize>,
     entries: HashMap<String, LaneEntry>,
@@ -66,12 +66,12 @@ mod tests {
             screen.loading = false;
             screen.error = None;
             let cards: Vec<_> = (1..=51).map(|id| json!({"id":Uuid::from_u128(id),"name":format!("Card {id}"),"revision":1,"group_id":"g","status_label_id":"working","people":[]})).collect();
-            let report: KanbanReport = serde_json::from_value(json!({
-                "board_id":screen.board,"view_id":screen.view.id,"view_revision":1,"board_revision":1,"matched_items":51,
+            let report: VisualReport = serde_json::from_value(json!({
+                "board_id":screen.board,"view_id":screen.view.id,"view_revision":1,"saved_view":screen.view.clone(),"board_revision":1,"matched_items":51,
                 "lanes":[{"id":"working","name":"Working on it","color":"#fdab3d","total":51},{"id":"","name":"Blank","color":"#c4c4c4","total":0}],
                 "cards":cards,"issues":[],"people_column_id":null,"people_column_name":null
             })).unwrap();
-            screen.accept_kanban_report(screen.generation, Ok(report), cx);
+            screen.accept_kanban_report(screen.generation, Ok(report), w, cx);
         });
         screen
     }
@@ -130,7 +130,7 @@ mod tests {
             screen.update(cx, |screen, cx| {
                 let report = screen.kanban.report.clone().unwrap();
                 screen.loading = true;
-                screen.accept_kanban_report(screen.generation.wrapping_sub(1), Ok(report), cx);
+                screen.accept_kanban_report(screen.generation.wrapping_sub(1), Ok(report), w, cx);
                 assert!(screen.loading);
             });
             w.render_frame(cx);
@@ -139,7 +139,7 @@ mod tests {
                     .visible()
             );
             screen.update(cx, |screen, cx| {
-                screen.accept_kanban_report(screen.generation, Err(EditError::Conflict), cx)
+                screen.accept_kanban_report(screen.generation, Err(EditError::Conflict), w, cx)
             });
             w.render_frame(cx);
             assert!(w.find("kanban-retry").visible());
@@ -151,6 +151,8 @@ mod tests {
                 screen.read(cx).kanban.report.as_ref().unwrap().cards.len(),
                 51
             );
+            screen.update(cx,|screen,cx|{let mut capped=screen.kanban.report.clone().unwrap();capped.cards.clear();capped.matched_items=50_001;capped.issues=vec!["This view has 50,001 matching items. Apply filters to show at most 50,000 items.".into()];screen.accept_kanban_report(screen.generation,Ok(capped),w,cx);});
+            w.render_frame(cx);assert!(w.find("kanban-retry").visible());assert!(w.try_find("kanban-setup").is_none());assert_eq!(screen.read(cx).kanban.report.as_ref().unwrap().cards.len(),51);
         })
         .unwrap();
     }
@@ -635,7 +637,7 @@ struct LaneEntry {
     _events: Subscription,
 }
 #[derive(Clone)]
-struct DragCard(KanbanCard);
+struct DragCard(VisualItem);
 impl Render for DragCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -858,14 +860,14 @@ impl ViewScreen {
         let query = self
             .draft
             .as_ref()
-            .map_or_else(KanbanQuery::saved, |draft| {
-                KanbanQuery::preview(draft.settings.clone())
+            .map_or_else(VisualQuery::saved, |draft| {
+                VisualQuery::preview(draft.settings.clone())
             });
         self.request = Some(cx.spawn_in(w, async move |owner, cx| {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let report = session::read_kanban_report(
+            let report = session::read_visual_report(
                 &binding,
                 board,
                 view,
@@ -888,17 +890,18 @@ impl ViewScreen {
                 session::read_view_principals(&binding, board, &retained, cx.background_executor())
                     .await
             };
-            let _ = owner.update_in(cx, |owner, _, cx| {
+            let _ = owner.update_in(cx, |owner, w, cx| {
                 if owner.generation != generation {
                     return;
                 }
-                if let Ok(people) = people {
+                if owner.accept_kanban_report(generation, report, w, cx)
+                    && let Ok(people) = people
+                {
                     owner.kanban.people = people
                         .into_iter()
                         .map(|person| (person.id.clone(), person))
                         .collect();
                 }
-                owner.accept_kanban_report(generation, report, cx);
             });
         }));
         cx.notify();
@@ -906,16 +909,37 @@ impl ViewScreen {
     fn accept_kanban_report(
         &mut self,
         generation: u64,
-        report: Result<KanbanReport, EditError>,
+        report: Result<VisualReport, EditError>,
+        w: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.generation != generation {
-            return;
+            return false;
         }
         self.request = None;
         self.loading = false;
+        if let Ok(report) = &report {
+            if !self.accept_visual_definition(report, w, cx) {
+                cx.notify();
+                return false;
+            }
+        }
+        let mut accepted = false;
         match report {
+            Ok(report)
+                if report.board_id == self.board
+                    && report.view_id == self.view.id
+                    && report.matched_items > 50_000 =>
+            {
+                self.error = Some(if report.issues.is_empty() {
+                    "This view exceeds 50,000 matching items. Apply filters before displaying it."
+                        .into()
+                } else {
+                    report.issues.join(" ")
+                });
+            }
             Ok(report) if report.board_id == self.board && report.view_id == self.view.id => {
+                self.error = None;
                 // Accept the complete report in one update: lane counts and cards never mix snapshots.
                 self.kanban
                     .focuses
@@ -930,6 +954,8 @@ impl ViewScreen {
                     .owner
                     .update(cx, |table, _| table.accept_kanban_report(&report));
                 self.kanban.report = Some(report);
+                self.kanban.scope = Some(self.settings_snapshot());
+                accepted = true;
             }
             Ok(_) => {
                 self.error = Some("Kanban data is unavailable. Retry view to load it again.".into())
@@ -948,10 +974,11 @@ impl ViewScreen {
             }
         }
         cx.notify();
+        accepted
     }
     fn change_kanban_status(
         &mut self,
-        card: KanbanCard,
+        card: VisualItem,
         label: Option<String>,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -967,7 +994,7 @@ impl ViewScreen {
     }
     fn move_kanban_card(
         &mut self,
-        card: KanbanCard,
+        card: VisualItem,
         direction: isize,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -1130,7 +1157,7 @@ impl ViewScreen {
     }
     fn kanban_card(
         &self,
-        card: &KanbanCard,
+        card: &VisualItem,
         lane: &KanbanLane,
         people_column: Option<&str>,
         cx: &mut Context<Self>,

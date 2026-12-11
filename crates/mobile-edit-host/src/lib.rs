@@ -1584,7 +1584,7 @@ fn is_view_settings_route(method: &Method, path: &str) -> bool {
         (Method::Post, ["navigation", "boards", _, "views", _, "map"])
             | (
                 Method::Post,
-                ["navigation", "boards", _, "views", _, "kanban"]
+                ["navigation", "boards", _, "views", _, "visual"]
             )
             | (
                 Method::Post,
@@ -1595,7 +1595,7 @@ fn is_view_settings_route(method: &Method, path: &str) -> bool {
                 ["navigation", "boards", _, "view-facets" | "view-principals"]
             )
             | (Method::Put, ["navigation", "boards", _, "map-views"])
-            | (Method::Put, ["navigation", "boards", _, "kanban-views"])
+            | (Method::Put, ["navigation", "boards", _, "visual-views"])
     )
 }
 
@@ -1609,8 +1609,8 @@ fn view_settings_route(
     enum Request {
         Report(Uuid, views::MapQuery),
         Save(views::MapViewDraft),
-        Kanban(Uuid, views::KanbanQuery),
-        SaveKanban(views::KanbanViewDraft),
+        Visual(Uuid, views::VisualQuery),
+        SaveVisual(views::VisualViewDraft),
         CreateKanban(Uuid, views::CreateKanbanItem),
         Facets(views::ViewFacetsQuery),
         Principals(Vec<String>),
@@ -1629,7 +1629,7 @@ fn view_settings_route(
         .ok_or(404u16)?;
     // Buffer a bounded draft before taking the board's database locks.
     let request = match (req.method(), parts.as_slice()) {
-        (Method::Post, ["navigation", "boards", _, "views", view, "kanban"]) => Request::Kanban(
+        (Method::Post, ["navigation", "boards", _, "views", view, "visual"]) => Request::Visual(
             Uuid::parse_str(view).map_err(|_| 404u16)?,
             read_json_limit(req, MAP_SETTINGS_REQUEST_LIMIT)?,
         ),
@@ -1639,8 +1639,8 @@ fn view_settings_route(
                 read_json_limit(req, 64 * 1024)?,
             )
         }
-        (Method::Put, ["navigation", "boards", _, "kanban-views"]) => {
-            Request::SaveKanban(read_json_limit(req, MAP_SETTINGS_REQUEST_LIMIT)?)
+        (Method::Put, ["navigation", "boards", _, "visual-views"]) => {
+            Request::SaveVisual(read_json_limit(req, MAP_SETTINGS_REQUEST_LIMIT)?)
         }
         (Method::Post, ["navigation", "boards", _, "views", view, "map"]) => Request::Report(
             Uuid::parse_str(view).map_err(|_| 404u16)?,
@@ -1660,7 +1660,7 @@ fn view_settings_route(
     };
     let write = matches!(
         &request,
-        Request::Save(_) | Request::SaveKanban(_) | Request::CreateKanban(_, _)
+        Request::Save(_) | Request::SaveVisual(_) | Request::CreateKanban(_, _)
     );
     let mut tx = db
         .build_transaction()
@@ -1687,12 +1687,16 @@ fn view_settings_route(
         error => ApiError::Status(view_error(error)),
     };
     let body = match request {
-        Request::Kanban(view, query) => serde_json::to_vec(
-            &views::kanban_report(&mut tx, board, account.id, view, query).map_err(map_error)?,
-        )
-        .expect("serializable Kanban report"),
-        Request::SaveKanban(draft) => serde_json::to_vec(
-            &views::save_kanban(
+        Request::Visual(view, query) => {
+            let context = visual_context(&mut tx, account.id)?;
+            serde_json::to_vec(
+                &views::visual_report(&mut tx, board, account.id, view, query, context)
+                    .map_err(map_error)?,
+            )
+            .expect("serializable visual report")
+        }
+        Request::SaveVisual(draft) => serde_json::to_vec(
+            &views::save_visual_view(
                 &mut tx,
                 board,
                 account.id,
@@ -1701,7 +1705,7 @@ fn view_settings_route(
             )
             .map_err(map_error)?,
         )
-        .expect("serializable Kanban view"),
+        .expect("serializable visual view"),
         Request::CreateKanban(view, draft) => {
             let mut saved = views::create_kanban_item(&mut tx, board, account.id, view, draft)
                 .map_err(map_error)?;
@@ -1754,6 +1758,29 @@ fn view_settings_route(
         events.publish_board(db, ChangeKind::BoardChanged, board.as_uuid(), Uuid::nil());
     }
     Ok((body, None))
+}
+
+fn visual_context(
+    db: &mut impl postgres::GenericClient,
+    actor: Uuid,
+) -> Result<views::VisualContext, ApiError> {
+    let row=db.query_one(
+        "WITH regional AS (
+            SELECT COALESCE(zone.name,'Australia/Brisbane') AS time_zone,COALESCE(profile.week_start,'monday') AS week_start
+            FROM (SELECT $1::uuid AS id) actor
+            LEFT JOIN personal_profiles profile ON profile.account_id=actor.id
+            LEFT JOIN pg_timezone_names zone ON zone.name=profile.time_zone
+         ) SELECT to_char(CURRENT_TIMESTAMP AT TIME ZONE time_zone,'YYYY-MM-DD'),time_zone,week_start FROM regional",&[&actor]
+    ).map_err(|_|ApiError::Status(503))?;
+    Ok(views::VisualContext {
+        today: row.get(0),
+        time_zone: row.get(1),
+        week_start: if row.get::<_, &str>(2) == "sunday" {
+            views::UserWeekStart::Sunday
+        } else {
+            views::UserWeekStart::Monday
+        },
+    })
 }
 
 fn view_error(error: views::ViewError) -> u16 {

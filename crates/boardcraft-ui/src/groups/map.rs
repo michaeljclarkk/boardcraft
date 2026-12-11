@@ -16,6 +16,7 @@ use gpui_kit::{
     Pixels, Point, ScrollEvent, ScrollSource, TouchPhase, canvas, px, rems,
 };
 
+mod calendar;
 mod kanban;
 mod offline;
 mod settings;
@@ -275,6 +276,7 @@ pub(super) struct ViewScreen {
     presentation: UiPresentation,
     report: Option<MapReport>,
     kanban: kanban::KanbanState,
+    calendar: calendar::CalendarState,
     loading: bool,
     error: Option<String>,
     generation: u64,
@@ -321,8 +323,123 @@ pub(super) struct ViewScreen {
 }
 
 impl ViewScreen {
+    fn accept_visual_definition(
+        &mut self,
+        report: &boardcraft_mobile_edit_client::VisualReport,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let saved = &report.saved_view;
+        if report.board_id != self.board
+            || report.view_id != self.view.id
+            || saved.id != report.view_id
+            || saved.revision != report.view_revision
+            || saved.kind != self.view.kind
+            || saved.settings.is_none()
+        {
+            self.error = Some("View data is unavailable. Retry view to load it again.".into());
+            return false;
+        }
+        let known = self
+            .settings
+            .as_ref()
+            .map_or(self.view.revision, |settings| {
+                self.view.revision.max(settings.read(cx).accepted.revision)
+            });
+        if saved.revision < known {
+            return false;
+        }
+        if &self.view == saved {
+            return true;
+        }
+        let previous = self.settings_snapshot();
+        self.view = saved.clone();
+        let current = self.settings_snapshot();
+        if self.draft.is_none() && previous.search != current.search {
+            self.publish_query(w, cx);
+        }
+        if report.matched_items > 50_000 && previous != current {
+            if self.is_calendar() {
+                self.calendar.report = None;
+            } else {
+                self.kanban.report = None;
+            }
+        }
+        if let Some(settings) = &self.settings {
+            let retained = self.draft.is_some();
+            let saved = saved.clone();
+            let columns = self.columns.clone();
+            let pristine = settings.update(cx, |settings, cx| {
+                let pristine = !retained && !settings.dirty;
+                settings.accepted = saved.clone();
+                if pristine {
+                    let definition = saved.settings.as_ref().expect("visual settings validated");
+                    settings.expected_revision = saved.revision;
+                    settings.review = false;
+                    settings.error = None;
+                    settings.editors = settings::Editors::new(definition);
+                    let selected = match saved.kind {
+                        ViewKind::Calendar => definition.date_column_id,
+                        ViewKind::Kanban => definition.status_column_id,
+                        _ => definition.location_column_id,
+                    };
+                    settings.choices = MapSettings::location_choices(
+                        columns.clone(),
+                        selected,
+                        selected,
+                        saved.kind,
+                    );
+                    let choices = settings.choices.clone();
+                    settings.location.update(cx, |state, cx| {
+                        state.set_items(choices, w, cx);
+                        state.set_selected_value(&selected, w, cx);
+                    });
+                    let end = definition.end_date_column_id;
+                    let choices = MapSettings::layout_choices(
+                        columns.clone(),
+                        end,
+                        end,
+                        &[ColumnKind::Date],
+                        "Use start date for one-day items",
+                    );
+                    settings.date_end.update(cx, |state, cx| {
+                        state.set_items(choices, w, cx);
+                        state.set_selected_value(&end, w, cx);
+                    });
+                    let status = definition.status_column_id;
+                    let choices = MapSettings::layout_choices(
+                        columns,
+                        status,
+                        status,
+                        &[ColumnKind::Status],
+                        "Board group color",
+                    );
+                    settings.color_status.update(cx, |state, cx| {
+                        state.set_items(choices, w, cx);
+                        state.set_selected_value(&status, w, cx);
+                    });
+                }
+                cx.notify();
+                pristine
+            });
+            if pristine {
+                let settings = settings.downgrade();
+                w.defer(cx, move |w, cx| {
+                    let _ = settings.update(cx, |settings, cx| {
+                        settings.sync_editors(w, cx);
+                        settings.refresh_facets(w, cx);
+                        cx.notify();
+                    });
+                });
+            }
+        }
+        true
+    }
     fn is_kanban(&self) -> bool {
         self.view.kind == ViewKind::Kanban
+    }
+    fn is_calendar(&self) -> bool {
+        self.view.kind == ViewKind::Calendar
     }
     pub(super) fn kind(&self) -> ViewKind {
         self.view.kind
@@ -513,7 +630,7 @@ impl ViewScreen {
     ) -> Self {
         register_map_fonts(cx);
         view.settings.get_or_insert_with(ViewSettings::default);
-        let (basemap, background_error) = if view.kind == ViewKind::Kanban {
+        let (basemap, background_error) = if view.kind != ViewKind::Map {
             (None, None)
         } else {
             match offline::Basemap::new() {
@@ -521,7 +638,9 @@ impl ViewScreen {
                 Err(error) => (None, Some(error)),
             }
         };
-        let kind = if view.kind == ViewKind::Kanban {
+        let kind = if view.kind == ViewKind::Calendar {
+            "calendar"
+        } else if view.kind == ViewKind::Kanban {
             "kanban"
         } else {
             "map"
@@ -536,6 +655,7 @@ impl ViewScreen {
             presentation,
             report: None,
             kanban: kanban::KanbanState::new(actor, board),
+            calendar: calendar::CalendarState::default(),
             loading: true,
             error: None,
             generation: 0,
@@ -618,6 +738,10 @@ impl ViewScreen {
     }
 
     fn read(&mut self, delay: Duration, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_calendar() {
+            self.read_calendar(delay, w, cx);
+            return;
+        }
         if self.is_kanban() {
             self.read_kanban(delay, w, cx);
             return;
@@ -2067,6 +2191,11 @@ impl ViewScreen {
     }
 
     pub(super) fn dismiss_overlay(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.calendar.month_popup {
+            self.calendar.month_popup = false;
+            cx.notify();
+            return true;
+        }
         if !self.presentation.is_touch() {
             return false;
         }
@@ -2137,6 +2266,7 @@ impl ViewScreen {
                     .filter(|section| {
                         self.presentation.is_touch()
                             || self.is_kanban()
+                            || self.is_calendar()
                             || matches!(
                                 section,
                                 Section::Person | Section::Filters | Section::Layout
@@ -2163,7 +2293,7 @@ impl ViewScreen {
         let button = Button::new(format!("map-toolbar-{}", section.key()))
             .label(if section == Section::Filters && count > 0 {
                 format!("Filter / {count}")
-            } else if self.is_kanban()
+            } else if (self.is_kanban() || self.is_calendar())
                 && !self.presentation.is_touch()
                 && section == Section::Columns
             {
@@ -2275,6 +2405,9 @@ impl ViewScreen {
 
 impl ViewScreen {
     fn render_content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.is_calendar() {
+            return self.render_calendar(w, cx);
+        }
         if self.is_kanban() {
             return self.render_kanban(w, cx);
         }
@@ -2971,6 +3104,8 @@ struct MapSettings {
     owner: WeakEntity<ViewScreen>,
     accepted: SavedView,
     location: Entity<SelectState<Vec<LocationChoice>>>,
+    date_end: Entity<SelectState<Vec<LocationChoice>>>,
+    color_status: Entity<SelectState<Vec<LocationChoice>>>,
     choices: Vec<LocationChoice>,
     writable: bool,
     saving: bool,
@@ -2980,6 +3115,7 @@ struct MapSettings {
     dirty: bool,
     review: bool,
     _choice_events: Subscription,
+    _date_events: [Subscription; 2],
     columns_request: Option<Task<()>>,
     columns_generation: u64,
     columns_loading: bool,
@@ -3003,22 +3139,27 @@ impl MapSettings {
         cx: &mut Context<Self>,
     ) -> Self {
         let kanban = accepted.kind == ViewKind::Kanban;
+        let calendar = accepted.kind == ViewKind::Calendar;
         let selected_column = if kanban {
             initial.settings.status_column_id
+        } else if calendar {
+            initial.settings.date_column_id
         } else {
             initial.settings.location_column_id
         };
         let choices = Self::location_choices(
-            columns,
+            columns.clone(),
             selected_column,
             accepted.settings.as_ref().and_then(|s| {
                 if kanban {
                     s.status_column_id
+                } else if calendar {
+                    s.date_column_id
                 } else {
                     s.location_column_id
                 }
             }),
-            kanban,
+            accepted.kind,
         );
         let index = choices
             .iter()
@@ -3037,12 +3178,75 @@ impl MapSettings {
                         next.status_column_id = *location;
                         next.group_by_column_id = *location;
                         next.collapsed_group_ids.clear();
+                    } else if map.is_calendar() {
+                        next.date_column_id = *location;
+                        next.end_date_column_id = None;
                     } else {
                         next.location_column_id = *location;
                     }
                     map.preview_settings(next, w, cx)
                 });
+                if settings.accepted.kind == ViewKind::Calendar {
+                    settings
+                        .date_end
+                        .update(cx, |end, cx| end.set_selected_value(&None, w, cx));
+                }
                 settings.sync_editors(w, cx);
+                cx.notify();
+            }
+        });
+        let end_choices = Self::layout_choices(
+            columns.clone(),
+            initial.settings.end_date_column_id,
+            accepted
+                .settings
+                .as_ref()
+                .and_then(|s| s.end_date_column_id),
+            &[ColumnKind::Date],
+            "Use start date for one-day items",
+        );
+        let end_index = end_choices
+            .iter()
+            .position(|choice| choice.id == initial.settings.end_date_column_id)
+            .map(IndexPath::new);
+        let date_end = cx.new(|cx| SelectState::new(end_choices, end_index, w, cx));
+        let status_choices = Self::layout_choices(
+            columns,
+            initial.settings.status_column_id,
+            accepted.settings.as_ref().and_then(|s| s.status_column_id),
+            &[ColumnKind::Status],
+            "Board group color",
+        );
+        let status_index = status_choices
+            .iter()
+            .position(|choice| choice.id == initial.settings.status_column_id)
+            .map(IndexPath::new);
+        let color_status = cx.new(|cx| SelectState::new(status_choices, status_index, w, cx));
+        let end_events = cx.subscribe_in(&date_end, w, |settings, _, event, w, cx| {
+            if settings.saving || !settings.writable {
+                return;
+            }
+            if let SelectEvent::Confirm(Some(column)) = event {
+                settings.dirty = true;
+                let _ = settings.owner.update(cx, |screen, cx| {
+                    let mut next = screen.settings_snapshot();
+                    next.end_date_column_id = *column;
+                    screen.preview_settings(next, w, cx);
+                });
+                cx.notify();
+            }
+        });
+        let color_events = cx.subscribe_in(&color_status, w, |settings, _, event, w, cx| {
+            if settings.saving || !settings.writable {
+                return;
+            }
+            if let SelectEvent::Confirm(Some(column)) = event {
+                settings.dirty = true;
+                let _ = settings.owner.update(cx, |screen, cx| {
+                    let mut next = screen.settings_snapshot();
+                    next.status_column_id = *column;
+                    screen.preview_settings(next, w, cx);
+                });
                 cx.notify();
             }
         });
@@ -3050,6 +3254,8 @@ impl MapSettings {
             owner,
             accepted,
             location,
+            date_end,
+            color_status,
             choices,
             writable,
             saving: false,
@@ -3059,6 +3265,7 @@ impl MapSettings {
             dirty,
             review: false,
             _choice_events: choice_events,
+            _date_events: [end_events, color_events],
             columns_request: None,
             columns_generation: 0,
             columns_loading: false,
@@ -3071,36 +3278,45 @@ impl MapSettings {
     }
 
     fn location_choices(
+        columns: Vec<BoardColumn>,
+        selected: Option<Uuid>,
+        accepted: Option<Uuid>,
+        kind: ViewKind,
+    ) -> Vec<LocationChoice> {
+        let (kinds, title): (&[ColumnKind], &str) = match kind {
+            ViewKind::Kanban => (&[ColumnKind::Status], "Choose a status column"),
+            ViewKind::Calendar => (
+                &[ColumnKind::Date, ColumnKind::Timeline],
+                "Choose a date or timeline column",
+            ),
+            _ => (&[ColumnKind::Location], "Choose a Location column"),
+        };
+        Self::layout_choices(columns, selected, accepted, kinds, title)
+    }
+    fn layout_choices(
         mut columns: Vec<BoardColumn>,
         selected: Option<Uuid>,
         accepted: Option<Uuid>,
-        kanban: bool,
+        kinds: &[ColumnKind],
+        title: &str,
     ) -> Vec<LocationChoice> {
         columns.sort_by_key(|column| (column.position, column.id));
         let mut choices = vec![LocationChoice {
             id: None,
-            title: if kanban {
-                "Choose a status column"
-            } else {
-                "Choose a Location column"
-            }
-            .into(),
+            title: title.to_owned().into(),
             available: false,
         }];
         choices.extend(
             columns
                 .into_iter()
-                .filter(|column| {
-                    column.kind
-                        == if kanban {
-                            ColumnKind::Status
-                        } else {
-                            ColumnKind::Location
-                        }
-                })
+                .filter(|column| kinds.contains(&column.kind))
                 .map(|column| LocationChoice {
                     id: Some(column.id),
-                    title: column.title.into(),
+                    title: if column.kind == ColumnKind::Timeline {
+                        format!("{} (start and end)", column.title).into()
+                    } else {
+                        column.title.into()
+                    },
                     available: true,
                 }),
         );
@@ -3113,8 +3329,10 @@ impl MapSettings {
             {
                 choices.push(LocationChoice {
                     id: Some(id),
-                    title: if kanban {
+                    title: if kinds == [ColumnKind::Status] {
                         "Unavailable Status column".into()
+                    } else if kinds.contains(&ColumnKind::Date) {
+                        "Unavailable Date column".into()
                     } else {
                         title.into()
                     },
@@ -3156,10 +3374,16 @@ impl MapSettings {
                         let mut columns=snapshot.columns;
                         columns.sort_by_key(|column|(column.position,column.id));
                         let selected=settings.location.read(cx).selected_value().copied().flatten();
-                        let kanban = settings.accepted.kind == ViewKind::Kanban;
-                        settings.choices=Self::location_choices(columns.clone(),selected,settings.accepted.settings.as_ref().and_then(|s|if kanban{s.status_column_id}else{s.location_column_id}),kanban);
+                        let kind = settings.accepted.kind;
+                        settings.choices=Self::location_choices(columns.clone(),selected,settings.accepted.settings.as_ref().and_then(|s|match kind { ViewKind::Kanban=>s.status_column_id,ViewKind::Calendar=>s.date_column_id,_=>s.location_column_id }),kind);
                         let choices=settings.choices.clone();
                         settings.location.update(cx,|location,cx|{location.set_items(choices,w,cx);location.set_selected_value(&selected,w,cx);});
+                        let end=settings.date_end.read(cx).selected_value().copied().flatten();
+                        let choices=Self::layout_choices(columns.clone(),end,settings.accepted.settings.as_ref().and_then(|s|s.end_date_column_id),&[ColumnKind::Date],"Use start date for one-day items");
+                        settings.date_end.update(cx,|state,cx|{state.set_items(choices,w,cx);state.set_selected_value(&end,w,cx);});
+                        let status=settings.color_status.read(cx).selected_value().copied().flatten();
+                        let choices=Self::layout_choices(columns.clone(),status,settings.accepted.settings.as_ref().and_then(|s|s.status_column_id),&[ColumnKind::Status],"Board group color");
+                        settings.color_status.update(cx,|state,cx|{state.set_items(choices,w,cx);state.set_selected_value(&status,w,cx);});
                         let _=settings.owner.update(cx,|map,cx|{map.columns=columns;cx.notify();});
                         settings.invalidate_status_labels();
                         settings.sync_editors(w,cx);settings.refresh_status_labels(w,cx);settings.refresh_facets(w,cx);
@@ -3257,7 +3481,7 @@ impl MapSettings {
         };
         let map = owner.read(cx);
         let (binding, board) = (map.binding.clone(), map.board);
-        let kanban = map.is_kanban();
+        let kind = map.kind();
         let draft = SaveMapView::new(
             if as_new {
                 *self.editors.new_view.get_or_insert_with(Uuid::new_v4)
@@ -3276,9 +3500,9 @@ impl MapSettings {
         let _ = self.owner.update(cx, |_, cx| cx.notify());
         self.error = None;
         self.request=Some(cx.spawn_in(w,async move |settings,cx|{
-            let saved=if kanban {
-                let input=boardcraft_mobile_edit_client::SaveKanbanView::new(draft.id,draft.name,draft.expected_revision,draft.settings);
-                session::save_kanban_view(&binding,board,&input,cx.background_executor()).await
+            let saved=if kind != ViewKind::Map {
+                let input=boardcraft_mobile_edit_client::SaveVisualView::new(draft.id,draft.name,draft.expected_revision,kind,draft.settings);
+                session::save_visual_view(&binding,board,&input,cx.background_executor()).await
             } else { session::save_map_view(&binding,board,&draft,cx.background_executor()).await };
             let _=settings.update_in(cx,|settings,w,cx|{
                 settings.saving=false;settings.request=None;
@@ -3442,13 +3666,19 @@ impl Render for MapSettings {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let location = self.location.read(cx).selected_value().copied().flatten();
         let kanban = self.accepted.kind == ViewKind::Kanban;
+        let calendar = self.accepted.kind == ViewKind::Calendar;
         let (matched, touch, storage_error, configuration_note) =
             self.owner
                 .upgrade()
                 .map_or((0, false, None, None), |owner| {
                     let map = owner.read(cx);
                     (
-                        if map.is_kanban() {
+                        if map.is_calendar() {
+                            map.calendar
+                                .report
+                                .as_ref()
+                                .map_or(0, |report| report.matched_items)
+                        } else if map.is_kanban() {
                             map.kanban
                                 .report
                                 .as_ref()
@@ -3614,7 +3844,7 @@ impl Render for MapSettings {
                     ),
             );
         }
-        let saved_issues = if kanban {
+        let saved_issues = if kanban || self.accepted.kind == ViewKind::Calendar {
             Vec::new()
         } else {
             saved_map_setup_issues(self.accepted.settings.as_ref())
@@ -3687,12 +3917,25 @@ impl Render for MapSettings {
             }
         }
         if self.section == Section::Layout {
-            fields=fields.child(div().flex().flex_col().gap(rems(0.375)).py(rems(0.375))
+            if calendar {
+                let timeline = self.owner.upgrade().is_some_and(|owner| {
+                    owner.read(cx).columns.iter().any(|column| {
+                        Some(column.id) == location && column.kind == ColumnKind::Timeline
+                    })
+                });
+                fields=fields.child(div().flex().flex_col().gap_2().child("Calendar dates")
+                    .child(Select::new(&self.location).id("view-date-column").accessibility_label("View date column").w_full().when(touch,|select|select.min_h(rems(2.75))).disabled(self.saving||!self.writable))
+                    .when(!timeline,|fields|fields.child("End date (optional)").child(Select::new(&self.date_end).id("view-end-date-column").accessibility_label("View end date column").w_full().when(touch,|select|select.min_h(rems(2.75))).disabled(self.saving||!self.writable)))
+                    .child("Color by status (optional)").child(Select::new(&self.color_status).id("view-color-status-column").accessibility_label("View color status column").w_full().when(touch,|select|select.min_h(rems(2.75))).disabled(self.saving||!self.writable))
+                    .child(div().text_sm().child("Items without dates appear in Unscheduled. Select an item to open its details and edit its dates.")));
+            } else {
+                fields=fields.child(div().flex().flex_col().gap(rems(0.375)).py(rems(0.375))
                 .child(div().child(if kanban { "Kanban columns" } else { "Locations" }))
                 .child(Select::new(&self.location).id("map-location-column").accessibility_label(if kanban { "Kanban status column" } else { "Map location column" }).w_full().when(touch,|select|select.min_h(rems(2.75))).disabled(self.saving||!self.writable))
                 .when(!kanban, |fields| fields.child(div().text_sm().child("Uses stored coordinates and OpenStreetMap. Items without a location are not plotted."))));
-            if location.is_some() && !self.location_available(location) {
-                fields=fields.child(div().id("map-location-unavailable").role(Role::Status).text_sm().child(if kanban { "The selected Status column is unavailable. Choose another Status column. Your draft is kept." } else { "The selected Location column is unavailable. Choose another Location column. Your draft is kept." }));
+                if location.is_some() && !self.location_available(location) {
+                    fields=fields.child(div().id("map-location-unavailable").role(Role::Status).text_sm().child(if kanban { "The selected Status column is unavailable. Choose another Status column. Your draft is kept." } else { "The selected Location column is unavailable. Choose another Location column. Your draft is kept." }));
+                }
             }
         } else {
             fields = fields.child(self.render_editor(w, cx));
@@ -3703,7 +3946,9 @@ impl Render for MapSettings {
                     .id("map-columns-loading")
                     .role(Role::Status)
                     .text_sm()
-                    .child(if kanban {
+                    .child(if calendar {
+                        "Refreshing Date columns…"
+                    } else if kanban {
                         "Refreshing Status columns…"
                     } else {
                         "Refreshing Location columns…"
@@ -3721,7 +3966,9 @@ impl Render for MapSettings {
                 )
                 .child(
                     Button::new("map-columns-retry")
-                        .label(if kanban {
+                        .label(if calendar {
+                            "Retry Date columns"
+                        } else if kanban {
                             "Retry Status columns"
                         } else {
                             "Retry Location columns"
@@ -3830,7 +4077,10 @@ impl Table {
             && self.automation_panel.is_none()
             && map.read(cx).settings.is_none();
         let expanded = map.read(cx).expanded;
-        let kanban = map.read(cx).is_kanban();
+        let visual = map.read(cx).kind() != ViewKind::Map;
+        let calendar_modal = map.read(cx).is_calendar()
+            && self.presentation.is_touch()
+            && (map.read(cx).settings.is_some() || map.read(cx).calendar.month_popup);
         let measured_map = map.downgrade();
         let safe_bottom = self.safe_bottom;
         let touch = self.presentation.is_touch();
@@ -3844,16 +4094,17 @@ impl Table {
             let busy = self.busy();
             let new_item_owner = map.downgrade();
             let screen = map.read(cx);
-            let new_item_enabled = screen.is_kanban()
-                && self.read.is_editable()
+            let new_item_enabled = self.read.is_editable()
                 && !busy
-                && !screen.loading
-                && screen.draft.is_none()
-                && screen
-                    .kanban
-                    .report
-                    .as_ref()
-                    .is_some_and(|report| report.issues.is_empty() && !report.lanes.is_empty());
+                && (screen.is_calendar()
+                    || (screen.is_kanban()
+                        && self.read.is_editable()
+                        && !busy
+                        && !screen.loading
+                        && screen.draft.is_none()
+                        && screen.kanban.report.as_ref().is_some_and(|report| {
+                            report.issues.is_empty() && !report.lanes.is_empty()
+                        })));
             content = content.child(
                 BoardToolbar::new()
                     .presentation(self.presentation)
@@ -3967,7 +4218,8 @@ impl Table {
                     .min_h_0()
                     .min_w_0()
                     .overflow_y_scroll()
-                    .when(kanban, |scroll| scroll.restrict_scroll_to_axis())
+                    .when(calendar_modal, |scroll| scroll.overflow_y_hidden())
+                    .when(visual, |scroll| scroll.restrict_scroll_to_axis())
                     .track_scroll(&self.scroll)
                     .child(
                         div()
