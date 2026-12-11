@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 93
+percent: 94
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -19,6 +19,8 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [ ] All supported views.
 
 ## Notes
+
+2026-12-12: Saved-view double-click rename raises verified Views **93 →94%**. Canonical Select/default writes still run, but selecting the mounted board/view/kind refreshes the same ViewScreen; standalone Map adopts accepted settings through its existing revision/draft reconciler before reload. Final Windows/Chrome accepted real double-click, Enter save, immediate reopen and restoration of Chart. Chrome retained its brisbane search; same1904×1024 Chrome reference comparison shows the inline190px editor without removing the dashboard. Pixel current-Map selection retains the panned camera and its native picker. Live Chrome Alternate location save reached Windows as two points; Windows restored Location, and all three returned four. Four focused GPUI checks pass0.70s; formatting and all builds pass. Concurrent /root/kanban_ui, /root/kanban_platform and read-only /root/views_rules, all GPT-6.1 Sol high, no failed agent calls. Month trigger containment follows; prior OS/shell/rotated-label/avatar/broader live gaps remain. [Double-click evidence](../docs/workflows.md#2026-12-12--saved-view-double-click-rename).
 
 2026-12-11: Catalogue keyboard entry and rename focus raise verified Views **92 →93%**. The selected desktop tab is now the sole tab stop, using its retained FocusHandle. Successful inline rename and Escape restore that handle on the next frame; failed requests retain their input/draft and mobile keeps its picker focus. Source, Windows and final Chrome accepted temporary Chart rename/restoration, then Left opened Gantt and Right returned to Chart. Windows also verified Escape cancellation followed by arrows. Final signed Pixel preserved sign-in, picker search/selection and native Back dismissal without a desktop strip. Three focused catalogue checks pass0.56s, formatting and all three builds pass. CU exposed a separate double-click failure: current-view selection shows Loading/remount before the second click can open rename. Correct that next while retaining canonical selection/default writes and refresh. Concurrent `/root/kanban_ui` and `/root/kanban_platform`, GPT-6.1 Sol high; no failed calls. [Keyboard evidence](../docs/workflows.md#2026-12-11--catalogue-keyboard-entry-and-rename-focus).
 

@@ -3058,7 +3058,9 @@ fn catalogue_mobile_selection_keeps_identity_search_and_native_close(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn canonical_catalogue_tabs_keep_overflow_active_and_keyboard_selection(cx: &mut TestAppContext) {
+async fn canonical_catalogue_tabs_keep_overflow_active_and_keyboard_selection(
+    cx: &mut TestAppContext,
+) {
     let board = Uuid::from_u128(201);
     let views: Vec<SavedView> = (0..9).map(|n| serde_json::from_value(serde_json::json!({
         "id":Uuid::from_u128(700+n),"board_id":board,"name":if n==0 {"Main table".into()} else {format!("Map {n}")},
@@ -3068,14 +3070,31 @@ fn canonical_catalogue_tabs_keep_overflow_active_and_keyboard_selection(cx: &mut
     })).unwrap()).collect();
     let active = Uuid::from_u128(708);
     let main = Uuid::from_u128(700);
+    let binding = Session::with_snapshot_and_views_for_tests(read_open(), views);
+    let executor = cx.background_executor.clone();
+    let before_click = session::read_view_catalog(&binding, board, &executor)
+        .await
+        .unwrap();
+    assert_eq!(before_click.selected_view_id, main);
     let (window, visit) = visit_with(
         cx,
-        Session::with_snapshot_and_views_for_tests(read_open(), views),
+        binding.clone(),
         Some(BoardDestination::view(board, Some(active))),
     );
     cx.simulate_window_resize(window, size(px(560.), px(860.)));
     cx.run_until_parked();
     let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let original_screen = cx
+        .update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let path = w.find("board-map-view").path().to_vec();
+            assert!(
+                path.iter()
+                    .any(|id| matches!(id, gpui_kit::ElementId::View(_)))
+            );
+            path
+        })
+        .unwrap();
     let linked_events = Rc::new(RefCell::new(Vec::new()));
     let _linked_subscription = cx.update(|cx| {
         let events = linked_events.clone();
@@ -3094,8 +3113,89 @@ fn canonical_catalogue_tabs_keep_overflow_active_and_keyboard_selection(cx: &mut
     })
     .unwrap();
     cx.run_until_parked();
+    let first_click = session::read_view_catalog(&binding, board, &executor)
+        .await
+        .unwrap();
+    assert_eq!(first_click.selected_view_id, active);
+    assert!(first_click.selection_revision > before_click.selection_revision);
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Board));
+        assert_eq!(
+            w.find("board-map-view").path(),
+            original_screen.as_slice(),
+            "the mounted ViewScreen entity identity is retained"
+        );
+        w.click("board-search-input", cx);
+        w.press("secondary-a", cx);
+        w.input("Retained catalogue search", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(format!("view-tab-{active}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let second_click = session::read_view_catalog(&binding, board, &executor)
+        .await
+        .unwrap();
+    assert_eq!(second_click.selected_view_id, active);
+    assert_eq!(
+        second_click.selection_revision,
+        first_click.selection_revision + 1
+    );
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Board));
+        assert_eq!(
+            w.find("board-map-view").path(),
+            original_screen.as_slice(),
+            "the mounted ViewScreen entity identity is retained"
+        );
+        assert_eq!(
+            w.find("board-search-input").value(),
+            Some("Retained catalogue search")
+        );
+        w.double_click(format!("view-tab-{active}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let rename_click = session::read_view_catalog(&binding, board, &executor)
+        .await
+        .unwrap();
+    assert_eq!(
+        rename_click.selection_revision,
+        second_click.selection_revision + 1
+    );
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Board));
+        assert_eq!(
+            w.find("board-map-view").path(),
+            original_screen.as_slice(),
+            "the mounted ViewScreen entity identity is retained"
+        );
+        assert_eq!(
+            w.find("board-search-input").value(),
+            Some("Retained catalogue search")
+        );
+        assert_eq!(w.find("view-inline-rename").focused(), Some(true));
+        w.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("view-inline-rename").is_none());
+        assert!(w.simulate_next_frame(cx) > 0);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("board-map-view").path(),
+            original_screen.as_slice(),
+            "the mounted ViewScreen entity identity is retained"
+        );
         assert_eq!(w.find(format!("view-tab-{active}")).focused(), Some(true));
         let selected_focus = w.focused(cx).unwrap();
         for backwards in [false, true] {
