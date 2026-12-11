@@ -3,13 +3,14 @@ use crate::automation::{AutomationFuture, AutomationTransport};
 pub use boardcraft_mobile_edit_client::ItemImportError;
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
-    CellValue, ChangeTimeSession, ColumnTable, CreateColumn, DirectoryUser, EditError, FileEntry,
-    FilePage, GroupSelection, MainTableRead, MapQuery, MapReport, NameEdit, RangeSelection,
-    RecoveryRequest, RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions,
-    SaveMapView, SaveStatusDefaults, SavedItem, SavedStatusLabel, SavedView, SetColumnState,
-    StatusCell, StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
-    TableCommand, TableWindow, TimeSessionOutcome, TrackedHistory, TypedCell, UploadColumnFile,
-    UserPresentation, UserTimeFormat, ViewFacets, ViewFacetsQuery, ViewFilters, ViewPrincipal,
+    CellValue, ChangeTimeSession, ColumnTable, CreateColumn, CreateKanbanItem, DirectoryUser,
+    EditError, FileEntry, FilePage, GroupSelection, KanbanQuery, KanbanReport, MainTableRead,
+    MapQuery, MapReport, NameEdit, RangeSelection, RecoveryRequest, RemoveColumnFile,
+    ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SaveKanbanView, SaveMapView,
+    SaveStatusDefaults, SavedItem, SavedStatusLabel, SavedView, SetColumnState, StatusCell,
+    StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
+    TableWindow, TimeSessionOutcome, TrackedHistory, TypedCell, UploadColumnFile, UserPresentation,
+    UserTimeFormat, ViewFacets, ViewFacetsQuery, ViewFilters, ViewPrincipal,
 };
 pub use boardcraft_mobile_edit_client::{ColumnSaveError, ExtractionError};
 use boardcraft_mobile_edit_client::{
@@ -161,6 +162,10 @@ pub struct StoredCellDraft {
 
 /// Shells implement I/O; screen state, controls and result handling stay shared.
 pub trait BoardTransport: AutomationTransport {
+    fn web_origin(&self) -> String {
+        String::new()
+    }
+
     fn upload_item_import(
         &self,
         _: Uuid,
@@ -428,6 +433,15 @@ pub trait BoardTransport: AutomationTransport {
     fn save_map_view(&self, _: Uuid, _: SaveMapView) -> BoardFuture<SavedView> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn read_kanban_report(&self, _: Uuid, _: Uuid, _: KanbanQuery) -> BoardFuture<KanbanReport> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn save_kanban_view(&self, _: Uuid, _: SaveKanbanView) -> BoardFuture<SavedView> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn create_kanban_item(&self, _: Uuid, _: Uuid, _: CreateKanbanItem) -> BoardFuture<SavedItem> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn save_view(
         &self,
         board: Uuid,
@@ -568,6 +582,33 @@ impl Session {
     pub fn save_map_view(&self, board: Uuid, input: SaveMapView) -> BoardFuture<SavedView> {
         self.transport.save_map_view(board, input)
     }
+    pub(crate) fn item_link(&self, board: Uuid, view: Option<Uuid>, item: Uuid) -> String {
+        format!(
+            "{}{}/pulses/{item}",
+            self.transport.web_origin(),
+            crate::workspace::BoardDestination::view(board, view).web_path()
+        )
+    }
+    pub fn read_kanban_report(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        query: KanbanQuery,
+    ) -> BoardFuture<KanbanReport> {
+        self.transport.read_kanban_report(board, view, query)
+    }
+    pub fn save_kanban_view(&self, board: Uuid, input: SaveKanbanView) -> BoardFuture<SavedView> {
+        self.transport.save_kanban_view(board, input)
+    }
+    pub fn create_kanban_item(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        input: CreateKanbanItem,
+    ) -> BoardFuture<SavedItem> {
+        self.transport.create_kanban_item(board, view, input)
+    }
+
     pub fn status_defaults(&self) -> BoardFuture<StatusDefaults> {
         self.transport.read_status_defaults()
     }
@@ -1479,6 +1520,15 @@ pub(crate) async fn map_report(
 ) -> Result<MapReport, EditError> {
     binding.map_report(board, view, query.clone()).await
 }
+pub(crate) async fn read_kanban_report(
+    binding: &Session,
+    board: Uuid,
+    view: Uuid,
+    query: &KanbanQuery,
+    _: &BackgroundExecutor,
+) -> Result<KanbanReport, EditError> {
+    binding.read_kanban_report(board, view, query.clone()).await
+}
 pub(crate) async fn read_view_facets(
     binding: &Session,
     board: Uuid,
@@ -1508,6 +1558,23 @@ pub(crate) async fn save_map_view(
     _: &BackgroundExecutor,
 ) -> Result<SavedView, EditError> {
     binding.save_map_view(board, input.clone()).await
+}
+pub(crate) async fn save_kanban_view(
+    binding: &Session,
+    board: Uuid,
+    input: &SaveKanbanView,
+    _: &BackgroundExecutor,
+) -> Result<SavedView, EditError> {
+    binding.save_kanban_view(board, input.clone()).await
+}
+pub(crate) async fn create_kanban_item(
+    binding: &Session,
+    board: Uuid,
+    view: Uuid,
+    input: &CreateKanbanItem,
+    _: &BackgroundExecutor,
+) -> Result<SavedItem, EditError> {
+    binding.create_kanban_item(board, view, input.clone()).await
 }
 pub(crate) async fn save_view(
     binding: &Session,
@@ -1579,6 +1646,9 @@ impl AutomationTransport for FileFixtureTransport {
 }
 #[cfg(test)]
 impl BoardTransport for FileFixtureTransport {
+    fn web_origin(&self) -> String {
+        self.fallback.web_origin()
+    }
     fn read_files(&self, b: Uuid, c: Uuid, i: Uuid, o: u32) -> BoardFuture<FilePage> {
         let p = self.page.clone();
         Box::pin(async move { p.checked(b, c, i, o) })
@@ -1667,6 +1737,25 @@ impl BoardTransport for FileFixtureTransport {
     }
     fn save_map_view(&self, b: Uuid, input: SaveMapView) -> BoardFuture<SavedView> {
         self.fallback.save_map_view(b, input)
+    }
+    fn read_kanban_report(
+        &self,
+        b: Uuid,
+        v: Uuid,
+        query: KanbanQuery,
+    ) -> BoardFuture<KanbanReport> {
+        self.fallback.read_kanban_report(b, v, query)
+    }
+    fn save_kanban_view(&self, b: Uuid, input: SaveKanbanView) -> BoardFuture<SavedView> {
+        self.fallback.save_kanban_view(b, input)
+    }
+    fn create_kanban_item(
+        &self,
+        b: Uuid,
+        v: Uuid,
+        input: CreateKanbanItem,
+    ) -> BoardFuture<SavedItem> {
+        self.fallback.create_kanban_item(b, v, input)
     }
     fn save_view(
         &self,

@@ -145,7 +145,7 @@ fn validate_schema(
     schema: &Schema,
     settings: &ViewSettings,
     filters: &[&ViewFilter],
-    saving: bool,
+    _saving: bool,
 ) -> Result<(), ViewError> {
     use ViewFilterOperator::*;
     if settings.sorts.len() > 10
@@ -332,14 +332,10 @@ fn validate_schema(
     {
         return Err(rejected("view_location"));
     }
-    if saving
-        && settings.location_column_id.is_none()
-        && settings
-            .configuration_note
-            .as_ref()
-            .is_none_or(|note| note.trim().is_empty())
+    if let Some(column) = settings.status_column_id
+        && schema.kind(&column.to_string())? != "status"
     {
-        return Err(rejected("view_location"));
+        return Err(rejected("view_kanban"));
     }
     if settings.group_by_column_id.is_none() {
         identities(&settings.collapsed_group_ids, true)?;
@@ -433,6 +429,92 @@ struct Query<'a> {
 }
 
 impl<'a> Query<'a> {
+    fn status_bucket(&mut self, id: Uuid) -> String {
+        let (value, _) = self.scalar(&id.to_string());
+        let column = self.parameter(id);
+        format!(
+            "CASE WHEN {value}='empty' OR EXISTS(SELECT 1 FROM status_labels label WHERE label.column_id={column} AND label.key={value} AND label.label='') THEN '' ELSE COALESCE({value},'') END"
+        )
+    }
+
+    fn order(&mut self, settings: &ViewSettings) -> String {
+        let mut parts = Vec::new();
+        for sort in &settings.sorts {
+            let (mut value, kind) = self.scalar(&sort.column_id);
+            if kind == "status" {
+                let column =
+                    self.parameter(Uuid::parse_str(&sort.column_id).expect("status identity"));
+                let field = if sort.status_sort == ViewStatusSort::Alphabetical {
+                    "lower(label.label)"
+                } else {
+                    "label.position::text"
+                };
+                value = format!(
+                    "(SELECT {field} FROM status_labels label WHERE label.column_id={column} AND label.key={value} AND label.label<>'')"
+                );
+                if sort.status_sort == ViewStatusSort::LabelOrder {
+                    value.push_str("::bigint");
+                }
+            } else if kind == "people" {
+                let ids = self.parameter(
+                    self.schema
+                        .people
+                        .iter()
+                        .map(|person| person.id.clone())
+                        .collect::<Vec<_>>(),
+                );
+                let names = self.parameter(
+                    self.schema
+                        .people
+                        .iter()
+                        .map(|person| person.name.clone())
+                        .collect::<Vec<_>>(),
+                );
+                value = format!(
+                    "NULLIF(ARRAY(SELECT lower(COALESCE(principal.name,person)) FROM unnest({value}) person LEFT JOIN unnest({ids}::text[],{names}::text[]) principal(id,name) ON principal.id=person ORDER BY 1),'{{}}'::text[])"
+                );
+            } else if matches!(
+                kind.as_str(),
+                "dropdown" | "tags" | "connect_boards" | "dependency"
+            ) {
+                value = format!(
+                    "(SELECT string_agg(member,'|' ORDER BY member) FROM unnest({value}) member)"
+                );
+            } else if matches!(
+                kind.as_str(),
+                "text" | "extract_info" | "link" | "location" | "country"
+            ) {
+                value = format!("lower({value})");
+            } else if kind == "date"
+                && self
+                    .schema
+                    .columns
+                    .get(&sort.column_id)
+                    .is_some_and(|column| column.kind == "date")
+            {
+                let column =
+                    self.parameter(Uuid::parse_str(&sort.column_id).expect("date identity"));
+                value = format!(
+                    "({value} + COALESCE((SELECT v.time_value FROM item_cells v WHERE v.board_id=i.board_id AND v.item_id=i.id AND v.column_id={column}),TIME '00:00:00'))"
+                );
+            }
+            parts.push(format!(
+                "{value} {} NULLS LAST",
+                if sort.direction == ViewSortDirection::Desc {
+                    "DESC"
+                } else {
+                    "ASC"
+                }
+            ));
+        }
+        parts.extend([
+            "i.position ASC NULLS LAST".into(),
+            "i.created_at ASC".into(),
+            "i.id ASC".into(),
+        ]);
+        parts.join(",")
+    }
+
     fn new(schema: &'a Schema, actor: Uuid) -> Self {
         Self {
             schema,
@@ -765,12 +847,166 @@ impl<'a> Query<'a> {
                 );
             }
         }
+        if let Some(id) = settings.status_column_id {
+            let id = id.to_string();
+            if self
+                .column(&id)
+                .is_none_or(|column| column.kind != "status")
+            {
+                self.issue("The view's status column is unavailable or no longer a Status column. Update the view.".into());
+            }
+        }
         clauses
             .into_iter()
             .map(|clause| format!("({clause})"))
             .collect::<Vec<_>>()
             .join(" AND ")
     }
+}
+
+pub(super) fn kanban_report(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    actor: Uuid,
+    view: Uuid,
+    revision: i64,
+    settings: &ViewSettings,
+    preview: bool,
+) -> Result<KanbanReport, ViewError> {
+    let filters = leaves(settings)?;
+    let retained = filters
+        .iter()
+        .flat_map(|filter| filter.values.iter().cloned())
+        .collect::<Vec<_>>();
+    let schema = Schema::read(db, board, actor, &retained)?;
+    if preview {
+        validate_schema(&schema, settings, &filters, false)?;
+    }
+    let mut query = Query::new(&schema, actor);
+    let predicate = query.where_clause(board, settings);
+    let predicate_parameters = query.parameters.len();
+    let order = query.order(settings);
+    if settings.status_column_id.is_none()
+        || settings.group_by_column_id != settings.status_column_id
+    {
+        query.issue("Choose a Status column and use the same column for Kanban grouping.".into());
+    }
+    let mut report = KanbanReport {
+        board_id: board.as_uuid(),
+        view_id: view,
+        view_revision: revision,
+        board_revision: db
+            .query_one(
+                "SELECT revision FROM boards WHERE id=$1",
+                &[&board.as_uuid()],
+            )
+            .map_err(ViewError::Database)?
+            .get(0),
+        matched_items: 0,
+        lanes: Vec::new(),
+        cards: Vec::new(),
+        people_column_id: None,
+        people_column_name: None,
+        issues: query.issues.clone(),
+    };
+    if !report.issues.is_empty() {
+        return Ok(report);
+    }
+    let total: i64 = db
+        .query_one(
+            &format!("SELECT count(*) FROM board_items i WHERE {predicate}"),
+            &query.parameters()[..predicate_parameters],
+        )
+        .map_err(ViewError::Database)?
+        .get(0);
+    report.matched_items = total as usize;
+    if total > 50_000 {
+        let digits = total.to_string();
+        let mut formatted = String::new();
+        for (index, digit) in digits.chars().enumerate() {
+            if index > 0 && (digits.len() - index) % 3 == 0 {
+                formatted.push(',');
+            }
+            formatted.push(digit);
+        }
+        report.issues.push(format!(
+            "This view has {formatted} matching items. Apply filters to show at most 50,000 items."
+        ));
+        return Ok(report);
+    }
+    if let Some(person)=db.query_opt("SELECT id,title FROM board_columns WHERE board_id=$1 AND state=0 AND kind='people' AND NOT(id::text=ANY($2::text[])) ORDER BY position,id LIMIT 1",&[&board.as_uuid(),&settings.hidden_column_ids]).map_err(ViewError::Database)? {
+        report.people_column_id=Some(person.get(0));
+        report.people_column_name=Some(person.get(1));
+    }
+    let status = settings.status_column_id.expect("validated status");
+    let bucket = query.status_bucket(status);
+    let people = if let Some(person) = report.people_column_id {
+        let person = query.parameter(person);
+        format!(
+            "COALESCE((SELECT v.people FROM item_cells v WHERE v.board_id=i.board_id AND v.item_id=i.id AND v.column_id={person}),'{{}}'::text[])"
+        )
+    } else {
+        "'{}'::text[]".into()
+    };
+    let rows=db.query(&format!("SELECT i.id,i.title,i.revision,i.group_id,{bucket},{people} FROM board_items i WHERE {predicate} ORDER BY {order} LIMIT 50001"),&query.parameters()).map_err(ViewError::Database)?;
+    let mut counts = BTreeMap::<String, usize>::new();
+    for row in rows {
+        let status: String = row.get(4);
+        *counts.entry(status.clone()).or_default() += 1;
+        report.cards.push(KanbanCard {
+            id: row.get(0),
+            name: row.get(1),
+            revision: row.get(2),
+            group_id: row.get(3),
+            status_label_id: if status.is_empty() {
+                None
+            } else {
+                Some(status)
+            },
+            people: row.get(5),
+        });
+    }
+    let column = &schema.columns[&status.to_string()];
+    let mut labels = column
+        .labels
+        .iter()
+        .filter(|label| label.active && !label.name.is_empty() && label.id != "empty")
+        .collect::<Vec<_>>();
+    labels.sort_by_key(|label| (label.position, label.id.clone()));
+    let mut keys = labels
+        .iter()
+        .map(|label| label.id.clone())
+        .collect::<Vec<_>>();
+    keys.extend(
+        counts
+            .keys()
+            .filter(|key| !key.is_empty() && !labels.iter().any(|label| &label.id == *key))
+            .cloned(),
+    );
+    keys.push(String::new());
+    for key in keys {
+        let label = column
+            .labels
+            .iter()
+            .find(|label| label.id == if key.is_empty() { "empty" } else { &key });
+        report.lanes.push(KanbanLane {
+            name: if key.is_empty() {
+                "Blank".into()
+            } else {
+                label.map_or_else(|| key.clone(), |label| label.name.clone())
+            },
+            color: label.map_or_else(|| "#c4c4c4".into(), |label| label.color.clone()),
+            total: counts.get(&key).copied().unwrap_or(0),
+            id: key,
+        });
+    }
+    if settings.group_by_status_sort == ViewStatusSort::Alphabetical {
+        report.lanes.sort_by_key(|lane| lane.name.to_lowercase());
+    }
+    if settings.group_by_direction == ViewSortDirection::Desc {
+        report.lanes.reverse();
+    }
+    Ok(report)
 }
 
 fn comparison(value: &str, operator: ViewFilterOperator, parameter: &str) -> String {

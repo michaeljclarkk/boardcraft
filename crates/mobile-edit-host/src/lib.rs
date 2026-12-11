@@ -1584,9 +1584,18 @@ fn is_view_settings_route(method: &Method, path: &str) -> bool {
         (Method::Post, ["navigation", "boards", _, "views", _, "map"])
             | (
                 Method::Post,
+                ["navigation", "boards", _, "views", _, "kanban"]
+            )
+            | (
+                Method::Post,
+                ["navigation", "boards", _, "views", _, "kanban", "items"]
+            )
+            | (
+                Method::Post,
                 ["navigation", "boards", _, "view-facets" | "view-principals"]
             )
             | (Method::Put, ["navigation", "boards", _, "map-views"])
+            | (Method::Put, ["navigation", "boards", _, "kanban-views"])
     )
 }
 
@@ -1600,6 +1609,9 @@ fn view_settings_route(
     enum Request {
         Report(Uuid, views::MapQuery),
         Save(views::MapViewDraft),
+        Kanban(Uuid, views::KanbanQuery),
+        SaveKanban(views::KanbanViewDraft),
+        CreateKanban(Uuid, views::CreateKanbanItem),
         Facets(views::ViewFacetsQuery),
         Principals(Vec<String>),
     }
@@ -1617,6 +1629,19 @@ fn view_settings_route(
         .ok_or(404u16)?;
     // Buffer a bounded draft before taking the board's database locks.
     let request = match (req.method(), parts.as_slice()) {
+        (Method::Post, ["navigation", "boards", _, "views", view, "kanban"]) => Request::Kanban(
+            Uuid::parse_str(view).map_err(|_| 404u16)?,
+            read_json_limit(req, MAP_SETTINGS_REQUEST_LIMIT)?,
+        ),
+        (Method::Post, ["navigation", "boards", _, "views", view, "kanban", "items"]) => {
+            Request::CreateKanban(
+                Uuid::parse_str(view).map_err(|_| 404u16)?,
+                read_json_limit(req, 64 * 1024)?,
+            )
+        }
+        (Method::Put, ["navigation", "boards", _, "kanban-views"]) => {
+            Request::SaveKanban(read_json_limit(req, MAP_SETTINGS_REQUEST_LIMIT)?)
+        }
         (Method::Post, ["navigation", "boards", _, "views", view, "map"]) => Request::Report(
             Uuid::parse_str(view).map_err(|_| 404u16)?,
             read_json_limit(req, MAP_SETTINGS_REQUEST_LIMIT)?,
@@ -1633,7 +1658,10 @@ fn view_settings_route(
         }
         _ => return Err(ApiError::Status(404)),
     };
-    let write = matches!(&request, Request::Save(_));
+    let write = matches!(
+        &request,
+        Request::Save(_) | Request::SaveKanban(_) | Request::CreateKanban(_, _)
+    );
     let mut tx = db
         .build_transaction()
         .isolation_level(if write {
@@ -1659,6 +1687,44 @@ fn view_settings_route(
         error => ApiError::Status(view_error(error)),
     };
     let body = match request {
+        Request::Kanban(view, query) => serde_json::to_vec(
+            &views::kanban_report(&mut tx, board, account.id, view, query).map_err(map_error)?,
+        )
+        .expect("serializable Kanban report"),
+        Request::SaveKanban(draft) => serde_json::to_vec(
+            &views::save_kanban(
+                &mut tx,
+                board,
+                account.id,
+                account.role == boardcraft_account::Role::Owner,
+                draft,
+            )
+            .map_err(map_error)?,
+        )
+        .expect("serializable Kanban view"),
+        Request::CreateKanban(view, draft) => {
+            let mut saved = views::create_kanban_item(&mut tx, board, account.id, view, draft)
+                .map_err(map_error)?;
+            if saved.created {
+                automation::apply(
+                    &mut tx,
+                    board,
+                    saved.item.id,
+                    automation::Event::item_created(account.id),
+                )
+                .map_err(engine_error)?;
+                saved.item =
+                    store::current_item(&mut tx, board, saved.item.id).map_err(name_status)?;
+                saved.group_id = tx
+                    .query_one(
+                        "SELECT group_id FROM board_items WHERE board_id=$1 AND id=$2",
+                        &[&board.as_uuid(), &saved.item.id.as_uuid()],
+                    )
+                    .map_err(|_| 500u16)?
+                    .get(0);
+            }
+            group_item_body(saved)
+        }
         Request::Report(view, query) => serde_json::to_vec(
             &views::map_report(&mut tx, board, account.id, view, query).map_err(map_error)?,
         )

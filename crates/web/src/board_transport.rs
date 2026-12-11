@@ -90,6 +90,12 @@ impl AutomationTransport for BrowserSessionTransport {
     }
 }
 impl BoardTransport for BrowserSessionTransport {
+    fn web_origin(&self) -> String {
+        web_sys::window()
+            .and_then(|w| w.location().origin().ok())
+            .unwrap_or_default()
+    }
+
     fn upload_item_import(
         &self,
         board: Uuid,
@@ -583,6 +589,17 @@ impl BoardTransport for BrowserSessionTransport {
             async move { session::map_report(&s.binding, board, view, &query, &s.executor).await },
         )
     }
+    fn read_kanban_report(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        query: KanbanQuery,
+    ) -> BoardFuture<KanbanReport> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::read_kanban_report(&s.binding, board, view, &query, &s.executor).await
+        })
+    }
     fn read_view_facets(&self, board: Uuid, query: ViewFacetsQuery) -> BoardFuture<ViewFacets> {
         let s = self.clone();
         Box::pin(
@@ -604,6 +621,23 @@ impl BoardTransport for BrowserSessionTransport {
         Box::pin(
             async move { session::save_map_view(&s.binding, board, &input, &s.executor).await },
         )
+    }
+    fn save_kanban_view(&self, board: Uuid, input: SaveKanbanView) -> BoardFuture<SavedView> {
+        let s = self.clone();
+        Box::pin(
+            async move { session::save_kanban_view(&s.binding, board, &input, &s.executor).await },
+        )
+    }
+    fn create_kanban_item(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        input: CreateKanbanItem,
+    ) -> BoardFuture<SavedItem> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::create_kanban_item(&s.binding, board, view, &input, &s.executor).await
+        })
     }
     fn save_view(
         &self,

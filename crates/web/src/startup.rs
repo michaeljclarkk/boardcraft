@@ -59,6 +59,7 @@ gpui_kit::assets::icon_assets!(
         Mail,
         MapPin,
         MessageCircle,
+        MessageSquare,
         Moon,
         Plus,
         Play,

@@ -67,6 +67,7 @@ gpui_kit::assets::icon_assets!(
         Sparkles,
         BookOpen,
         MessageCircle,
+        MessageSquare,
         Flag,
         CircleQuestionMark,
         Play,
