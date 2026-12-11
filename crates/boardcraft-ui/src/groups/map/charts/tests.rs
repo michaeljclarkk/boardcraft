@@ -856,4 +856,71 @@ fn charts_map_widget_uses_existing_map_camera_fullscreen_and_return_handlers(
         assert!((normal.read(cx).viewport.unwrap().size.height - px(380.)).abs() < px(1.));
     })
     .unwrap();
+    for (presentation, width) in [
+        (UiPresentation::Desktop, 1100.),
+        (UiPresentation::Mobile, 420.),
+    ] {
+        cx.simulate_window_resize(window, gpui_kit::size(px(width), px(900.)));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(presentation, cx);
+                let mut schema = crate::groups::columns::tests::snapshot(160);
+                schema.columns.truncate(1);
+                schema.columns[0].kind = ColumnKind::Location;
+                schema.columns[0].title = "Venue".into();
+                table.columns.accepted = Some(schema);
+            });
+            let mut widget = definition("m", Kind::Map);
+            widget.breakdown_column_id = None;
+            let screen = mount(&table, vec![widget.clone()], w, cx);
+            screen.update(cx, |screen, cx| screen.edit_chart(widget, w, cx));
+            w.render_frame(cx);
+            w.click("chart-section-Chart type", cx);
+            w.render_frame(cx);
+            let section = w.find("chart-section-Locations").bounds();
+            let field = w.find("chart-location-field").bounds();
+            let label = w.find("chart-location-label").bounds();
+            let trigger = w.find(key_id("location")).bounds();
+            let description = w.find("chart-location-description").bounds();
+            let style = w.text_style();
+            let measured_label = w.text_system().shape_line("Location column".into(), px(14.),
+                &[style.to_run("Location column".len())], None).width;
+            let measured_option = w.text_system().shape_line("Choose a Location column".into(), px(14.),
+                &[style.to_run("Choose a Location column".len())], None).width;
+            // NoopTextSystem uses fixed 0.6em glyphs, wider than the production font.
+            let natural_row_width = measured_label + measured_option + px(24.);
+            if presentation.is_touch() {
+                assert!(natural_row_width < field.size.width);
+                assert!(label.top() < trigger.bottom() && trigger.top() < label.bottom(),
+                    "{presentation:?}: fitting label and picker share a row; label={label:?}; trigger={trigger:?}; field={field:?}");
+                assert!(trigger.left() >= label.right() - px(1.));
+            } else {
+                assert!(natural_row_width > field.size.width);
+                assert!((trigger.top() - label.bottom()).abs() < px(1.),
+                    "{presentation:?}: non-fitting picker wraps below label; label={label:?}; trigger={trigger:?}; field={field:?}");
+                assert!((trigger.left() - field.left()).abs() < px(1.));
+            }
+            assert!((trigger.size.width - measured_option - px(24.)).abs() < px(1.));
+            assert!((trigger.size.height - px(20.)).abs() < px(1.));
+            assert!(
+                trigger.size.width < field.size.width - px(20.),
+                "{presentation:?}: the Location picker keeps its natural option width"
+            );
+            assert!(
+                (field.left() - section.left()).abs() < px(2.),
+                "{presentation:?}: Locations has no extra content inset"
+            );
+            assert!((field.top() - section.bottom()).abs() < px(2.));
+            assert!((description.left() - field.left()).abs() < px(1.));
+            assert!((description.top() - field.bottom() - px(14.)).abs() < px(1.));
+            assert!(
+                (w.find("chart-include-subitems").bounds().top() - description.bottom() - px(14.))
+                    .abs()
+                    < px(1.)
+            );
+            w.click("chart-dialog-close", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
 }

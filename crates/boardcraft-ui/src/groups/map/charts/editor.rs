@@ -1,6 +1,23 @@
 use super::*;
 use gpui_kit::component::Icon;
 
+fn map_location_choices(columns: &[BoardColumn]) -> Vec<Choice> {
+    let mut choices = vec![Choice {
+        id: String::new(),
+        label: "Choose a Location column".into(),
+    }];
+    choices.extend(
+        columns
+            .iter()
+            .filter(|column| column.kind == ColumnKind::Location)
+            .map(|column| Choice {
+                id: column.id.to_string(),
+                label: column.title.clone().into(),
+            }),
+    );
+    choices
+}
+
 pub(super) struct ChartDialog {
     owner: WeakEntity<ViewScreen>,
     editor: bool,
@@ -511,14 +528,7 @@ impl ViewScreen {
             ),
             (
                 "location",
-                options(
-                    columns
-                        .iter()
-                        .copied()
-                        .filter(|c| c.kind == ColumnKind::Location)
-                        .collect(),
-                    "Choose a Location column",
-                ),
+                map_location_choices(&self.columns),
                 widget.breakdown_column_id.clone().unwrap_or_default(),
             ),
             (
@@ -687,21 +697,65 @@ impl ViewScreen {
             .when(open, |row| row.child(content))
             .into_any_element()
     }
-    fn chart_select(&self, key: &str, title: &str, aria: &str) -> AnyElement {
+    fn chart_select(&self, key: &str, title: &str, aria: &str, w: &Window) -> AnyElement {
         let editor = self.charts.editor.as_ref().unwrap();
+        let select = Select::new(editor.choices.get(key).unwrap())
+            .id(key_id(key))
+            .accessibility_label(aria.to_owned())
+            .w_full()
+            .disabled(self.charts.saving);
+        if key == "location" {
+            let style = w.text_style();
+            let width = map_location_choices(&self.columns)
+                .iter()
+                .map(|choice| {
+                    w.text_system()
+                        .shape_line(
+                            choice.label.clone(),
+                            px(14.),
+                            &[style.to_run(choice.label.len())],
+                            None,
+                        )
+                        .width
+                })
+                .fold(px(0.), |width, option| width.max(option))
+                + px(24.);
+            return div()
+                .id("chart-location-field")
+                .test_support()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .text_size(px(14.))
+                .line_height(gpui_kit::relative(1.2))
+                .child(
+                    div()
+                        .id("chart-location-label")
+                        .test_support()
+                        .flex_none()
+                        .child(title.to_owned()),
+                )
+                .child(
+                    div().flex_none().w(width).h(px(20.)).child(
+                        select
+                            .xsmall()
+                            .h(px(20.))
+                            .text_size(px(14.))
+                            .line_height(gpui_kit::relative(1.2))
+                            .px(px(2.))
+                            .py_0()
+                            .rounded(px(4.)),
+                    ),
+                )
+                .into_any_element();
+        }
         div()
             .flex()
             .flex_col()
             .gap_2()
             .text_size(rems(0.8125))
             .child(title.to_owned())
-            .child(
-                Select::new(editor.choices.get(key).unwrap())
-                    .id(key_id(key))
-                    .accessibility_label(aria.to_owned())
-                    .w_full()
-                    .disabled(self.charts.saving),
-            )
+            .child(select)
             .into_any_element()
     }
     fn chart_checkbox(
@@ -942,7 +996,10 @@ impl ViewScreen {
             )
             .child(self.chart_section("Chart type", types.into_any_element(), cx));
         if widget.kind == Kind::Map {
-            let location=div().flex().flex_col().gap(rems(0.875)).p_4().child(self.chart_select("location","Location column","Map widget location column")).child(div().text_xs().text_color(cx.theme().muted_foreground).child("Uses stored coordinates and OpenStreetMap. Items without locations are not plotted.")).child(self.chart_checkbox("chart-include-subitems","Include subitems",widget.include_subitems,|v,x|v.include_subitems=x,cx));
+            let location = div()
+                .child(self.chart_select("location", "Location column", "Map widget location column", w))
+                .child(div().id("chart-location-description").test_support().text_size(px(14.)).line_height(gpui_kit::relative(1.2)).my(px(14.)).child("Uses stored coordinates and OpenStreetMap. Items without locations are not plotted."))
+                .child(self.chart_checkbox("chart-include-subitems", "Include subitems", widget.include_subitems, |v, x| v.include_subitems = x, cx));
             settings =
                 settings.child(self.chart_section("Locations", location.into_any_element(), cx));
         } else {
@@ -952,10 +1009,14 @@ impl ViewScreen {
                     .flex()
                     .flex_col()
                     .gap(rems(0.875))
-                    .child(self.chart_select("axis", "Column", "X axis column"));
+                    .child(self.chart_select("axis", "Column", "X axis column", w));
                 if widget.date_column_id.is_some() {
-                    axis =
-                        axis.child(self.chart_select("bucket", "Group by", "Chart date grouping"));
+                    axis = axis.child(self.chart_select(
+                        "bucket",
+                        "Group by",
+                        "Chart date grouping",
+                        w,
+                    ));
                 }
                 axis = axis.child(
                     div()
@@ -1003,6 +1064,7 @@ impl ViewScreen {
                     "value",
                     "Number or formula column",
                     "Chart number column",
+                    w,
                 ));
             }
             y = y.child(self.chart_checkbox(
@@ -1013,7 +1075,7 @@ impl ViewScreen {
                 cx,
             ));
             if widget.kind == Kind::StackedBar {
-                y = y.child(self.chart_select("stack", "Stack by", "Stack by column"));
+                y = y.child(self.chart_select("stack", "Stack by", "Stack by column", w));
             }
             settings = settings.child(self.chart_section("Y-axis", y.into_any_element(), cx));
             if widget.kind != Kind::Number {
