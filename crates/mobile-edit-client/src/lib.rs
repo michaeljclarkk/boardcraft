@@ -450,7 +450,7 @@ impl EditClient {
             }));
         let response_limit = match call.field {
             // Complete reports retain up to 10,000 exact Location addresses.
-            "mapReport" | "visualReport" => Some(256 * 1024 * 1024),
+            "mapReport" | "visualReport" | "chartReport" => Some(256 * 1024 * 1024),
             // A valid Map's escaped filter values alone can exceed 18 MB.
             // The board catalog returns at most 200 complete definitions.
             "saveMapView" | "saveVisualView" => Some(32 * 1024 * 1024),

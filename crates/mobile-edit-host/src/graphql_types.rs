@@ -566,6 +566,8 @@ pub(crate) enum GqlViewKind {
     Timeline,
     #[graphql(name = "gantt")]
     Gantt,
+    #[graphql(name = "charts")]
+    Charts,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
@@ -576,6 +578,122 @@ pub(crate) struct GqlMapPoint {
     pub address: String,
     pub latitude: String,
     pub longitude: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "ChartWidgetKind")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlChartWidgetKind {
+    #[graphql(name = "bar")]
+    Bar,
+    #[graphql(name = "pie")]
+    Pie,
+    #[graphql(name = "number")]
+    Number,
+    #[graphql(name = "stacked_bar")]
+    StackedBar,
+    #[graphql(name = "line")]
+    Line,
+    #[graphql(name = "area")]
+    Area,
+    #[graphql(name = "donut")]
+    Donut,
+    #[graphql(name = "map")]
+    Map,
+}
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "ChartAggregationKind")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlChartAggregationKind {
+    #[graphql(name = "count")]
+    Count,
+    #[graphql(name = "sum")]
+    Sum,
+    #[graphql(name = "average")]
+    Average,
+    #[graphql(name = "min")]
+    Min,
+    #[graphql(name = "max")]
+    Max,
+    #[graphql(name = "median")]
+    Median,
+}
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "ChartDateBucket")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlChartDateBucket {
+    #[graphql(name = "week")]
+    Week,
+    #[graphql(name = "day")]
+    Day,
+    #[graphql(name = "month")]
+    Month,
+    #[graphql(name = "quarter")]
+    Quarter,
+    #[graphql(name = "year")]
+    Year,
+}
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ChartWidgetDefinition")]
+pub(crate) struct GqlChartWidgetDefinition {
+    pub id: String,
+    pub name: String,
+    pub kind: GqlChartWidgetKind,
+    pub group_ids: Vec<String>,
+    pub filters: Vec<GqlViewFilter>,
+    pub filter_mode: GqlViewFilterMode,
+    pub filter_group: Option<GqlViewFilterGroup>,
+    pub breakdown_column_id: Option<String>,
+    pub date_column_id: Option<String>,
+    pub stack_column_id: Option<String>,
+    pub aggregation: GqlChartAggregationKind,
+    pub value_column_id: Option<String>,
+    pub date_bucket: GqlChartDateBucket,
+    pub include_empty: bool,
+    pub include_subitems: bool,
+    pub configuration_note: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ChartPoint")]
+pub(crate) struct GqlChartPoint {
+    pub key: String,
+    pub label: String,
+    pub value: f64,
+    pub color: String,
+}
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ChartSeries")]
+pub(crate) struct GqlChartSeries {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub points: Vec<GqlChartPoint>,
+}
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ChartWidgetResult")]
+pub(crate) struct GqlChartWidgetResult {
+    pub id: String,
+    pub name: String,
+    pub kind: GqlChartWidgetKind,
+    pub total: f64,
+    pub matched_items: i32,
+    pub plotted_items: i32,
+    pub series: Vec<GqlChartSeries>,
+    pub issues: Vec<String>,
+    pub map_points: Option<Vec<GqlMapPoint>>,
+}
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ChartReport")]
+pub(crate) struct GqlChartReport {
+    pub board_id: Uuid,
+    pub view_id: Uuid,
+    pub view_revision: i32,
+    pub saved_view: GqlSavedView,
+    pub board_revision: i32,
+    pub evaluated_at: String,
+    pub time_zone: String,
+    pub policy: String,
+    pub widgets: Vec<GqlChartWidgetResult>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLEnum)]
@@ -712,6 +830,8 @@ pub(crate) struct GqlViewColumnWidth {
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "ViewSettings")]
 pub(crate) struct GqlViewSettings {
+    #[serde(default)]
+    pub chart_widgets: Vec<GqlChartWidgetDefinition>,
     pub search: String,
     pub location_column_id: Option<Uuid>,
     pub status_column_id: Option<Uuid>,

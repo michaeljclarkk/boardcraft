@@ -3,11 +3,11 @@ use crate::automation::{AutomationFuture, AutomationTransport};
 pub use boardcraft_mobile_edit_client::ItemImportError;
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
-    CellValue, ChangeTimeSession, ColumnTable, CreateColumn, CreateKanbanItem, DirectoryUser,
-    EditError, FileEntry, FilePage, GroupSelection, MainTableRead, MapQuery, MapReport, NameEdit,
-    RangeSelection, RecoveryRequest, RemoveColumnFile, ReorderColumns, SaveAutomationRule,
-    SaveDropdownOptions, SaveMapView, SaveStatusDefaults, SaveVisualView, SavedItem,
-    SavedStatusLabel, SavedView, SetColumnState, StatusCell, StatusDefaults, StatusEdit,
+    CellValue, ChangeTimeSession, ChartReport, ColumnTable, CreateColumn, CreateKanbanItem,
+    DirectoryUser, EditError, FileEntry, FilePage, GroupSelection, MainTableRead, MapQuery,
+    MapReport, NameEdit, RangeSelection, RecoveryRequest, RemoveColumnFile, ReorderColumns,
+    SaveAutomationRule, SaveDropdownOptions, SaveMapView, SaveStatusDefaults, SaveVisualView,
+    SavedItem, SavedStatusLabel, SavedView, SetColumnState, StatusCell, StatusDefaults, StatusEdit,
     StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TableWindow, TimeSessionOutcome,
     TrackedHistory, TypedCell, UploadColumnFile, UserPresentation, UserTimeFormat, ViewFacets,
     ViewFacetsQuery, ViewFilters, ViewPrincipal, VisualQuery, VisualReport,
@@ -436,6 +436,9 @@ pub trait BoardTransport: AutomationTransport {
     fn read_visual_report(&self, _: Uuid, _: Uuid, _: VisualQuery) -> BoardFuture<VisualReport> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn read_chart_report(&self, _: Uuid, _: Uuid, _: VisualQuery) -> BoardFuture<ChartReport> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn save_visual_view(&self, _: Uuid, _: SaveVisualView) -> BoardFuture<SavedView> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -596,6 +599,14 @@ impl Session {
         query: VisualQuery,
     ) -> BoardFuture<VisualReport> {
         self.transport.read_visual_report(board, view, query)
+    }
+    pub fn read_chart_report(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        query: VisualQuery,
+    ) -> BoardFuture<ChartReport> {
+        self.transport.read_chart_report(board, view, query)
     }
     pub fn save_visual_view(&self, board: Uuid, input: SaveVisualView) -> BoardFuture<SavedView> {
         self.transport.save_visual_view(board, input)
@@ -1529,6 +1540,15 @@ pub(crate) async fn read_visual_report(
 ) -> Result<VisualReport, EditError> {
     binding.read_visual_report(board, view, query.clone()).await
 }
+pub(crate) async fn read_chart_report(
+    binding: &Session,
+    board: Uuid,
+    view: Uuid,
+    query: &VisualQuery,
+    _: &BackgroundExecutor,
+) -> Result<ChartReport, EditError> {
+    binding.read_chart_report(board, view, query.clone()).await
+}
 pub(crate) async fn read_view_facets(
     binding: &Session,
     board: Uuid,
@@ -1745,6 +1765,9 @@ impl BoardTransport for FileFixtureTransport {
         query: VisualQuery,
     ) -> BoardFuture<VisualReport> {
         self.fallback.read_visual_report(b, v, query)
+    }
+    fn read_chart_report(&self, b: Uuid, v: Uuid, query: VisualQuery) -> BoardFuture<ChartReport> {
+        self.fallback.read_chart_report(b, v, query)
     }
     fn save_visual_view(&self, b: Uuid, input: SaveVisualView) -> BoardFuture<SavedView> {
         self.fallback.save_visual_view(b, input)

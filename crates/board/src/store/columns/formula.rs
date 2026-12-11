@@ -321,6 +321,102 @@ struct ItemInputs<'a> {
     dates: HashMap<&'a str, i64>,
 }
 
+pub(crate) struct ChartFormulaValues {
+    pub values: Vec<(Uuid, String)>,
+    pub excluded: usize,
+}
+
+/// Chart metrics reuse the cell evaluator and bound only the target dependency closure.
+pub(crate) fn chart_values(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    target: Uuid,
+    ids: &[Uuid],
+    today: i64,
+) -> Result<ChartFormulaValues, ColumnError> {
+    let columns = definitions(db, board)?;
+    let target_key = target.to_string();
+    if !columns.get(&target_key).is_some_and(|column| {
+        column.state == ColumnState::Active && column.kind == ColumnKind::Formula
+    }) {
+        return Err(ColumnError::Formula(
+            "The chart formula is unavailable.".into(),
+        ));
+    }
+    validate(&target_key, &columns).map_err(|error| {
+        ColumnError::Formula(format!("The chart formula is unavailable: {error}"))
+    })?;
+    fn include<'a>(
+        id: &'a str,
+        columns: &'a HashMap<String, Definition>,
+        dependencies: &mut HashSet<&'a str>,
+    ) {
+        if !dependencies.insert(id) {
+            return;
+        }
+        let column = &columns[id];
+        if column.kind == ColumnKind::Formula {
+            for reference in &column
+                .expression
+                .as_ref()
+                .expect("validated formula")
+                .references
+            {
+                include(reference, columns, dependencies);
+            }
+        }
+    }
+    let mut dependencies = HashSet::new();
+    include(&target_key, &columns, &mut dependencies);
+    if ids.len() > 10_000 {
+        return Err(ColumnError::Formula("Formula charts support up to 10,000 matching items. Narrow the view or widget filters to calculate the complete result.".into()));
+    }
+    if ids.len().saturating_mul(dependencies.len()) > 250_000 {
+        return Err(ColumnError::Formula("This formula chart exceeds 250,000 dependency evaluations. Narrow its filters to calculate the complete result.".into()));
+    }
+    let dependency_ids: Vec<Uuid> = dependencies.iter().map(|id| columns[*id].id).collect();
+    let rows = db.query(
+        "SELECT column_id,item_id,number_value::text,to_char(date_value,'YYYY-MM-DD')
+         FROM item_cells WHERE board_id=$1 AND item_id=ANY($2) AND column_id=ANY($3) LIMIT 250001",
+        &[&board.as_uuid(), &ids, &dependency_ids],
+    )?;
+    if rows.len() > 250_000 {
+        return Err(ColumnError::Formula("This formula chart exceeds 250,000 input cells. Narrow its filters to calculate the complete result.".into()));
+    }
+    let by_id: HashMap<_, _> = columns
+        .iter()
+        .map(|(key, column)| (column.id, key.as_str()))
+        .collect();
+    let mut inputs: HashMap<Uuid, ItemInputs<'_>> = HashMap::new();
+    for row in rows {
+        let key = by_id[&row.get::<_, Uuid>(0)];
+        let item = inputs.entry(row.get(1)).or_default();
+        if let Some(number) = row.get::<_, Option<&str>>(2) {
+            item.number(key, number);
+        }
+        if let Some(date) = row.get::<_, Option<&str>>(3) {
+            item.date(key, date);
+        }
+    }
+    let invalid = HashMap::new();
+    let target_column = &columns[&target_key];
+    let mut values = Vec::new();
+    for row in db.query("SELECT id,parent_item_id IS NOT NULL FROM board_items WHERE board_id=$1 AND id=ANY($2) ORDER BY id", &[&board.as_uuid(),&ids])? {
+        let id: Uuid = row.get(0);
+        let subitem: bool = row.get(1);
+        if !target_column.settings.scope.applies(subitem) { continue; }
+        let mut evaluator = ItemEvaluation {
+            columns: &columns, invalid: &invalid, inputs: inputs.remove(&id).unwrap_or_default(),
+            subitem, today, values: HashMap::new(),
+        };
+        if let Ok(number) = evaluator.value(&target_key) { values.push((id,number.to_string())); }
+    }
+    Ok(ChartFormulaValues {
+        excluded: ids.len() - values.len(),
+        values,
+    })
+}
+
 impl<'a> ItemInputs<'a> {
     fn number(&mut self, key: &'a str, value: &str) {
         if let Some(value) = Decimal::parse(value) {

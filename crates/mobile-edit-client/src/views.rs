@@ -2,6 +2,115 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ChartPoint {
+    pub key: String,
+    pub label: String,
+    pub value: f64,
+    pub color: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ChartSeries {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub points: Vec<ChartPoint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ChartWidgetResult {
+    pub id: String,
+    pub name: String,
+    pub kind: ChartWidgetKind,
+    pub total: f64,
+    pub matched_items: usize,
+    pub plotted_items: usize,
+    pub series: Vec<ChartSeries>,
+    pub issues: Vec<String>,
+    pub map_points: Option<Vec<MapPoint>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ChartReport {
+    pub board_id: Uuid,
+    pub view_id: Uuid,
+    pub view_revision: i64,
+    pub saved_view: SavedView,
+    pub board_revision: i64,
+    pub evaluated_at: String,
+    pub time_zone: String,
+    pub policy: String,
+    pub widgets: Vec<ChartWidgetResult>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartWidgetKind {
+    #[default]
+    Bar,
+    Pie,
+    Number,
+    StackedBar,
+    Line,
+    Area,
+    Donut,
+    Map,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartAggregationKind {
+    #[default]
+    Count,
+    Sum,
+    Average,
+    Min,
+    Max,
+    Median,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartDateBucket {
+    #[default]
+    Week,
+    Day,
+    Month,
+    Quarter,
+    Year,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ChartWidgetDefinition {
+    pub id: String,
+    pub name: String,
+    pub kind: ChartWidgetKind,
+    pub group_ids: Vec<String>,
+    pub filters: Vec<ViewFilter>,
+    pub filter_mode: ViewFilterMode,
+    pub filter_group: Option<ViewFilterGroup>,
+    pub breakdown_column_id: Option<String>,
+    pub date_column_id: Option<String>,
+    pub stack_column_id: Option<String>,
+    pub aggregation: ChartAggregationKind,
+    pub value_column_id: Option<String>,
+    pub date_bucket: ChartDateBucket,
+    pub include_empty: bool,
+    pub include_subitems: bool,
+    pub configuration_note: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ViewKind {
@@ -12,6 +121,7 @@ pub enum ViewKind {
     Calendar,
     Timeline,
     Gantt,
+    Charts,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +268,7 @@ impl ViewColumnWidth {
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ViewSettings {
+    pub chart_widgets: Vec<ChartWidgetDefinition>,
     pub search: String,
     pub location_column_id: Option<Uuid>,
     pub status_column_id: Option<Uuid>,
@@ -284,6 +395,13 @@ pub enum ViewValidation {
     SortDirection,
     Facets,
     Principals,
+    ChartWidget,
+    ChartLocation,
+    ChartMap,
+    ChartValue,
+    ChartAxis,
+    ChartDate,
+    ChartStack,
 }
 
 impl ViewValidation {
@@ -334,12 +452,44 @@ impl ViewValidation {
             "view_sort_direction" => Self::SortDirection,
             "view_facets" => Self::Facets,
             "view_principals" => Self::Principals,
+            "view_chart_widget" => Self::ChartWidget,
+            "view_chart_location" => Self::ChartLocation,
+            "view_chart_map" => Self::ChartMap,
+            "view_chart_value" => Self::ChartValue,
+            "view_chart_axis" => Self::ChartAxis,
+            "view_chart_date" => Self::ChartDate,
+            "view_chart_stack" => Self::ChartStack,
             _ => return None,
         })
     }
 
     fn description(self) -> (&'static str, &'static str) {
         match self {
+            Self::ChartWidget => (
+                "view_chart_widget",
+                "Use distinct widget identities and valid chart names.",
+            ),
+            Self::ChartLocation => (
+                "view_chart_location",
+                "Choose a Location column for the map.",
+            ),
+            Self::ChartMap => (
+                "view_chart_map",
+                "Maps use stored coordinates without numeric calculations, date axes, stacks or empty locations.",
+            ),
+            Self::ChartValue => (
+                "view_chart_value",
+                "Choose a Number or numeric Formula column for the chart calculation.",
+            ),
+            Self::ChartAxis => ("view_chart_axis", "Choose a stored chart breakdown column."),
+            Self::ChartDate => (
+                "view_chart_date",
+                "Date buckets require a Date or Timeline column.",
+            ),
+            Self::ChartStack => (
+                "view_chart_stack",
+                "Stacks require People, Status, Dropdown, Text or Checkbox values.",
+            ),
             Self::SettingsRequired => (
                 "view_settings_required",
                 "View settings and collections are required.",
@@ -691,6 +841,21 @@ pub struct MapReport {
     pub time_zone: String,
 }
 
+impl MapReport {
+    pub fn from_chart(report: &ChartReport, widget: &ChartWidgetResult) -> Self {
+        Self {
+            board_id: report.board_id,
+            view_id: report.view_id,
+            view_revision: report.view_revision,
+            matched_items: widget.matched_items,
+            points: widget.map_points.clone().unwrap_or_default(),
+            issues: widget.issues.clone(),
+            evaluated_at: report.evaluated_at.clone(),
+            time_zone: report.time_zone.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -840,6 +1005,31 @@ impl super::EditClient {
             return Err(super::EditError::Transport);
         }
         Ok(saved)
+    }
+
+    pub fn read_chart_report(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        query: &VisualQuery,
+    ) -> Result<ChartReport, super::EditError> {
+        let (report, _): (ChartReport, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/boards/{board}/views/{view}/charts"),
+            Some(serde_json::to_value(query).map_err(|_| super::EditError::InvalidDraft)?),
+        )?;
+        if report.board_id != board
+            || report.view_id != view
+            || report.view_revision < 1
+            || report.board_revision < 1
+            || report.saved_view.id != view
+            || report.saved_view.revision != report.view_revision
+            || report.saved_view.kind != ViewKind::Charts
+            || report.saved_view.settings.is_none()
+        {
+            return Err(super::EditError::Transport);
+        }
+        Ok(report)
     }
 
     pub fn read_visual_report(

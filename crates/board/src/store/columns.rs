@@ -10,6 +10,7 @@ pub use extraction::{
     ExtractionSettings, run_extraction, save_extracted_value,
 };
 mod formula;
+pub(crate) use formula::chart_values;
 pub use formula::{FormulaScope, FormulaSettings, FormulaValue};
 mod mirror;
 pub use mirror::{

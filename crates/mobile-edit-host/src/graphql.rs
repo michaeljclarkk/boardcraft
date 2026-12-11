@@ -995,6 +995,19 @@ impl Query {
         )?)
     }
 
+    fn chart_report(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        view_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlChartReport> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/views/{view_id}/charts"),
+            &input,
+        )?)
+    }
+
     fn visual_report(
         context: &GraphqlContext,
         board_id: Uuid,

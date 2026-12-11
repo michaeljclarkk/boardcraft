@@ -11,17 +11,17 @@ use crate::{
 use boardcraft_mobile_edit_client::{
     ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule,
     BoardIntegration, BoardRecord, BoardSummary, ButtonOutcome, CellEdit, ChangeBoardState,
-    ColumnTable, CopyBoardStructure, CreateBoard, CreateColumn, CreateKanbanItem, CreateMyWorkItem,
-    CreatedMyWorkItem, DirectoryUser, EditClient, EditError, FileEntry, FilePage, GroupSelection,
-    MY_WORK_WEB_PATH, MainTableRead, MapQuery, MapReport, MoveBoard, MyWorkData, MyWorkGroup,
-    MyWorkInput, MyWorkPreferences, NameEdit, NotificationInbox, PersonalProfile, QuickSearchKind,
-    QuickSearchPage, RangeSelection, RecoveryRequest, RemoveColumnFile, RenameBoard,
-    ReorderColumns, SaveAutomationRule, SaveBoardIntegration, SaveDropdownOptions, SaveMapView,
-    SaveMyWorkPreferences, SaveProfileTitle, SaveStatusDefaults, SaveVisualView, SavedItem,
-    SavedStatusLabel, SavedView, SetBoardAccess, SetBoardFolder, SetBoardTemplate, SetColumnState,
-    StatusCell, StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
-    TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFacets, ViewFacetsQuery,
-    ViewFilters, ViewPrincipal, VisualQuery, VisualReport, WorkspaceDetails,
+    ChartReport, ColumnTable, CopyBoardStructure, CreateBoard, CreateColumn, CreateKanbanItem,
+    CreateMyWorkItem, CreatedMyWorkItem, DirectoryUser, EditClient, EditError, FileEntry, FilePage,
+    GroupSelection, MY_WORK_WEB_PATH, MainTableRead, MapQuery, MapReport, MoveBoard, MyWorkData,
+    MyWorkGroup, MyWorkInput, MyWorkPreferences, NameEdit, NotificationInbox, PersonalProfile,
+    QuickSearchKind, QuickSearchPage, RangeSelection, RecoveryRequest, RemoveColumnFile,
+    RenameBoard, ReorderColumns, SaveAutomationRule, SaveBoardIntegration, SaveDropdownOptions,
+    SaveMapView, SaveMyWorkPreferences, SaveProfileTitle, SaveStatusDefaults, SaveVisualView,
+    SavedItem, SavedStatusLabel, SavedView, SetBoardAccess, SetBoardFolder, SetBoardTemplate,
+    SetColumnState, StatusCell, StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels,
+    StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFacets,
+    ViewFacetsQuery, ViewFilters, ViewPrincipal, VisualQuery, VisualReport, WorkspaceDetails,
 };
 use boardcraft_mobile_edit_client::{
     ChangeTimeSession, ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -194,6 +194,8 @@ impl NativeSessionTransport {
             .or_else(|| key.strip_prefix("calendar-view:"))
             .or_else(|| key.strip_prefix("timeline-view:"))
             .or_else(|| key.strip_prefix("gantt-view:"))
+            .or_else(|| key.strip_prefix("charts-view:"))
+            .or_else(|| key.strip_prefix("chart-widgets:"))
         {
             (suffix, 3)
         } else if let Some(suffix) = key
@@ -722,6 +724,14 @@ impl BoardTransport for NativeSessionTransport {
         query: VisualQuery,
     ) -> BoardFuture<VisualReport> {
         self.request(move |client| client.read_visual_report(board, view, &query))
+    }
+    fn read_chart_report(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        query: VisualQuery,
+    ) -> BoardFuture<ChartReport> {
+        self.request(move |client| client.read_chart_report(board, view, &query))
     }
     fn save_visual_view(&self, board: Uuid, input: SaveVisualView) -> BoardFuture<SavedView> {
         self.request(move |client| client.save_visual_view(board, &input))
@@ -1304,6 +1314,66 @@ mod tests {
                     .draft_file(&format!("{kind}-view:../draft"))
                     .is_err()
             );
+        }
+
+        let view = Uuid::new_v4();
+        let charts_key = format!("charts-view:{actor}:{board}:{view}");
+        let charts_file = transport.draft_file(&charts_key).unwrap();
+        let journal_key = format!("chart-widgets:{actor}:{board}:{view}");
+        let journal_file = transport.draft_file(&journal_key).unwrap();
+        assert_ne!(journal_file, charts_file);
+        let widget_id = format!("{view}-chart");
+        let widget = serde_json::json!({"id":widget_id,"name":"Chart","kind":"bar","aggregation":"count","date_bucket":"week","breakdown_column_id":"$name"});
+        let dashboard = serde_json::json!({"chart_widgets":[widget.clone()]}).to_string();
+        assert!(update_draft(&charts_file, None, Some(dashboard.clone())).unwrap());
+        let mut journal = serde_json::json!({});
+        journal[&widget_id] = serde_json::json!({"widget":widget,"revision":7});
+        let first = journal.to_string();
+        assert!(update_draft(&journal_file, None, Some(first.clone())).unwrap());
+        journal["imported:chart/second"] = serde_json::json!({"widget":{"id":"imported:chart/second","name":"Keep other widget","kind":"number"},"revision":7});
+        let second = journal.to_string();
+        assert!(update_draft(&journal_file, Some(first.clone()), Some(second.clone())).unwrap());
+        assert!(!update_draft(&journal_file, Some(first), None).unwrap());
+        let restored: serde_json::Value = serde_json::from_str(
+            &read_draft(&transport.draft_file(&journal_key).unwrap())
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(restored[&widget_id]["widget"]["id"], widget_id);
+        assert_eq!(restored[&widget_id]["revision"], 7);
+        assert_eq!(
+            restored["imported:chart/second"]["widget"]["name"],
+            "Keep other widget"
+        );
+        for other_key in [
+            format!("chart-widgets:{}:{board}:{view}", Uuid::new_v4()),
+            format!("chart-widgets:{actor}:{}:{view}", Uuid::new_v4()),
+            format!("chart-widgets:{actor}:{board}:{}", Uuid::new_v4()),
+        ] {
+            let other_file = transport.draft_file(&other_key).unwrap();
+            assert_ne!(other_file, journal_file);
+            assert_eq!(read_draft(&other_file).unwrap(), None);
+        }
+        journal.as_object_mut().unwrap().remove(&widget_id);
+        let removed = journal.to_string();
+        assert!(update_draft(&journal_file, Some(second), Some(removed.clone())).unwrap());
+        assert_eq!(read_draft(&journal_file).unwrap(), Some(removed.clone()));
+        assert_eq!(read_draft(&charts_file).unwrap(), Some(dashboard.clone()));
+        assert!(update_draft(&journal_file, Some(removed), None).unwrap());
+        assert!(update_draft(&charts_file, Some(dashboard), None).unwrap());
+        for kind in ["charts-view", "chart-widgets"] {
+            assert!(
+                transport
+                    .draft_file(&format!("{kind}:{actor}:{board}"))
+                    .is_err()
+            );
+            assert!(
+                transport
+                    .draft_file(&format!("{kind}:{actor}:{board}:{view}:extra"))
+                    .is_err()
+            );
+            assert!(transport.draft_file(&format!("{kind}:../draft")).is_err());
         }
 
         let entry_key = format!("item-entry:{actor}:{board}");

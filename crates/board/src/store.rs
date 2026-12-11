@@ -4,6 +4,7 @@ use postgres::{Client, Error};
 use crate::{Board, BoardId, Item, ItemId, RenameError, interactive_title};
 
 mod columns;
+pub(crate) use columns::chart_values;
 pub(crate) use columns::valid_location_coordinate;
 pub(crate) use columns::{PROGRESS_VALUE, exact_number, valid_date};
 mod connections;
@@ -785,6 +786,13 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0076_interval_views.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (76)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=77", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0077_chart_views.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (77)", &[])?;
     }
     tx.commit()
 }
