@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 95
+percent: 96
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -19,6 +19,8 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [ ] All supported views.
 
 ## Notes
+
+2026-12-12: The staged native month dialog raises verified Views **95 →96%**. Calendar/Timeline/Gantt share one retained Rust draft and canonical month; mobile uses the existing Base Dialog/scroll/input controls, while Windows/browser keep their desktop field and picker. Final signed Pixel C visibly verifies tentative November/Cancel, November Set and December restoration, editable year10000 and blur recentering, month-prefix completion, range rollback, Clear, native Back, outside dismissal, dock restoration and a touch drag into February2027 without changing the board. Source comparison corrected the backdrop, corners, title size, divider window and system-font inheritance. Final Windows/Chrome accept November and preserve December/popup Escape. Four focused GPUI checks pass2.71s across all3 kinds × both presentations; formatting and all builds pass. Concurrent `/root/kanban_ui` and `/root/kanban_platform`, plus read-only `/root/views_rules`, all GPT-6.1 Sol high; both editing agents stopped/restarted for the Base Dialog contract, no failed agent calls. Desktop segmented input, native font tracking/weight and motion, first-load month initialization, locale/rotation and earlier area gaps remain explicit. [Native month evidence](../docs/workflows.md#2026-12-12--staged-native-month-dialog).
 
 2026-12-12: Shared month containment and native focus raise verified Views **94 →95%**. Calendar/Timeline/Gantt reuse one Input suffix, retained picker and non-Tab-stop focus group. Focus is captured before popup opening; standard restoration and non-consuming blank-grid blur keep native dock visibility aligned with source. Final Windows/Chrome typed November and selected December; Chrome Gantt popup/Escape stayed in place. Final Pixel Timeline verified contained icon, popup→dock hidden, native Back→still hidden, blank-track tap→dock restored, November/Sydney and December/four rows. Same1904×1024 Chrome source/Rust Calendar comparison confirms containment; raw ISO120×24 versus source segmented136×28 field and Android native wheel remain explicit. Four focused GPUI checks pass1.49s, including all3 kinds × both presentations; formatting/all builds pass. Concurrent /root/kanban_ui, /root/kanban_platform and read-only /root/views_rules, GPT-6.1 Sol high, no failed calls. Next is the native month dialog/field behavior, after observing Clear. [Month-control evidence](../docs/workflows.md#2026-12-12--month-field-containment-and-mobile-focus).
 

@@ -1115,7 +1115,7 @@ fn hour_dial_minute(degrees: u16) -> u8 {
     0
 }
 
-fn mobile_date_accent() -> gpui_kit::Hsla {
+pub(in crate::groups) fn mobile_date_accent() -> gpui_kit::Hsla {
     // Reference Android colorPrimary/colorAccent, local to its shared chooser.
     gpui_kit::rgb(0xD41818).into()
 }
