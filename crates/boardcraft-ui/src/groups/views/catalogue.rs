@@ -206,11 +206,18 @@ impl ViewsDialog {
                     Ok((catalog, target)) => {
                         dialog.reading = false;
                         dialog.notice.clear();
+                        let renamed = match &operation {
+                            Operation::Save(input, false) if dialog.rename.as_ref().is_some_and(|(view, _)| view.id == input.id) => Some(input.id),
+                            _ => None,
+                        };
                         dialog.accept(catalog, cx);
                         if matches!(operation, Operation::Save(_, _)) {
                             dialog.rename = None;
                             dialog.rename_events = None;
                             dialog.proposed = None;
+                        }
+                        if let Some(id) = renamed {
+                            dialog.restore_tab_focus(id, w, cx);
                         }
                         if matches!(operation, Operation::Duplicate(_, _)) { dialog.duplicate = None; }
                         if let Some(id) = target {
@@ -307,6 +314,30 @@ impl ViewsDialog {
             w,
             cx,
         );
+    }
+
+    fn restore_tab_focus(&self, id: Uuid, w: &mut Window, cx: &Context<Self>) {
+        let Some(focus) = self.focus.get(&id).cloned() else {
+            return;
+        };
+        let dialog = cx.weak_entity();
+        w.on_next_frame(move |w, cx| {
+            let Some(dialog) = dialog.upgrade() else {
+                return;
+            };
+            let restore = {
+                let dialog = dialog.read(cx);
+                dialog.rename.is_none()
+                    && dialog.views.iter().any(|view| view.id == id)
+                    && dialog
+                        .owner
+                        .upgrade()
+                        .is_some_and(|owner| !owner.read(cx).presentation.is_touch())
+            };
+            if restore {
+                focus.focus(w, cx);
+            }
+        });
     }
 
     fn begin_rename(&mut self, view: SavedView, w: &mut Window, cx: &mut Context<Self>) {
@@ -870,9 +901,7 @@ impl ViewsDialog {
                     {
                         s.rename = None;
                         s.rename_events = None;
-                        if let Some(focus) = s.focus.get(&id) {
-                            focus.focus(w, cx);
-                        }
+                        s.restore_tab_focus(id, w, cx);
                         w.prevent_default();
                         cx.stop_propagation();
                         cx.notify();
@@ -903,7 +932,8 @@ impl ViewsDialog {
                     .focus
                     .entry(id)
                     .or_insert_with(|| cx.focus_handle())
-                    .clone();
+                    .clone()
+                    .tab_stop(selected);
                 tab = tab.child(
                     div()
                         .id(SharedString::from(format!("view-tab-{id}")))

@@ -3096,6 +3096,53 @@ fn canonical_catalogue_tabs_keep_overflow_active_and_keyboard_selection(cx: &mut
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
+        assert_eq!(w.find(format!("view-tab-{active}")).focused(), Some(true));
+        let selected_focus = w.focused(cx).unwrap();
+        for backwards in [false, true] {
+            let mut visited = Vec::new();
+            loop {
+                let focus = w
+                    .focused(cx)
+                    .expect("Tab traversal retains a focused control");
+                if !visited.is_empty() && focus == selected_focus {
+                    break;
+                }
+                assert!(
+                    visited.len() < 128,
+                    "Tab traversal must return to the selected tab"
+                );
+                assert!(
+                    !visited.contains(&focus),
+                    "Tab traversal repeats a control before the selected tab"
+                );
+                for id in (0..9)
+                    .map(|n| Uuid::from_u128(700 + n))
+                    .filter(|id| *id != active)
+                {
+                    if let Some(tab) = w.try_find(format!("view-tab-{id}")) {
+                        assert_ne!(
+                            tab.focused(),
+                            Some(true),
+                            "inactive view {id} is excluded from Tab traversal"
+                        );
+                    }
+                }
+                visited.push(focus);
+                if backwards {
+                    w.focus_prev(cx);
+                } else {
+                    w.focus_next(cx);
+                }
+                w.render_frame(cx);
+            }
+            assert_eq!(
+                visited
+                    .iter()
+                    .filter(|focus| **focus == selected_focus)
+                    .count(),
+                1
+            );
+        }
         w.press("home", cx);
     })
     .unwrap();
@@ -3112,7 +3159,31 @@ fn canonical_catalogue_tabs_keep_overflow_active_and_keyboard_selection(cx: &mut
             workspace.read(cx).message
         );
         assert_eq!(w.find(format!("view-tab-{main}")).selected(), Some(true));
+        assert_eq!(w.find(format!("view-tab-{main}")).focused(), Some(true));
         assert!(w.find(format!("row-{}", Uuid::from_u128(59))).visible());
+        w.press("right", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let next = Uuid::from_u128(701);
+        assert_eq!(
+            workspace.read(cx).destination(),
+            Some(BoardDestination::view(board, Some(next)))
+        );
+        assert_eq!(w.find(format!("view-tab-{next}")).focused(), Some(true));
+        w.press("left", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            workspace.read(cx).destination(),
+            Some(BoardDestination::view(board, Some(main)))
+        );
+        assert_eq!(w.find(format!("view-tab-{main}")).focused(), Some(true));
         w.press("end", cx);
     })
     .unwrap();
@@ -3124,6 +3195,7 @@ fn canonical_catalogue_tabs_keep_overflow_active_and_keyboard_selection(cx: &mut
             Some(BoardDestination::view(board, Some(active)))
         );
         assert!(w.find(format!("view-tab-{active}")).visible());
+        assert_eq!(w.find(format!("view-tab-{active}")).focused(), Some(true));
         w.click(format!("view-menu-{active}"), cx);
         w.render_frame(cx);
         let rename = w.find_by_label("Rename view");
@@ -3132,10 +3204,45 @@ fn canonical_catalogue_tabs_keep_overflow_active_and_keyboard_selection(cx: &mut
         assert!(w.find("view-inline-rename").visible());
         w.press("secondary-a", cx);
         w.input("Do not save this name", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("view-inline-rename").visible());
+        assert_eq!(
+            w.find("view-inline-rename").value(),
+            Some("Do not save this name")
+        );
+        // The failed save temporarily disabled the input; return to editing before Escape.
+        w.click("view-inline-rename", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("view-inline-rename").focused(), Some(true));
         w.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         assert!(w.try_find("view-inline-rename").is_none());
+        assert!(
+            w.simulate_next_frame(cx) > 0,
+            "Escape schedules focus after the tab remount"
+        );
+        w.render_frame(cx);
         assert_eq!(w.find(format!("view-tab-{active}")).label(), Some("Map 8"));
+        assert_eq!(
+            w.find(format!("view-tab-{active}")).focused(),
+            Some(true),
+            "Escape restores focus after the original tab remounts"
+        );
+        w.focus_next(cx);
+        w.render_frame(cx);
+        assert_ne!(w.find(format!("view-tab-{active}")).focused(), Some(true));
+        w.focus_prev(cx);
+        w.render_frame(cx);
+        assert_eq!(w.find(format!("view-tab-{active}")).focused(), Some(true));
         workspace.update(cx, |workspace, cx| {
             workspace.navigate(Some(BoardDestination::board(board)), w, cx)
         });
