@@ -711,6 +711,59 @@ fn charts_mobile_body_pans_and_editor_reflows_above_preview_with_fixed_dock(
         assert!(settings.bottom() <= preview.top() + px(1.));
         assert!(w.find("chart-native-dialog").visible());
         assert!(w.find("map-find-dock-overlay").visible());
+        w.click("chart-section-X-axis", cx);
+        w.render_frame(cx);
+        w.click(key_id("axis"), cx);
+        w.render_frame(cx);
+        assert_eq!(w.find(key_id("axis")).expanded(), Some(true));
+        assert!(w.try_find("map-find-dock-overlay").is_none());
+        w.press("escape", cx);
+        w.render_frame(cx);
+        let axis = screen.read(cx).charts.editor.as_ref().unwrap().choices["axis"].clone();
+        assert_eq!(w.find(key_id("axis")).expanded(), Some(false));
+        assert!(axis.read(cx).focus_handle(cx).is_focused(w));
+        assert!(
+            w.try_find("map-find-dock-overlay").is_none(),
+            "closing the popup retains its trigger focus"
+        );
+        w.click("chart-section-Y-axis", cx);
+        w.render_frame(cx);
+        assert!(!axis.read(cx).focus_handle(cx).contains_focused(w, cx));
+        assert!(w.find("map-find-dock-overlay").visible());
+        w.click(key_id("axis"), cx);
+        w.render_frame(cx);
+        assert_eq!(w.find(key_id("axis")).expanded(), Some(true));
+        assert!(w.try_find("map-find-dock-overlay").is_none());
+        // The initial Group selection follows the fixture's sole Assignee option.
+        w.press("up", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let screen = table.read(cx).map_view.clone().unwrap();
+        let axis = screen.read(cx).charts.editor.as_ref().unwrap().choices["axis"].clone();
+        assert_eq!(w.find(key_id("axis")).expanded(), Some(false));
+        assert_eq!(
+            screen
+                .read(cx)
+                .charts
+                .editor
+                .as_ref()
+                .unwrap()
+                .draft
+                .widget
+                .breakdown_column_id
+                .as_deref(),
+            Some(Uuid::from_u128(500).to_string().as_str())
+        );
+        assert!(axis.read(cx).focus_handle(cx).is_focused(w));
+        assert!(w.try_find("map-find-dock-overlay").is_none());
+        w.click("chart-section-X-axis", cx);
+        w.render_frame(cx);
+        assert!(!axis.read(cx).focus_handle(cx).contains_focused(w, cx));
+        assert!(w.find("map-find-dock-overlay").visible());
         let title = screen
             .read(cx)
             .charts

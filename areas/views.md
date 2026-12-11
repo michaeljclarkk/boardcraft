@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 90
+percent: 91
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -19,6 +19,8 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [ ] All supported views.
 
 ## Notes
+
+2026-12-11: Chart selector focus closes one recorded native behavior gap, **90 →91%**. The shared editor now derives editing from title or any live selector's dynamic focus handle; existing subscriptions keep popup/list/trigger transitions current without another Boolean or renderer. CU on Tuesday and signed Rust A verified dock visible after title blur → hidden while Location popup opens → hidden after confirming current Location → visible on disclosure blur. Final Windows/Chrome open and dismiss the same selector with their desktop layout; Bar1/4, Map4 and Numbers25 remain. Nine Charts tests, formatting and all builds pass. Expanded Map Location is still incorrectly stacked/padded compared with source's compact inline row; that is next. Concurrent `/root/kanban_ui` and `/root/kanban_platform`, GPT-6.1 Sol high, no failed calls. [Focus evidence](../docs/workflows.md#2026-12-11--chart-selector-focus-and-native-dock).
 
 2026-12-11: Canonical catalogue and Table projection raise verified Views **75 →90%**. One shared owner supplies real Main, eight supported creation kinds, rename/duplicate/share, protected Main, overflow/keyboard selection and personal order/defaults. Table reuses ViewScreen/MapDraft and row windows for real filters/sorts/columns/grouping, canonical counts, retained drafts and revision recovery. Windows created/configured/duplicated the linked Table and verified sort/hide with Reset/Discard and Copied feedback. Native Move to first reached the phone and final Chrome; browser restored order. Plain browser board/item links now resolve the remembered view and preserve the item suffix. Final Pixel G matches source picker margins/search height/close glyph and canonical palette, and native Back closes only the picker. All final clients reopen Main with five originals. Final13 shared checks, client/HTTP/store checks, formatting and all three builds pass. Live deletion, presets and drag appearance remain unverified alongside earlier chart/OS/shell gaps; not100%. Concurrent `/root/kanban_ui`, `/root/kanban_platform`, `/root/views_rules`, all GPT-6.1 Sol high; first UI interrupt failed before dispatch, retry succeeded. [Catalogue evidence and IDs](../docs/workflows.md#2026-12-11--saved-view-catalogue-and-table-projection).
 

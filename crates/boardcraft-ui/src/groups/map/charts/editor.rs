@@ -92,13 +92,15 @@ impl ViewScreen {
     pub(in crate::groups::map) fn has_chart_overlay(&self) -> bool {
         self.is_charts() && (self.charts.editor.is_some() || self.charts.fullscreen.is_some())
     }
-    pub(in crate::groups::map) fn chart_title_focused(&self, w: &Window, cx: &App) -> bool {
+    pub(in crate::groups::map) fn chart_editor_input_focused(&self, w: &Window, cx: &App) -> bool {
         !self.charts.saving
-            && self
-                .charts
-                .editor
-                .as_ref()
-                .is_some_and(|editor| editor.title.read(cx).focus_handle(cx).is_focused(w))
+            && self.charts.editor.as_ref().is_some_and(|editor| {
+                editor.title.read(cx).focus_handle(cx).is_focused(w)
+                    || editor
+                        .choices
+                        .values()
+                        .any(|choice| choice.read(cx).focus_handle(cx).contains_focused(w, cx))
+            })
     }
     pub(in crate::groups::map) fn dismiss_charts_overlay(
         &mut self,
@@ -580,6 +582,10 @@ impl ViewScreen {
                 .position(|c| c.id == selected)
                 .map(IndexPath::new);
             let state = cx.new(|cx| SelectState::new(choices, index, w, cx));
+            let focus = state.read(cx).focus_handle(cx);
+            let focus_in = cx.on_focus_in(&focus, w, |_, _, cx| cx.notify());
+            let focus_out = cx.on_focus_out(&focus, w, |_, _, _, cx| cx.notify());
+            let observed = cx.observe(&state, |_, _, cx| cx.notify());
             let event = cx.subscribe_in(&state, w, move |screen, _, event, w, cx| {
                 if let SelectEvent::Confirm(Some(value)) = event {
                     let value = value.clone();
@@ -617,7 +623,9 @@ impl ViewScreen {
             });
             let editor = self.charts.editor.as_mut().unwrap();
             editor.choices.insert(key.into(), state);
-            editor._choice_events.push(event);
+            editor
+                ._choice_events
+                .extend([event, focus_in, focus_out, observed]);
         }
     }
     fn save_chart_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) {
