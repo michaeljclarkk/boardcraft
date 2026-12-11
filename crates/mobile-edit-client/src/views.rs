@@ -8,6 +8,7 @@ pub enum ViewKind {
     #[default]
     Table,
     Map,
+    Kanban,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +157,7 @@ impl ViewColumnWidth {
 pub struct ViewSettings {
     pub search: String,
     pub location_column_id: Option<Uuid>,
+    pub status_column_id: Option<Uuid>,
     pub configuration_note: Option<String>,
     pub filters: Vec<ViewFilter>,
     pub filter_mode: ViewFilterMode,
@@ -263,6 +265,7 @@ pub enum ViewValidation {
     People,
     GroupBy,
     Location,
+    Kanban,
     CollapsedGroups,
     CollapsedUnique,
     Widths,
@@ -310,6 +313,7 @@ impl ViewValidation {
             "view_people" => Self::People,
             "view_group_by" => Self::GroupBy,
             "view_location" => Self::Location,
+            "view_kanban" => Self::Kanban,
             "view_collapsed_groups" => Self::CollapsedGroups,
             "view_collapsed_unique" => Self::CollapsedUnique,
             "view_widths" => Self::Widths,
@@ -435,6 +439,10 @@ impl ViewValidation {
             Self::Location => (
                 "view_location",
                 "Maps require a Location column with stored coordinates.",
+            ),
+            Self::Kanban => (
+                "view_kanban",
+                "Choose the same Status column for Kanban and Group by.",
             ),
             Self::CollapsedGroups => ("view_collapsed_groups", "Choose this view's status groups."),
             Self::CollapsedUnique => ("view_collapsed_unique", "Use distinct collapsed groups."),
@@ -569,11 +577,50 @@ impl SaveMapView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+pub struct SaveKanbanView {
+    pub id: Uuid,
+    pub name: String,
+    pub expected_revision: i64,
+    pub settings: ViewSettings,
+}
+
+impl SaveKanbanView {
+    pub fn new(id: Uuid, name: String, expected_revision: i64, settings: ViewSettings) -> Self {
+        Self {
+            id,
+            name,
+            expected_revision,
+            settings,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct MapQuery {
     pub settings: Option<ViewSettings>,
 }
 
 impl MapQuery {
+    pub fn saved() -> Self {
+        Self { settings: None }
+    }
+    pub fn preview(settings: ViewSettings) -> Self {
+        Self {
+            settings: Some(settings),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct KanbanQuery {
+    pub settings: Option<ViewSettings>,
+}
+
+impl KanbanQuery {
     pub fn saved() -> Self {
         Self { settings: None }
     }
@@ -609,6 +656,69 @@ pub struct MapReport {
     pub evaluated_at: String,
     #[serde(default)]
     pub time_zone: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct KanbanLane {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub total: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct KanbanCard {
+    pub id: Uuid,
+    pub name: String,
+    pub revision: i64,
+    pub group_id: String,
+    pub status_label_id: Option<String>,
+    pub people: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct KanbanReport {
+    pub board_id: Uuid,
+    pub view_id: Uuid,
+    pub view_revision: i64,
+    pub board_revision: i64,
+    pub matched_items: usize,
+    pub lanes: Vec<KanbanLane>,
+    pub cards: Vec<KanbanCard>,
+    pub issues: Vec<String>,
+    pub people_column_id: Option<Uuid>,
+    pub people_column_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CreateKanbanItem {
+    pub id: Uuid,
+    pub expected_view_revision: i64,
+    pub name: String,
+    pub status_label_id: Option<String>,
+}
+impl CreateKanbanItem {
+    pub fn new(
+        id: Uuid,
+        expected_view_revision: i64,
+        name: String,
+        status_label_id: Option<String>,
+    ) -> Self {
+        Self {
+            id,
+            expected_view_revision,
+            name,
+            status_label_id,
+        }
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -681,6 +791,64 @@ impl super::EditClient {
             || !saved.shared
             || saved.revision < 1
         {
+            return Err(super::EditError::Transport);
+        }
+        Ok(saved)
+    }
+
+    pub fn read_kanban_report(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        query: &KanbanQuery,
+    ) -> Result<KanbanReport, super::EditError> {
+        let (report, _): (KanbanReport, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/boards/{board}/views/{view}/kanban"),
+            Some(serde_json::to_value(query).map_err(|_| super::EditError::InvalidDraft)?),
+        )?;
+        if report.board_id != board
+            || report.view_id != view
+            || report.view_revision < 1
+            || report.board_revision < 1
+        {
+            return Err(super::EditError::Transport);
+        }
+        Ok(report)
+    }
+
+    pub fn save_kanban_view(
+        &self,
+        board: Uuid,
+        input: &SaveKanbanView,
+    ) -> Result<SavedView, super::EditError> {
+        let (saved, _): (SavedView, _) = self.gql_as(
+            "PUT",
+            &format!("/navigation/boards/{board}/kanban-views"),
+            Some(serde_json::to_value(input).map_err(|_| super::EditError::InvalidDraft)?),
+        )?;
+        if saved.id != input.id
+            || saved.kind != ViewKind::Kanban
+            || !saved.shared
+            || saved.revision < 1
+        {
+            return Err(super::EditError::Transport);
+        }
+        Ok(saved)
+    }
+
+    pub fn create_kanban_item(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        input: &CreateKanbanItem,
+    ) -> Result<super::SavedItem, super::EditError> {
+        let (saved, _): (super::SavedItem, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/boards/{board}/views/{view}/kanban/items"),
+            Some(serde_json::to_value(input).map_err(|_| super::EditError::InvalidDraft)?),
+        )?;
+        if saved.id != input.id || saved.revision < 1 {
             return Err(super::EditError::Transport);
         }
         Ok(saved)

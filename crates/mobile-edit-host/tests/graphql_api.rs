@@ -80,6 +80,211 @@ fn payload(reply: &Value, field: &str) -> Value {
 }
 
 #[test]
+fn kanban_views_keep_real_groups_and_recover_accepted_lane_creation() {
+    let f = Fixture::with_titles(["Alpha", "Zulu"]);
+    let owner = f.seed_account("kanban-owner", "password", Role::Owner);
+    f.set_creator(owner);
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "kanban-owner", "password").unwrap();
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Kanban',0,true,false)",&[&workspace,&owner]).unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Kanban',position=0 WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND kind='status'",
+            &[&f.board],
+        )
+        .unwrap()
+        .get(0);
+    let people = Uuid::new_v4();
+    db.execute("INSERT INTO board_columns(id,board_id,title,kind,position) VALUES($1,$2,'Person','people',1)",&[&people,&f.board]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,value) VALUES($1,$2,$3,'status',1,'working')",&[&f.board,&status,&FIRST]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,people) VALUES($1,$2,$3,'people',1,$4)",&[&f.board,&people,&FIRST,&vec![owner.to_string()]]).unwrap();
+    let id = Uuid::new_v4();
+    let call = |document: &str, variables: Value| {
+        let response = gql(
+            host.port,
+            Some(token.encoded()),
+            json!({"query":document,"variables":variables}),
+        );
+        assert_eq!(response.status, 200, "{}", response.body);
+        json_body(&response)
+    };
+    let save = "mutation($b:UUID!,$i:String!){saveKanbanView(boardId:$b,input:$i){id kind revision settings{statusColumnId groupByColumnId}}}";
+    let settings =
+        json!({"status_column_id":status,"sorts":[{"column_id":"$name","direction":"desc"}]});
+    let saved = call(
+        save,
+        json!({"b":f.board,"i":json!({"id":id,"name":"Workflow","expected_revision":0,"settings":settings}).to_string()}),
+    );
+    assert!(saved.get("errors").is_none(), "{saved}");
+    assert_eq!(saved["data"]["saveKanbanView"]["kind"], "kanban");
+    assert_eq!(
+        saved["data"]["saveKanbanView"]["settings"]["groupByColumnId"],
+        status.to_string()
+    );
+    let report = "query($b:UUID!,$v:UUID!,$i:String!){kanbanReport(boardId:$b,viewId:$v,input:$i){matchedItems issues peopleColumnId peopleColumnName lanes{id name total} cards{id name revision groupId statusLabelId people}}}";
+    let accepted = call(report, json!({"b":f.board,"v":id,"i":"{}"}));
+    assert!(accepted.get("errors").is_none(), "{accepted}");
+    let accepted = &accepted["data"]["kanbanReport"];
+    assert_eq!(accepted["matchedItems"], 2);
+    assert_eq!(accepted["cards"][0]["name"], "Zulu");
+    assert_eq!(accepted["cards"][1]["people"], json!([owner.to_string()]));
+    assert_eq!(accepted["cards"][1]["groupId"], "main");
+    assert_eq!(
+        accepted["lanes"].as_array().unwrap().last().unwrap()["name"],
+        "Blank"
+    );
+    assert!(
+        accepted["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|lane| lane["total"] == 0)
+    );
+    let preview = call(
+        report,
+        json!({"b":f.board,"v":id,"i":json!({"settings":{"status_column_id":status,"group_by_column_id":status,"search":"Alpha","hidden_column_ids":[people.to_string()]}}).to_string()}),
+    );
+    assert!(preview.get("errors").is_none(), "{preview}");
+    assert_eq!(preview["data"]["kanbanReport"]["matchedItems"], 1);
+    assert!(preview["data"]["kanbanReport"]["peopleColumnId"].is_null());
+    for sort in [json!({"column_id":status}), json!({"column_id":people})] {
+        let sorted = call(
+            report,
+            json!({"b":f.board,"v":id,"i":json!({"settings":{"status_column_id":status,"group_by_column_id":status,"sorts":[sort]}}).to_string()}),
+        );
+        assert!(sorted.get("errors").is_none(), "{sorted}");
+        assert_eq!(
+            sorted["data"]["kanbanReport"]["cards"][0]["id"],
+            FIRST.to_string()
+        );
+    }
+    let create = "mutation($b:UUID!,$v:UUID!,$i:String!){createKanbanItem(boardId:$b,viewId:$v,input:$i){id title revision groupId}}";
+    let new_id = Uuid::new_v4();
+    let draft =
+        json!({"id":new_id,"expected_view_revision":1,"name":"New card","status_label_id":"done"});
+    let created = call(create, json!({"b":f.board,"v":id,"i":draft.to_string()}));
+    assert!(created.get("errors").is_none(), "{created}");
+    assert_eq!(created["data"]["createKanbanItem"]["groupId"], "main");
+    assert_eq!(
+        db.query_one(
+            "SELECT value FROM item_cells WHERE item_id=$1 AND column_id=$2",
+            &[&new_id, &status]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "done"
+    );
+    db.execute(
+        "UPDATE board_items SET title='Accepted later edit',revision=revision+1 WHERE id=$1",
+        &[&new_id],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE item_cells SET value='working' WHERE item_id=$1 AND column_id=$2",
+        &[&new_id, &status],
+    )
+    .unwrap();
+    let retried = call(create, json!({"b":f.board,"v":id,"i":draft.to_string()}));
+    assert!(retried.get("errors").is_none(), "{retried}");
+    assert_eq!(
+        retried["data"]["createKanbanItem"]["title"],
+        "Accepted later edit"
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT value FROM item_cells WHERE item_id=$1 AND column_id=$2",
+            &[&new_id, &status]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "working"
+    );
+    let stale = call(
+        create,
+        json!({"b":f.board,"v":id,"i":json!({"id":Uuid::new_v4(),"expected_view_revision":2,"name":"Stale","status_label_id":null}).to_string()}),
+    );
+    assert!(stale.get("errors").is_some(), "{stale}");
+    let invalid = call(
+        save,
+        json!({"b":f.board,"i":json!({"id":Uuid::new_v4(),"name":"Invalid","expected_revision":0,"settings":{"status_column_id":people}}).to_string()}),
+    );
+    assert!(invalid.get("errors").is_some(), "{invalid}");
+    db.execute(
+        "UPDATE status_labels SET state=1 WHERE column_id=$1 AND key='working'",
+        &[&status],
+    )
+    .unwrap();
+    {
+        let mut tx = db.transaction().unwrap();
+        let board = BoardId::new(f.board).unwrap();
+        assert!(
+            boardcraft_board::columns::set_status(
+                &mut tx,
+                board,
+                status,
+                ItemId::new(FIRST).unwrap(),
+                1,
+                Some("working".into())
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            boardcraft_board::columns::set_status(
+                &mut tx,
+                board,
+                status,
+                ItemId::new(SECOND).unwrap(),
+                1,
+                Some("working".into())
+            ),
+            Err(boardcraft_board::columns::Error::Invalid)
+        ));
+        tx.commit().unwrap();
+    }
+    let archived_create = call(
+        create,
+        json!({"b":f.board,"v":id,"i":json!({"id":Uuid::new_v4(),"expected_view_revision":1,"name":"Inactive lane","status_label_id":"working"}).to_string()}),
+    );
+    assert!(archived_create.get("errors").is_some(), "{archived_create}");
+    db.execute(
+        "UPDATE status_labels SET state=0 WHERE column_id=$1 AND key='working'",
+        &[&status],
+    )
+    .unwrap();
+    db.execute("INSERT INTO board_items(id,board_id,group_id,title,position) SELECT gen_random_uuid(),$1,'main','Overflow card',generate_series(4,50004)",&[&f.board]).unwrap();
+    let bounded = call(report, json!({"b":f.board,"v":id,"i":"{}"}));
+    assert!(bounded.get("errors").is_none(), "{bounded}");
+    assert_eq!(bounded["data"]["kanbanReport"]["matchedItems"], 50004);
+    assert_eq!(bounded["data"]["kanbanReport"]["cards"], json!([]));
+    assert_eq!(bounded["data"]["kanbanReport"]["lanes"], json!([]));
+    assert!(
+        bounded["data"]["kanbanReport"]["issues"][0]
+            .as_str()
+            .unwrap()
+            .contains("50,000")
+    );
+    db.execute("UPDATE board_columns SET state=1 WHERE id=$1", &[&status])
+        .unwrap();
+    let unavailable = call(report, json!({"b":f.board,"v":id,"i":"{}"}));
+    assert!(unavailable.get("errors").is_none(), "{unavailable}");
+    assert_eq!(unavailable["data"]["kanbanReport"]["cards"], json!([]));
+    assert!(
+        !unavailable["data"]["kanbanReport"]["issues"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn map_views_share_canonical_settings_isolate_previews_and_enforce_bounds() {
     use boardcraft_mobile_edit_client::{
         EditClient, EditError, MapQuery, SaveMapView, ViewColumnWidth, ViewFacetsQuery, ViewFilter,

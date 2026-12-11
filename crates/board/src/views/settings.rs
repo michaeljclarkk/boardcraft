@@ -1,4 +1,4 @@
-//! The saved Map settings and its query inputs.
+//! Saved view settings and their query inputs.
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -148,6 +148,7 @@ impl ViewColumnWidth {
 pub struct ViewSettings {
     pub search: String,
     pub location_column_id: Option<Uuid>,
+    pub status_column_id: Option<Uuid>,
     pub configuration_note: Option<String>,
     pub filters: Vec<ViewFilter>,
     pub filter_mode: ViewFilterMode,

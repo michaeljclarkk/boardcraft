@@ -11,17 +11,17 @@ use crate::{
 use boardcraft_mobile_edit_client::{
     ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule,
     BoardIntegration, BoardRecord, BoardSummary, ButtonOutcome, CellEdit, ChangeBoardState,
-    ColumnTable, CopyBoardStructure, CreateBoard, CreateColumn, CreateMyWorkItem,
+    ColumnTable, CopyBoardStructure, CreateBoard, CreateColumn, CreateKanbanItem, CreateMyWorkItem,
     CreatedMyWorkItem, DirectoryUser, EditClient, EditError, FileEntry, FilePage, GroupSelection,
-    MY_WORK_WEB_PATH, MainTableRead, MapQuery, MapReport, MoveBoard, MyWorkData, MyWorkGroup,
-    MyWorkInput, MyWorkPreferences, NameEdit, NotificationInbox, PersonalProfile, QuickSearchKind,
-    QuickSearchPage, RangeSelection, RecoveryRequest, RemoveColumnFile, RenameBoard,
-    ReorderColumns, SaveAutomationRule, SaveBoardIntegration, SaveDropdownOptions, SaveMapView,
-    SaveMyWorkPreferences, SaveProfileTitle, SaveStatusDefaults, SavedItem, SavedStatusLabel,
-    SavedView, SetBoardAccess, SetBoardFolder, SetBoardTemplate, SetColumnState, StatusCell,
-    StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
-    TableWindow, TypedCell, UploadColumnFile, ViewFacets, ViewFacetsQuery, ViewFilters,
-    ViewPrincipal, WorkspaceDetails,
+    KanbanQuery, KanbanReport, MY_WORK_WEB_PATH, MainTableRead, MapQuery, MapReport, MoveBoard,
+    MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences, NameEdit, NotificationInbox,
+    PersonalProfile, QuickSearchKind, QuickSearchPage, RangeSelection, RecoveryRequest,
+    RemoveColumnFile, RenameBoard, ReorderColumns, SaveAutomationRule, SaveBoardIntegration,
+    SaveDropdownOptions, SaveKanbanView, SaveMapView, SaveMyWorkPreferences, SaveProfileTitle,
+    SaveStatusDefaults, SavedItem, SavedStatusLabel, SavedView, SetBoardAccess, SetBoardFolder,
+    SetBoardTemplate, SetColumnState, StatusCell, StatusDefaults, StatusEdit, StatusLabelEdit,
+    StatusLabels, StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFacets,
+    ViewFacetsQuery, ViewFilters, ViewPrincipal, WorkspaceDetails,
 };
 use boardcraft_mobile_edit_client::{
     ChangeTimeSession, ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -190,6 +190,7 @@ impl NativeSessionTransport {
         let (suffix, count) = if let Some(suffix) = key
             .strip_prefix("status-labels:")
             .or_else(|| key.strip_prefix("map-view:"))
+            .or_else(|| key.strip_prefix("kanban-view:"))
         {
             (suffix, 3)
         } else if let Some(suffix) = key
@@ -296,6 +297,9 @@ impl AutomationTransport for NativeSessionTransport {
 }
 
 impl BoardTransport for NativeSessionTransport {
+    fn web_origin(&self) -> String {
+        self.client.origin()
+    }
     fn upload_item_import(
         &self,
         board: Uuid,
@@ -707,6 +711,25 @@ impl BoardTransport for NativeSessionTransport {
     }
     fn save_map_view(&self, board: Uuid, input: SaveMapView) -> BoardFuture<SavedView> {
         self.request(move |client| client.save_map_view(board, &input))
+    }
+    fn read_kanban_report(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        query: KanbanQuery,
+    ) -> BoardFuture<KanbanReport> {
+        self.request(move |client| client.read_kanban_report(board, view, &query))
+    }
+    fn save_kanban_view(&self, board: Uuid, input: SaveKanbanView) -> BoardFuture<SavedView> {
+        self.request(move |client| client.save_kanban_view(board, &input))
+    }
+    fn create_kanban_item(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        input: CreateKanbanItem,
+    ) -> BoardFuture<SavedItem> {
+        self.request(move |client| client.create_kanban_item(board, view, &input))
     }
     fn save_view(
         &self,
@@ -1194,6 +1217,92 @@ mod tests {
                 .is_err()
         );
         assert!(transport.draft_file("map-view:../draft").is_err());
+        let kanban_key = format!("kanban-view:{actor}:{board}:{column}");
+        let kanban_file = transport.draft_file(&kanban_key).unwrap();
+        assert!(kanban_file.starts_with(&directory));
+        assert_ne!(kanban_file, map_file);
+        let kanban_draft =
+            serde_json::json!({"status_column_id": column, "group_by_column_id": column})
+                .to_string();
+        assert!(update_draft(&kanban_file, None, Some(kanban_draft.clone())).unwrap());
+        assert_eq!(
+            read_draft(&transport.draft_file(&kanban_key).unwrap()).unwrap(),
+            Some(kanban_draft.clone())
+        );
+        assert!(update_draft(&kanban_file, Some(kanban_draft), None).unwrap());
+        assert_eq!(read_draft(&kanban_file).unwrap(), None);
+        assert!(
+            transport
+                .draft_file(&format!("kanban-view:{actor}:{board}"))
+                .is_err()
+        );
+        assert!(
+            transport
+                .draft_file(&format!("kanban-view:{actor}:{board}:{column}:extra"))
+                .is_err()
+        );
+        assert!(transport.draft_file("kanban-view:../draft").is_err());
+        let entry_key = format!("item-entry:{actor}:{board}");
+        let entry_file = transport.draft_file(&entry_key).unwrap();
+        let other_actor = transport
+            .draft_file(&format!("item-entry:{}:{board}", Uuid::new_v4()))
+            .unwrap();
+        let other_board = transport
+            .draft_file(&format!("item-entry:{actor}:{}", Uuid::new_v4()))
+            .unwrap();
+        assert_ne!(entry_file, other_actor);
+        assert_ne!(entry_file, other_board);
+        assert_ne!(entry_file, kanban_file);
+        let lane = format!("kanban:{column}:done");
+        let blank = format!("kanban:{column}:");
+        let other_column_lane = format!("kanban:{}:done", Uuid::new_v4());
+        let mut entries =
+            serde_json::json!({"g-a":{"id":Uuid::new_v4(),"title":"Keep table draft"}});
+        entries[&lane] = serde_json::json!({"id":item,"title":"  Retained Kanban name  "});
+        let initial_entries = entries.to_string();
+        assert!(update_draft(&entry_file, None, Some(initial_entries.clone())).unwrap());
+        assert_eq!(
+            read_draft(&transport.draft_file(&entry_key).unwrap()).unwrap(),
+            Some(initial_entries.clone())
+        );
+        assert_eq!(read_draft(&other_actor).unwrap(), None);
+        assert_eq!(read_draft(&other_board).unwrap(), None);
+        entries[&blank] = serde_json::json!({"id":Uuid::new_v4(),"title":"Blank lane draft"});
+        entries[&other_column_lane] =
+            serde_json::json!({"id":Uuid::new_v4(),"title":"Other column draft"});
+        entries[&lane]["title"] = serde_json::json!("");
+        let cleared_name = entries.to_string();
+        assert!(
+            update_draft(
+                &entry_file,
+                Some(initial_entries.clone()),
+                Some(cleared_name.clone())
+            )
+            .unwrap()
+        );
+        assert!(!update_draft(&entry_file, Some(initial_entries), None).unwrap());
+        let restored: serde_json::Value =
+            serde_json::from_str(&read_draft(&entry_file).unwrap().unwrap()).unwrap();
+        assert_eq!(restored[&lane]["id"], item.to_string());
+        assert_eq!(restored[&lane]["title"], "");
+        assert_eq!(restored[&blank]["title"], "Blank lane draft");
+        assert_eq!(restored[&other_column_lane]["title"], "Other column draft");
+        assert_eq!(restored["g-a"]["title"], "Keep table draft");
+        assert!(update_draft(&other_actor, None, Some("other actor entries".into())).unwrap());
+        assert_eq!(read_draft(&entry_file).unwrap(), Some(cleared_name.clone()));
+        assert!(update_draft(&entry_file, Some(cleared_name), None).unwrap());
+        assert_eq!(read_draft(&entry_file).unwrap(), None);
+        assert_eq!(
+            read_draft(&other_actor).unwrap().as_deref(),
+            Some("other actor entries")
+        );
+        assert!(
+            transport
+                .draft_file(&format!("item-entry:{actor}:{board}:extra"))
+                .is_err()
+        );
+        assert!(transport.draft_file("item-entry:../draft").is_err());
+
         assert!(
             transport
                 .draft_file(&format!("bulk-status:{actor}:{board}"))

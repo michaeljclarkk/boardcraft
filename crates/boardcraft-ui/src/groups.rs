@@ -24,7 +24,7 @@ use gpui_kit::{
         button::Button,
         checkbox::Checkbox,
         input::{Input, InputEvent, InputState},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         scroll::{Scrollbar, ScrollbarMode},
     },
     div,
@@ -171,10 +171,9 @@ async fn read_item_entry_drafts(
         .transpose()
         .map_err(|_| ())?
         .unwrap_or_default();
-    if drafts
-        .values()
-        .any(|draft| draft.id.is_nil() || draft.title.is_empty())
-    {
+    if drafts.iter().any(|(group, draft)| {
+        draft.id.is_nil() || (draft.title.is_empty() && !group.starts_with("kanban:"))
+    }) {
         return Err(());
     }
     Ok((raw, drafts))
@@ -228,7 +227,7 @@ pub struct Table {
     board: Uuid,
     board_name: String,
     view_name: Option<String>,
-    map_view: Option<Entity<map::MapView>>,
+    map_view: Option<Entity<map::ViewScreen>>,
     automation_panel: Option<Entity<AutomationPanel>>,
     _automation_subscription: Option<Subscription>,
     automation_events: Vec<Subscription>,
@@ -507,7 +506,7 @@ impl Table {
         let (read, columns) =
             row_windows::refresh_filtered_structure(binding, board, search, &view.filters).await?;
         let first = if let Some(columns) = columns.as_ref().filter(|_| {
-            read.is_structure() && view.kind != boardcraft_mobile_edit_client::ViewKind::Map
+            read.is_structure() && view.kind == boardcraft_mobile_edit_client::ViewKind::Table
         }) {
             row_windows::first_projection_window(
                 binding,
@@ -1844,6 +1843,276 @@ impl Table {
         }
         cx.notify();
     }
+    fn item_options(
+        &self,
+        menu: PopupMenu,
+        weak: WeakEntity<Table>,
+        item_id: Uuid,
+        title: String,
+        subitem: bool,
+        editable: bool,
+        manageable: bool,
+        visual_view: Option<Uuid>,
+    ) -> PopupMenu {
+        let activity = weak.clone();
+        let activity_title = title.clone();
+        let updates = PopupMenuItem::new("Open updates").on_click(move |_, _, cx| {
+            let _ = activity.update(cx, |t, cx| {
+                cx.emit(OpenActivity {
+                    board: t.board,
+                    item: Some(item_id),
+                    title: activity_title.clone(),
+                })
+            });
+        });
+        let copy = weak.clone();
+        let copy_link = PopupMenuItem::new(if visual_view.is_some() {
+            "Copy item link"
+        } else {
+            "Copy link to item"
+        })
+        .on_click(move |_, _, cx| {
+            let _ = copy.update(cx, |t, cx| {
+                let text = if visual_view.is_some() {
+                    t.binding.item_link(t.board, visual_view, item_id)
+                } else {
+                    format!("/web/boards/{}/pulses/{}", t.board, item_id)
+                };
+                t.binding.write_text_to_clipboard(text, cx);
+            });
+        });
+        let open = weak.clone();
+        let open_title = title.clone();
+        let open_item = PopupMenuItem::new(if visual_view.is_some() {
+            "Open item"
+        } else {
+            "Open item in new tab"
+        })
+        .on_click(move |_, _, cx| {
+            let _ = open.update(cx, |t, cx| {
+                if visual_view.is_some() {
+                    if t.presentation.is_touch() {
+                        cx.emit(OpenItem {
+                            board: t.board,
+                            item: item_id,
+                            title: open_title.clone(),
+                        });
+                    } else {
+                        cx.emit(OpenLinkedItem {
+                            board: t.board,
+                            item: item_id,
+                            title: open_title.clone(),
+                        });
+                    }
+                } else {
+                    t.binding.open_external_url(
+                        &format!("/web/boards/{}/pulses/{}", t.board, item_id),
+                        session::ExternalUrlTarget::NewWindow,
+                        cx,
+                    );
+                }
+            });
+        });
+        let add = weak.clone();
+        let add_subitem = PopupMenuItem::new("Add subitem")
+            .disabled(subitem || !editable)
+            .on_click(move |_, w, cx| {
+                let _ = add.update(cx, |t, cx| t.open_subitem_entry(item_id, w, cx));
+            });
+        let duplicate = weak.clone();
+        let duplicate_item = PopupMenuItem::new("Duplicate")
+            .disabled(!editable)
+            .on_click(move |_, w, cx| {
+                let _ = duplicate.update(cx, |t, cx| {
+                    t.edit_item_selection(item_id, Kind::DuplicateSelection, w, cx)
+                });
+            });
+        let moving = weak.clone();
+        let move_item =
+            PopupMenuItem::new("Move to")
+                .disabled(!editable)
+                .on_click(move |_, w, cx| {
+                    let _ = moving.update(cx, |t, cx| {
+                        t.edit_item_selection(item_id, Kind::MoveSelection, w, cx)
+                    });
+                });
+        let convert = weak.clone();
+        let convert_item = PopupMenuItem::new(if subitem {
+            "Convert to item"
+        } else {
+            "Convert to subitem"
+        })
+        .disabled(!editable)
+        .on_click(move |_, w, cx| {
+            let _ = convert.update(cx, |t, cx| {
+                t.edit_item_selection(item_id, Kind::ConvertSelection, w, cx)
+            });
+        });
+        let export = weak.clone();
+        let export_item = PopupMenuItem::new("Export").on_click(move |_, w, cx| {
+            let _ = export.update(cx, |t, cx| t.export_item(item_id, w, cx));
+        });
+        let archive = weak.clone();
+        let archive_item = PopupMenuItem::new("Archive")
+            .disabled(!manageable)
+            .on_click(move |_, w, cx| {
+                let _ =
+                    archive.update(cx, |t, cx| t.open_editor(Kind::ArchiveRoot(item_id), w, cx));
+            });
+        let delete = weak.clone();
+        let delete_item = PopupMenuItem::element(move |_, cx| {
+            div()
+                .id(key(format!("item-delete-{item_id}")))
+                .role(Role::MenuItem)
+                .aria_label("Delete")
+                .test_support()
+                .text_color(cx.theme().danger)
+                .child("Delete")
+        })
+        .disabled(!manageable)
+        .on_click(move |_, w, cx| {
+            let _ = delete.update(cx, |t, cx| {
+                t.edit_item_selection(item_id, Kind::DeleteSelection, w, cx)
+            });
+        });
+        if visual_view.is_some() {
+            let id_copy = weak.clone();
+            let id_item =
+                PopupMenuItem::new(format!("Item ID: {item_id}")).on_click(move |_, _, cx| {
+                    let _ = id_copy.update(cx, |t, cx| {
+                        t.binding.write_text_to_clipboard(item_id.to_string(), cx);
+                    });
+                });
+            let name_copy = weak;
+            let name_item = PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
+                let _ = name_copy.update(cx, |t, cx| {
+                    t.binding.write_text_to_clipboard(title.clone(), cx);
+                });
+            });
+            menu.item(id_item)
+                .item(open_item)
+                .item(move_item)
+                .item(duplicate_item)
+                .item(name_item)
+                .item(copy_link)
+                .item(add_subitem)
+                .item(archive_item)
+                .item(delete_item)
+        } else {
+            menu.item(updates)
+                .item(copy_link)
+                .item(open_item)
+                .item(add_subitem)
+                .item(duplicate_item)
+                .item(move_item)
+                .item(convert_item)
+                .item(export_item)
+                .item(archive_item)
+                .item(delete_item)
+        }
+    }
+
+    pub(super) fn accept_kanban_report(
+        &mut self,
+        report: &boardcraft_mobile_edit_client::KanbanReport,
+    ) {
+        if report.board_id != self.board {
+            return;
+        }
+        self.read
+            .accept_visual_report_revision(report.board_revision);
+        for card in &report.cards {
+            self.selection_records.insert(
+                card.id,
+                SavedItem {
+                    id: card.id,
+                    title: card.name.clone(),
+                    revision: card.revision,
+                    parent_item_id: None,
+                },
+            );
+            self.selection_groups
+                .entry(card.group_id.clone())
+                .or_default()
+                .insert(card.id);
+        }
+    }
+
+    pub(super) fn kanban_item_menu(
+        &mut self,
+        menu: PopupMenu,
+        card: &boardcraft_mobile_edit_client::KanbanCard,
+        cx: &mut Context<Self>,
+    ) -> PopupMenu {
+        self.selection_records.insert(
+            card.id,
+            SavedItem {
+                id: card.id,
+                title: card.name.clone(),
+                revision: card.revision,
+                parent_item_id: None,
+            },
+        );
+        self.selection_groups
+            .entry(card.group_id.clone())
+            .or_default()
+            .insert(card.id);
+        self.item_options(
+            menu,
+            cx.weak_entity(),
+            card.id,
+            card.name.clone(),
+            false,
+            self.read.is_editable(),
+            self.read.is_manageable(),
+            self.map_view
+                .as_ref()
+                .map(|screen| screen.read(cx).view_id()),
+        )
+    }
+
+    pub(super) fn kanban_change_status(
+        &mut self,
+        card: &boardcraft_mobile_edit_client::KanbanCard,
+        column: Uuid,
+        label: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy() || !self.read.is_editable() || card.status_label_id == label {
+            return;
+        }
+        self.pending = true;
+        let (binding, board, item, revision) =
+            (self.binding.clone(), self.board, card.id, card.revision);
+        cx.spawn_in(w, async move |table, cx| {
+            let result = session::save_cell(
+                &binding,
+                board,
+                column,
+                item,
+                &boardcraft_mobile_edit_client::CellEdit {
+                    revision,
+                    value: boardcraft_mobile_edit_client::CellValue::Status(label),
+                },
+                cx.background_executor(),
+            )
+            .await;
+            let _ = table.update_in(cx, |table, w, cx| {
+                table.pending = false;
+                if let Err(error) = result {
+                    table.report(&error, cx);
+                    table.message =
+                        "Status not confirmed. Review the current value before choosing again.";
+                }
+                table.reload(w, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(crate) fn reload(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(map) = &self.map_view {
             map.update(cx, |map, cx| map.reload(w, cx));
@@ -2057,6 +2326,12 @@ impl Table {
             .iter()
             .find(|group| group.items().iter().any(|item| item.id == parent))
             .map(|group| group.id().to_owned())
+            .or_else(|| {
+                self.selection_groups
+                    .iter()
+                    .find(|(_, items)| items.contains(&parent))
+                    .map(|(group, _)| group.clone())
+            })
         else {
             self.reload(w, cx);
             return;
@@ -2358,6 +2633,9 @@ impl Table {
                         }
                         if editor.is_some() {
                             t.close_editor(w, cx);
+                        }
+                        if t.map_view.is_some() {
+                            t.reload(w, cx);
                         }
                     }
                     Err(error) => {

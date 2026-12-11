@@ -241,23 +241,24 @@ fn save_locked_status(
     value: Option<String>,
     advance: bool,
 ) -> Result<(Cell, Option<String>), Error> {
-    if let Some(key) = &value
-        && (key == "empty"
-            || tx
-                .query_opt(
-                    "SELECT 1 FROM status_labels WHERE column_id=$1 AND key=$2",
-                    &[&column, key],
-                )?
-                .is_none())
-    {
-        return Err(Error::Invalid);
-    }
     let previous = tx
         .query_opt(
             "SELECT value FROM item_cells WHERE column_id=$1 AND item_id=$2",
             &[&column, &item],
         )?
         .and_then(|r| r.get::<_, Option<String>>(0));
+    if let Some(key) = &value
+        && (key == "empty"
+            || previous != value
+                && tx
+                    .query_opt(
+                        "SELECT 1 FROM status_labels WHERE column_id=$1 AND key=$2 AND state=0",
+                        &[&column, key],
+                    )?
+                    .is_none())
+    {
+        return Err(Error::Invalid);
+    }
     if !(1..=revision).contains(&expected) {
         return Err(Error::Conflict);
     }

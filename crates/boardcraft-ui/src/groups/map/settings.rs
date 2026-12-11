@@ -1673,6 +1673,12 @@ impl MapSettings {
                 self.summary_column(&id.to_string(), cx)
             ));
         }
+        if let Some(id) = settings.status_column_id {
+            body = body.child(format!(
+                "Kanban status column: {}",
+                self.summary_column(&id.to_string(), cx)
+            ));
+        }
         if let Some(note) = &settings.configuration_note {
             body = body.child(note.clone());
         }

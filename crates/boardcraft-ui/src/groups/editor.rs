@@ -13,6 +13,91 @@ use gpui_kit::{
     },
 };
 
+struct VisualSubitemEntry {
+    owner: WeakEntity<Table>,
+    parent: Uuid,
+    _owner_events: Subscription,
+}
+impl Render for VisualSubitemEntry {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(owner) = self.owner.upgrade() else {
+            return div().into_any_element();
+        };
+        let table = owner.read(cx);
+        let Some(entry) = table.subitem_entries.get(&self.parent) else {
+            return div().into_any_element();
+        };
+        let input = entry.input.clone();
+        let notice = entry.notice;
+        let pending = table.busy();
+        let parent = self.parent;
+        let submit = owner.downgrade();
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                Input::new(&input)
+                    .id("visual-subitem-name")
+                    .aria_label("Subitem name")
+                    .disabled(pending),
+            )
+            .child(super::status(notice))
+            .child(
+                Button::new("visual-subitem-add")
+                    .label("Add subitem")
+                    .primary()
+                    .disabled(pending)
+                    .on_click(move |_, w, cx| {
+                        let _ = submit.update(cx, |table, cx| table.create_subitem(parent, w, cx));
+                    }),
+            )
+            .into_any_element()
+    }
+}
+impl Table {
+    pub(super) fn open_visual_subitem_entry(
+        &mut self,
+        parent: Uuid,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = cx.entity();
+        let Some(proposed) = self
+            .subitem_entries
+            .get(&parent)
+            .map(|entry| entry.proposed)
+        else {
+            return;
+        };
+        let title = self.selection_records.get(&parent).map_or_else(
+            || "Add subitem".to_owned(),
+            |item| format!("Add subitem to {}", item.title),
+        );
+        let dialog = cx.new(|cx| {
+            let events = cx.observe_in(&owner, w, move |_, owner, w, cx| {
+                if owner
+                    .read(cx)
+                    .subitem_entries
+                    .get(&parent)
+                    .is_some_and(|entry| entry.proposed != proposed)
+                {
+                    w.close_dialog(cx);
+                }
+                cx.notify();
+            });
+            VisualSubitemEntry {
+                owner: owner.downgrade(),
+                parent,
+                _owner_events: events,
+            }
+        });
+        w.open_dialog(cx, move |shell, _, _| {
+            shell.title(title.clone()).child(dialog.clone())
+        });
+    }
+}
+
 const GROUP_COLOURS: [&str; 12] = [
     "#579bfc", "#00c875", "#fdab3d", "#e2445c", "#a25ddc", "#ffcb00", "#0086c0", "#ff158a",
     "#9aadbd", "#784bd1", "#037f4c", "#c4c4c4",

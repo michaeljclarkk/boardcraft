@@ -1,8 +1,8 @@
-//! One retained Map screen for desktop, browser and the phone presentation.
+//! Retained saved-view screens for desktop, browser and the phone presentation.
 use super::*;
 use boardcraft_mobile_edit_client::{
     BoardColumn, ColumnKind, MapPoint, MapQuery, MapReport, SaveMapView, SavedView, ViewFilter,
-    ViewFilterGroup, ViewFilterMode, ViewFilterOperator, ViewSettings,
+    ViewFilterGroup, ViewFilterMode, ViewFilterOperator, ViewKind, ViewSettings,
 };
 use gpui_kit::base::{Link, Selectable, StyledExt};
 use gpui_kit::component::{
@@ -16,6 +16,7 @@ use gpui_kit::{
     Pixels, Point, ScrollEvent, ScrollSource, TouchPhase, canvas, px, rems,
 };
 
+mod kanban;
 mod offline;
 mod settings;
 pub(super) use settings::Section;
@@ -265,7 +266,7 @@ struct Pinch {
     clusters: Vec<Cluster>,
 }
 
-pub(super) struct MapView {
+pub(super) struct ViewScreen {
     owner: WeakEntity<Table>,
     binding: session::Session,
     board: Uuid,
@@ -273,6 +274,7 @@ pub(super) struct MapView {
     columns: Vec<BoardColumn>,
     presentation: UiPresentation,
     report: Option<MapReport>,
+    kanban: kanban::KanbanState,
     loading: bool,
     error: Option<String>,
     generation: u64,
@@ -318,7 +320,13 @@ pub(super) struct MapView {
     draft_request: Option<Task<()>>,
 }
 
-impl MapView {
+impl ViewScreen {
+    fn is_kanban(&self) -> bool {
+        self.view.kind == ViewKind::Kanban
+    }
+    pub(super) fn kind(&self) -> ViewKind {
+        self.view.kind
+    }
     pub(super) fn view_id(&self) -> Uuid {
         self.view.id
     }
@@ -344,6 +352,9 @@ impl MapView {
     }
 
     pub(super) fn restore_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_kanban() {
+            self.load_kanban_entry_drafts(w, cx);
+        }
         let map = cx.weak_entity();
         w.defer(cx, move |w, cx| {
             let _ = map.update(cx, |map, cx| map.publish_query(w, cx));
@@ -369,7 +380,7 @@ impl MapView {
                                     map.persist_draft(w,cx);
                                 }
                                 Err(error)=>map.draft_error=Some(error.into()),
-                                _=>map.draft_error=Some("The retained Map draft could not be read. Keep this view open until you save or discard the draft.".into()),
+                                _=>map.draft_error=Some("The retained view draft could not be read. Keep this view open until you save or discard the draft.".into()),
                             }
                         }
                     }
@@ -399,7 +410,7 @@ impl MapView {
         if let Ok(draft) = serde_json::from_str::<MapDraft>(raw) {
             return Ok(draft);
         }
-        let old: OldMapDraft = serde_json::from_str(raw).map_err(|_| "The retained Map draft could not be read. Keep this view open until you save or discard the draft.")?;
+        let old: OldMapDraft = serde_json::from_str(raw).map_err(|_| "The retained view draft could not be read. Keep this view open until you save or discard the draft.")?;
         let mut settings = ViewSettings::default();
         settings.search = old.filter;
         settings.location_column_id = old.location_column_id;
@@ -411,7 +422,7 @@ impl MapView {
                 .iter()
                 .filter(|c| c.kind == ColumnKind::Status)
                 .min_by_key(|c| (c.position, c.id))
-                .ok_or("Your retained Map draft has Status filters, but no active Status column is available. Restore the Status column and reopen this view. The stored draft is kept.")?;
+                .ok_or("Your retained view draft has Status filters, but no active Status column is available. Restore the Status column and reopen this view. The stored draft is kept.")?;
             let mut filter = ViewFilter::new(
                 column.id.to_string(),
                 if old.filters.include_empty_status {
@@ -456,7 +467,7 @@ impl MapView {
                 map.draft_writing=false;
                 match saved {
                     Ok(true)=>{map.stored_draft=wanted;map.draft_error=None;map.persist_draft(w,cx);}
-                    Ok(false)=>map.draft_error=Some("This Map draft changed in another window. Keep this view open until you save your settings.".into()),
+                    Ok(false)=>map.draft_error=Some("This view draft changed in another window. Keep this view open until you save your settings.".into()),
                     Err(())=>map.draft_error=Some("Device storage is unavailable. Keep this view open until your settings are saved.".into()),
                 }
                 cx.notify();
@@ -502,11 +513,20 @@ impl MapView {
     ) -> Self {
         register_map_fonts(cx);
         view.settings.get_or_insert_with(ViewSettings::default);
-        let (basemap, background_error) = match offline::Basemap::new() {
-            Ok(map) => (Some(Rc::new(RefCell::new(map))), None),
-            Err(error) => (None, Some(error)),
+        let (basemap, background_error) = if view.kind == ViewKind::Kanban {
+            (None, None)
+        } else {
+            match offline::Basemap::new() {
+                Ok(map) => (Some(Rc::new(RefCell::new(map))), None),
+                Err(error) => (None, Some(error)),
+            }
         };
-        let draft_key = actor.map(|actor| format!("map-view:{actor}:{board}:{}", view.id));
+        let kind = if view.kind == ViewKind::Kanban {
+            "kanban"
+        } else {
+            "map"
+        };
+        let draft_key = actor.map(|actor| format!("{kind}-view:{actor}:{board}:{}", view.id));
         Self {
             owner,
             binding,
@@ -515,6 +535,7 @@ impl MapView {
             columns,
             presentation,
             report: None,
+            kanban: kanban::KanbanState::new(actor, board),
             loading: true,
             error: None,
             generation: 0,
@@ -597,6 +618,10 @@ impl MapView {
     }
 
     fn read(&mut self, delay: Duration, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_kanban() {
+            self.read_kanban(delay, w, cx);
+            return;
+        }
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.loading = true;
@@ -2111,6 +2136,7 @@ impl MapView {
                     .into_iter()
                     .filter(|section| {
                         self.presentation.is_touch()
+                            || self.is_kanban()
                             || matches!(
                                 section,
                                 Section::Person | Section::Filters | Section::Layout
@@ -2137,6 +2163,11 @@ impl MapView {
         let button = Button::new(format!("map-toolbar-{}", section.key()))
             .label(if section == Section::Filters && count > 0 {
                 format!("Filter / {count}")
+            } else if self.is_kanban()
+                && !self.presentation.is_touch()
+                && section == Section::Columns
+            {
+                "Hide".into()
             } else {
                 section.label().into()
             })
@@ -2242,8 +2273,11 @@ impl MapView {
     }
 }
 
-impl MapView {
+impl ViewScreen {
     fn render_content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.is_kanban() {
+            return self.render_kanban(w, cx);
+        }
         let colors = crate::theme::map_palette(cx);
         let saved_issues = saved_map_setup_issues(self.view.settings.as_ref());
         let updated = if self.loading {
@@ -2704,7 +2738,7 @@ impl MapView {
     }
 }
 
-impl MapView {
+impl ViewScreen {
     fn native_settings(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let settings = self.settings.clone()?;
         let bounds = self.content_bounds?;
@@ -2787,7 +2821,7 @@ impl MapView {
         )
     }
 }
-impl MapView {
+impl ViewScreen {
     fn native_fullscreen(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.expanded {
             return None;
@@ -2873,7 +2907,7 @@ impl MapView {
         )
     }
 }
-impl Render for MapView {
+impl Render for ViewScreen {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let native_foreground =
             self.presentation.is_touch() && (w.has_active_sheet(cx) || w.has_active_dialog(cx));
@@ -2895,7 +2929,7 @@ impl Render for MapView {
 }
 
 struct FullscreenMap {
-    owner: WeakEntity<MapView>,
+    owner: WeakEntity<ViewScreen>,
 }
 impl Render for FullscreenMap {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2934,7 +2968,7 @@ impl SelectItem for LocationChoice {
 }
 
 struct MapSettings {
-    owner: WeakEntity<MapView>,
+    owner: WeakEntity<ViewScreen>,
     accepted: SavedView,
     location: Entity<SelectState<Vec<LocationChoice>>>,
     choices: Vec<LocationChoice>,
@@ -2958,7 +2992,7 @@ struct MapSettings {
 
 impl MapSettings {
     fn new(
-        owner: WeakEntity<MapView>,
+        owner: WeakEntity<ViewScreen>,
         accepted: SavedView,
         initial: MapDraft,
         dirty: bool,
@@ -2968,17 +3002,27 @@ impl MapSettings {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let kanban = accepted.kind == ViewKind::Kanban;
+        let selected_column = if kanban {
+            initial.settings.status_column_id
+        } else {
+            initial.settings.location_column_id
+        };
         let choices = Self::location_choices(
             columns,
-            initial.settings.location_column_id,
-            accepted
-                .settings
-                .as_ref()
-                .and_then(|s| s.location_column_id),
+            selected_column,
+            accepted.settings.as_ref().and_then(|s| {
+                if kanban {
+                    s.status_column_id
+                } else {
+                    s.location_column_id
+                }
+            }),
+            kanban,
         );
         let index = choices
             .iter()
-            .position(|choice| choice.id == initial.settings.location_column_id)
+            .position(|choice| choice.id == selected_column)
             .map(IndexPath::new);
         let location = cx.new(|cx| SelectState::new(choices.clone(), index, w, cx));
         let choice_events = cx.subscribe_in(&location, w, |settings, _, event, w, cx| {
@@ -2989,7 +3033,13 @@ impl MapSettings {
                 settings.dirty = true;
                 let _ = settings.owner.update(cx, |map, cx| {
                     let mut next = map.settings_snapshot();
-                    next.location_column_id = *location;
+                    if map.is_kanban() {
+                        next.status_column_id = *location;
+                        next.group_by_column_id = *location;
+                        next.collapsed_group_ids.clear();
+                    } else {
+                        next.location_column_id = *location;
+                    }
                     map.preview_settings(next, w, cx)
                 });
                 settings.sync_editors(w, cx);
@@ -3024,17 +3074,30 @@ impl MapSettings {
         mut columns: Vec<BoardColumn>,
         selected: Option<Uuid>,
         accepted: Option<Uuid>,
+        kanban: bool,
     ) -> Vec<LocationChoice> {
         columns.sort_by_key(|column| (column.position, column.id));
         let mut choices = vec![LocationChoice {
             id: None,
-            title: "Choose a Location column".into(),
+            title: if kanban {
+                "Choose a status column"
+            } else {
+                "Choose a Location column"
+            }
+            .into(),
             available: false,
         }];
         choices.extend(
             columns
                 .into_iter()
-                .filter(|column| column.kind == ColumnKind::Location)
+                .filter(|column| {
+                    column.kind
+                        == if kanban {
+                            ColumnKind::Status
+                        } else {
+                            ColumnKind::Location
+                        }
+                })
                 .map(|column| LocationChoice {
                     id: Some(column.id),
                     title: column.title.into(),
@@ -3050,7 +3113,11 @@ impl MapSettings {
             {
                 choices.push(LocationChoice {
                     id: Some(id),
-                    title: title.into(),
+                    title: if kanban {
+                        "Unavailable Status column".into()
+                    } else {
+                        title.into()
+                    },
                     available: false,
                 });
             }
@@ -3089,14 +3156,15 @@ impl MapSettings {
                         let mut columns=snapshot.columns;
                         columns.sort_by_key(|column|(column.position,column.id));
                         let selected=settings.location.read(cx).selected_value().copied().flatten();
-                        settings.choices=Self::location_choices(columns.clone(),selected,settings.accepted.settings.as_ref().and_then(|s|s.location_column_id));
+                        let kanban = settings.accepted.kind == ViewKind::Kanban;
+                        settings.choices=Self::location_choices(columns.clone(),selected,settings.accepted.settings.as_ref().and_then(|s|if kanban{s.status_column_id}else{s.location_column_id}),kanban);
                         let choices=settings.choices.clone();
                         settings.location.update(cx,|location,cx|{location.set_items(choices,w,cx);location.set_selected_value(&selected,w,cx);});
                         let _=settings.owner.update(cx,|map,cx|{map.columns=columns;cx.notify();});
                         settings.invalidate_status_labels();
                         settings.sync_editors(w,cx);settings.refresh_status_labels(w,cx);settings.refresh_facets(w,cx);
                     }
-                    Err(_)=>settings.columns_error=Some("Could not refresh Location columns. Your location choice is kept. Retry to load the latest columns.".into()),
+                    Err(_)=>settings.columns_error=Some("Could not refresh board columns. Your settings are kept. Retry to load the latest columns.".into()),
                 }
                 cx.notify();
             });
@@ -3160,10 +3228,12 @@ impl MapSettings {
                             map.reload(w, cx);
                         });
                     }
-                    Err(_) if settings.error.is_none() => settings.error = Some(
-                        "Could not reload the saved Map settings. Your location choice is kept."
-                            .into(),
-                    ),
+                    Err(_) if settings.error.is_none() => {
+                        settings.error = Some(
+                            "Could not reload the saved view settings. Your settings are kept."
+                                .into(),
+                        )
+                    }
                     Err(_) => {}
                 }
                 cx.notify();
@@ -3187,6 +3257,7 @@ impl MapSettings {
         };
         let map = owner.read(cx);
         let (binding, board) = (map.binding.clone(), map.board);
+        let kanban = map.is_kanban();
         let draft = SaveMapView::new(
             if as_new {
                 *self.editors.new_view.get_or_insert_with(Uuid::new_v4)
@@ -3205,7 +3276,10 @@ impl MapSettings {
         let _ = self.owner.update(cx, |_, cx| cx.notify());
         self.error = None;
         self.request=Some(cx.spawn_in(w,async move |settings,cx|{
-            let saved=session::save_map_view(&binding,board,&draft,cx.background_executor()).await;
+            let saved=if kanban {
+                let input=boardcraft_mobile_edit_client::SaveKanbanView::new(draft.id,draft.name,draft.expected_revision,draft.settings);
+                session::save_kanban_view(&binding,board,&input,cx.background_executor()).await
+            } else { session::save_map_view(&binding,board,&draft,cx.background_executor()).await };
             let _=settings.update_in(cx,|settings,w,cx|{
                 settings.saving=false;settings.request=None;
                 match saved {
@@ -3217,7 +3291,7 @@ impl MapSettings {
                         settings.close(w,cx);
                     }
                     Err(error)=>{
-                        settings.error=Some(match error{EditError::ViewValidation(reason)=>reason.message(),EditError::Conflict=>"This view changed. Your location choice is kept. Reload saved settings before retrying.",EditError::PermissionDenied=>"Only this view’s author or an administrator can save its settings. Your draft is kept.",_=>"Could not save Map settings. Your location choice is kept. Try again."}.into());
+                        settings.error=Some(match error{EditError::ViewValidation(reason)=>reason.message(),EditError::Conflict=>"This view changed. Your settings are kept. Reload saved settings before retrying.",EditError::PermissionDenied=>"Only this view’s author or an administrator can save its settings. Your draft is kept.",_=>"Could not save view settings. Your settings are kept. Try again."}.into());
                         settings.reload_saved(w,cx);
                     }
                 }
@@ -3367,13 +3441,21 @@ impl MapSettings {
 impl Render for MapSettings {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let location = self.location.read(cx).selected_value().copied().flatten();
+        let kanban = self.accepted.kind == ViewKind::Kanban;
         let (matched, touch, storage_error, configuration_note) =
             self.owner
                 .upgrade()
                 .map_or((0, false, None, None), |owner| {
                     let map = owner.read(cx);
                     (
-                        map.report.as_ref().map_or(0, |report| report.matched_items),
+                        if map.is_kanban() {
+                            map.kanban
+                                .report
+                                .as_ref()
+                                .map_or(0, |report| report.matched_items)
+                        } else {
+                            map.report.as_ref().map_or(0, |report| report.matched_items)
+                        },
                         map.presentation.is_touch(),
                         map.draft_error.clone(),
                         map.configuration_note(),
@@ -3532,7 +3614,11 @@ impl Render for MapSettings {
                     ),
             );
         }
-        let saved_issues = saved_map_setup_issues(self.accepted.settings.as_ref());
+        let saved_issues = if kanban {
+            Vec::new()
+        } else {
+            saved_map_setup_issues(self.accepted.settings.as_ref())
+        };
         if !saved_issues.is_empty() {
             let colors = crate::theme::map_palette(cx);
             body = body.child(
@@ -3602,11 +3688,11 @@ impl Render for MapSettings {
         }
         if self.section == Section::Layout {
             fields=fields.child(div().flex().flex_col().gap(rems(0.375)).py(rems(0.375))
-                .child(div().child("Locations"))
-                .child(Select::new(&self.location).id("map-location-column").accessibility_label("Map location column").w_full().when(touch,|select|select.min_h(rems(2.75))).disabled(self.saving||!self.writable))
-                .child(div().text_sm().child("Uses stored coordinates and OpenStreetMap. Items without a location are not plotted.")));
+                .child(div().child(if kanban { "Kanban columns" } else { "Locations" }))
+                .child(Select::new(&self.location).id("map-location-column").accessibility_label(if kanban { "Kanban status column" } else { "Map location column" }).w_full().when(touch,|select|select.min_h(rems(2.75))).disabled(self.saving||!self.writable))
+                .when(!kanban, |fields| fields.child(div().text_sm().child("Uses stored coordinates and OpenStreetMap. Items without a location are not plotted."))));
             if location.is_some() && !self.location_available(location) {
-                fields=fields.child(div().id("map-location-unavailable").role(Role::Status).text_sm().child("The selected Location column is unavailable. Choose another Location column. Your draft is kept."));
+                fields=fields.child(div().id("map-location-unavailable").role(Role::Status).text_sm().child(if kanban { "The selected Status column is unavailable. Choose another Status column. Your draft is kept." } else { "The selected Location column is unavailable. Choose another Location column. Your draft is kept." }));
             }
         } else {
             fields = fields.child(self.render_editor(w, cx));
@@ -3617,7 +3703,11 @@ impl Render for MapSettings {
                     .id("map-columns-loading")
                     .role(Role::Status)
                     .text_sm()
-                    .child("Refreshing Location columns…"),
+                    .child(if kanban {
+                        "Refreshing Status columns…"
+                    } else {
+                        "Refreshing Location columns…"
+                    }),
             );
         }
         if let Some(error) = &self.columns_error {
@@ -3631,7 +3721,11 @@ impl Render for MapSettings {
                 )
                 .child(
                     Button::new("map-columns-retry")
-                        .label("Retry Location columns")
+                        .label(if kanban {
+                            "Retry Status columns"
+                        } else {
+                            "Retry Location columns"
+                        })
                         .on_click(
                             cx.listener(|settings, _, w, cx| settings.refresh_columns(w, cx)),
                         ),
@@ -3711,7 +3805,9 @@ impl Render for MapSettings {
                 )
                 .into_any_element()
         } else {
-            body.into_any_element()
+            // The popover owns scrolling; retain this child's natural height so
+            // expanded revision summaries contribute their full scroll extent.
+            body.flex_shrink_0().into_any_element()
         }
     }
 }
@@ -3719,7 +3815,7 @@ impl Render for MapSettings {
 impl Table {
     pub(super) fn render_map(
         &self,
-        map: Entity<MapView>,
+        map: Entity<ViewScreen>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -3734,6 +3830,7 @@ impl Table {
             && self.automation_panel.is_none()
             && map.read(cx).settings.is_none();
         let expanded = map.read(cx).expanded;
+        let kanban = map.read(cx).is_kanban();
         let measured_map = map.downgrade();
         let safe_bottom = self.safe_bottom;
         let touch = self.presentation.is_touch();
@@ -3745,10 +3842,30 @@ impl Table {
             let manageable = self.read.is_manageable();
             let can_import = self.item_import_source().is_some();
             let busy = self.busy();
+            let new_item_owner = map.downgrade();
+            let screen = map.read(cx);
+            let new_item_enabled = screen.is_kanban()
+                && self.read.is_editable()
+                && !busy
+                && !screen.loading
+                && screen.draft.is_none()
+                && screen
+                    .kanban
+                    .report
+                    .as_ref()
+                    .is_some_and(|report| report.issues.is_empty() && !report.lanes.is_empty());
             content = content.child(
                 BoardToolbar::new()
                     .presentation(self.presentation)
-                    .new_item(Button::new("new-item").disabled(true))
+                    .new_item(
+                        Button::new("new-item")
+                            .disabled(!new_item_enabled)
+                            .on_click(move |_, w, cx| {
+                                let _ = new_item_owner.update(cx, |screen, cx| {
+                                    screen.focus_first_kanban_entry(w, cx)
+                                });
+                            }),
+                    )
                     .new_item_options(
                         BoardToolbar::new_item_options_trigger("new-item-options")
                             .disabled(busy)
@@ -3850,6 +3967,7 @@ impl Table {
                     .min_h_0()
                     .min_w_0()
                     .overflow_y_scroll()
+                    .when(kanban, |scroll| scroll.restrict_scroll_to_axis())
                     .track_scroll(&self.scroll)
                     .child(
                         div()
@@ -4442,7 +4560,7 @@ mod tests {
             let settings = map.read(cx).settings.clone().unwrap();
             assert_eq!(
                 settings.read(cx).error.as_deref(),
-                Some("Could not save Map settings. Your location choice is kept. Try again.")
+                Some("Could not save view settings. Your settings are kept. Try again.")
             );
             assert_eq!(
                 map.read(cx)
@@ -4605,7 +4723,7 @@ mod tests {
             let settings = map.read(cx).settings.clone().unwrap();
             assert_eq!(
                 settings.read(cx).error.as_deref(),
-                Some("Could not save Map settings. Your location choice is kept. Try again.")
+                Some("Could not save view settings. Your settings are kept. Try again.")
             );
             assert_eq!(
                 settings.read(cx).location.read(cx).selected_value(),

@@ -558,6 +558,8 @@ pub(crate) enum GqlViewKind {
     Table,
     #[graphql(name = "map")]
     Map,
+    #[graphql(name = "kanban")]
+    Kanban,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
@@ -706,6 +708,7 @@ pub(crate) struct GqlViewColumnWidth {
 pub(crate) struct GqlViewSettings {
     pub search: String,
     pub location_column_id: Option<Uuid>,
+    pub status_column_id: Option<Uuid>,
     pub configuration_note: Option<String>,
     pub filters: Vec<GqlViewFilter>,
     pub filter_mode: GqlViewFilterMode,
@@ -769,6 +772,41 @@ pub(crate) struct GqlMapReport {
     pub issues: Vec<String>,
     pub evaluated_at: String,
     pub time_zone: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "KanbanLane")]
+pub(crate) struct GqlKanbanLane {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub total: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "KanbanCard")]
+pub(crate) struct GqlKanbanCard {
+    pub id: Uuid,
+    pub name: String,
+    pub revision: i32,
+    pub group_id: String,
+    pub status_label_id: Option<String>,
+    pub people: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "KanbanReport")]
+pub(crate) struct GqlKanbanReport {
+    pub board_id: Uuid,
+    pub view_id: Uuid,
+    pub view_revision: i32,
+    pub board_revision: i32,
+    pub matched_items: i32,
+    pub lanes: Vec<GqlKanbanLane>,
+    pub cards: Vec<GqlKanbanCard>,
+    pub people_column_id: Option<Uuid>,
+    pub people_column_name: Option<String>,
+    pub issues: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

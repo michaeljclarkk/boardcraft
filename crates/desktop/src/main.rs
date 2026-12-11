@@ -43,6 +43,8 @@ assets::icon_assets!(
         Mail,
         MapPin,
         MessageCircle,
+        MessageSquare,
+        Ellipsis,
         Moon,
         PanelsTopLeft,
         Settings,

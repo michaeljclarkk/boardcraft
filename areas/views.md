@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 20
+percent: 28
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -19,6 +19,8 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [ ] All supported views.
 
 ## Notes
+
+2026-12-11: Kanban now uses the same shared `ViewScreen` as Map, canonical settings/filters, personal drafts and revision review. Windows, Chrome and the dedicated Pixel displayed the linked Venues fixture's Working on it/Done/Stuck/Blank counts 0/0/1/4. Native status drag and Alt-arrow changes, lane creation/archive, item return, Me filtering, hidden People preview/Discard and cross-client shared saves were observed. A stale revision 3 save against revision 4 retained the draft; expanded review scrolled to a working Discard, and the original all-column settings were restored at revision 5. Browser entry text survived reload; Android text survived a signed update/cold restart and its keyboard Enter created one card, subsequently archived. Final Windows/WASM/signed Android builds pass, as do 15 focused shared checks, the client operation check and Kanban/Map HTTP checks. Views **20 → 28%** after these observations. Remaining Kanban gaps include profile-image avatars and unverified touch card dragging/drag-over appearance; full shell geometry and broader catalogue/presets/creation/order/defaults, Calendar/Timeline/Gantt/Charts/Forms remain open. [Kanban evidence](../docs/workflows.md#2026-12-11--kanban-on-the-linked-demo-boards). Concurrent `/root/kanban_ui` and `/root/kanban_platform`, with owner-authorized `/root/views_rules`, all GPT-6.1 Sol high.
 
 2026-12-11: offline Map runs in the one shared Rust UI on Windows, Chrome and Android, whose Tuesday reference exposes Map. Matching Venues/Contacts fixtures have five venues, three contacts, two Location columns and eight directed links. Four points, clusters, exact-coordinate details, retained item/relationship return, Me/AND/OR filters (1/0/2), Discard, shared revision checks and personal drafts were verified. Native Sort/Columns/Group by share the canonical settings record; source desktop Map intentionally exposes Person/Filter/Settings. Grouping, sorted copy, view-hidden Location, note review, unavailable Location and stale-save recovery were exercised.
 

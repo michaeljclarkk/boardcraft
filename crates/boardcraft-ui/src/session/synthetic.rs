@@ -1005,7 +1005,11 @@ impl BoardTransport for Unavailable {
             return Box::pin(async move { Ok(value) });
         }
         #[cfg(test)]
-        if _key.starts_with("bulk-status:") || _key.starts_with("map-view:") {
+        if _key.starts_with("bulk-status:")
+            || _key.starts_with("map-view:")
+            || _key.starts_with("kanban-view:")
+            || _key.starts_with("item-entry:")
+        {
             let value = self.drafts.borrow().get(&_key).cloned();
             return Box::pin(async move { Ok(value) });
         }
@@ -1035,7 +1039,11 @@ impl BoardTransport for Unavailable {
             return Box::pin(async { Ok(true) });
         }
         #[cfg(test)]
-        if _key.starts_with("bulk-status:") || _key.starts_with("map-view:") {
+        if _key.starts_with("bulk-status:")
+            || _key.starts_with("map-view:")
+            || _key.starts_with("kanban-view:")
+            || _key.starts_with("item-entry:")
+        {
             let mut drafts = self.drafts.borrow_mut();
             if drafts.get(&_key) != _expected.as_ref() {
                 return Box::pin(async { Ok(false) });

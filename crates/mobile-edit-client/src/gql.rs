@@ -472,6 +472,17 @@ fn build(
             &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
             Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().unwrap_or_else(||"null".into())})),
         ),
+        ("POST", ["navigation", "boards", board, "views", view, "kanban"]) => call(
+            "kanbanReport", "query",
+            &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
+            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().unwrap_or_else(||"null".into())})),
+        ),
+        ("POST", ["navigation", "boards", board, "views", view, "kanban", "items"]) => call(
+            "createKanbanItem", "mutation",
+            &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
+            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?})),
+        ),
+        ("PUT", ["navigation", "boards", board, "kanban-views"]) => board_input("saveKanbanView",board,input_text.clone().ok_or(EditError::InvalidDraft)?),
         ("POST", ["navigation", "boards", board, "view-facets"]) => call(
             "viewFacets", "query", &[("boardId","UUID!"),("input","String!")], &[],
             Some(json!({"boardId":board,"input":input_text.clone().unwrap_or_else(||"null".into())})),
@@ -1227,7 +1238,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "{id boardId revision name kind groupId phoneColumnId reportedByColumnId ",
         "messageColumnId enabled hasToken actorId createdBy}"
     );
-    const VIEW: &str = "{id name filter shared owner kind settings{search locationColumnId configurationNote filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}} sorts{columnId direction statusSort} groupIds hiddenColumnIds columnOrder columnWidths{columnId width} collapsedGroupIds presentation groupByColumnId showEmptyGroups groupByStatusSort groupByDirection} revision filters{statusValues includeEmptyStatus groupIds}}";
+    const VIEW: &str = "{id name filter shared owner kind settings{search locationColumnId statusColumnId configurationNote filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}} sorts{columnId direction statusSort} groupIds hiddenColumnIds columnOrder columnWidths{columnId width} collapsedGroupIds presentation groupByColumnId showEmptyGroups groupByStatusSort groupByDirection} revision filters{statusValues includeEmptyStatus groupIds}}";
     const COLUMNS: &str = "{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}}";
     const STATUS_CHOICE: &str = "{key label color state}";
     const STATUS_CELL: &str = "{itemId revision value}";
@@ -1291,8 +1302,11 @@ fn selection_for(field: &str) -> Option<&'static str> {
             Some(BOARD_RECORD)
         }
         "board" => Some(SNAPSHOT),
-        "mainTableItem" | "saveItem" | "moveItem" => Some(ITEM),
-        "savedViews" | "saveView" | "saveMapView" => Some(VIEW),
+        "mainTableItem" | "saveItem" | "moveItem" | "createKanbanItem" => Some(ITEM),
+        "savedViews" | "saveView" | "saveMapView" | "saveKanbanView" => Some(VIEW),
+        "kanbanReport" => Some(
+            "{boardId viewId viewRevision boardRevision matchedItems lanes{id name color total} cards{id name revision groupId statusLabelId people} issues peopleColumnId peopleColumnName}",
+        ),
         "mapReport" => Some(
             "{boardId viewId viewRevision matchedItems points{id name address latitude longitude} issues evaluatedAt timeZone}",
         ),
@@ -1616,7 +1630,8 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
         _ => payload.clone(),
     };
     let value = cell_payloads_to_client_wire(graphql_keys_to_snake(value));
-    let value = if call.field == "createMyWorkItem" {
+    let value = if matches!(call.field, "createMyWorkItem" | "kanbanReport") {
+        // These DTOs retain `name`; table snapshots project item names to `title`.
         value
     } else {
         snapshot_keys_to_client_dto(value)
@@ -2026,6 +2041,63 @@ mod tests {
     };
     use serde_json::{Value, json};
     use uuid::Uuid;
+
+    #[test]
+    fn kanban_operations_keep_view_identity_settings_and_card_revision() {
+        let board = Uuid::from_u128(1);
+        let view = Uuid::from_u128(2);
+        let status = Uuid::from_u128(3);
+        let query = json!({"settings":{"status_column_id":status,"group_by_column_id":status}});
+        let read = translate(
+            "POST",
+            &format!("/navigation/boards/{board}/views/{view}/kanban"),
+            Some(&query),
+        )
+        .unwrap();
+        assert_eq!(read.field, "kanbanReport");
+        assert_eq!(read.variables["viewId"], view.to_string());
+        assert_eq!(
+            serde_json::from_str::<Value>(read.variables["input"].as_str().unwrap()).unwrap(),
+            query
+        );
+        assert!(read.document.contains("boardRevision"));
+        assert!(
+            read.document
+                .contains("cards{id name revision groupId statusLabelId people}")
+        );
+        let reply = json!({"data":{"kanbanReport":{
+            "boardId":board,"viewId":view,"viewRevision":4,"boardRevision":9,"matchedItems":1,
+            "lanes":[{"id":"","name":"Blank","color":"#cccccc","total":1}],
+            "cards":[{"id":Uuid::from_u128(5),"name":"Draft","revision":7,"groupId":"main","statusLabelId":null,"people":["Michael"]}],
+            "issues":[],"peopleColumnId":null,"peopleColumnName":null
+        }}});
+        let (report, _) = decode::<crate::KanbanReport>(&read, &reply).unwrap();
+        assert_eq!(report.board_revision, 9);
+        assert_eq!(report.cards[0].revision, 7);
+        assert_eq!(report.cards[0].status_label_id, None);
+        assert_eq!(report.lanes[0].id, "");
+        let saved = translate(
+            "PUT",
+            &format!("/navigation/boards/{board}/kanban-views"),
+            Some(&query),
+        )
+        .unwrap();
+        assert_eq!(saved.field, "saveKanbanView");
+        assert!(saved.document.contains("statusColumnId"));
+        let input = json!({"id":Uuid::from_u128(5),"expected_view_revision":4,"name":"Draft","status_label_id":null});
+        let create = translate(
+            "POST",
+            &format!("/navigation/boards/{board}/views/{view}/kanban/items"),
+            Some(&input),
+        )
+        .unwrap();
+        assert_eq!(create.field, "createKanbanItem");
+        assert!(create.document.starts_with("mutation"));
+        assert_eq!(
+            serde_json::from_str::<Value>(create.variables["input"].as_str().unwrap()).unwrap(),
+            input
+        );
+    }
 
     #[test]
     fn label_save_decodes_legacy_and_checked_revision_receipts() {

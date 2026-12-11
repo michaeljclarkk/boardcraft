@@ -15,6 +15,30 @@ pub(crate) const CHOICES: [(&str, &str); 4] = [
     ("night", "Dusk"),
 ];
 
+pub(crate) fn view_lane_foreground() -> gpui_kit::Hsla {
+    rgb(0xffffff).into()
+}
+
+/// Tuesday's data-assigned person tints, stable for imported source identities.
+pub(crate) fn view_person_tint(id: &str) -> gpui_kit::Hsla {
+    let color = if id.starts_with("monday:") {
+        let colors = [0x8d4777, 0x22677b, 0x7952a2, 0x356d4b, 0x98502f, 0x365f9a];
+        let hash = id.chars().fold(0u32, |hash, character| {
+            hash.wrapping_mul(31).wrapping_add(character as u32)
+        });
+        colors[hash as usize % colors.len()]
+    } else {
+        match id {
+            "owner" => 0xdea821,
+            "member" => 0x1565c0,
+            "support" => 0x5957d6,
+            "viewer" => 0x26ada6,
+            _ => 0xe8478c,
+        }
+    };
+    rgb(color).into()
+}
+
 #[non_exhaustive]
 pub(crate) struct MapPalette {
     pub land: gpui_kit::Hsla,

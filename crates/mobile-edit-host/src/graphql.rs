@@ -995,6 +995,19 @@ impl Query {
         )?)
     }
 
+    fn kanban_report(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        view_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlKanbanReport> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/views/{view_id}/kanban"),
+            &input,
+        )?)
+    }
+
     fn view_facets(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -1679,6 +1692,31 @@ impl Mutation {
         payload(context.call_text(
             Method::Put,
             format!("/navigation/boards/{board_id}/map-views"),
+            &input,
+        )?)
+    }
+
+    fn save_kanban_view(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlSavedView> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/boards/{board_id}/kanban-views"),
+            &input,
+        )?)
+    }
+
+    fn create_kanban_item(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        view_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlSavedItem> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/views/{view_id}/kanban/items"),
             &input,
         )?)
     }
@@ -2741,8 +2779,11 @@ fn is_large_map_request(request: &GraphQLRequest<DefaultScalarValue>, schema: &S
     };
     matches!(
         (operation.item.operation_type, field.item.name.item),
-        (OperationType::Mutation, "saveMapView")
-            | (OperationType::Query, "mapReport" | "viewFacets")
+        (OperationType::Mutation, "saveMapView" | "saveKanbanView")
+            | (
+                OperationType::Query,
+                "mapReport" | "kanbanReport" | "viewFacets"
+            )
     )
 }
 

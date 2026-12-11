@@ -192,6 +192,32 @@ pub fn save_map(
     administrator: bool,
     draft: MapViewDraft,
 ) -> Result<SavedView, ViewError> {
+    save_visual(db, board, owner, administrator, draft, "map")
+}
+
+pub type KanbanViewDraft = MapViewDraft;
+
+pub fn save_kanban(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    owner: Uuid,
+    administrator: bool,
+    mut draft: KanbanViewDraft,
+) -> Result<SavedView, ViewError> {
+    if draft.settings.group_by_column_id.is_none() {
+        draft.settings.group_by_column_id = draft.settings.status_column_id;
+    }
+    save_visual(db, board, owner, administrator, draft, "kanban")
+}
+
+fn save_visual(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    owner: Uuid,
+    administrator: bool,
+    draft: MapViewDraft,
+    kind: &str,
+) -> Result<SavedView, ViewError> {
     if draft.id.is_nil() || draft.expected_revision < 0 {
         return Err(ViewError::Invalid);
     }
@@ -215,12 +241,11 @@ pub fn save_map(
         if previous.get::<_, Uuid>(1) != owner && !administrator {
             return Err(ViewError::Permission);
         }
-        // Never turn an earlier personal Map into a board-wide definition as
-        // an incidental save. New Maps follow Tuesday's board-wide contract.
+        // Never turn a personal definition into a board-wide view incidentally.
         if !previous.get::<_, bool>(2) {
             return Err(ViewError::Conflict);
         }
-        if previous.get::<_, String>(3) != "map" {
+        if previous.get::<_, String>(3) != kind {
             return Err(ViewError::Conflict);
         }
         // Retry a lost create response using the same identity, as Tuesday does.
@@ -252,6 +277,22 @@ pub fn save_map(
         }
     }
     query::validate(db, board, owner, &draft.settings, true)?;
+    if draft
+        .settings
+        .configuration_note
+        .as_ref()
+        .is_none_or(|note| note.trim().is_empty())
+    {
+        if kind == "map" && draft.settings.location_column_id.is_none() {
+            return Err(ViewError::Validation("view_location"));
+        }
+        if kind == "kanban"
+            && (draft.settings.status_column_id.is_none()
+                || draft.settings.group_by_column_id != draft.settings.status_column_id)
+        {
+            return Err(ViewError::Validation("view_kanban"));
+        }
+    }
     let revision = if previous.is_some() {
         draft
             .expected_revision
@@ -263,9 +304,9 @@ pub fn save_map(
     let settings = serde_json::to_string(&draft.settings).map_err(|_| ViewError::Invalid)?;
     db.execute(
         "INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,kind,revision,settings)
-         VALUES($1,$2,$3,'',$4,true,'map',$5,$6::text::jsonb)
+         VALUES($1,$2,$3,'',$4,true,$7,$5,$6::text::jsonb)
          ON CONFLICT(id) DO UPDATE SET name=excluded.name,revision=excluded.revision,settings=excluded.settings",
-        &[&draft.id,&board.as_uuid(),&name,&owner,&revision,&settings],
+        &[&draft.id,&board.as_uuid(),&name,&owner,&revision,&settings,&kind],
     ).map_err(save_error)?;
     db.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
@@ -279,10 +320,162 @@ pub fn save_map(
         shared: true,
         owner: previous.as_ref().map_or(owner, |previous| previous.get(1)),
         filters: ViewFilters::default(),
-        kind: "map".into(),
+        kind: kind.into(),
         settings: Some(draft.settings),
         revision,
     })
+}
+
+pub type KanbanQuery = MapQuery;
+
+#[derive(Debug, Serialize)]
+pub struct KanbanLane {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub total: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct KanbanCard {
+    pub id: Uuid,
+    pub name: String,
+    pub revision: i64,
+    pub group_id: String,
+    pub status_label_id: Option<String>,
+    pub people: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct KanbanReport {
+    pub board_id: Uuid,
+    pub view_id: Uuid,
+    pub view_revision: i64,
+    pub board_revision: i64,
+    pub matched_items: usize,
+    pub lanes: Vec<KanbanLane>,
+    pub cards: Vec<KanbanCard>,
+    pub people_column_id: Option<Uuid>,
+    pub people_column_name: Option<String>,
+    pub issues: Vec<String>,
+}
+
+pub fn kanban_report(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    account: Uuid,
+    view: Uuid,
+    query: KanbanQuery,
+) -> Result<KanbanReport, ViewError> {
+    let saved = list(db, board, account)?
+        .into_iter()
+        .find(|saved| saved.id == view && saved.kind == "kanban")
+        .ok_or(ViewError::Missing)?;
+    let preview = query.settings.is_some();
+    let settings = query
+        .settings
+        .or(saved.settings)
+        .ok_or(ViewError::Invalid)?;
+    query::kanban_report(db, board, account, view, saved.revision, &settings, preview)
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateKanbanItem {
+    pub id: Uuid,
+    pub expected_view_revision: i64,
+    pub name: String,
+    pub status_label_id: Option<String>,
+}
+
+/// Initialize the lane before the caller runs the normal item-created automation.
+pub fn create_kanban_item(
+    db: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    account: Uuid,
+    view: Uuid,
+    input: CreateKanbanItem,
+) -> Result<crate::store::GroupItem, ViewError> {
+    use crate::{ItemId, columns, store};
+    let item = ItemId::new(input.id).ok_or(ViewError::Invalid)?;
+    if view.is_nil() || input.expected_view_revision < 1 {
+        return Err(ViewError::Invalid);
+    }
+    db.query_opt(
+        "SELECT id FROM boards WHERE id=$1 FOR SHARE",
+        &[&board.as_uuid()],
+    )
+    .map_err(ViewError::Database)?
+    .ok_or(ViewError::Missing)?;
+    db.query_one(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+        &[&input.id.to_string()],
+    )
+    .map_err(ViewError::Database)?;
+    if let Some(prior) = db.query_opt("SELECT board_id,created_by,parent_item_id,group_id,title,revision FROM board_items WHERE id=$1 FOR UPDATE", &[&input.id]).map_err(ViewError::Database)? {
+        if prior.get::<_,Uuid>(0) != board.as_uuid() || prior.get::<_,Option<Uuid>>(1) != Some(account)
+            || prior.get::<_,Option<Uuid>>(2).is_some() {
+            return Err(ViewError::Conflict);
+        }
+        return Ok(store::GroupItem { created:false, group_id:prior.get(3), item:store::StoredItem {
+            id:item,title:prior.get(4),revision:prior.get(5),parent_item_id:None,
+        }});
+    }
+    let saved = list(db, board, account)?
+        .into_iter()
+        .find(|saved| saved.id == view && saved.kind == "kanban")
+        .ok_or(ViewError::Missing)?;
+    if saved.revision != input.expected_view_revision {
+        return Err(ViewError::Conflict);
+    }
+    let settings = saved.settings.ok_or(ViewError::Invalid)?;
+    let column = settings.status_column_id.ok_or(ViewError::Invalid)?;
+    if settings.group_by_column_id != Some(column) {
+        return Err(ViewError::Invalid);
+    }
+    if let Some(label) = &input.status_label_id
+        && (label == "empty"
+            || db
+                .query_opt(
+                    "SELECT 1 FROM status_labels WHERE column_id=$1 AND key=$2 AND state=0",
+                    &[&column, label],
+                )
+                .map_err(ViewError::Database)?
+                .is_none())
+    {
+        return Err(ViewError::Invalid);
+    }
+    let groups = db.query("SELECT id FROM board_groups WHERE board_id=$1 AND active AND NOT deleted ORDER BY position,id", &[&board.as_uuid()]).map_err(ViewError::Database)?
+        .into_iter().map(|row|row.get::<_,String>(0)).collect::<Vec<_>>();
+    if settings.group_ids.iter().any(|id| !groups.contains(id)) {
+        return Err(ViewError::Validation("view_resource"));
+    }
+    let group = groups
+        .into_iter()
+        .find(|id| settings.group_ids.is_empty() || settings.group_ids.contains(id))
+        .ok_or(ViewError::Invalid)?;
+    let saved = store::create_group_item(db, board, &group, item, account, &input.name).map_err(
+        |error| match error {
+            store::CreateError::Database(error) => ViewError::Database(error),
+            store::CreateError::Collision => ViewError::Conflict,
+            _ => ViewError::Invalid,
+        },
+    )?;
+    columns::set_status_automatic(
+        db,
+        board,
+        column,
+        item,
+        saved.item.revision,
+        input.status_label_id,
+    )
+    .map_err(|error| match error {
+        columns::Error::Store(error) => ViewError::Database(error),
+        columns::Error::Missing => ViewError::Missing,
+        columns::Error::Conflict => ViewError::Conflict,
+        columns::Error::Invalid => ViewError::Invalid,
+    })?;
+    Ok(saved)
 }
 
 #[derive(Clone, Debug, Deserialize)]

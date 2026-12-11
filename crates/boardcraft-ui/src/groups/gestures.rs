@@ -1900,152 +1900,21 @@ impl Table {
                             .accessibility_label(format!("More options for {title}"))
                             .accessibility_id(format!("menu-{item_id}"))
                             .disabled(self.exact_commands_blocked(cx))
-                            .dropdown_menu(move |menu, _, _| {
-                                let activity = weak.clone();
-                                let activity_title = activity_title.clone();
-                                let mut menu = menu.item(
-                                    PopupMenuItem::new("Open updates").on_click(move |_, _, cx| {
-                                        let _ = activity.update(cx, |t, cx| {
-                                            cx.emit(OpenActivity {
-                                                board: t.board,
-                                                item: Some(item_id),
-                                                title: activity_title.clone(),
-                                            });
-                                        });
-                                    }),
-                                );
-                                let copy = weak.clone();
-                                menu = menu.item(PopupMenuItem::new("Copy link to item").on_click(
-                                    move |_, _, cx| {
-                                        let _ = copy.update(cx, |t, cx| {
-                                            t.binding.write_text_to_clipboard(
-                                                format!(
-                                                    "/web/boards/{}/pulses/{}",
-                                                    t.board, item_id
-                                                ),
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                ));
-                                let open = weak.clone();
-                                menu =
-                                    menu.item(PopupMenuItem::new("Open item in new tab").on_click(
-                                        move |_, _, cx| {
-                                            let _ = open.update(cx, |t, cx| {
-                                                t.binding.open_external_url(
-                                                    &format!(
-                                                        "/web/boards/{}/pulses/{}",
-                                                        t.board, item_id
-                                                    ),
-                                                    session::ExternalUrlTarget::NewWindow,
-                                                    cx,
-                                                );
-                                            });
-                                        },
-                                    ));
-                                let add = weak.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new("Add subitem")
-                                        .disabled(subitem || !editable)
-                                        .on_click(move |_, w, cx| {
-                                            let _ = add.update(cx, |t, cx| {
-                                                t.open_subitem_entry(item_id, w, cx)
-                                            });
-                                        }),
-                                );
-                                let duplicate = weak.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new("Duplicate")
-                                        .disabled(!editable)
-                                        .on_click(move |_, w, cx| {
-                                            let _ = duplicate.update(cx, |t, cx| {
-                                                t.edit_item_selection(
-                                                    item_id,
-                                                    Kind::DuplicateSelection,
-                                                    w,
-                                                    cx,
-                                                )
-                                            });
-                                        }),
-                                );
-                                let moving = weak.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new("Move to").disabled(!editable).on_click(
-                                        move |_, w, cx| {
-                                            let _ = moving.update(cx, |t, cx| {
-                                                t.edit_item_selection(
-                                                    item_id,
-                                                    Kind::MoveSelection,
-                                                    w,
-                                                    cx,
-                                                )
-                                            });
-                                        },
-                                    ),
-                                );
-                                let convert = weak.clone();
-                                let convert_label = if subitem {
-                                    "Convert to item"
+                            .dropdown_menu(move |menu, _, cx| {
+                                if let Some(owner) = weak.upgrade() {
+                                    owner.read(cx).item_options(
+                                        menu,
+                                        weak.clone(),
+                                        item_id,
+                                        activity_title.clone(),
+                                        subitem,
+                                        editable,
+                                        manageable,
+                                        None,
+                                    )
                                 } else {
-                                    "Convert to subitem"
-                                };
-                                menu = menu.item(
-                                    PopupMenuItem::new(convert_label)
-                                        .disabled(!editable)
-                                        .on_click(move |_, w, cx| {
-                                            let _ = convert.update(cx, |t, cx| {
-                                                t.edit_item_selection(
-                                                    item_id,
-                                                    Kind::ConvertSelection,
-                                                    w,
-                                                    cx,
-                                                )
-                                            });
-                                        }),
-                                );
-                                let export = weak.clone();
-                                menu = menu.item(PopupMenuItem::new("Export").on_click(
-                                    move |_, w, cx| {
-                                        let _ = export
-                                            .update(cx, |t, cx| t.export_item(item_id, w, cx));
-                                    },
-                                ));
-                                let archive = weak.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new("Archive")
-                                        .disabled(!manageable)
-                                        .on_click(move |_, w, cx| {
-                                            let _ = archive.update(cx, |t, cx| {
-                                                t.open_editor(Kind::ArchiveRoot(item_id), w, cx)
-                                            });
-                                        }),
-                                );
-                                let delete = weak.clone();
-                                menu.item(
-                                    PopupMenuItem::element(move |_, cx| {
-                                        div()
-                                            .id(key(format!("item-delete-{item_id}")))
-                                            .role(Role::MenuItem)
-                                            .aria_label("Delete")
-                                            .test_support()
-                                            .text_color(cx.theme().danger)
-                                            .child("Delete")
-                                    })
-                                    .disabled(!manageable)
-                                    .on_click(
-                                        move |_, w, cx| {
-                                            let _ = delete.update(cx, |t, cx| {
-                                                t.edit_item_selection(
-                                                    item_id,
-                                                    Kind::DeleteSelection,
-                                                    w,
-                                                    cx,
-                                                )
-                                            });
-                                        },
-                                    ),
-                                )
+                                    menu
+                                }
                             })
                     })),
             )
@@ -2086,7 +1955,12 @@ impl Table {
     }
 
     /// The row menu expands the block and moves focus into its add field.
-    fn open_subitem_entry(&mut self, parent: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_subitem_entry(
+        &mut self,
+        parent: Uuid,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy() || !self.read.is_editable() {
             return;
         }
@@ -2095,12 +1969,15 @@ impl Table {
         if let Some(entry) = self.subitem_entries.get(&parent) {
             entry.input.update(cx, |input, cx| input.focus(w, cx));
         }
+        if self.map_view.is_some() {
+            self.open_visual_subitem_entry(parent, w, cx);
+        }
         cx.notify();
     }
 
     /// One item through the existing batch editor; the previous selection is
     /// restored so the menu does not turn a single action into a selection.
-    fn edit_item_selection(
+    pub(super) fn edit_item_selection(
         &mut self,
         item: Uuid,
         kind: Kind,
@@ -2115,7 +1992,7 @@ impl Table {
         self.selection = previous;
     }
 
-    fn export_item(&mut self, item: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn export_item(&mut self, item: Uuid, w: &mut Window, cx: &mut Context<Self>) {
         if self.exporting_selection {
             return;
         }

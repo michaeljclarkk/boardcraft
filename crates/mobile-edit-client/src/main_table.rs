@@ -345,6 +345,13 @@ impl MainTableRead {
         *current = saved.clone();
         true
     }
+    /// Visual reports carry the same board concurrency token as table reads.
+    pub fn accept_visual_report_revision(&mut self, revision: i64) {
+        if revision > self.revision {
+            self.revision = revision;
+        }
+    }
+
     pub fn revision(&self) -> i64 {
         self.revision
     }
