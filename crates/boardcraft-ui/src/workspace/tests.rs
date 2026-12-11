@@ -2476,6 +2476,7 @@ fn map_item_details_return_to_the_retained_saved_view_on_desktop_and_mobile(
         let mut settings = boardcraft_mobile_edit_client::ViewSettings::default();
         settings.location_column_id = Some(Uuid::from_u128(306));
         let saved = SavedView {
+            issues: Vec::new(),
             id: view,
             name: "CRM Map".into(),
             filter: String::new(),
@@ -2813,6 +2814,7 @@ fn picking_a_saved_view_raises_it_through_the_shared_destination(cx: &mut TestAp
         Session::with_snapshot_and_views_for_tests(
             read(),
             vec![SavedView {
+                issues: Vec::new(),
                 id: view,
                 name: "Reviews".into(),
                 filter: "Review".into(),
@@ -2853,6 +2855,59 @@ fn picking_a_saved_view_raises_it_through_the_shared_destination(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn form_results_navigates_to_main_table_and_loads_current_rows(cx: &mut TestAppContext) {
+    let board = Uuid::from_u128(201);
+    let form_id = Uuid::from_u128(308);
+    let form: SavedView = serde_json::from_value(serde_json::json!({
+        "id": form_id, "name": "Venue intake", "filter": "", "shared": false,
+        "owner": Uuid::from_u128(1), "filters": {}, "kind": "form", "revision": 1,
+        "settings": { "form": boardcraft_mobile_edit_client::BoardFormDefinition::default() },
+        "issues": []
+    }))
+    .unwrap();
+    let form_destination = BoardDestination::view(board, Some(form_id));
+    let (window, visit) = visit_with(
+        cx,
+        Session::with_snapshot_and_views_for_tests(read_open(), vec![form]),
+        Some(form_destination),
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(workspace.read(cx).destination, Some(form_destination));
+        assert_eq!(
+            workspace
+                .read(cx)
+                .table
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .view_label(),
+            "Venue intake"
+        );
+        assert!(w.find("form-results").visible());
+        w.click("form-results", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let state = workspace.read(cx);
+        assert_eq!(state.destination, Some(BoardDestination::board(board)));
+        assert!(matches!(state.page, Page::Board));
+        assert_eq!(
+            state.table.as_ref().unwrap().read(cx).view_label(),
+            "Main table"
+        );
+        assert!(w.try_find("form-results").is_none());
+        for item in [Uuid::from_u128(59), Uuid::from_u128(61)] {
+            assert!(w.find(format!("row-{item}")).visible());
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn deep_linked_view_applies_its_saved_filters(cx: &mut TestAppContext) {
     let view = Uuid::from_u128(302);
     let (window, visit) = visit_with(
@@ -2860,6 +2915,7 @@ fn deep_linked_view_applies_its_saved_filters(cx: &mut TestAppContext) {
         Session::with_snapshot_and_views_for_tests(
             read(),
             vec![SavedView {
+                issues: Vec::new(),
                 id: view,
                 name: "Blank".into(),
                 filter: String::new(),
@@ -2929,6 +2985,7 @@ fn large_saved_view_pages_its_combined_filters_and_returns_to_main_table(cx: &mu
         ..Default::default()
     };
     let saved = SavedView {
+        issues: Vec::new(),
         id: view,
         name: "Blocked releases".into(),
         filter: "  Release  ".into(),

@@ -11,7 +11,7 @@ use gpui_kit::{
     AnyElement, Bounds, Image, ImageFormat, ImageSource, KeyDownEvent, LongPressEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, RenderImage,
     ScrollDelta, ScrollEvent, ScrollHandle, StyledImage, SvgRenderer, TouchPhase,
-    base::Selectable,
+    base::{Selectable, TestTextExt},
     canvas,
     component::{
         Icon,
@@ -1024,7 +1024,7 @@ impl EventEmitter<FilesEvent> for FilesCell {}
 pub(crate) struct FilesCell {
     binding: session::Session,
     board: Uuid,
-    column: Uuid,
+    column: Option<Uuid>,
     item: Uuid,
     title: String,
     name: String,
@@ -1114,6 +1114,51 @@ impl FilesCell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_context(
+            binding,
+            actor,
+            board,
+            Some(accepted.column_id),
+            accepted.item_id,
+            match accepted.value {
+                CellValue::Files(count) => count,
+                _ => 0,
+            },
+            title,
+            name,
+            w,
+            cx,
+        )
+    }
+
+    pub(crate) fn new_item(
+        binding: session::Session,
+        actor: Uuid,
+        board: Uuid,
+        item: Uuid,
+        name: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_context(binding, actor, board, None, item, 0, "Files", name, w, cx)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Initializes one cell or item attachment context in the existing preview owner"
+    )]
+    fn new_context(
+        binding: session::Session,
+        actor: Uuid,
+        board: Uuid,
+        column: Option<Uuid>,
+        item: Uuid,
+        count: u64,
+        title: &str,
+        name: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         let owner = cx.weak_entity();
         let focused = w.on_focus_in(&focus, cx, move |_, cx| {
@@ -1183,14 +1228,11 @@ impl FilesCell {
         Self {
             binding,
             board,
-            column: accepted.column_id,
-            item: accepted.item_id,
+            column,
+            item,
             title: title.into(),
             name: name.into(),
-            count: match accepted.value {
-                CellValue::Files(count) => count,
-                _ => 0,
-            },
+            count,
             available: true,
             editable: false,
             blocked: false,
@@ -1233,10 +1275,9 @@ impl FilesCell {
             downloading: false,
             error: None,
             pending_files: Vec::new(),
-            key: format!(
-                "column-files:{actor}:{board}:{}:{}",
-                accepted.column_id, accepted.item_id
-            ),
+            key: column.map_or_else(String::new, |column| {
+                format!("column-files:{actor}:{board}:{column}:{item}")
+            }),
             loaded: false,
             stored: None,
             wanted: None,
@@ -1525,8 +1566,12 @@ impl FilesCell {
             cx.background_executor().clone(),
         );
         self.reader = Some(cx.spawn_in(w, async move |cell, cx| {
-            let result =
-                session::read_files(&binding, board, column, item, offset, &executor).await;
+            let result = match column {
+                Some(column) => {
+                    session::read_files(&binding, board, column, item, offset, &executor).await
+                }
+                None => session::read_item_files(&binding, board, item, offset, &executor).await,
+            };
             let _ = cell.update_in(cx, |cell, w, cx| {
                 if cell.generation != generation {
                     return;
@@ -1637,6 +1682,9 @@ impl FilesCell {
         cx.notify();
     }
     fn upload(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(column) = self.column else {
+            return;
+        };
         if self.pending()
             || !self.editable
             || !self.available
@@ -1657,7 +1705,7 @@ impl FilesCell {
         let (binding, board, column, item, executor) = (
             self.binding.clone(),
             self.board,
-            self.column,
+            column,
             self.item,
             cx.background_executor().clone(),
         );
@@ -1677,7 +1725,11 @@ impl FilesCell {
                     Ok(_) => { let _ = cell.update_in(cx, |cell, _, cx| { cell.error = Some("A selected file changed or exceeds 10 MiB. Reselect it before uploading.".into()); cx.notify(); }); break; }
                     Err(error) => { let _ = cell.update_in(cx, |cell, _, cx| { cell.error = Some(error); cx.notify(); }); break; }
                 };
-                let input = UploadColumnFile::new(selected.id, selected.name, bytes, current.item_revision, current.column_revision);
+                let Some(column_revision) = current.column_revision else {
+                    let _ = cell.update_in(cx, |cell, _, cx| cell.fail(EditError::Transport, cx));
+                    break;
+                };
+                let input = UploadColumnFile::new(selected.id, selected.name, bytes, current.item_revision, column_revision);
                 match session::upload_file(&binding, board, column, item, input, &executor).await {
                     Ok(_) => {
                         if cell.update_in(cx, |cell, w, cx| {
@@ -1731,14 +1783,41 @@ impl FilesCell {
         );
         self.request = Some(cx.spawn_in(w, async move |cell, cx| {
             let result = async {
-                let page =
-                    session::read_files(&binding, board, column, item, offset, &executor).await?;
-                let input = RemoveColumnFile::new(page.item_revision, page.column_revision);
-                session::remove_file(&binding, board, column, item, id, input, &executor).await
+                match column {
+                    Some(column) => {
+                        let page =
+                            session::read_files(&binding, board, column, item, offset, &executor)
+                                .await?;
+                        let input = RemoveColumnFile::new(
+                            page.item_revision,
+                            page.column_revision.ok_or(EditError::Transport)?,
+                        );
+                        session::remove_file(&binding, board, column, item, id, input, &executor)
+                            .await
+                    }
+                    None => {
+                        let page =
+                            session::read_item_files(&binding, board, item, offset, &executor)
+                                .await?;
+                        session::remove_item_file(
+                            &binding,
+                            board,
+                            item,
+                            id,
+                            page.item_revision,
+                            &executor,
+                        )
+                        .await
+                    }
+                }
             }
             .await;
-            let refreshed =
-                session::read_files(&binding, board, column, item, offset, &executor).await;
+            let refreshed = match column {
+                Some(column) => {
+                    session::read_files(&binding, board, column, item, offset, &executor).await
+                }
+                None => session::read_item_files(&binding, board, item, offset, &executor).await,
+            };
             let _ = cell.update_in(cx, |cell, _, cx| {
                 cell.work = Work::Idle;
                 match result {
@@ -1811,7 +1890,12 @@ impl FilesCell {
             cx.background_executor().clone(),
         );
         self.request = Some(cx.spawn_in(w, async move |cell, cx| {
-            let bytes = session::read_file(&binding, board, column, item, id, &executor).await;
+            let bytes = match column {
+                Some(column) => {
+                    session::read_file(&binding, board, column, item, id, &executor).await
+                }
+                None => session::read_item_file(&binding, board, item, id, &executor).await,
+            };
             let rendered = match bytes {
                 Ok(bytes) if kind == PreviewKind::Pdf => {
                     let bytes = Arc::new(bytes);
@@ -3294,7 +3378,12 @@ impl FilesCell {
             cx.background_executor().clone(),
         );
         self.download_request = Some(cx.spawn_in(w, async move |cell, cx| {
-            let bytes = session::read_file(&binding, board, column, item, file.id, &executor).await;
+            let bytes = match column {
+                Some(column) => {
+                    session::read_file(&binding, board, column, item, file.id, &executor).await
+                }
+                None => session::read_item_file(&binding, board, item, file.id, &executor).await,
+            };
             let download = match bytes {
                 Ok(bytes) => {
                     session::FileDownload::new(file.name.clone(), file.content_type.clone(), bytes)
@@ -3829,7 +3918,7 @@ impl FilesCell {
                     .test_support()
                     .w_full()
                     .whitespace_normal()
-                    .child(text.clone())
+                    .child(text.clone().test_text(text.clone()))
                     .into_any_element(),
                 // An empty note is the reference's cleared body next to an
                 // error banner, so it renders no extra element.
@@ -5280,7 +5369,7 @@ mod tests {
         cx.update_window(window, |_, w, cx| {
             table.update(cx, |table, cx| {
                 let calls = picks.clone();
-                table.binding = session::Session::unavailable().with_file_picker(move |_| {
+                table.binding = session::Session::unavailable().with_file_picker(move |_, _| {
                     calls.set(calls.get() + 1);
                     let receive = receive.borrow_mut().take().expect("one picker gesture");
                     Box::pin(async move { receive.await.map_err(|_| "Picker closed".to_owned())? })
@@ -5362,7 +5451,7 @@ mod tests {
                     page(1, true),
                     writes.clone(),
                 )
-                .with_file_picker(move |_| {
+                .with_file_picker(move |_, _| {
                     let read_count = read_count.clone();
                     Box::pin(async move {
                         Ok(Some(vec![session::SelectedFile::new(
@@ -7186,12 +7275,13 @@ mod tests {
 impl Render for FilesCell {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let label = format!("{} for {}: {} files", self.title, self.name, self.count);
-        let group = SharedString::from(format!("files-cell-hover-{}-{}", self.column, self.item));
+        let column = self.column.map_or_else(
+            || format!("item-{}", self.item),
+            |column| column.to_string(),
+        );
+        let group = SharedString::from(format!("files-cell-hover-{}-{}", column, self.item));
         let glyph = div()
-            .id(key(format!(
-                "files-cell-glyph-{}-{}",
-                self.column, self.item
-            )))
+            .id(key(format!("files-cell-glyph-{}-{}", column, self.item)))
             .flex()
             .items_center()
             .gap_1()
@@ -7218,7 +7308,7 @@ impl Render for FilesCell {
                         .group_hover(group.clone(), |style| style.opacity(1.))
                 },
             );
-        let button = Button::new(key(format!("files-cell-{}-{}", self.column, self.item)))
+        let button = Button::new(key(format!("files-cell-{}-{}", column, self.item)))
             .accessibility_label(label)
             .ghost()
             .rounded_none()
@@ -7232,10 +7322,7 @@ impl Render for FilesCell {
             .child(glyph)
             .on_click(cx.listener(|cell, _, w, cx| cell.open(w, cx)));
         div()
-            .id(key(format!(
-                "files-cell-scope-{}-{}",
-                self.column, self.item
-            )))
+            .id(key(format!("files-cell-scope-{}-{}", column, self.item)))
             .group(group)
             .w_full()
             .h_full()

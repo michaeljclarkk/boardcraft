@@ -3281,6 +3281,7 @@ fn accepted_saved_view_names_the_mobile_view_row(cx: &mut TestAppContext) {
         table.update(cx, |table, cx| {
             table.mount_saved_view(
                 &SavedView {
+                    issues: Vec::new(),
                     id: Uuid::from_u128(700),
                     name: "Blank sketches".into(),
                     filter: "Sketch".into(),

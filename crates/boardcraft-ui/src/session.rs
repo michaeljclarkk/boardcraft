@@ -47,10 +47,25 @@ pub type BoardFuture<T> = AutomationFuture<T>;
 pub type ColumnSaveFuture = LocalBoxFuture<'static, Result<ColumnTable, ColumnSaveError>>;
 pub type ExtractionFuture<T> = LocalBoxFuture<'static, Result<T, ExtractionError>>;
 pub type ItemImportFuture<T> = LocalBoxFuture<'static, Result<T, ItemImportError>>;
+pub type FormSubmitFuture = LocalBoxFuture<
+    'static,
+    Result<
+        boardcraft_mobile_edit_client::BoardFormResult,
+        boardcraft_mobile_edit_client::BoardFormError,
+    >,
+>;
+pub type FormSaveFuture =
+    LocalBoxFuture<'static, Result<SavedView, boardcraft_mobile_edit_client::BoardFormError>>;
 pub type SelectionExportFuture = LocalBoxFuture<'static, Result<Vec<u8>, String>>;
 
 /// The picker starts in the pointer/keyboard gesture; reading bytes stays lazy.
 pub type FilePickFuture = LocalBoxFuture<'static, Result<Option<Vec<SelectedFile>>, String>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilePickOptions {
+    pub multiple: bool,
+    pub accepted_mime_types: &'static [&'static str],
+}
 /// The shell writes one accepted file where the person chooses. A cancelled
 /// save dialog is `Ok(())`; only a real failure carries copy for the banner.
 pub type FileSaveFuture = LocalBoxFuture<'static, Result<(), String>>;
@@ -262,6 +277,27 @@ pub trait BoardTransport: AutomationTransport {
         _: SaveBoardConnections,
     ) -> BoardFuture<ConnectionCell> {
         Box::pin(async { Err(EditError::Transport) })
+    }
+    fn read_item_files(&self, _: Uuid, _: Uuid, _: u32) -> BoardFuture<FilePage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn read_item_file(&self, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<Vec<u8>> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn remove_item_file(&self, _: Uuid, _: Uuid, _: Uuid, _: i64) -> BoardFuture<()> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn submit_board_form(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: boardcraft_mobile_edit_client::SubmitBoardForm,
+        _: Vec<boardcraft_mobile_edit_client::BoardFormUpload>,
+    ) -> FormSubmitFuture {
+        Box::pin(async { Err(EditError::Transport.into()) })
+    }
+    fn save_board_form(&self, _: Uuid, _: SaveVisualView) -> FormSaveFuture {
+        Box::pin(async { Err(EditError::Transport.into()) })
     }
     fn read_files(&self, _: Uuid, _: Uuid, _: Uuid, _: u32) -> BoardFuture<FilePage> {
         Box::pin(async { Err(EditError::Transport) })
@@ -491,7 +527,7 @@ type PlatformAppearance = dyn Fn() -> Option<bool>;
 type ScreenColorPicker = dyn Fn() -> LocalBoxFuture<'static, Option<String>>;
 type ExternalUrlOpener = dyn Fn(&str, ExternalUrlTarget);
 type ExternalUrlLauncher = dyn Fn(String) -> LocalBoxFuture<'static, Result<bool, ()>>;
-type FilePicker = dyn Fn(&mut gpui_kit::App) -> FilePickFuture;
+type FilePicker = dyn Fn(FilePickOptions, &mut gpui_kit::App) -> FilePickFuture;
 type FileSaver = dyn Fn(&mut gpui_kit::App, FileDownload) -> FileSaveFuture;
 type TextClipboardWriter = dyn Fn(&str) -> bool;
 type ImageDecoder = dyn Fn(String, Vec<u8>) -> ImageDecodeFuture;
@@ -585,12 +621,15 @@ impl Session {
     pub fn save_map_view(&self, board: Uuid, input: SaveMapView) -> BoardFuture<SavedView> {
         self.transport.save_map_view(board, input)
     }
-    pub(crate) fn item_link(&self, board: Uuid, view: Option<Uuid>, item: Uuid) -> String {
+    pub(crate) fn view_link(&self, board: Uuid, view: Option<Uuid>) -> String {
         format!(
-            "{}{}/pulses/{item}",
+            "{}{}",
             self.transport.web_origin(),
             crate::workspace::BoardDestination::view(board, view).web_path()
         )
+    }
+    pub(crate) fn item_link(&self, board: Uuid, view: Option<Uuid>, item: Uuid) -> String {
+        format!("{}/pulses/{item}", self.view_link(board, view))
     }
     pub fn read_visual_report(
         &self,
@@ -607,6 +646,19 @@ impl Session {
         query: VisualQuery,
     ) -> BoardFuture<ChartReport> {
         self.transport.read_chart_report(board, view, query)
+    }
+    pub fn submit_board_form(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        input: boardcraft_mobile_edit_client::SubmitBoardForm,
+        uploads: Vec<boardcraft_mobile_edit_client::BoardFormUpload>,
+    ) -> FormSubmitFuture {
+        self.transport
+            .submit_board_form(board, view, input, uploads)
+    }
+    pub fn save_board_form(&self, board: Uuid, input: SaveVisualView) -> FormSaveFuture {
+        self.transport.save_board_form(board, input)
     }
     pub fn save_visual_view(&self, board: Uuid, input: SaveVisualView) -> BoardFuture<SavedView> {
         self.transport.save_visual_view(board, input)
@@ -848,14 +900,32 @@ impl Session {
 
     pub fn with_file_picker(
         mut self,
-        pick: impl Fn(&mut gpui_kit::App) -> FilePickFuture + 'static,
+        pick: impl Fn(FilePickOptions, &mut gpui_kit::App) -> FilePickFuture + 'static,
     ) -> Self {
         self.file_picker = Some(Rc::new(pick));
         self
     }
     pub(crate) fn pick_column_files(&self, cx: &mut gpui_kit::App) -> FilePickFuture {
+        self.pick_files(
+            FilePickOptions {
+                multiple: true,
+                accepted_mime_types: &[],
+            },
+            cx,
+        )
+    }
+    pub(crate) fn pick_signature_file(&self, cx: &mut gpui_kit::App) -> FilePickFuture {
+        self.pick_files(
+            FilePickOptions {
+                multiple: false,
+                accepted_mime_types: &["image/png", "image/jpeg"],
+            },
+            cx,
+        )
+    }
+    fn pick_files(&self, options: FilePickOptions, cx: &mut gpui_kit::App) -> FilePickFuture {
         match &self.file_picker {
-            Some(pick) => pick(cx),
+            Some(pick) => pick(options, cx),
             None => Box::pin(async { Err("File selection is unavailable on this device.".into()) }),
         }
     }
@@ -1335,6 +1405,60 @@ pub(crate) async fn read_columns(
 ) -> Result<ColumnTable, EditError> {
     binding.transport.read_columns(board).await
 }
+pub(crate) async fn read_item_files(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    offset: u32,
+    _: &BackgroundExecutor,
+) -> Result<FilePage, EditError> {
+    binding.transport.read_item_files(board, item, offset).await
+}
+pub(crate) async fn read_item_file(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    file: Uuid,
+    _: &BackgroundExecutor,
+) -> Result<Vec<u8>, EditError> {
+    binding.transport.read_item_file(board, item, file).await
+}
+pub(crate) async fn remove_item_file(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    file: Uuid,
+    item_revision: i64,
+    _: &BackgroundExecutor,
+) -> Result<(), EditError> {
+    binding
+        .transport
+        .remove_item_file(board, item, file, item_revision)
+        .await
+}
+pub(crate) async fn submit_board_form(
+    binding: &Session,
+    board: Uuid,
+    view: Uuid,
+    input: &boardcraft_mobile_edit_client::SubmitBoardForm,
+    uploads: &[boardcraft_mobile_edit_client::BoardFormUpload],
+    _: &BackgroundExecutor,
+) -> Result<
+    boardcraft_mobile_edit_client::BoardFormResult,
+    boardcraft_mobile_edit_client::BoardFormError,
+> {
+    binding
+        .submit_board_form(board, view, input.clone(), uploads.to_vec())
+        .await
+}
+pub(crate) async fn save_board_form(
+    binding: &Session,
+    board: Uuid,
+    input: &SaveVisualView,
+    _: &BackgroundExecutor,
+) -> Result<SavedView, boardcraft_mobile_edit_client::BoardFormError> {
+    binding.save_board_form(board, input.clone()).await
+}
 pub(crate) async fn read_files(
     binding: &Session,
     board: Uuid,
@@ -1669,6 +1793,27 @@ impl BoardTransport for FileFixtureTransport {
     fn web_origin(&self) -> String {
         self.fallback.web_origin()
     }
+    fn read_item_files(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<FilePage> {
+        self.fallback.read_item_files(b, i, o)
+    }
+    fn read_item_file(&self, b: Uuid, i: Uuid, f: Uuid) -> BoardFuture<Vec<u8>> {
+        self.fallback.read_item_file(b, i, f)
+    }
+    fn remove_item_file(&self, b: Uuid, i: Uuid, f: Uuid, r: i64) -> BoardFuture<()> {
+        self.fallback.remove_item_file(b, i, f, r)
+    }
+    fn submit_board_form(
+        &self,
+        b: Uuid,
+        v: Uuid,
+        i: boardcraft_mobile_edit_client::SubmitBoardForm,
+        u: Vec<boardcraft_mobile_edit_client::BoardFormUpload>,
+    ) -> FormSubmitFuture {
+        self.fallback.submit_board_form(b, v, i, u)
+    }
+    fn save_board_form(&self, b: Uuid, i: SaveVisualView) -> FormSaveFuture {
+        self.fallback.save_board_form(b, i)
+    }
     fn read_files(&self, b: Uuid, c: Uuid, i: Uuid, o: u32) -> BoardFuture<FilePage> {
         let p = self.page.clone();
         Box::pin(async move { p.checked(b, c, i, o) })
@@ -1807,6 +1952,38 @@ impl BoardTransport for FileFixtureTransport {
 mod write_tests {
     use super::*;
     use futures::{channel::oneshot, task::noop_waker_ref};
+
+    #[gpui_kit::test]
+    fn file_picker_receives_signature_and_files_options_during_the_gesture(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let observed = calls.clone();
+        let session = Session::unavailable().with_file_picker(move |options, _| {
+            observed.borrow_mut().push(options);
+            Box::pin(async { Ok(None) })
+        });
+        cx.update(|cx| {
+            let signature = session.pick_signature_file(cx);
+            assert_eq!(
+                calls.borrow().as_slice(),
+                &[FilePickOptions {
+                    multiple: false,
+                    accepted_mime_types: &["image/png", "image/jpeg"]
+                }]
+            );
+            assert!(matches!(signature.now_or_never(), Some(Ok(None))));
+            let files = session.pick_column_files(cx);
+            assert_eq!(
+                calls.borrow()[1],
+                FilePickOptions {
+                    multiple: true,
+                    accepted_mime_types: &[]
+                }
+            );
+            assert!(matches!(files.now_or_never(), Some(Ok(None))));
+        });
+    }
 
     #[test]
     fn selected_files_keep_metadata_without_eagerly_reading_batches() {

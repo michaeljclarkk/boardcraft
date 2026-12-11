@@ -6973,6 +6973,8 @@ pub(super) mod tests {
             can_manage: true,
             columns: vec![
                 BoardColumn {
+                    legacy_field: None,
+                    is_imported_connection: false,
                     id: Uuid::from_u128(500),
                     title: "Status".into(),
                     kind: ColumnKind::Status,
@@ -6991,6 +6993,8 @@ pub(super) mod tests {
                     status_completion: Vec::new(),
                 },
                 BoardColumn {
+                    legacy_field: None,
+                    is_imported_connection: false,
                     id: Uuid::from_u128(501),
                     title: "Notes".into(),
                     kind: ColumnKind::Text,
@@ -7718,6 +7722,8 @@ pub(super) mod tests {
         let layout = MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
         let mut columns = snapshot(160);
         columns.columns.push(BoardColumn {
+            legacy_field: None,
+            is_imported_connection: false,
             id: audit,
             kind: ColumnKind::LastUpdated,
             title: "Last updated".into(),
@@ -11020,6 +11026,8 @@ pub(super) mod tests {
             column.position = 3;
             found.cells.iter_mut().for_each(|cell| cell.column_id = id);
             found.columns.push(BoardColumn {
+                legacy_field: None,
+                is_imported_connection: false,
                 id: Uuid::from_u128(502),
                 title: "Later column".into(),
                 kind: ColumnKind::Text,

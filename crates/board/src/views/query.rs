@@ -5,28 +5,31 @@ mod charts;
 pub(super) use charts::chart_report;
 
 #[derive(Clone)]
-struct Label {
-    id: String,
-    name: String,
+pub(super) struct Label {
+    pub(super) id: String,
+    pub(super) name: String,
     color: String,
     position: i64,
     active: bool,
 }
 
 #[derive(Clone)]
-struct Column {
-    id: String,
-    name: String,
-    kind: String,
-    active: bool,
+pub(super) struct Column {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) kind: String,
+    pub(super) active: bool,
+    pub(super) position: i64,
+    pub(super) legacy_field: Option<String>,
+    pub(super) is_imported_connection: bool,
     across_board: bool,
     descending: bool,
-    labels: Vec<Label>,
+    pub(super) labels: Vec<Label>,
 }
 
-struct Schema {
-    columns: BTreeMap<String, Column>,
-    groups: BTreeMap<String, (String, bool)>,
+pub(super) struct Schema {
+    pub(super) columns: BTreeMap<String, Column>,
+    pub(super) groups: BTreeMap<String, (String, bool)>,
     people: Vec<ViewPrincipal>,
 }
 
@@ -35,15 +38,15 @@ fn rejected(code: &'static str) -> ViewError {
 }
 
 impl Schema {
-    fn read(
+    pub(super) fn read(
         db: &mut impl GenericClient,
         board: BoardId,
         actor: Uuid,
         retained: &[String],
     ) -> Result<Self, ViewError> {
         let mut columns = BTreeMap::new();
-        for row in db.query("SELECT id::text,title,kind,state,auto_number_across_board,auto_number_descending FROM board_columns WHERE board_id=$1", &[&board.as_uuid()]).map_err(ViewError::Database)? {
-            let column = Column { id: row.get(0), name: row.get(1), kind: row.get(2), active: row.get::<_,i16>(3)==0, across_board: row.get(4), descending: row.get(5), labels: Vec::new() };
+        for row in db.query("SELECT id::text,title,kind,state,auto_number_across_board,auto_number_descending,position,legacy_field,is_imported_connection FROM board_columns WHERE board_id=$1", &[&board.as_uuid()]).map_err(ViewError::Database)? {
+            let column = Column { id: row.get(0), name: row.get(1), kind: row.get(2), active: row.get::<_,i16>(3)==0, across_board: row.get(4), descending: row.get(5), position:row.get(6), legacy_field:row.get(7), is_imported_connection:row.get(8), labels: Vec::new() };
             columns.insert(column.id.clone(), column);
         }
         for row in db.query("SELECT l.column_id::text,l.key,l.label,l.color,l.position::bigint,l.state=0 FROM status_labels l JOIN board_columns c ON c.id=l.column_id WHERE c.board_id=$1 UNION ALL SELECT o.column_id::text,o.id,o.name,o.color,o.position::bigint,NOT o.archived FROM dropdown_options o JOIN board_columns c ON c.id=o.column_id WHERE c.board_id=$1", &[&board.as_uuid()]).map_err(ViewError::Database)? {
@@ -166,6 +169,9 @@ fn validate_schema(
     filters: &[&ViewFilter],
     _saving: bool,
 ) -> Result<(), ViewError> {
+    if let Some(form) = &settings.form {
+        super::forms::validate_with_schema(form, schema)?;
+    }
     use ViewFilterOperator::*;
     if settings.chart_widgets.len() > 30
         || settings.sorts.len() > 10

@@ -734,6 +734,7 @@ impl ViewsDialog {
             boardcraft_mobile_edit_client::ViewKind::Gantt => "Gantt",
             boardcraft_mobile_edit_client::ViewKind::Kanban => "Kanban",
             boardcraft_mobile_edit_client::ViewKind::Charts => "Chart",
+            boardcraft_mobile_edit_client::ViewKind::Form => "Form",
             _ => "Map",
         };
         let name = self.name.read(cx).value().trim().to_owned();
@@ -744,6 +745,7 @@ impl ViewsDialog {
                     | boardcraft_mobile_edit_client::ViewKind::Timeline
                     | boardcraft_mobile_edit_client::ViewKind::Gantt
                     | boardcraft_mobile_edit_client::ViewKind::Charts
+                    | boardcraft_mobile_edit_client::ViewKind::Form
             ) {
             label.to_owned()
         } else {
@@ -1013,6 +1015,15 @@ impl Render for ViewsDialog {
                                 w,
                                 cx,
                             )
+                        })),
+                )
+                .child(
+                    Button::new("add-form-view")
+                        .with_size(self.control_size(cx))
+                        .label("Add Form")
+                        .disabled(self.pending || self.uncertain.is_some())
+                        .on_click(cx.listener(|dialog, _, w, cx| {
+                            dialog.add_visual(boardcraft_mobile_edit_client::ViewKind::Form, w, cx)
                         })),
                 )
                 .child(div().font_semibold().child("Save current view"))
@@ -1704,6 +1715,7 @@ mod tests {
                     (archived_id, "Archived work"),
                 ] {
                     dialog.views.push(SavedView {
+                        issues: Vec::new(),
                         id,
                         kind: boardcraft_mobile_edit_client::ViewKind::Table,
                         settings: None,
@@ -1760,6 +1772,7 @@ mod tests {
                 dialog.update(cx, |dialog, cx| {
                     dialog.views = (1..=8)
                         .map(|n| SavedView {
+                            issues: Vec::new(),
                             id: Uuid::from_u128(700 + n),
                             name: format!("Saved view {n}"),
                             filter: String::new(),
@@ -2003,6 +2016,7 @@ mod tests {
     ) {
         let (handle, table) = visit_titles(cx, false, ["Ink", "Sketch"]);
         let saved = SavedView {
+            issues: Vec::new(),
             id: Uuid::from_u128(700),
             kind: boardcraft_mobile_edit_client::ViewKind::Table,
             settings: None,
@@ -2105,6 +2119,7 @@ mod tests {
                 });
                 dialog.accept_list(
                     vec![SavedView {
+                        issues: Vec::new(),
                         id: original,
                         kind: boardcraft_mobile_edit_client::ViewKind::Table,
                         settings: None,
@@ -2137,6 +2152,7 @@ mod tests {
                 });
                 dialog.accept_list(
                     vec![SavedView {
+                        issues: Vec::new(),
                         id: map_id,
                         kind: boardcraft_mobile_edit_client::ViewKind::Map,
                         settings: Some(serde_json::from_value(serde_json::json!({"location_column_id":Uuid::from_u128(501),"configuration_note":"Review copied settings"})).unwrap()),

@@ -19,6 +19,7 @@ use gpui_kit::{
 mod calendar;
 mod chart_map;
 mod charts;
+mod forms;
 mod kanban;
 mod offline;
 mod settings;
@@ -280,6 +281,7 @@ pub(super) struct ViewScreen {
     kanban: kanban::KanbanState,
     calendar: calendar::CalendarState,
     charts: charts::ChartsState,
+    forms: forms::FormsState,
     embedded_map: bool,
     chart_map_fullscreen: bool,
     chart_input_blocked: bool,
@@ -471,6 +473,9 @@ impl ViewScreen {
     fn is_charts(&self) -> bool {
         self.view.kind == ViewKind::Charts
     }
+    pub(super) fn is_form(&self) -> bool {
+        self.view.kind == ViewKind::Form
+    }
     fn is_date_view(&self) -> bool {
         matches!(
             self.view.kind,
@@ -520,6 +525,10 @@ impl ViewScreen {
     }
 
     pub(super) fn restore_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_form() {
+            self.restore_form(w, cx);
+            return;
+        }
         if self.is_kanban() {
             self.load_kanban_entry_drafts(w, cx);
         }
@@ -716,6 +725,7 @@ impl ViewScreen {
         };
         let draft_key = actor.map(|actor| format!("{kind}-view:{actor}:{board}:{}", view.id));
         let charts = charts::ChartsState::new(actor, board, view.id);
+        let forms = forms::FormsState::new(actor, board, view.id, view.revision);
         Self {
             owner,
             binding,
@@ -727,6 +737,7 @@ impl ViewScreen {
             kanban: kanban::KanbanState::new(actor, board),
             calendar: calendar::CalendarState::default(),
             charts,
+            forms,
             embedded_map: false,
             chart_map_fullscreen: false,
             chart_input_blocked: false,
@@ -817,6 +828,10 @@ impl ViewScreen {
 
     fn read(&mut self, delay: Duration, w: &mut Window, cx: &mut Context<Self>) {
         if self.embedded_map {
+            return;
+        }
+        if self.is_form() {
+            self.read_form(w, cx);
             return;
         }
         if self.is_charts() {
@@ -2519,6 +2534,9 @@ impl ViewScreen {
 
 impl ViewScreen {
     fn render_content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.is_form() {
+            return self.render_form(w, cx);
+        }
         if self.embedded_map {
             return self.render_map_viewport(w, cx);
         }
@@ -4124,6 +4142,7 @@ impl Table {
         let native_foreground =
             self.presentation.is_touch() && (w.has_active_sheet(cx) || w.has_active_dialog(cx));
         let dock = self.dock_visible
+            && !map.read(cx).is_form()
             && !native_foreground
             && !(self.presentation.is_touch() && map.read(cx).chart_title_focused(w, cx))
             && !self.views_open
@@ -4149,7 +4168,7 @@ impl Table {
         let safe_bottom = self.safe_bottom;
         let touch = self.presentation.is_touch();
         let mut content = div().w_full().min_w_0().flex().flex_col().gap_3();
-        if !self.presentation.is_touch() {
+        if !self.presentation.is_touch() && !map.read(cx).is_form() {
             let settings = map.update(cx, |map, cx| map.settings_trigger(cx));
             let options = cx.weak_entity();
             let tools = cx.weak_entity();

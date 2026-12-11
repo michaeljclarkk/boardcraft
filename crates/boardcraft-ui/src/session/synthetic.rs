@@ -1013,6 +1013,8 @@ impl BoardTransport for Unavailable {
             || _key.starts_with("gantt-view:")
             || _key.starts_with("charts-view:")
             || _key.starts_with("chart-widgets:")
+            || _key.starts_with("form-draft:")
+            || _key.starts_with("form-response:")
             || _key.starts_with("item-entry:")
         {
             let value = self.drafts.borrow().get(&_key).cloned();
@@ -1052,6 +1054,8 @@ impl BoardTransport for Unavailable {
             || _key.starts_with("gantt-view:")
             || _key.starts_with("charts-view:")
             || _key.starts_with("chart-widgets:")
+            || _key.starts_with("form-draft:")
+            || _key.starts_with("form-response:")
             || _key.starts_with("item-entry:")
         {
             let mut drafts = self.drafts.borrow_mut();

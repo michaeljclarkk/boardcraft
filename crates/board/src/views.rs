@@ -5,8 +5,13 @@ use postgres::{GenericClient, error::SqlState};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod forms;
 mod query;
 mod settings;
+pub use forms::{
+    BoardFormResult, BoardFormUpload, FormAnswerInput, FormError, SubmitBoardForm,
+    submit_board_form,
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[non_exhaustive]
@@ -80,6 +85,7 @@ pub const FILTER_LIMIT: usize = 240;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SavedView {
+    pub issues: Vec<String>,
     pub id: Uuid,
     pub name: String,
     pub filter: String,
@@ -103,6 +109,7 @@ pub struct ViewFilters {
 pub enum ViewError {
     Invalid,
     Validation(&'static str),
+    FormInvalid(String),
     Conflict,
     Missing,
     Permission,
@@ -145,6 +152,7 @@ pub fn list(
     .into_iter()
     .map(|row| {
         Ok(SavedView {
+            issues: Vec::new(),
             id: row.get(0),
             name: row.get(1),
             filter: row.get(2),
@@ -160,7 +168,13 @@ pub fn list(
             revision: row.get(10),
         })
     })
-    .collect()
+    .collect::<Result<Vec<_>,_>>()
+    .and_then(|mut views| {
+        for view in &mut views {
+            if view.kind=="form" { view.issues=forms::issues(db,board,view.settings.as_ref().and_then(|settings|settings.form.as_ref()))?; }
+        }
+        Ok(views)
+    })
 }
 
 /// The caller has already been authorized to read this board. A personal view
@@ -196,6 +210,7 @@ pub fn create_with_filters(
     .map_err(save_error)?;
     Ok(SavedView {
         id,
+        issues: Vec::new(),
         name: name.to_owned(),
         filter: filter.to_owned(),
         shared: false,
@@ -279,7 +294,7 @@ pub fn save_visual_view(
 ) -> Result<SavedView, ViewError> {
     if !matches!(
         draft.kind.as_str(),
-        "kanban" | "calendar" | "timeline" | "gantt" | "charts"
+        "kanban" | "calendar" | "timeline" | "gantt" | "charts" | "form"
     ) {
         return Err(ViewError::Invalid);
     }
@@ -306,7 +321,7 @@ fn save_visual(
     board: BoardId,
     owner: Uuid,
     administrator: bool,
-    draft: MapViewDraft,
+    mut draft: MapViewDraft,
     kind: &str,
 ) -> Result<SavedView, ViewError> {
     if draft.id.is_nil() || draft.expected_revision < 0 {
@@ -367,6 +382,9 @@ fn save_visual(
             return Err(ViewError::Invalid);
         }
     }
+    if kind == "form" && draft.settings.form.is_none() {
+        draft.settings.form = Some(forms::default_definition(db, board)?);
+    }
     query::validate(db, board, owner, &draft.settings, true)?;
     if draft
         .settings
@@ -411,6 +429,11 @@ fn save_visual(
     .map_err(ViewError::Database)?;
     Ok(SavedView {
         id: draft.id,
+        issues: if kind == "form" {
+            forms::issues(db, board, draft.settings.form.as_ref())?
+        } else {
+            Vec::new()
+        },
         name,
         filter: String::new(),
         shared: true,

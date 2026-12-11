@@ -10,9 +10,12 @@ pub(super) fn is_content_request(method: &Method, path: &str) -> bool {
     let path = path.strip_prefix("/web/api").unwrap_or(path);
     let path = path.split('?').next().unwrap_or(path);
     method == &Method::Get
-        && path
+        && (path
             .strip_prefix("/navigation/files/")
             .is_some_and(|path| path.split('/').count() == 4)
+            || path
+                .strip_prefix("/navigation/item-files/")
+                .is_some_and(|path| path.split('/').count() == 3))
 }
 
 pub(super) fn route(
@@ -21,6 +24,9 @@ pub(super) fn route(
     path: &str,
     actor: Result<access::Actor, u16>,
 ) -> ApiResult<ApiError> {
+    if path.starts_with("/navigation/item-files/") {
+        return item_route(db, req, path, actor);
+    }
     let actor = actor?;
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     let parts: Vec<_> = path
@@ -113,10 +119,10 @@ pub(super) fn route(
             let page = store::read_files(&mut tx, board, column, item, offset).map_err(error)?;
             let page = FilePage::new(
                 page.board_id,
-                page.column_id,
+                page.column_id.expect("column file scope"),
                 page.item_id,
                 page.item_revision,
-                page.column_revision,
+                page.column_revision.expect("column file scope"),
                 page.total_count,
                 page.files
                     .into_iter()
@@ -154,6 +160,88 @@ pub(super) fn route(
     tx.commit().map_err(|_| 503u16)?;
     Ok((body, None))
 }
+fn item_route(
+    db: &mut Client,
+    req: &mut dyn crate::wire::WireRequest,
+    path: &str,
+    actor: Result<access::Actor, u16>,
+) -> ApiResult<ApiError> {
+    let actor = actor?;
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let parts = path
+        .strip_prefix("/navigation/item-files/")
+        .ok_or(404u16)?
+        .split('/')
+        .collect::<Vec<_>>();
+    if !(2..=3).contains(&parts.len()) {
+        return Err(404.into());
+    }
+    let board = parts[0].parse().ok().and_then(BoardId::new).ok_or(404u16)?;
+    let item = parts[1].parse().ok().and_then(ItemId::new).ok_or(404u16)?;
+    let file = parts
+        .get(2)
+        .map(|value| value.parse::<Uuid>().map_err(|_| 404u16))
+        .transpose()?;
+    let mut tx = db.transaction().map_err(|_| 503u16)?;
+    let account = actor.resolve(&mut tx)?;
+    let grant = access::authorize(
+        &mut tx,
+        &account,
+        board,
+        if req.method() == &Method::Get {
+            access::Operation::SelectedRead
+        } else {
+            access::Operation::SelectedWrite
+        },
+    )?;
+    let owner = account.role == boardcraft_account::Role::Owner;
+    let body = match (req.method(), file) {
+        (Method::Get, None) => {
+            let page =
+                store::read_item_files(&mut tx, board, item, offset(query)?).map_err(error)?;
+            serde_json::to_vec(&FilePage::new_item(
+                page.board_id,
+                page.item_id,
+                page.item_revision,
+                page.total_count,
+                page.files
+                    .into_iter()
+                    .map(|file| entry(file, account.id, owner, grant))
+                    .collect(),
+                page.has_more,
+                page.offset,
+            ))
+            .map_err(|_| 503u16)?
+        }
+        (Method::Get, Some(file)) if query.is_empty() => {
+            store::read_item_file(&mut tx, board, item, file).map_err(error)?
+        }
+        (Method::Delete, Some(file)) if query.is_empty() => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Remove {
+                item_revision: i64,
+            }
+            let input: Remove = read_json(req)?;
+            store::remove_item_file(
+                &mut tx,
+                board,
+                item,
+                file,
+                account.id,
+                owner,
+                input.item_revision,
+            )
+            .map_err(error)?;
+            crate::job_workers::queue_file_purge(&mut tx, file).map_err(|_| 503u16)?;
+            b"true".to_vec()
+        }
+        _ => return Err(404.into()),
+    };
+    tx.commit().map_err(|_| 503u16)?;
+    Ok((body, None))
+}
+
 fn entry(file: store::FileEntry, actor: Uuid, is_owner: bool, can_write: bool) -> FileEntry {
     let can_remove = can_write && (is_owner || file.owner_id == actor);
     FileEntry::new(

@@ -744,12 +744,13 @@ async fn binary_request_with_decoder<E: From<EditError>>(
             .map_err(|_| EditError::Transport)?;
         let status = response.status();
         if status != 200 {
-            let body =
-                if response_type == SELECTION_EXPORT_CONTENT_TYPE || matches!(status, 409 | 422) {
-                    response_bytes(&response, 4096).await.unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
+            let body = if response_type == SELECTION_EXPORT_CONTENT_TYPE
+                || matches!(status, 400 | 403 | 404 | 409 | 413 | 422)
+            {
+                response_bytes(&response, 4096).await.unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             return Err(decode_error(status, &body));
         }
         if response
@@ -805,6 +806,137 @@ pub(super) async fn export_selection(
     .await
 }
 
+pub(super) async fn read_item_files(
+    binding: &str,
+    board: Uuid,
+    item: Uuid,
+    offset: u32,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<FilePage, EditError> {
+    let (page, _): (FilePage, _) = request(
+        binding,
+        "GET",
+        &format!("/navigation/item-files/{board}/{item}?offset={offset}"),
+        None,
+        executor,
+    )
+    .await?;
+    page.checked_item(board, item, offset)
+}
+pub(super) async fn read_item_file(
+    binding: &str,
+    board: Uuid,
+    item: Uuid,
+    file: Uuid,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<Vec<u8>, EditError> {
+    binary_request(
+        binding,
+        "GET",
+        &format!("/navigation/item-files/{board}/{item}/{file}"),
+        None,
+        MAXIMUM_FILE_BYTES as usize,
+        executor,
+    )
+    .await
+}
+pub(super) async fn remove_item_file(
+    binding: &str,
+    board: Uuid,
+    item: Uuid,
+    file: Uuid,
+    revision: i64,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<(), EditError> {
+    let (accepted, _): (bool, _) = request(
+        binding,
+        "DELETE",
+        &format!("/navigation/item-files/{board}/{item}/{file}"),
+        body(&serde_json::json!({"item_revision":revision}))?,
+        executor,
+    )
+    .await?;
+    if accepted {
+        Ok(())
+    } else {
+        Err(EditError::Transport)
+    }
+}
+pub(super) async fn save_board_form(
+    binding: &str,
+    board: Uuid,
+    input: &SaveVisualView,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<SavedView, boardcraft_mobile_edit_client::BoardFormError> {
+    let (saved, _): (SavedView, _) = request_with_decoder(
+        binding,
+        "PUT",
+        &format!("/navigation/boards/{board}/visual-views"),
+        body(input)?,
+        executor,
+        boardcraft_mobile_edit_client::gql::decode_board_form,
+    )
+    .await?;
+    if saved.id != input.id
+        || saved.revision < 1
+        || saved.kind != boardcraft_mobile_edit_client::ViewKind::Form
+        || saved
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.form.as_ref())
+            .is_none()
+    {
+        return Err(EditError::Transport.into());
+    }
+    Ok(saved)
+}
+pub(super) async fn submit_board_form(
+    binding: &str,
+    board: Uuid,
+    view: Uuid,
+    input: &boardcraft_mobile_edit_client::SubmitBoardForm,
+    uploads: &[boardcraft_mobile_edit_client::BoardFormUpload],
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<
+    boardcraft_mobile_edit_client::BoardFormResult,
+    boardcraft_mobile_edit_client::BoardFormError,
+> {
+    use boardcraft_mobile_edit_client::{
+        BoardFormError, BoardFormResult, form_submission_multipart,
+    };
+    if input.submission_id.is_nil() || input.expected_revision < 1 {
+        return Err(EditError::InvalidDraft.into());
+    }
+    let path = format!("/navigation/boards/{board}/views/{view}/form-submissions");
+    let result = if uploads.is_empty() {
+        let (result, _): (BoardFormResult, _) = request_with_decoder(
+            binding,
+            "POST",
+            &path,
+            body(input)?,
+            executor,
+            boardcraft_mobile_edit_client::gql::decode_board_form,
+        )
+        .await?;
+        result
+    } else {
+        let (content_type, bytes) = form_submission_multipart(input, uploads)?;
+        let reply = binary_request_with_decoder(
+            binding,
+            "POST",
+            &path,
+            Some((&content_type, &bytes)),
+            ("application/json", 64 * 1024),
+            executor,
+            BoardFormError::from_http,
+        )
+        .await?;
+        serde_json::from_slice(&reply).map_err(|_| EditError::Transport)?
+    };
+    result
+        .checked(board, view, input)
+        .map_err(BoardFormError::from)
+}
 pub(super) async fn read_files(
     binding: &str,
     board: Uuid,

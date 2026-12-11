@@ -458,6 +458,8 @@ mod tests {
                     position: 0,
                     width: 180,
                     revision: 1,
+                    legacy_field: None,
+                    is_imported_connection: false,
                     labels: vec![],
                     connection_config: None,
                     connected_boards: vec![],

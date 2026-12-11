@@ -4,6 +4,96 @@ use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum FormSubmitAgainMode {
+    None,
+    #[default]
+    Button,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormHeaderAlignment {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardFormQuestionKind {
+    #[default]
+    Column,
+    Files,
+    Signature,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BoardFormDefinition {
+    pub title: String,
+    pub description: String,
+    pub accent_color: String,
+    pub background_color: String,
+    pub header_alignment: FormHeaderAlignment,
+    pub destination_group_id: String,
+    pub accept_responses: bool,
+    pub submit_button_text: String,
+    pub success_title: String,
+    pub success_message: String,
+    pub submit_again: FormSubmitAgainMode,
+    pub import_issues: Vec<String>,
+    pub questions: Vec<BoardFormQuestion>,
+}
+impl Default for BoardFormDefinition {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            description: String::new(),
+            accent_color: "#0073ea".into(),
+            background_color: "#f5f6f8".into(),
+            header_alignment: FormHeaderAlignment::Left,
+            destination_group_id: String::new(),
+            accept_responses: true,
+            submit_button_text: "Submit".into(),
+            success_title: "Thank you!".into(),
+            success_message: "Thank you! Your response has been submitted.".into(),
+            submit_again: FormSubmitAgainMode::Button,
+            import_issues: Vec::new(),
+            questions: Vec::new(),
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BoardFormQuestion {
+    pub column_id: String,
+    pub kind: BoardFormQuestionKind,
+    pub title: String,
+    pub description: String,
+    pub visible: bool,
+    pub required: bool,
+    pub show_when: Option<BoardFormCondition>,
+}
+impl Default for BoardFormQuestion {
+    fn default() -> Self {
+        Self {
+            column_id: String::new(),
+            kind: BoardFormQuestionKind::Column,
+            title: String::new(),
+            description: String::new(),
+            visible: true,
+            required: false,
+            show_when: None,
+        }
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BoardFormCondition {
+    pub column_id: String,
+    pub values: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ChartWidgetKind {
     #[default]
     Bar,
@@ -217,6 +307,7 @@ impl ViewColumnWidth {
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ViewSettings {
+    pub form: Option<BoardFormDefinition>,
     pub chart_widgets: Vec<ChartWidgetDefinition>,
     pub search: String,
     pub location_column_id: Option<Uuid>,
