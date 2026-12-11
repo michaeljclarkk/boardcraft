@@ -2369,6 +2369,9 @@ impl ViewScreen {
             return true;
         }
         if self.calendar.month_popup {
+            if self.presentation.is_touch() {
+                return self.dismiss_calendar_month_picker(w, cx);
+            }
             self.calendar.month_popup = false;
             cx.notify();
             return true;
@@ -3168,6 +3171,7 @@ impl Render for ViewScreen {
                 view.children(self.native_fullscreen(cx))
                     .children(self.native_charts(cx))
                     .children(self.native_settings(cx))
+                    .children(self.native_calendar_month_picker(cx))
             })
             .into_any_element()
     }
