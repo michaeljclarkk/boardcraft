@@ -471,6 +471,7 @@ struct SaveDraft {
     name: String,
     filter: String,
     filters: ViewFilters,
+    map_settings: Option<boardcraft_mobile_edit_client::ViewSettings>,
 }
 
 pub(super) struct ViewsDialog {
@@ -520,11 +521,17 @@ impl ViewsDialog {
                 wanted.status_values.dedup();
                 wanted.group_ids.sort();
                 wanted.group_ids.dedup();
-                if !saved.shared
-                    && saved.name == draft.name.trim()
-                    && saved.filter == draft.filter.trim()
-                    && saved.filters == wanted
-                {
+                let matches = if let Some(settings) = &draft.map_settings {
+                    saved.shared
+                        && saved.kind == boardcraft_mobile_edit_client::ViewKind::Map
+                        && saved.settings.as_ref() == Some(settings)
+                } else {
+                    !saved.shared
+                        && saved.kind == boardcraft_mobile_edit_client::ViewKind::Table
+                        && saved.filter == draft.filter.trim()
+                        && saved.filters == wanted
+                };
+                if saved.name == draft.name.trim() && matches {
                     self.notice = "View saved.".into();
                     self.uncertain = None;
                     self.proposed = Uuid::new_v4();
@@ -599,6 +606,10 @@ impl ViewsDialog {
             name,
             filter: table.search.read(cx).value().to_string(),
             filters: table.view_filters.clone(),
+            map_settings: table
+                .map_view
+                .as_ref()
+                .map(|map| map.read(cx).settings_snapshot()),
         };
         self.uncertain = Some(draft.clone());
         self.pending = true;
@@ -608,7 +619,12 @@ impl ViewsDialog {
         let binding = self.binding.clone();
         let board = self.board;
         self.request = Some(cx.spawn_in(w, async move |dialog, cx| {
-            let result = session::save_view(&binding, board, draft.id, &draft.name, &draft.filter, &draft.filters, cx.background_executor()).await;
+            let result = if let Some(settings)=draft.map_settings.clone() {
+                let input=boardcraft_mobile_edit_client::SaveMapView::new(draft.id,draft.name.clone(),0,settings);
+                session::save_map_view(&binding,board,&input,cx.background_executor()).await
+            }else{
+                session::save_view(&binding, board, draft.id, &draft.name, &draft.filter, &draft.filters, cx.background_executor()).await
+            };
             // A dropped response is ambiguous. Read the list once; never replay the POST.
             let result = match result {
                 Ok(saved) => Ok(vec![saved]),
@@ -631,6 +647,53 @@ impl ViewsDialog {
                     Err(error) => {
                         dialog.pending = false;
                         dialog.notice = "The save result could not be checked. Your name and filters are kept. Reload views before saving again.".into();
+                        dialog.access_error(&error, cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn add_map(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pending || self.uncertain.is_some() || !self.writable {
+            return;
+        }
+        let name = self.name.read(cx).value().trim().to_owned();
+        let name = if name.is_empty() {
+            "Map".to_owned()
+        } else {
+            name
+        };
+        let mut settings = boardcraft_mobile_edit_client::ViewSettings::default();
+        settings.configuration_note =
+            Some("Choose a Location column in Settings to configure this map.".into());
+        let draft =
+            boardcraft_mobile_edit_client::SaveMapView::new(self.proposed, name, 0, settings);
+        self.pending = true;
+        self.notice = "Creating Map…".into();
+        let (binding, board, id) = (self.binding.clone(), self.board, draft.id);
+        self.request = Some(cx.spawn_in(w, async move |dialog, cx| {
+            let result = session::save_map_view(&binding, board, &draft, cx.background_executor()).await;
+            let result = match result {
+                Ok(view) => Ok(view),
+                Err(error) => session::list_views(&binding, board, cx.background_executor()).await
+                    .and_then(|views| views.into_iter().find(|view| view.id == id).ok_or(error)),
+            };
+            let _ = dialog.update_in(cx, |dialog, w, cx| {
+                dialog.pending = false;
+                match result {
+                    Ok(view) => {
+                        dialog.views.retain(|old| old.id != view.id);
+                        dialog.views.push(view.clone());
+                        dialog.proposed = Uuid::new_v4();
+                        dialog.notice.clear();
+                        dialog.close(w, cx);
+                        let _ = dialog.owner.update(cx, |_, cx| cx.emit(OpenView(view.id)));
+                    }
+                    Err(error) => {
+                        dialog.notice = "The Map could not be created. Your name is kept. Try again or reload views to check the result.".into();
                         dialog.access_error(&error, cx);
                     }
                 }
@@ -688,10 +751,16 @@ impl Render for ViewsDialog {
                     }
                 }),
             );
-        let active = self
-            .owner
-            .upgrade()
-            .and_then(|owner| owner.read(cx).view_name.clone());
+        let (active, active_map) = self.owner.upgrade().map_or_else(
+            || (None, None),
+            |owner| {
+                let table = owner.read(cx);
+                (
+                    table.view_name.clone(),
+                    table.map_view.as_ref().map(|map| map.read(cx).view_id()),
+                )
+            },
+        );
         let query = if self.sheet {
             body = body
                 .child(
@@ -713,15 +782,18 @@ impl Render for ViewsDialog {
             .max_h(gpui_kit::rems(16.))
             .track_scroll(&self.scroll)
             .overflow_y_scroll();
-        let main = (self.sheet || active.is_some()) && matches("Main table");
+        let main =
+            (self.sheet || active.is_some() || active_map.is_some()) && matches("Main table");
+        let main_selected = active.is_none() && active_map.is_none();
         if main {
             choices = choices.child(
                 Button::new("saved-main-table")
                     .with_size(self.control_size(cx))
                     .label("Main table")
                     .w_full()
-                    .selected(active.is_none())
-                    .children(active.is_none().then_some(IconName::Check))
+                    .selected(main_selected)
+                    .toggled(main_selected)
+                    .children(main_selected.then_some(IconName::Check))
                     .disabled(self.pending)
                     .on_click(cx.listener(|dialog, _, w, cx| dialog.open_main_table(w, cx))),
             );
@@ -740,7 +812,11 @@ impl Render for ViewsDialog {
         }
         for view in views {
             let id = view.id;
-            let selected = active.as_deref() == Some(view.name.as_str());
+            let selected = if view.kind == boardcraft_mobile_edit_client::ViewKind::Map {
+                active_map == Some(view.id)
+            } else {
+                active_map.is_none() && active.as_deref() == Some(view.name.as_str())
+            };
             choices = choices.child(
                 Button::new(key(format!("saved-view-{id}")))
                     .with_size(self.control_size(cx))
@@ -751,6 +827,7 @@ impl Render for ViewsDialog {
                     })
                     .w_full()
                     .selected(selected)
+                    .toggled(selected)
                     .children(selected.then_some(IconName::Check))
                     .disabled(self.pending)
                     .on_click(cx.listener(move |dialog, _, w, cx| dialog.apply(id, w, cx))),
@@ -759,6 +836,13 @@ impl Render for ViewsDialog {
         body = body.child(choices);
         if self.writable {
             body = body
+                .child(
+                    Button::new("add-map-view")
+                        .with_size(self.control_size(cx))
+                        .label("Add Map")
+                        .disabled(self.pending || self.uncertain.is_some())
+                        .on_click(cx.listener(|dialog, _, w, cx| dialog.add_map(w, cx))),
+                )
                 .child(div().font_semibold().child("Save current view"))
                 .child(
                     Input::new(&self.name)
@@ -814,6 +898,47 @@ impl Table {
         cx: &mut Context<Self>,
     ) {
         self.set_accepted_view(Some(view), w, cx);
+        if view.kind == boardcraft_mobile_edit_client::ViewKind::Map {
+            self.row_windows.invalidate();
+            if let Some(columns) = columns {
+                self.columns.accepted = Some(columns);
+            }
+            let mut columns = self
+                .columns
+                .accepted
+                .as_ref()
+                .map_or_else(Vec::new, |columns| {
+                    columns.columns.iter().cloned().collect::<Vec<_>>()
+                });
+            columns.sort_by_key(|column| (column.position, column.id));
+            let owner = cx.weak_entity();
+            let binding = self.binding.clone();
+            let board = self.board;
+            let presentation = self.presentation;
+            let actor = self
+                .columns
+                .accepted
+                .as_ref()
+                .map(|columns| columns.actor_id);
+            let map = cx.new(|cx| {
+                super::map::MapView::new(
+                    owner,
+                    binding,
+                    board,
+                    view.clone(),
+                    columns,
+                    actor,
+                    presentation,
+                    cx,
+                )
+            });
+            cx.observe(&map, |_, _, cx| cx.notify()).detach();
+            map.update(cx, |map, cx| map.restore_draft(w, cx));
+            self.map_view = Some(map);
+            cx.notify();
+            return;
+        }
+        self.map_view = None;
         if let Some(columns) = columns {
             self.mount_snapshot(Some((columns, None)), first, w, cx);
         } else {
@@ -829,6 +954,7 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.map_view = None;
         self.set_accepted_view(None, w, cx);
         if let Some(columns) = columns {
             self.mount_rows(w, cx);
@@ -937,6 +1063,14 @@ impl Table {
     }
 
     pub(super) fn open_filters(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(map) = self.map_view.clone() {
+            w.defer(cx, move |w, cx| {
+                map.update(cx, |map, cx| {
+                    map.open_section(super::map::Section::Filters, w, cx)
+                })
+            });
+            return;
+        }
         if self.view_actions_blocked(cx) || self.read.is_name_only() {
             return;
         }
@@ -1143,46 +1277,12 @@ impl Table {
         cx.notify();
     }
 
-    /// The phone's add-view button: create the default Table view, show it,
-    /// and raise the same destination event a picked saved view uses.
+    /// Both add-view entry points open the shared view chooser.
     pub(crate) fn add_view(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.pending || self.busy() || !self.read.is_editable() || self.read.is_name_only() {
             return;
         }
-        self.pending = true;
-        self.message = "Creating view…";
-        let (binding, board, executor) = (
-            self.binding.clone(),
-            self.board,
-            cx.background_executor().clone(),
-        );
-        self.request = Some(cx.spawn_in(w, async move |table, cx| {
-            let filters = ViewFilters::default();
-            let result = session::save_view(
-                &binding,
-                board,
-                Uuid::new_v4(),
-                "Table",
-                "",
-                &filters,
-                &executor,
-            )
-            .await;
-            let _ = table.update_in(cx, |table, _, cx| {
-                table.pending = false;
-                match result {
-                    Ok(view) => {
-                        table.message = "";
-                        cx.emit(OpenView(view.id));
-                    }
-                    Err(_) => {
-                        table.message = "The view could not be created. Try again.";
-                    }
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
+        self.open_views(w, cx);
     }
 }
 
@@ -1368,6 +1468,9 @@ mod tests {
                 ] {
                     dialog.views.push(SavedView {
                         id,
+                        kind: boardcraft_mobile_edit_client::ViewKind::Table,
+                        settings: None,
+                        revision: 1,
                         name: name.into(),
                         filter: String::new(),
                         shared: false,
@@ -1393,6 +1496,93 @@ mod tests {
             assert!(!w.has_active_sheet(cx));
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn map_views_with_the_same_name_select_only_the_active_identity(cx: &mut TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+        let first: SavedView = serde_json::from_value(serde_json::json!({
+            "id":Uuid::from_u128(701), "name":"Map", "kind":"map", "settings":{},
+            "revision":1, "shared":true, "owner":Uuid::from_u128(900), "filter":"", "filters":{}
+        }))
+        .unwrap();
+        let mut second = first.clone();
+        second.id = Uuid::from_u128(702);
+        let mut table_view = first.clone();
+        table_view.id = Uuid::from_u128(703);
+        table_view.kind = boardcraft_mobile_edit_client::ViewKind::Table;
+        table_view.settings = None;
+        table_view.shared = false;
+        let views = vec![first.clone(), second.clone(), table_view.clone()];
+        cx.update(|cx| cx.set_reduce_motion(true));
+        for presentation in [
+            crate::UiPresentation::Desktop,
+            crate::UiPresentation::Mobile,
+        ] {
+            let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+            let opened = Rc::new(RefCell::new(Vec::new()));
+            let observed = opened.clone();
+            let _events = cx.update(|cx| {
+                cx.subscribe(&table, move |_, event: &OpenView, _| {
+                    observed.borrow_mut().push(event.0);
+                })
+            });
+            cx.update_window(handle, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    table.set_presentation(presentation, cx);
+                    table.mount_saved_view(&first, None, None, w, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            for (active, next) in [(&first, &second), (&second, &table_view)] {
+                cx.update_window(handle, |_, w, cx| {
+                    table.update(cx, |table, cx| {
+                        let dialog = table.saved_views_model(w, cx);
+                        dialog.update(cx, |dialog, cx| {
+                            dialog.views = views.clone();
+                            cx.notify();
+                        });
+                        table.open_views(w, cx);
+                    });
+                    w.render_frame(cx);
+                    for view in &views {
+                        assert_eq!(
+                            w.find(format!("saved-view-{}", view.id)).checked(),
+                            Some(view.id == active.id),
+                            "identically named Map and Table choices must not share selection"
+                        );
+                    }
+                    assert_eq!(w.find("saved-main-table").checked(), Some(false));
+                    w.click(format!("saved-view-{}", next.id), cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                assert_eq!(opened.borrow().last(), Some(&next.id));
+                cx.update_window(handle, |_, w, cx| {
+                    table.update(cx, |table, cx| {
+                        table.mount_saved_view(next, None, None, w, cx)
+                    });
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+            cx.update_window(handle, |_, w, cx| {
+                table.update(cx, |table, cx| table.open_views(w, cx));
+                w.render_frame(cx);
+                assert!(table.read(cx).map_view.is_none());
+                for view in &views {
+                    assert_eq!(
+                        w.find(format!("saved-view-{}", view.id)).checked(),
+                        Some(view.id == table_view.id),
+                        "legacy Table name selection stays active without selecting same-name Maps"
+                    );
+                }
+                w.click("close-views", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
     }
 
     #[gpui_kit::test]
@@ -1459,6 +1649,9 @@ mod tests {
         let (handle, table) = visit_titles(cx, false, ["Ink", "Sketch"]);
         let saved = SavedView {
             id: Uuid::from_u128(700),
+            kind: boardcraft_mobile_edit_client::ViewKind::Table,
+            settings: None,
+            revision: 1,
             name: "Blank sketches".into(),
             filter: "Sketch".into(),
             shared: true,
@@ -1540,6 +1733,7 @@ mod tests {
                     name: "My current view".into(),
                     filter: "Sketch".into(),
                     filters: ViewFilters::default(),
+                    map_settings: None,
                 });
                 dialog.accept_list(Vec::new(), w, cx);
                 assert!(dialog.uncertain.is_none());
@@ -1550,10 +1744,14 @@ mod tests {
                     name: "My current view".into(),
                     filter: "Sketch".into(),
                     filters: ViewFilters::default(),
+                    map_settings: None,
                 });
                 dialog.accept_list(
                     vec![SavedView {
                         id: original,
+                        kind: boardcraft_mobile_edit_client::ViewKind::Table,
+                        settings: None,
+                        revision: 1,
                         name: "My current view".into(),
                         filter: "Sketch".into(),
                         filters: ViewFilters::default(),
@@ -1571,6 +1769,33 @@ mod tests {
                     dialog.request.is_none(),
                     "reconciliation must not schedule a replay"
                 );
+                let map_id = dialog.proposed;
+                dialog.uncertain = Some(SaveDraft {
+                    id: map_id,
+                    name: "Map preview".into(),
+                    filter: String::new(),
+                    filters: ViewFilters::default(),
+                    map_settings: Some(serde_json::from_value(serde_json::json!({"location_column_id":Uuid::from_u128(501),"configuration_note":"Review copied settings"})).unwrap()),
+                });
+                dialog.accept_list(
+                    vec![SavedView {
+                        id: map_id,
+                        kind: boardcraft_mobile_edit_client::ViewKind::Map,
+                        settings: Some(serde_json::from_value(serde_json::json!({"location_column_id":Uuid::from_u128(501),"configuration_note":"Review copied settings"})).unwrap()),
+                        revision: 1,
+                        name: "Map preview".into(),
+                        filter: String::new(),
+                        filters: ViewFilters::default(),
+                        shared: true,
+                        owner: Uuid::from_u128(900),
+                    }],
+                    w,
+                    cx,
+                );
+                assert!(dialog.uncertain.is_none());
+                assert_eq!(dialog.notice, "View saved.");
+                assert_ne!(dialog.proposed, map_id);
+                assert!(dialog.request.is_none());
             });
         })
         .unwrap();

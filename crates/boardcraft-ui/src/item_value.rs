@@ -184,7 +184,19 @@ pub(crate) fn display_cell(
         CellValue::Link(_) | CellValue::ColorPicker(_) => String::new(),
         CellValue::Email(value) => value.as_ref().map_or("", |value| value.address()).into(),
         CellValue::Phone(value) => value.as_ref().map_or("", |value| value.number()).into(),
-        CellValue::Country(_) | CellValue::Location(_) => String::new(),
+        CellValue::Country(_) => String::new(),
+        CellValue::Location(value) => value.as_ref().map_or_else(String::new, |value| {
+            if compact_preview {
+                value.address().into()
+            } else {
+                format!(
+                    "{} ({}, {})",
+                    value.address(),
+                    value.latitude(),
+                    value.longitude()
+                )
+            }
+        }),
         CellValue::Doc(value) => value.as_ref().map_or("", |value| value.title()).into(),
         CellValue::Vote(value) => value
             .as_ref()
@@ -277,6 +289,45 @@ pub(crate) fn display_cell(
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn location_fields_show_the_address_and_preserve_mobile_coordinate_text() {
+        let column: BoardColumn = serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::from_u128(501),
+            "title": "Location",
+            "kind": "location",
+            "position": 1,
+            "width": 160,
+            "revision": 1,
+        }))
+        .unwrap();
+        let personal = UserPresentation::default();
+        let value = CellValue::Location(Some(boardcraft_mobile_edit_client::LocationValue::new(
+            "Brisbane North · HQ".into(),
+            "-27.45000".into(),
+            "+153.024000".into(),
+        )));
+        assert_eq!(
+            display_cell(&value, &column, &personal, true, str::to_owned),
+            "Brisbane North · HQ"
+        );
+        assert_eq!(
+            display_cell(&value, &column, &personal, false, str::to_owned),
+            "Brisbane North · HQ (-27.45000, +153.024000)"
+        );
+        for compact in [true, false] {
+            assert_eq!(
+                display_cell(
+                    &CellValue::Location(None),
+                    &column,
+                    &personal,
+                    compact,
+                    str::to_owned
+                ),
+                ""
+            );
+        }
+    }
 
     #[test]
     fn audit_age_keeps_day_units_and_accepts_fractional_timestamps() {

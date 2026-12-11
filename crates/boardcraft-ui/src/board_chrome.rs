@@ -111,7 +111,7 @@ impl RenderOnce for BoardFindDock {
             } else {
                 input.prefix(Spinner::new().small())
             };
-        } else if !cfg!(target_os = "android") {
+        } else {
             input = input.prefix(gpui_kit::component::Icon::new(IconName::Search));
         }
         let mut search = div()
@@ -170,12 +170,8 @@ impl RenderOnce for BoardFindDock {
         } else {
             dock = dock
                 .children(self.filters.map(|button| {
-                    let button = if cfg!(target_os = "android") {
-                        button.label("Filter")
-                    } else {
-                        button.icon(IconName::Settings2)
-                    };
                     button
+                        .icon(gpui_kit::assets::IconName::ListFilter)
                         .accessibility_label("Board filters")
                         .small()
                         .px_0()
@@ -184,7 +180,7 @@ impl RenderOnce for BoardFindDock {
                 }))
                 .children(self.home.map(|button| {
                     button
-                        .label("Home")
+                        .icon(gpui_kit::assets::IconName::House)
                         .accessibility_label("Home")
                         .small()
                         .px_0()
@@ -657,6 +653,7 @@ pub struct BoardToolbar {
     new_item_options: Option<AnyElement>,
     search: Option<(Entity<InputState>, ElementId)>,
     filters: Option<AnyElement>,
+    settings: Option<AnyElement>,
     tools: Option<AnyElement>,
     trailing: Vec<Button>,
     busy: bool,
@@ -681,6 +678,10 @@ impl BoardToolbar {
     }
     pub(crate) fn filters(mut self, filters: impl IntoElement) -> Self {
         self.filters = Some(filters.into_any_element());
+        self
+    }
+    pub(crate) fn settings(mut self, settings: impl IntoElement) -> Self {
+        self.settings = Some(settings.into_any_element());
         self
     }
     pub fn tools(mut self, button: impl IntoElement) -> Self {
@@ -761,6 +762,7 @@ impl RenderOnce for BoardToolbar {
         }
         tools
             .children(self.filters)
+            .children(self.settings)
             .children(self.trailing.into_iter().map(|button| {
                 if self.presentation.is_touch() {
                     button.large().min_h(rems(2.75))

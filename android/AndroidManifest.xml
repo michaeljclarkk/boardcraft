@@ -6,7 +6,11 @@
         android:icon="@mipmap/boardcraft"
         android:debuggable="true" android:extractNativeLibs="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <!-- Deliver Back to GPUI's Rust key handler. Android 16's predictive
+             system callback otherwise bypasses the shared UI's cancellation.
+             This opts out of predictive system previews, not Back gestures. -->
         <activity android:name="dev.gpui.mobile.GpuiInputActivity" android:exported="true"
+            android:enableOnBackInvokedCallback="false"
             android:windowSoftInputMode="stateAlwaysHidden">
             <meta-data android:name="android.app.lib_name" android:value="boardcraft_kit_fixture" />
             <intent-filter>

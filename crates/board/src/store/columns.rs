@@ -1992,7 +1992,7 @@ fn read_column_definitions(
     Ok(definitions)
 }
 
-pub(super) const PROGRESS_VALUE: &str = "CASE WHEN c.kind='progress_tracking' THEN (
+pub(crate) const PROGRESS_VALUE: &str = "CASE WHEN c.kind='progress_tracking' THEN (
     SELECT COALESCE(sum(weight.basis_points),0)::integer
     FROM unnest(c.progress_sources,c.progress_weights) AS weight(column_id,basis_points)
     JOIN board_columns source ON source.id=weight.column_id
@@ -2242,8 +2242,9 @@ pub fn save_cell(
         CellValue::People(Some(value)) => {
             let mut seen = HashSet::new();
             for person in value.people() {
-                let id = Uuid::parse_str(person).map_err(|_| ColumnError::PeopleVoters)?;
-                if !seen.insert(id) {
+                let id = person.strip_prefix("team:").unwrap_or(person);
+                let id = Uuid::parse_str(id).map_err(|_| ColumnError::PeopleVoters)?;
+                if !seen.insert((person.starts_with("team:"), id)) {
                     return Err(ColumnError::PeopleVoters);
                 }
             }
@@ -2295,11 +2296,7 @@ pub fn save_cell(
                 return Err(ColumnError::LocationFormat);
             }
             for (coordinate, maximum) in [(value.latitude(), "90"), (value.longitude(), "180")] {
-                if coordinate.len() > 40
-                    || coordinate != coordinate.trim()
-                    || exact_number(coordinate).is_none()
-                    || !decimal_within(coordinate, maximum)
-                {
+                if !valid_location_coordinate(coordinate, maximum) {
                     return Err(ColumnError::LocationCoordinate);
                 }
             }
@@ -2868,7 +2865,7 @@ pub(crate) fn set_date_automatic(
     Ok(created)
 }
 
-pub(super) fn valid_date(value: &str) -> bool {
+pub(crate) fn valid_date(value: &str) -> bool {
     if value.len() != 10
         || !value.bytes().enumerate().all(|(ix, b)| {
             if ix == 4 || ix == 7 {
@@ -2912,7 +2909,7 @@ fn valid_time(value: &str) -> bool {
 /// Tuesday's decimal has a 96-bit coefficient and a scale from zero through 28.
 /// Discard only redundant trailing zeroes when that representation requires it.
 /// Parsing through a float or PostgreSQL rounding would silently change accepted digits.
-pub(super) fn exact_number(source: &str) -> Option<String> {
+pub(crate) fn exact_number(source: &str) -> Option<String> {
     const MAX: u128 = 79_228_162_514_264_337_593_543_950_335;
     if source.is_empty() || source.len() > 10_000 {
         return None;
@@ -2962,11 +2959,14 @@ pub(super) fn exact_number(source: &str) -> Option<String> {
     Some(value)
 }
 
-/// Distinguish Tuesday's two validation failures without accepting a rounded
-/// value. Decimal.TryParse succeeds when a rounded 96-bit representation exists;
-/// ExactDecimal then rejects it with the more specific preservation message.
-/// Compare a canonical exact decimal's magnitude with a non-negative bound
-/// without passing through a float.
+/// Location cells and maps admit the same exact decimal coordinate strings.
+pub(crate) fn valid_location_coordinate(value: &str, maximum: &str) -> bool {
+    value.len() <= 40
+        && value == value.trim()
+        && exact_number(value).is_some_and(|number| decimal_within(&number, maximum))
+}
+
+/// Compare an exact decimal's magnitude without rounding through a float.
 fn decimal_within(value: &str, maximum: &str) -> bool {
     let value = value.strip_prefix('-').unwrap_or(value);
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
@@ -2985,6 +2985,7 @@ fn decimal_within(value: &str, maximum: &str) -> bool {
     fraction <= bound_fraction
 }
 
+/// Distinguish Decimal.TryParse rounding from the exact-preservation failure.
 pub(super) fn number_can_round(source: &str) -> bool {
     const MAX: u128 = 79_228_162_514_264_337_593_543_950_335;
     if source.is_empty() || source.len() > 10_000 {

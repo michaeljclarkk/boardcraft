@@ -25,6 +25,7 @@ impl FailedRename {
 
 fn reason(error: &EditError) -> &'static str {
     match error {
+        EditError::ViewValidation(kind) => kind.message(),
         EditError::InvalidDraft => "An item needs a name of 1–255 characters.",
         EditError::Conflict => {
             "This field changed elsewhere. Reload the latest version, review your retained draft, then retry."

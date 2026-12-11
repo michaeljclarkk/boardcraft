@@ -44,6 +44,7 @@ mod editor;
 pub(crate) mod files;
 mod gestures;
 mod labels;
+mod map;
 mod progress_tracking;
 mod recovery;
 mod rename;
@@ -90,6 +91,11 @@ pub struct OpenLinkedItem {
     pub title: String,
 }
 impl EventEmitter<OpenLinkedItem> for Table {}
+pub(crate) struct OpenLinkedItemExternally {
+    pub board: Uuid,
+    pub item: Uuid,
+}
+impl EventEmitter<OpenLinkedItemExternally> for Table {}
 /// The saved view the user chose; the workspace carries it in the destination.
 pub struct OpenView(pub Uuid);
 impl EventEmitter<OpenView> for Table {}
@@ -216,11 +222,13 @@ async fn write_item_entry_drafts(
 pub struct Table {
     binding: session::Session,
     presentation: crate::UiPresentation,
+    safe_bottom: gpui_kit::Pixels,
     dock_visible: bool,
     host_busy: bool,
     board: Uuid,
     board_name: String,
     view_name: Option<String>,
+    map_view: Option<Entity<map::MapView>>,
     automation_panel: Option<Entity<AutomationPanel>>,
     _automation_subscription: Option<Subscription>,
     automation_events: Vec<Subscription>,
@@ -312,11 +320,13 @@ impl Table {
         let mut table = Self {
             binding,
             presentation: crate::UiPresentation::default(),
+            safe_bottom: gpui_kit::px(0.),
             dock_visible: crate::UiPresentation::default() == UiPresentation::Mobile,
             host_busy: false,
             board,
             board_name,
             view_name: None,
+            map_view: None,
             automation_panel: None,
             _automation_subscription: None,
             automation_events: Vec::new(),
@@ -389,11 +399,22 @@ impl Table {
     pub fn set_presentation(&mut self, presentation: UiPresentation, cx: &mut Context<Self>) {
         self.presentation = presentation;
         self.dock_visible = presentation == UiPresentation::Mobile;
+        if let Some(map) = &self.map_view {
+            map.update(cx, |map, cx| map.set_presentation(presentation, cx));
+        }
         for row in self.rows.values() {
             row.update(cx, |row, cx| row.set_presentation(presentation, cx));
         }
         self.configure_text_cells(cx);
         cx.notify();
+    }
+
+    pub(crate) fn set_safe_bottom(&mut self, bottom: gpui_kit::Pixels, cx: &mut Context<Self>) {
+        let bottom = bottom.max(gpui_kit::px(0.));
+        if self.safe_bottom != bottom {
+            self.safe_bottom = bottom;
+            cx.notify();
+        }
     }
 
     pub(crate) fn cancel_row_windows(&mut self) {
@@ -485,7 +506,9 @@ impl Table {
         let search = view.filter.trim();
         let (read, columns) =
             row_windows::refresh_filtered_structure(binding, board, search, &view.filters).await?;
-        let first = if let Some(columns) = columns.as_ref().filter(|_| read.is_structure()) {
+        let first = if let Some(columns) = columns.as_ref().filter(|_| {
+            read.is_structure() && view.kind != boardcraft_mobile_edit_client::ViewKind::Map
+        }) {
             row_windows::first_projection_window(
                 binding,
                 board,
@@ -581,6 +604,10 @@ impl Table {
         cx: &mut Context<Self>,
     ) {
         if event.board_id != self.board {
+            return;
+        }
+        if let Some(map) = &self.map_view {
+            map.update(cx, |map, cx| map.reload(w, cx));
             return;
         }
         match event.kind {
@@ -850,6 +877,25 @@ impl Table {
         }
     }
 
+    pub(crate) fn dismiss_map_overlay(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.map_view
+            .as_ref()
+            .is_some_and(|map| map.update(cx, |map, cx| map.dismiss_overlay(w, cx)))
+    }
+
+    pub(crate) fn prepare_map_navigation_back(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.views_open || w.has_active_sheet(cx) || w.has_active_dialog(cx) {
+            return false;
+        }
+        self.map_view
+            .as_ref()
+            .is_some_and(|map| map.update(cx, |map, cx| map.prepare_navigation_back(cx)))
+    }
+
     pub(crate) fn dismiss_top(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.recovery.take().is_some() {
             w.close_dialog(cx);
@@ -869,6 +915,9 @@ impl Table {
             return true;
         }
         if self.dismiss_files(w, cx) {
+            return true;
+        }
+        if self.dismiss_map_overlay(w, cx) {
             return true;
         }
         if self.host_busy
@@ -987,6 +1036,20 @@ impl Table {
     ) {
         let query = self.search.read(cx).value().to_string();
         let invalid = query.encode_utf16().count() > 240;
+        if let Some(map) = &self.map_view {
+            self.search_task = None;
+            self.search_invalid = invalid;
+            if !invalid {
+                self.result_search = query.trim().to_owned();
+                self.view_filters = filters.clone();
+                self.requested_filters = None;
+                map.update(cx, |map, cx| {
+                    map.set_query(query.trim().to_owned(), filters, delay, w, cx)
+                });
+            }
+            cx.notify();
+            return;
+        }
         let windowed = self.read.is_structure();
         let query = if windowed {
             query.trim().to_owned()
@@ -1782,6 +1845,10 @@ impl Table {
         cx.notify();
     }
     pub(crate) fn reload(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(map) = &self.map_view {
+            map.update(cx, |map, cx| map.reload(w, cx));
+            return;
+        }
         if self.pending || self.rows.values().any(|row| row.read(cx).has_request()) {
             return;
         }
@@ -3021,6 +3088,9 @@ impl Table {
 
 impl Render for Table {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(map) = self.map_view.clone() {
+            return self.render_map(map, w, cx).into_any_element();
+        }
         let (left_inset, right_inset) =
             crate::board_chrome::board_content_insets(self.presentation);
         let show_dock = self.dock_visible
@@ -3368,5 +3438,6 @@ impl Render for Table {
             )
             .children(show_dock.then(|| self.find_dock(w, cx)))
             .children(self.automation_panel.clone())
+            .into_any_element()
     }
 }

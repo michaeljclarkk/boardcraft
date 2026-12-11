@@ -13,14 +13,15 @@ use boardcraft_mobile_edit_client::{
     BoardIntegration, BoardRecord, BoardSummary, ButtonOutcome, CellEdit, ChangeBoardState,
     ColumnTable, CopyBoardStructure, CreateBoard, CreateColumn, CreateMyWorkItem,
     CreatedMyWorkItem, DirectoryUser, EditClient, EditError, FileEntry, FilePage, GroupSelection,
-    MY_WORK_WEB_PATH, MainTableRead, MoveBoard, MyWorkData, MyWorkGroup, MyWorkInput,
-    MyWorkPreferences, NameEdit, NotificationInbox, PersonalProfile, QuickSearchKind,
+    MY_WORK_WEB_PATH, MainTableRead, MapQuery, MapReport, MoveBoard, MyWorkData, MyWorkGroup,
+    MyWorkInput, MyWorkPreferences, NameEdit, NotificationInbox, PersonalProfile, QuickSearchKind,
     QuickSearchPage, RangeSelection, RecoveryRequest, RemoveColumnFile, RenameBoard,
-    ReorderColumns, SaveAutomationRule, SaveBoardIntegration, SaveDropdownOptions,
+    ReorderColumns, SaveAutomationRule, SaveBoardIntegration, SaveDropdownOptions, SaveMapView,
     SaveMyWorkPreferences, SaveProfileTitle, SaveStatusDefaults, SavedItem, SavedStatusLabel,
     SavedView, SetBoardAccess, SetBoardFolder, SetBoardTemplate, SetColumnState, StatusCell,
     StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable, TableCommand,
-    TableWindow, TypedCell, UploadColumnFile, ViewFilters, WorkspaceDetails,
+    TableWindow, TypedCell, UploadColumnFile, ViewFacets, ViewFacetsQuery, ViewFilters,
+    ViewPrincipal, WorkspaceDetails,
 };
 use boardcraft_mobile_edit_client::{
     ChangeTimeSession, ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -186,7 +187,10 @@ impl NativeSessionTransport {
     }
 
     fn draft_file(&self, key: &str) -> Result<PathBuf, EditError> {
-        let (suffix, count) = if let Some(suffix) = key.strip_prefix("status-labels:") {
+        let (suffix, count) = if let Some(suffix) = key
+            .strip_prefix("status-labels:")
+            .or_else(|| key.strip_prefix("map-view:"))
+        {
             (suffix, 3)
         } else if let Some(suffix) = key
             .strip_prefix("cell:")
@@ -688,6 +692,22 @@ impl BoardTransport for NativeSessionTransport {
     fn list_views(&self, board: Uuid) -> BoardFuture<Vec<SavedView>> {
         self.request(move |client| client.list_views(board))
     }
+    fn read_view_facets(&self, board: Uuid, query: ViewFacetsQuery) -> BoardFuture<ViewFacets> {
+        self.request(move |client| client.read_view_facets(board, &query))
+    }
+    fn read_view_principals(
+        &self,
+        board: Uuid,
+        retained: Vec<String>,
+    ) -> BoardFuture<Vec<ViewPrincipal>> {
+        self.request(move |client| client.read_view_principals(board, &retained))
+    }
+    fn map_report(&self, board: Uuid, view: Uuid, query: MapQuery) -> BoardFuture<MapReport> {
+        self.request(move |client| client.read_map_report(board, view, &query))
+    }
+    fn save_map_view(&self, board: Uuid, input: SaveMapView) -> BoardFuture<SavedView> {
+        self.request(move |client| client.save_map_view(board, &input))
+    }
     fn save_view(
         &self,
         board: Uuid,
@@ -1157,6 +1177,23 @@ mod tests {
         let file = transport.draft_file(&key).unwrap();
         let label_key = format!("status-labels:{actor}:{board}:{column}");
         assert_ne!(file, transport.draft_file(&label_key).unwrap());
+        let map_key = format!("map-view:{actor}:{board}:{column}");
+        let map_file = transport.draft_file(&map_key).unwrap();
+        assert_ne!(file, map_file);
+        assert_ne!(transport.draft_file(&label_key).unwrap(), map_file);
+        assert!(map_file.starts_with(&directory));
+        let map_draft = serde_json::json!({"location_column_id": column}).to_string();
+        assert!(update_draft(&map_file, None, Some(map_draft.clone())).unwrap());
+        assert_eq!(
+            read_draft(&transport.draft_file(&map_key).unwrap()).unwrap(),
+            Some(map_draft)
+        );
+        assert!(
+            transport
+                .draft_file(&format!("map-view:{actor}:{board}"))
+                .is_err()
+        );
+        assert!(transport.draft_file("map-view:../draft").is_err());
         assert!(
             transport
                 .draft_file(&format!("bulk-status:{actor}:{board}"))

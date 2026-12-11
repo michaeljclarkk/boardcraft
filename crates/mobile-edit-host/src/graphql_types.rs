@@ -545,6 +545,230 @@ pub(crate) struct GqlSavedView {
     pub shared: bool,
     pub owner: Uuid,
     pub filters: GqlViewFilters,
+    pub kind: GqlViewKind,
+    pub settings: Option<GqlViewSettings>,
+    pub revision: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "ViewKind")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlViewKind {
+    #[graphql(name = "table")]
+    Table,
+    #[graphql(name = "map")]
+    Map,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MapPoint")]
+pub(crate) struct GqlMapPoint {
+    pub id: Uuid,
+    pub name: String,
+    pub address: String,
+    pub latitude: String,
+    pub longitude: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "ViewFilterMode")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlViewFilterMode {
+    #[graphql(name = "all")]
+    All,
+    #[graphql(name = "any")]
+    Any,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "ViewFilterOperator")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlViewFilterOperator {
+    #[graphql(name = "equals")]
+    Equals,
+    #[graphql(name = "not_equals")]
+    NotEquals,
+    #[graphql(name = "contains")]
+    Contains,
+    #[graphql(name = "not_contains")]
+    NotContains,
+    #[graphql(name = "contains_all")]
+    ContainsAll,
+    #[graphql(name = "is_empty")]
+    IsEmpty,
+    #[graphql(name = "is_not_empty")]
+    IsNotEmpty,
+    #[graphql(name = "less_than")]
+    LessThan,
+    #[graphql(name = "less_or_equal")]
+    LessOrEqual,
+    #[graphql(name = "greater_than")]
+    GreaterThan,
+    #[graphql(name = "greater_or_equal")]
+    GreaterOrEqual,
+    #[graphql(name = "before")]
+    Before,
+    #[graphql(name = "after")]
+    After,
+    #[graphql(name = "on_or_before")]
+    OnOrBefore,
+    #[graphql(name = "on_or_after")]
+    OnOrAfter,
+    #[graphql(name = "in_last_days")]
+    InLastDays,
+    #[graphql(name = "in_next_days")]
+    InNextDays,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "ViewRelativeDate")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlViewRelativeDate {
+    #[graphql(name = "today")]
+    Today,
+    #[graphql(name = "yesterday")]
+    Yesterday,
+    #[graphql(name = "tomorrow")]
+    Tomorrow,
+    #[graphql(name = "this_week")]
+    ThisWeek,
+    #[graphql(name = "last_week")]
+    LastWeek,
+    #[graphql(name = "next_week")]
+    NextWeek,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "ViewSortDirection")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlViewSortDirection {
+    #[graphql(name = "asc")]
+    Asc,
+    #[graphql(name = "desc")]
+    Desc,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "ViewStatusSort")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlViewStatusSort {
+    #[graphql(name = "label_order")]
+    LabelOrder,
+    #[graphql(name = "alphabetical")]
+    Alphabetical,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLEnum)]
+#[graphql(name = "ViewPresentation")]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GqlViewPresentation {
+    #[graphql(name = "grouped")]
+    Grouped,
+    #[graphql(name = "flat")]
+    Flat,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ViewFilter")]
+pub(crate) struct GqlViewFilter {
+    pub column_id: String,
+    pub operator: GqlViewFilterOperator,
+    pub values: Vec<String>,
+    pub current_user: bool,
+    pub relative_date: Option<GqlViewRelativeDate>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ViewFilterGroup")]
+pub(crate) struct GqlViewFilterGroup {
+    pub mode: GqlViewFilterMode,
+    pub filters: Vec<GqlViewFilter>,
+    pub groups: Vec<GqlViewFilterGroup>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ViewSort")]
+pub(crate) struct GqlViewSort {
+    pub column_id: String,
+    pub direction: GqlViewSortDirection,
+    pub status_sort: GqlViewStatusSort,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ViewColumnWidth")]
+pub(crate) struct GqlViewColumnWidth {
+    pub column_id: String,
+    pub width: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ViewSettings")]
+pub(crate) struct GqlViewSettings {
+    pub search: String,
+    pub location_column_id: Option<Uuid>,
+    pub configuration_note: Option<String>,
+    pub filters: Vec<GqlViewFilter>,
+    pub filter_mode: GqlViewFilterMode,
+    pub filter_group: Option<GqlViewFilterGroup>,
+    pub sorts: Vec<GqlViewSort>,
+    pub group_ids: Vec<String>,
+    pub hidden_column_ids: Vec<String>,
+    pub column_order: Vec<String>,
+    pub column_widths: Vec<GqlViewColumnWidth>,
+    pub collapsed_group_ids: Vec<String>,
+    pub presentation: GqlViewPresentation,
+    pub group_by_column_id: Option<Uuid>,
+    pub show_empty_groups: bool,
+    pub group_by_status_sort: GqlViewStatusSort,
+    pub group_by_direction: GqlViewSortDirection,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ViewFacetValue")]
+pub(crate) struct GqlViewFacetValue {
+    pub value: String,
+    pub label: String,
+    pub count: i32,
+    pub color: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ViewFacetColumn")]
+pub(crate) struct GqlViewFacetColumn {
+    pub column_id: String,
+    pub values: Vec<GqlViewFacetValue>,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ViewFacets")]
+pub(crate) struct GqlViewFacets {
+    pub matched_items: i32,
+    pub columns: Vec<GqlViewFacetColumn>,
+    pub issues: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ViewPrincipal")]
+pub(crate) struct GqlViewPrincipal {
+    pub id: String,
+    pub name: String,
+    pub label: String,
+    pub kind: String,
+    pub eligible: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "MapReport")]
+pub(crate) struct GqlMapReport {
+    pub board_id: Uuid,
+    pub view_id: Uuid,
+    pub view_revision: i32,
+    pub matched_items: i32,
+    pub points: Vec<GqlMapPoint>,
+    pub issues: Vec<String>,
+    pub evaluated_at: String,
+    pub time_zone: String,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

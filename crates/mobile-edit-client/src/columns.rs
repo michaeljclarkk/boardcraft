@@ -1299,10 +1299,12 @@ fn valid_vote(value: &VoteValue) -> bool {
 
 fn valid_people(value: &PeopleValue) -> bool {
     let mut seen = std::collections::HashSet::new();
-    value
-        .people()
-        .iter()
-        .all(|person| Uuid::parse_str(person).is_ok_and(|id| seen.insert(id)) && !person.is_empty())
+    value.people().iter().all(|person| {
+        let (team, identity) = person
+            .strip_prefix("team:")
+            .map_or((false, person.as_str()), |identity| (true, identity));
+        Uuid::parse_str(identity).is_ok_and(|id| seen.insert((team, id)))
+    })
 }
 
 fn valid_link_value(value: &LinkValue) -> bool {
@@ -2947,6 +2949,7 @@ mod tests {
         for value in [
             None,
             Some(PeopleValue::new(vec![id.to_string()])),
+            Some(PeopleValue::new(vec![id.to_string(), format!("team:{id}")])),
             Some(PeopleValue::new(vec![
                 id.to_string(),
                 Uuid::from_u128(2).to_string(),
@@ -2963,6 +2966,16 @@ mod tests {
             let wire = to_value(&cell).unwrap();
             assert_eq!(wire["kind"], json!("people"));
             assert_eq!(from_value::<CellValue>(wire).unwrap(), cell);
+            assert!(
+                TypedCell {
+                    column_id: Uuid::from_u128(93),
+                    item_id: Uuid::from_u128(94),
+                    revision: 1,
+                    value: cell,
+                }
+                .checked()
+                .is_ok()
+            );
         }
         for wire in [
             json!({"kind":"people"}),
@@ -2980,6 +2993,8 @@ mod tests {
         for value in [
             PeopleValue::new(vec!["not-a-uuid".to_owned()]),
             PeopleValue::new(vec![id.to_string(), id.to_string()]),
+            PeopleValue::new(vec![format!("team:{id}"), format!("team:{id}")]),
+            PeopleValue::new(vec!["team:not-a-uuid".into()]),
         ] {
             assert_eq!(
                 TypedCell {

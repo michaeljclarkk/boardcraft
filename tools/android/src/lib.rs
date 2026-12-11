@@ -7,5 +7,7 @@ mod device;
 mod package;
 mod prepare;
 mod process;
+#[path = "../../src/web_platform.rs"]
+mod web_platform;
 
 pub use commands::run;

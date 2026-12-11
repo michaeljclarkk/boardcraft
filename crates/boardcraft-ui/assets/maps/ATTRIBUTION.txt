@@ -1,0 +1,18 @@
+Offline world basemap (zoom 0-6)
+
+Data: OpenStreetMap contributors, https://www.openstreetmap.org/copyright
+OpenStreetMap data is available under the Open Database License (ODbL) 1.0:
+https://opendatacommons.org/licenses/odbl/1-0/
+Natural Earth public-domain data is also included.
+
+Schema: Protomaps 4.14.3. OSM data timestamp: 2026-03-31.
+Archive distributed by videre (legacy release filename world-z0-8.pmtiles;
+the actual PMTiles header has minimum zoom 0 and maximum zoom 6):
+https://github.com/aegea-dev/videre/releases/download/basemap-v1/world-z0-8.pmtiles
+
+File size: 44,417,443 bytes.
+SHA-256: 7806c66387c4046739302ee23ea408edf5a3a6f2cc428122968c107266cef18b
+
+The archive is bundled unmodified. It contains generalized regional roads and
+places, not detailed streets or buildings. Higher zooms enlarge this same data.
+No network access, remote sprites, or remote fonts are used by the map renderer.

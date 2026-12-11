@@ -1,11 +1,6 @@
 use crate::dev::Dev;
 use anyhow::{Context, Result, bail, ensure};
-use std::{
-    env,
-    ffi::OsString,
-    path::Path,
-    process::Command,
-};
+use std::{env, ffi::OsString, path::Path, process::Command};
 
 #[cfg(not(windows))]
 const URL: &str = "RUSTDAY_TEST_DATABASE_URL";
@@ -31,9 +26,11 @@ pub(crate) fn run() -> Result<()> {
         [op, mode] if op == "port-status" && mode == "--summary" => {
             crate::port_status::run(root, crate::port_status::Mode::Summary)
         }
-        [op] if op == "prepare-web" => crate::web_platform::prepare(&dev),
+        [op] if op == "prepare-web" => {
+            crate::web_platform::prepare(&dev.root, dev.cargo_home().as_deref())
+        }
         [op, separator, bin, args @ ..] if op == "dev" && separator == "--" => {
-            crate::web_platform::prepare(&dev)?;
+            crate::web_platform::prepare(&dev.root, dev.cargo_home().as_deref())?;
             launch(dev.command(bin)?.args(args))
         }
         [op, args @ ..] if op == "postgres" => database(&dev, args),
@@ -63,7 +60,7 @@ fn database(dev: &Dev, args: &[OsString]) -> Result<()> {
         [op] if op == "stop" => postgres::stop(dev),
         [op, sep, bin, rest @ ..] if op == "exec" && sep == "--" => {
             let mut child = dev.command(bin)?;
-            crate::web_platform::prepare(dev)?;
+            crate::web_platform::prepare(&dev.root, dev.cargo_home().as_deref())?;
             postgres::scope(&mut child, &postgres::start(dev)?);
             launch(child.args(rest))
         }
@@ -80,7 +77,7 @@ fn database(_: &Dev, _: &[OsString]) -> Result<()> {
 
 fn viewer(dev: &Dev, args: &[OsString]) -> Result<()> {
     crate::viewer_lifetime::duration(args).map_err(anyhow::Error::msg)?;
-    crate::web_platform::prepare(dev)?;
+    crate::web_platform::prepare(&dev.root, dev.cargo_home().as_deref())?;
     let mut child = dev.command("cargo")?;
     #[cfg(windows)]
     crate::postgres::scope(&mut child, &crate::postgres::start(dev)?);

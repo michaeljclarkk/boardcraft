@@ -10,6 +10,7 @@ struct Unavailable {
     table: Option<MainTableRead>,
     columns: Option<ColumnTable>,
     views: Option<Vec<SavedView>>,
+    map_report: Option<MapReport>,
     writes: Option<Rc<std::cell::Cell<usize>>>,
     buttons: Option<Rc<ButtonTestState>>,
     #[cfg(test)]
@@ -976,6 +977,13 @@ impl BoardTransport for Unavailable {
         let views = self.views.clone();
         Box::pin(async move { views.ok_or(EditError::Transport) })
     }
+    fn map_report(&self, board: Uuid, view: Uuid, _: MapQuery) -> BoardFuture<MapReport> {
+        let report = self
+            .map_report
+            .clone()
+            .filter(|report| report.board_id == board && report.view_id == view);
+        Box::pin(async move { report.ok_or(EditError::Transport) })
+    }
     fn save_view(
         &self,
         _: Uuid,
@@ -997,7 +1005,7 @@ impl BoardTransport for Unavailable {
             return Box::pin(async move { Ok(value) });
         }
         #[cfg(test)]
-        if _key.starts_with("bulk-status:") {
+        if _key.starts_with("bulk-status:") || _key.starts_with("map-view:") {
             let value = self.drafts.borrow().get(&_key).cloned();
             return Box::pin(async move { Ok(value) });
         }
@@ -1027,7 +1035,7 @@ impl BoardTransport for Unavailable {
             return Box::pin(async { Ok(true) });
         }
         #[cfg(test)]
-        if _key.starts_with("bulk-status:") {
+        if _key.starts_with("bulk-status:") || _key.starts_with("map-view:") {
             let mut drafts = self.drafts.borrow_mut();
             if drafts.get(&_key) != _expected.as_ref() {
                 return Box::pin(async { Ok(false) });
@@ -1073,6 +1081,18 @@ impl Session {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
             views: Some(views),
+            ..Default::default()
+        }))
+    }
+    pub(crate) fn with_map_snapshot_for_tests(
+        table: MainTableRead,
+        view: SavedView,
+        report: MapReport,
+    ) -> Self {
+        Self::new(Rc::new(Unavailable {
+            table: Some(table),
+            views: Some(vec![view]),
+            map_report: Some(report),
             ..Default::default()
         }))
     }

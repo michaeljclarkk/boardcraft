@@ -2,10 +2,11 @@
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     ColumnSaveError, ColumnState, ColumnTable, CreateColumn, EditError, FileEntry, FilePage,
-    GroupSelection, MAXIMUM_FILE_BYTES, MainTableGroup, MainTableRead, NameEdit, RangeSelection,
-    RecoveryRequest, RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions,
-    SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable, TableCommand,
-    TableWindow, TypedCell, UploadColumnFile, ViewFilters,
+    GroupSelection, MAXIMUM_FILE_BYTES, MainTableGroup, MainTableRead, MapQuery, MapReport,
+    NameEdit, RangeSelection, RecoveryRequest, RemoveColumnFile, ReorderColumns,
+    SaveAutomationRule, SaveDropdownOptions, SaveMapView, SavedItem, SavedView, SetColumnState,
+    StatusCell, StatusEdit, StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile,
+    ViewFacets, ViewFacetsQuery, ViewFilters, ViewPrincipal,
 };
 use boardcraft_mobile_edit_client::{
     ChangeDecoder, ChangeEvent, ChangeTimeSession, ConnectionBoardPage, ConnectionCell,
@@ -1221,6 +1222,83 @@ pub(super) async fn save_view(
     )
     .await?;
     if saved.id != id || saved.shared {
+        return Err(EditError::Transport);
+    }
+    Ok(saved)
+}
+
+pub(super) async fn map_report(
+    binding: &str,
+    board: Uuid,
+    view: Uuid,
+    query: &MapQuery,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<MapReport, EditError> {
+    let (report, _) = request::<MapReport>(
+        binding,
+        "POST",
+        &format!("/navigation/boards/{board}/views/{view}/map"),
+        body(query)?,
+        executor,
+    )
+    .await?;
+    if report.board_id != board || report.view_id != view || report.view_revision < 1 {
+        return Err(EditError::Transport);
+    }
+    Ok(report)
+}
+pub(super) async fn read_view_facets(
+    binding: &str,
+    board: Uuid,
+    query: &ViewFacetsQuery,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<ViewFacets, EditError> {
+    request(
+        binding,
+        "POST",
+        &format!("/navigation/boards/{board}/view-facets"),
+        body(query)?,
+        executor,
+    )
+    .await
+    .map(|(facets, _)| facets)
+}
+pub(super) async fn read_view_principals(
+    binding: &str,
+    board: Uuid,
+    retained: &[String],
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<Vec<ViewPrincipal>, EditError> {
+    request(
+        binding,
+        "POST",
+        &format!("/navigation/boards/{board}/view-principals"),
+        body(&serde_json::json!({"retained_ids":retained}))?,
+        executor,
+    )
+    .await
+    .map(|(principals, _)| principals)
+}
+
+pub(super) async fn save_map_view(
+    binding: &str,
+    board: Uuid,
+    input: &SaveMapView,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<SavedView, EditError> {
+    let (saved, _) = request::<SavedView>(
+        binding,
+        "PUT",
+        &format!("/navigation/boards/{board}/map-views"),
+        body(input)?,
+        executor,
+    )
+    .await?;
+    if saved.id != input.id
+        || saved.kind != boardcraft_mobile_edit_client::ViewKind::Map
+        || !saved.shared
+        || saved.revision < 1
+    {
         return Err(EditError::Transport);
     }
     Ok(saved)

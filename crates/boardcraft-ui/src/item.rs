@@ -704,7 +704,20 @@ impl ItemScreen {
                         .text_size(px(14.))
                         .text_color(cx.theme().foreground)
                         .text_center()
-                        .child(shown)
+                        .child(if !self.desktop && column.kind == ColumnKind::Location {
+                            div()
+                                .id(SharedString::from(format!(
+                                    "mobile-item-location-text-{column_id}"
+                                )))
+                                .test_support()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .child(shown)
+                                .into_any_element()
+                        } else {
+                            shown.into_any_element()
+                        })
                         .when(writable_extraction, |field| {
                             field.role(Role::Button).on_click(cx.listener(
                                 move |screen, _, w, cx| screen.edit_extraction(column_id, w, cx),
@@ -1774,6 +1787,42 @@ mod tests {
 
     fn field_id(id: u128) -> String {
         format!("mobile-item-value-{}", Uuid::from_u128(id))
+    }
+
+    #[gpui_kit::test]
+    fn mobile_item_location_wraps_its_exact_address_and_coordinates_at_phone_width(
+        cx: &mut TestAppContext,
+    ) {
+        let mut read = snapshot();
+        read.columns.columns[1].kind = ColumnKind::Location;
+        read.columns.columns[1].title = "Location".into();
+        read.columns.cells[1].value =
+            CellValue::Location(Some(boardcraft_mobile_edit_client::LocationValue::new(
+                "Brisbane North reception, 123 Long Riverside Avenue, Queensland".into(),
+                "-27.45000".into(),
+                "+153.024000".into(),
+            )));
+        let (window, _) = visit(cx, Fixture::new([Ok(read)]));
+        cx.run_until_parked();
+        cx.simulate_window_resize(window, size(px(360.), px(820.)));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let field = window.find(field_id(NOTES));
+            assert_eq!(
+                field.label(),
+                Some("Brisbane North reception, 123 Long Riverside Avenue, Queensland (-27.45000, +153.024000)")
+            );
+            let field_bounds = field.bounds();
+            let text_bounds = window
+                .find(format!("mobile-item-location-text-{}", Uuid::from_u128(NOTES)))
+                .bounds();
+            assert!(field_bounds.size.height > px(40.));
+            assert!(text_bounds.left() >= field_bounds.left());
+            assert!(text_bounds.right() <= field_bounds.right());
+            assert!(text_bounds.bottom() <= field_bounds.bottom());
+            assert!(field_bounds.right() <= px(360.));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

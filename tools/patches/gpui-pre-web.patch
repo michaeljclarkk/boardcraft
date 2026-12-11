@@ -53,3 +53,485 @@
          self.inner.state.borrow_mut().renderer.draw(scene);
 +        ImeMirror::schedule_sync(&self.inner);
      }
+diff --git a/src/events.rs b/src/events.rs
+index bd1fbd0..fcad318 100644
+--- a/src/events.rs
++++ b/src/events.rs
+@@ -1,11 +1,11 @@
+-use std::{collections::HashMap, rc::Rc};
++use std::{collections::HashMap, rc::Rc, time::Duration};
+
+ use gpui::{
+     Capslock, ClipboardEntry, ClipboardItem, ClipboardString, DispatchEventResult, GestureTuning,
+     Image, ImageFormat, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent,
+     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
+-    Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchEvent, TouchId,
+-    TouchPhase, point, px,
++    PinchEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchEvent,
++    TouchId, TouchPhase, point, px,
+ };
+ use wasm_bindgen::prelude::*;
+
+@@ -94,24 +94,102 @@ pub(crate) struct ClickState {
+ #[derive(Default)]
+ pub(crate) struct TouchIds {
+     next: u64,
+-    active: HashMap<i32, TouchId>,
++    active: HashMap<i32, (TouchId, Point<Pixels>)>,
++    pinch: Option<(i32, i32, f32)>,
++    suppress_touches: bool,
+ }
+
+ impl TouchIds {
+-    fn start(&mut self, pointer_id: i32) -> Option<TouchId> {
++    fn start(&mut self, pointer_id: i32, position: Point<Pixels>) -> Option<TouchId> {
+         let next = self.next.checked_add(1)?;
+         let touch_id = TouchId(self.next);
+         self.next = next;
+-        self.active.insert(pointer_id, touch_id);
++        self.active.insert(pointer_id, (touch_id, position));
+         Some(touch_id)
+     }
+
+     fn active(&self, pointer_id: i32) -> Option<TouchId> {
+-        self.active.get(&pointer_id).copied()
++        self.active.get(&pointer_id).map(|(id, _)| *id)
+     }
+
+     fn end(&mut self, pointer_id: i32) -> Option<TouchId> {
+-        self.active.remove(&pointer_id)
++        let contact = self.active.remove(&pointer_id);
++        if self.active.is_empty() {
++            self.suppress_touches = false;
++            self.pinch = None;
++        }
++        contact.map(|(id, _)| id)
++    }
++
++    fn geometry(&self, first: i32, second: i32) -> Option<(Point<Pixels>, f32)> {
++        let a = self.active.get(&first)?.1;
++        let b = self.active.get(&second)?.1;
++        Some((
++            point((a.x + b.x) / 2., (a.y + b.y) / 2.),
++            f32::from(a.x - b.x).hypot(f32::from(a.y - b.y)),
++        ))
++    }
++
++    fn offer_pinch(
++        &self,
++        pointer_id: i32,
++        modifiers: Modifiers,
++        timestamp: Option<Duration>,
++    ) -> Option<(i32, TouchEvent, PinchEvent, f32)> {
++        if self.suppress_touches || self.active.len() != 2 {
++            return None;
++        }
++        let (&first, &(id, position)) = self.active.iter().find(|(id, _)| **id != pointer_id)?;
++        let (center, distance) = self.geometry(first, pointer_id)?;
++        Some((
++            first,
++            TouchEvent {
++                id,
++                phase: TouchPhase::Cancelled,
++                position,
++                predicted_position: None,
++                force: None,
++                timestamp,
++            },
++            PinchEvent {
++                position: center,
++                delta: 0.,
++                modifiers,
++                phase: TouchPhase::Started,
++            },
++            distance,
++        ))
++    }
++
++    fn pinch_event(
++        &mut self,
++        pointer_id: i32,
++        phase: TouchPhase,
++        modifiers: Modifiers,
++    ) -> Option<PinchEvent> {
++        let (first, second, previous_distance) = self.pinch?;
++        let (position, distance) = self.geometry(first, second)?;
++        let pair_contact = pointer_id == first || pointer_id == second;
++        let delta =
++            if phase == TouchPhase::Cancelled || (pair_contact && phase == TouchPhase::Ended) {
++                self.pinch = None;
++                0.
++            } else if pair_contact && phase == TouchPhase::Moved {
++                self.pinch = Some((first, second, distance));
++                if previous_distance > 0. {
++                    distance / previous_distance - 1.
++                } else {
++                    0.
++                }
++            } else {
++                return None;
++            };
++        Some(PinchEvent {
++            position,
++            delta,
++            modifiers,
++            phase,
++        })
+     }
+ }
+
+@@ -223,6 +301,74 @@ impl WebWindowInner {
+         self.with_callback(|callbacks| &mut callbacks.input, |callback| callback(input))
+     }
+
++    fn dispatch_touch_input(
++        &self,
++        pointer_id: i32,
++        phase: TouchPhase,
++        position: Point<Pixels>,
++        predicted_position: Option<Point<Pixels>>,
++        modifiers: Modifiers,
++        timestamp: Option<Duration>,
++    ) -> Option<DispatchEventResult> {
++        let touch_id = {
++            let mut touches = self.touch_ids.borrow_mut();
++            if phase == TouchPhase::Started {
++                let Some(id) = touches.start(pointer_id, position) else {
++                    log::error!("exhausted touch identifiers");
++                    return None;
++                };
++                id
++            } else {
++                let contact = touches.active.get_mut(&pointer_id)?;
++                contact.1 = position;
++                contact.0
++            }
++        };
++        let offer = if phase == TouchPhase::Started {
++            self.touch_ids
++                .borrow()
++                .offer_pinch(pointer_id, modifiers, timestamp)
++        } else {
++            None
++        };
++        // Release the contact-state borrow before GPUI runs listeners.
++        if let Some((first, cancel, pinch, distance)) = offer {
++            if self
++                .dispatch_input(PlatformInput::Pinch(pinch))
++                .is_some_and(|result| result.default_prevented)
++            {
++                {
++                    let mut touches = self.touch_ids.borrow_mut();
++                    touches.pinch = Some((first, pointer_id, distance));
++                    touches.suppress_touches = true;
++                }
++                self.touch_tap_candidate.set(None);
++                self.dispatch_input(PlatformInput::Touch(cancel));
++            }
++        }
++        let (suppressed, pinch) = {
++            let mut touches = self.touch_ids.borrow_mut();
++            let suppressed = touches.suppress_touches;
++            let pinch = touches.pinch_event(pointer_id, phase, modifiers);
++            if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
++                touches.end(pointer_id);
++            }
++            (suppressed, pinch)
++        };
++        if suppressed {
++            pinch.and_then(|pinch| self.dispatch_input(PlatformInput::Pinch(pinch)))
++        } else {
++            self.dispatch_input(PlatformInput::Touch(TouchEvent {
++                id: touch_id,
++                phase,
++                position,
++                predicted_position,
++                force: None,
++                timestamp,
++            }))
++        }
++    }
++
+     /// Records the latest modifier state and reports whether it changed, so
+     /// that `ModifiersChanged` is only dispatched on actual transitions
+     /// rather than for every key event.
+@@ -259,22 +405,21 @@ impl WebWindowInner {
+                 if this.keyboard_likely_dismissed() {
+                     this.ime_mirror.set_virtual_keyboard_enabled(false);
+                 }
+-                let Some(touch_id) = this.touch_ids.borrow_mut().start(event.pointer_id()) else {
+-                    log::error!("exhausted touch identifiers");
+-                    return;
+-                };
+                 this.state.borrow_mut().mouse_position = position;
+-                if this.touch_tap_candidate.get().is_none() {
++                if this.touch_tap_candidate.get().is_none()
++                    && !this.touch_ids.borrow().suppress_touches
++                {
+                     this.touch_tap_candidate
+                         .set(Some((event.pointer_id(), position)));
+                 }
+-                this.dispatch_input(PlatformInput::Touch(TouchEvent {
+-                    id: touch_id,
+-                    phase: TouchPhase::Started,
++                this.dispatch_touch_input(
++                    event.pointer_id(),
++                    TouchPhase::Started,
+                     position,
+-                    predicted_position: None,
+-                    force: None,
+-                }));
++                    None,
++                    modifiers_from_mouse_event(&event, this.is_mac),
++                    input_timestamp(event.time_stamp()),
++                );
+                 // Keyboard and IME focus intentionally do not change here:
+                 // whether this touch is a tap or a pan is only known at
+                 // release, and only a tap may affect them (see
+@@ -327,9 +472,9 @@ impl WebWindowInner {
+             let position = pointer_position_in_element(&event);
+
+             if event.pointer_type() == "touch" {
+-                let Some(touch_id) = this.touch_ids.borrow_mut().end(event.pointer_id()) else {
++                if this.touch_ids.borrow().active(event.pointer_id()).is_none() {
+                     return;
+-                };
++                }
+                 this.state.borrow_mut().mouse_position = position;
+                 let completes_tap = match this.touch_tap_candidate.get() {
+                     Some((pointer_id, _)) if pointer_id == event.pointer_id() => {
+@@ -341,13 +486,14 @@ impl WebWindowInner {
+                 // A recognized tap is dispatched synchronously inside this
+                 // call, so the text-input check below sees the state the tap
+                 // produced.
+-                let dispatch_result = this.dispatch_input(PlatformInput::Touch(TouchEvent {
+-                    id: touch_id,
+-                    phase: TouchPhase::Ended,
++                let dispatch_result = this.dispatch_touch_input(
++                    event.pointer_id(),
++                    TouchPhase::Ended,
+                     position,
+-                    predicted_position: None,
+-                    force: None,
+-                }));
++                    None,
++                    modifiers_from_mouse_event(&event, this.is_mac),
++                    input_timestamp(event.time_stamp()),
++                );
+
+                 // A keyboard opening or closing mid-gesture reflows the
+                 // layout, so the release position no longer refers to the
+@@ -445,21 +591,22 @@ impl WebWindowInner {
+         self.listen("pointercancel", move |event: JsValue| {
+             let event: web_sys::PointerEvent = event.unchecked_into();
+             if event.pointer_type() == "touch" {
+-                let Some(touch_id) = this.touch_ids.borrow_mut().end(event.pointer_id()) else {
++                if this.touch_ids.borrow().active(event.pointer_id()).is_none() {
+                     return;
+-                };
++                }
+                 if let Some((pointer_id, _)) = this.touch_tap_candidate.get()
+                     && pointer_id == event.pointer_id()
+                 {
+                     this.touch_tap_candidate.set(None);
+                 }
+-                this.dispatch_input(PlatformInput::Touch(TouchEvent {
+-                    id: touch_id,
+-                    phase: TouchPhase::Cancelled,
+-                    position: pointer_position_in_element(&event),
+-                    predicted_position: None,
+-                    force: None,
+-                }));
++                this.dispatch_touch_input(
++                    event.pointer_id(),
++                    TouchPhase::Cancelled,
++                    pointer_position_in_element(&event),
++                    None,
++                    modifiers_from_mouse_event(&event, this.is_mac),
++                    input_timestamp(event.time_stamp()),
++                );
+             } else {
+                 this.pressed_button.set(None);
+             }
+@@ -565,9 +712,9 @@ impl WebWindowInner {
+             let position = pointer_position_in_element(&event);
+
+             if event.pointer_type() == "touch" {
+-                let Some(touch_id) = this.touch_ids.borrow().active(event.pointer_id()) else {
++                if this.touch_ids.borrow().active(event.pointer_id()).is_none() {
+                     return;
+-                };
++                }
+                 this.state.borrow_mut().mouse_position = position;
+                 // Mirror the slop rule of gpui's tap recognizer: once the
+                 // touch travels beyond it, its release must not affect the
+@@ -582,13 +729,14 @@ impl WebWindowInner {
+                 {
+                     this.touch_tap_candidate.set(None);
+                 }
+-                this.dispatch_input(PlatformInput::Touch(TouchEvent {
+-                    id: touch_id,
+-                    phase: TouchPhase::Moved,
++                this.dispatch_touch_input(
++                    event.pointer_id(),
++                    TouchPhase::Moved,
+                     position,
+-                    predicted_position: predicted_pointer_position(&event, position),
+-                    force: None,
+-                }));
++                    predicted_pointer_position(&event, position),
++                    modifiers_from_mouse_event(&event, this.is_mac),
++                    input_timestamp(event.time_stamp()),
++                );
+                 return;
+             }
+
+@@ -1409,6 +1557,10 @@ fn pointer_position_in_element(event: &web_sys::PointerEvent) -> Point<Pixels> {
+     mouse_position_in_element(mouse_event)
+ }
+
++fn input_timestamp(milliseconds: f64) -> Option<Duration> {
++    Duration::try_from_secs_f64(milliseconds / 1000.).ok()
++}
++
+ /// How far ahead of the raw pointer position predictions may reach.
+ ///
+ /// Browsers predict much further (Chrome offers samples out to 25ms), but
+@@ -1478,19 +1630,134 @@ mod tests {
+     #[test]
+     fn browser_pointer_id_reuse_gets_a_new_touch_id() {
+         let mut touch_ids = TouchIds::default();
+-        let first = touch_ids.start(7).expect("first touch id");
+-        let concurrent = touch_ids.start(8).expect("concurrent touch id");
++        let first = touch_ids
++            .start(7, Point::default())
++            .expect("first touch id");
++        let concurrent = touch_ids
++            .start(8, Point::default())
++            .expect("concurrent touch id");
+
+         assert_ne!(first, concurrent);
+         assert_eq!(touch_ids.active(7), Some(first));
+         assert_eq!(touch_ids.end(7), Some(first));
+         assert_eq!(touch_ids.active(7), None);
+
+-        let reused = touch_ids.start(7).expect("reused pointer touch id");
++        let reused = touch_ids
++            .start(7, Point::default())
++            .expect("reused pointer touch id");
+         assert_ne!(reused, first);
+         assert_ne!(reused, concurrent);
+     }
+
++    #[test]
++    fn touch_pinch_tracks_two_stable_contacts_and_suppresses_the_remaining_tail() {
++        let mut touches = TouchIds::default();
++        let first = touches.start(7, point(px(50.), px(100.))).unwrap();
++        touches.start(8, point(px(150.), px(100.))).unwrap();
++        let (first_pointer, cancel, offer, distance) = touches
++            .offer_pinch(8, Modifiers::none(), Some(Duration::from_millis(25)))
++            .unwrap();
++        assert_eq!(first_pointer, 7);
++        assert_eq!(cancel.id, first);
++        assert_eq!(cancel.phase, TouchPhase::Cancelled);
++        assert_eq!(cancel.timestamp, Some(Duration::from_millis(25)));
++        assert_eq!(offer.phase, TouchPhase::Started);
++        assert_eq!(offer.position, point(px(100.), px(100.)));
++        assert_eq!(offer.delta, 0.);
++        assert!(
++            !touches.suppress_touches,
++            "an unclaimed offer preserves raw touch flow"
++        );
++        assert!(touches.pinch.is_none());
++
++        touches.pinch = Some((first_pointer, 8, distance));
++        touches.suppress_touches = true;
++        touches.active.get_mut(&8).unwrap().1 = point(px(200.), px(100.));
++        let moved = touches
++            .pinch_event(8, TouchPhase::Moved, Modifiers::none())
++            .unwrap();
++        assert_eq!(moved.position, point(px(125.), px(100.)));
++        assert!((moved.delta - 0.5).abs() < 0.00001);
++        touches.start(9, point(px(999.), px(999.))).unwrap();
++        assert!(touches.offer_pinch(9, Modifiers::none(), None).is_none());
++        assert!(
++            touches
++                .pinch_event(9, TouchPhase::Moved, Modifiers::none())
++                .is_none()
++        );
++        let ended = touches
++            .pinch_event(8, TouchPhase::Ended, Modifiers::none())
++            .unwrap();
++        assert_eq!(ended.phase, TouchPhase::Ended);
++        assert_eq!(ended.delta, 0.);
++        touches.end(8);
++        assert!(touches.suppress_touches);
++        assert!(
++            touches
++                .pinch_event(7, TouchPhase::Moved, Modifiers::none())
++                .is_none()
++        );
++        touches.end(7);
++        assert!(
++            touches.suppress_touches,
++            "an extra finger must lift before a new pan"
++        );
++        touches.end(9);
++        assert!(!touches.suppress_touches);
++        assert_ne!(touches.start(7, Point::default()).unwrap(), first);
++    }
++
++    #[test]
++    fn touch_pinch_handles_coincident_contacts_and_balances_cancellation() {
++        let mut touches = TouchIds::default();
++        touches.start(1, Point::default()).unwrap();
++        touches.start(2, Point::default()).unwrap();
++        let (first, _, _, distance) = touches.offer_pinch(2, Modifiers::none(), None).unwrap();
++        touches.pinch = Some((first, 2, distance));
++        touches.suppress_touches = true;
++        touches.active.get_mut(&2).unwrap().1 = point(px(100.), px(0.));
++        assert_eq!(
++            touches
++                .pinch_event(2, TouchPhase::Moved, Modifiers::none())
++                .unwrap()
++                .delta,
++            0.
++        );
++        touches.active.get_mut(&2).unwrap().1 = point(px(200.), px(0.));
++        assert_eq!(
++            touches
++                .pinch_event(2, TouchPhase::Moved, Modifiers::none())
++                .unwrap()
++                .delta,
++            1.
++        );
++        let cancelled = touches
++            .pinch_event(1, TouchPhase::Cancelled, Modifiers::none())
++            .unwrap();
++        assert_eq!(cancelled.phase, TouchPhase::Cancelled);
++        assert_eq!(cancelled.delta, 0.);
++        touches.end(1);
++        assert!(
++            touches
++                .pinch_event(2, TouchPhase::Moved, Modifiers::none())
++                .is_none()
++        );
++        touches.end(2);
++        assert!(!touches.suppress_touches);
++    }
++
++    #[test]
++    fn pointer_timestamps_are_checked_and_keep_submillisecond_precision() {
++        assert_eq!(input_timestamp(0.), Some(Duration::ZERO));
++        assert_eq!(
++            input_timestamp(1250.5),
++            Some(Duration::from_micros(1_250_500))
++        );
++        for invalid in [-1., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
++            assert_eq!(input_timestamp(invalid), None);
++        }
++    }
++
+     #[test]
+     fn shift_is_dropped_only_from_symbol_keys() {
+         let shift = Modifiers::shift();

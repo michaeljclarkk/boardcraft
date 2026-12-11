@@ -1,5 +1,4 @@
 //! Prepare the workspace path dependency without writing to Cargo's registry.
-use crate::dev::Dev;
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -8,22 +7,42 @@ use std::{
     process::Command,
 };
 
-const SOURCE: &str = "gpui-pre-web-0.3.14";
-const ARCHIVE: &str = "gpui-pre-web-0.3.14.crate";
-const URL: &str = "https://static.crates.io/crates/gpui-pre-web/gpui-pre-web-0.3.14.crate";
-const SHA: &str = "4c07064ebec2ae4aad179c3255fe71a5b0f83b9a757d6c767ec7b9c290f4183d";
 const MARKER: &str = ".boardcraft-source";
 // Preserve the existing recipe identity while both entry points produce identical trees.
 const RECIPE: &str = "8F7C8385AF073742A7BB3357A45A90BEF9800A2903D56122ED6EA102D68B64CC";
 
-fn cached(home: &Path) -> Result<Option<PathBuf>> {
+struct Source {
+    name: &'static str,
+    directory: &'static str,
+    checksum: &'static str,
+    tree: &'static str,
+    patch: &'static [u8],
+}
+
+const WEB: Source = Source {
+    name: "gpui-pre-web-0.3.14",
+    directory: "gpui-pre-web",
+    checksum: "4c07064ebec2ae4aad179c3255fe71a5b0f83b9a757d6c767ec7b9c290f4183d",
+    tree: "1a145448b8a3bd093511f5ee128fb3e2e71601cd33367b203f259f1d6ae870e2",
+    patch: include_bytes!("../patches/gpui-pre-web.patch"),
+};
+
+const CORE: Source = Source {
+    name: "gpui-pre-0.3.14",
+    directory: "gpui-pre-0.3.14",
+    checksum: "ab22c23c1304a0b3f34f64568f59a4ce2abbfab3727273a90c66b37924d31089",
+    tree: "94456b6eafd43ae0734aeb31887f36b81f7f5bf9835a28ffe03e509ff5d9a029",
+    patch: include_bytes!("../patches/gpui-pre.patch"),
+};
+
+fn cached(home: &Path, archive_name: &str) -> Result<Option<PathBuf>> {
     let dirs = match home.join("registry/cache").read_dir() {
         Ok(dirs) => dirs,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     for dir in dirs {
-        let archive = dir?.path().join(ARCHIVE);
+        let archive = dir?.path().join(archive_name);
         if archive.is_file() {
             return Ok(Some(archive));
         }
@@ -42,27 +61,38 @@ fn need(command: &mut Command, action: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn prepare(dev: &Dev) -> Result<()> {
-    let deps = dev.root.join("crates/web/.deps");
-    let dest = deps.join("gpui-pre-web");
+pub(crate) fn prepare(root: &Path, cargo_home: Option<&Path>) -> Result<()> {
+    prepare_source(root, cargo_home, &WEB)?;
+    prepare_core(root, cargo_home)
+}
+
+pub(crate) fn prepare_core(root: &Path, cargo_home: Option<&Path>) -> Result<()> {
+    prepare_source(root, cargo_home, &CORE)
+}
+
+fn prepare_source(root: &Path, cargo_home: Option<&Path>, recipe: &Source) -> Result<()> {
+    let deps = root.join("crates/web/.deps");
+    let dest = deps.join(recipe.directory);
     if dest.try_exists()? {
-        return verify_tree(&dest);
+        return verify_tree(&dest, recipe.tree);
     }
     fs::create_dir_all(&deps)?;
     let work = tempfile::Builder::new()
         .prefix("prepare-")
         .tempdir_in(&deps)?;
-    let archive = match dev
-        .cargo_home()
-        .map(|dir| cached(&dir))
+    let archive_name = format!("{}.crate", recipe.name);
+    let archive = match cargo_home
+        .map(|dir| cached(dir, &archive_name))
         .transpose()?
         .flatten()
     {
         Some(path) => path,
         None => {
-            let path = work.path().join(ARCHIVE);
+            let path = work.path().join(&archive_name);
+            let package = recipe.name.strip_suffix("-0.3.14").unwrap();
+            let url = format!("https://static.crates.io/crates/{package}/{archive_name}");
             need(
-                dev.command("curl")?
+                Command::new("curl")
                     .args([
                         "--fail",
                         "--silent",
@@ -72,41 +102,42 @@ pub(crate) fn prepare(dev: &Dev) -> Result<()> {
                         "--output",
                     ])
                     .arg(&path)
-                    .arg(URL),
+                    .arg(url),
                 "download pinned public platform crate",
             )?;
             path
         }
     };
     ensure!(
-        format!("{:x}", Sha256::digest(fs::read(&archive)?)) == SHA,
+        format!("{:x}", Sha256::digest(fs::read(&archive)?)) == recipe.checksum,
         "Public crate checksum mismatch"
     );
     need(
-        dev.command("tar")?
+        Command::new("tar")
             .arg("-xf")
             .arg(archive)
             .arg("-C")
             .arg(work.path()),
         "extract pinned platform crate",
     )?;
-    let source = work.path().join(SOURCE);
-    let patch = Path::new(env!("CARGO_MANIFEST_DIR")).join("patches/gpui-pre-web.patch");
+    let source = work.path().join(recipe.name);
+    let patch = work.path().join("input.patch");
+    fs::write(&patch, recipe.patch)?;
     need(
-        dev.command("git")?
+        Command::new("git")
             .current_dir(&source)
             .env("GIT_CEILING_DIRECTORIES", work.path())
             .args(["-c", "core.autocrlf=false", "apply", "--whitespace=error"])
             .arg(patch),
-        "apply web input compatibility patch",
+        "apply pinned input compatibility patch",
     )?;
     fs::write(source.join(MARKER), RECIPE)?;
-    verify_tree(&source)?;
+    verify_tree(&source, recipe.tree)?;
     fs::rename(&source, &dest)
         .context("install prepared platform (another preparer may already have finished)")
 }
 
-fn verify_tree(dest: &Path) -> Result<()> {
+fn verify_tree(dest: &Path, expected: &str) -> Result<()> {
     let marker = fs::read_to_string(dest.join(MARKER))
         .context("Refusing to replace an unowned source directory")?;
     ensure!(
@@ -146,8 +177,7 @@ fn verify_tree(dest: &Path) -> Result<()> {
         tree.update(Sha256::digest(fs::read(dest.join(name))?));
     }
     ensure!(
-        format!("{:x}", tree.finalize())
-            == "96e32370346b870cdeaf627fc3bbd1a55f915dbdf41dba3743f7acb8fd88037f",
+        format!("{:x}", tree.finalize()) == expected,
         "Platform source differs; existing files left intact"
     );
     Ok(())
@@ -159,12 +189,16 @@ mod tests {
     #[test]
     fn refuses_to_replace_or_claim_an_existing_unowned_directory() {
         let d = tempfile::tempdir().unwrap();
-        let dev = Dev::load(d.path()).unwrap();
         let dest = d.path().join("crates/web/.deps/gpui-pre-web");
         fs::create_dir_all(&dest).unwrap();
         let owned = dest.join("owner-edit");
         fs::write(&owned, "keep").unwrap();
-        assert!(prepare(&dev).unwrap_err().to_string().contains("unowned"));
+        assert!(
+            prepare(d.path(), None)
+                .unwrap_err()
+                .to_string()
+                .contains("unowned")
+        );
         assert_eq!(fs::read(owned).unwrap(), b"keep");
         assert!(!dest.join(MARKER).exists());
     }
@@ -172,14 +206,13 @@ mod tests {
     #[test]
     fn fresh_public_preparation_matches_original_tree_and_reuses_it() -> Result<()> {
         let d = tempfile::tempdir()?;
-        let dev = Dev::load(d.path())?;
-        prepare(&dev)?;
-        prepare(&dev)?;
+        prepare(d.path(), None)?;
+        prepare(d.path(), None)?;
         let deps = d.path().join("crates/web/.deps");
-        assert_eq!(deps.read_dir()?.count(), 1);
+        assert_eq!(deps.read_dir()?.count(), 2);
         let bad = deps.join("gpui-pre-web/extra.rs");
         fs::write(&bad, "outside the recipe")?;
-        assert!(prepare(&dev).is_err());
+        assert!(prepare(d.path(), None).is_err());
         assert!(bad.is_file());
         Ok(())
     }

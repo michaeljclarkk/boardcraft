@@ -11886,6 +11886,38 @@ fn duplicate_board_copies_structure_items_and_files() {
         &[&view, &source_id, &owner],
     )
     .unwrap();
+    let location = Uuid::new_v4();
+    db.execute("INSERT INTO board_columns(board_id,id,title,kind,position) VALUES($1,$2,'Location','location',5)", &[&source_id,&location]).unwrap();
+    let mut map_settings = boardcraft_board::views::ViewSettings::default();
+    map_settings.location_column_id = Some(location);
+    map_settings.group_by_column_id = Some(status);
+    map_settings.group_ids = vec!["main".into()];
+    let mut group_filter = boardcraft_board::views::ViewFilter::new(
+        "$group",
+        boardcraft_board::views::ViewFilterOperator::Equals,
+    );
+    group_filter.values = vec!["main".into()];
+    let mut tree = boardcraft_board::views::ViewFilterGroup::default();
+    tree.filters.push(group_filter);
+    map_settings.filter_group = Some(tree);
+    map_settings
+        .sorts
+        .push(boardcraft_board::views::ViewSort::new(number.to_string()));
+    map_settings.hidden_column_ids = vec![files.to_string()];
+    map_settings.column_order = vec!["$name".into(), number.to_string()];
+    map_settings
+        .column_widths
+        .push(boardcraft_board::views::ViewColumnWidth::new(
+            number.to_string(),
+            240,
+        ));
+    use sha2::{Digest, Sha256};
+    map_settings.collapsed_group_ids = vec![
+        "main".into(),
+        format!("$status:{:x}", Sha256::digest(format!("{status}\ndone"))),
+    ];
+    let map_json = serde_json::to_string(&map_settings).unwrap();
+    db.execute("INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,kind,settings) VALUES($1,$2,'Map copy','',$3,true,'map',$4::text::jsonb)", &[&Uuid::new_v4(),&source_id,&owner,&map_json]).unwrap();
     let baseline: i64 = db
         .query_one("SELECT revision FROM boards WHERE id=$1", &[&source_id])
         .unwrap()
@@ -11957,7 +11989,51 @@ fn duplicate_board_copies_structure_items_and_files() {
         .query_one("SELECT id FROM board_groups WHERE board_id=$1", &[&copy_id])
         .unwrap()
         .get(0);
-    assert_eq!(copied_view_groups, [copied_group]);
+    assert_eq!(copied_view_groups, [copied_group.clone()]);
+    let copied_map: boardcraft_board::views::ViewSettings = serde_json::from_str(
+        &db.query_one(
+            "SELECT settings::text FROM saved_views WHERE board_id=$1 AND name='Map copy'",
+            &[&copy_id],
+        )
+        .unwrap()
+        .get::<_, String>(0),
+    )
+    .unwrap();
+    let copied_status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND kind='status'",
+            &[&copy_id],
+        )
+        .unwrap()
+        .get(0);
+    assert_ne!(copied_map.location_column_id, Some(location));
+    assert!(copied_map.location_column_id.is_some());
+    assert_eq!(copied_map.group_by_column_id, Some(copied_status));
+    assert_eq!(copied_map.group_ids, [copied_group.clone()]);
+    assert_eq!(
+        copied_map.filter_group.as_ref().unwrap().filters[0].values,
+        [copied_group.clone()]
+    );
+    assert_eq!(copied_map.sorts[0].column_id, copied_number.to_string());
+    assert_eq!(
+        copied_map.column_order,
+        ["$name".into(), copied_number.to_string()]
+    );
+    assert_eq!(copied_map.hidden_column_ids, [copied_files.to_string()]);
+    assert_eq!(
+        copied_map.column_widths[0].column_id,
+        copied_number.to_string()
+    );
+    assert_eq!(
+        copied_map.collapsed_group_ids,
+        [
+            copied_group,
+            format!(
+                "$status:{:x}",
+                Sha256::digest(format!("{copied_status}\ndone"))
+            )
+        ]
+    );
     let mut tx = db.transaction().unwrap();
     let page = store::read_files(
         &mut tx,

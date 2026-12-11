@@ -5,8 +5,8 @@ use crate::{
     board_chrome::BoardViewRow,
     global_search::{GlobalSearch, GlobalSearchEvent, MobileSearchCommand},
     groups::{
-        AccessLost, OpenActivity, OpenBoard, OpenItem, OpenItemImport, OpenLinkedItem, OpenView,
-        Table, TableHome,
+        AccessLost, OpenActivity, OpenBoard, OpenItem, OpenItemImport, OpenLinkedItem,
+        OpenLinkedItemExternally, OpenView, Table, TableHome,
     },
     home::{self, HomeAction, HomeContent},
     item::{ItemScreen, ItemScreenEvent},
@@ -35,7 +35,7 @@ use boardcraft_mobile_edit_client::{
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window,
     base::Disableable,
     component::{
         ActiveTheme, Sizable, WindowExt,
@@ -47,7 +47,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder,
-    px,
+    px, rems,
 };
 use std::{future::Future, pin::Pin, rc::Rc};
 use uuid::Uuid;
@@ -674,6 +674,9 @@ impl Workspace {
     pub fn set_safe_area(&mut self, top: f32, bottom: f32, cx: &mut Context<Self>) {
         self.safe_top = gpui_kit::px(top.max(0.));
         self.safe_bottom = gpui_kit::px(bottom.max(0.));
+        if let Some(table) = &self.table {
+            table.update(cx, |table, cx| table.set_safe_bottom(self.safe_bottom, cx));
+        }
         let safe_top = self.safe_top;
         if let Some(screen) = &self.item_screen {
             screen.update(cx, |screen, cx| screen.set_safe_area(safe_top, cx));
@@ -751,6 +754,7 @@ impl Workspace {
     }
 
     fn attach_table(&mut self, table: &Entity<Table>, w: &mut Window, cx: &mut Context<Self>) {
+        table.update(cx, |table, cx| table.set_safe_bottom(self.safe_bottom, cx));
         self.set_table_selection_boards(table, cx);
         if self.presentation.is_touch() {
             // The phone dock is the board search surface, labelled as the reference.
@@ -796,6 +800,17 @@ impl Workspace {
             }),
         );
         self.events.push(
+            cx.subscribe(table, |view, _, event: &OpenLinkedItemExternally, cx| {
+                let url = format!(
+                    "{}/pulses/{}",
+                    view.services.board_link(event.board),
+                    event.item
+                );
+                view.session
+                    .open_external_url(&url, session::ExternalUrlTarget::NewWindow, cx);
+            }),
+        );
+        self.events.push(
             cx.subscribe_in(table, w, |view, _, event: &OpenView, w, cx| {
                 let Some(destination) = view.destination else {
                     return;
@@ -838,7 +853,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.navigate_linked_item(BoardDestination::board(board), item, title, window, cx);
+        let destination = self
+            .destination
+            .filter(|destination| destination.board_id == board)
+            .unwrap_or_else(|| BoardDestination::board(board));
+        self.navigate_linked_item(destination, item, title, window, cx);
     }
 
     pub fn open_linked_item_address(
@@ -2614,6 +2633,12 @@ impl Workspace {
         {
             return true;
         }
+        if matches!(self.page, Page::Board)
+            && let Some(table) = &self.table
+            && table.update(cx, |table, cx| table.dismiss_map_overlay(window, cx))
+        {
+            return true;
+        }
         if self.global_search_return
             && matches!(
                 self.page,
@@ -3060,61 +3085,90 @@ impl Workspace {
             .is_some_and(|table| !table.read(cx).is_name_only());
         div()
             .id("mobile-board-top-bar")
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .pt(self.safe_top + px(8.))
-            .pb_2()
-            .bg(cx.theme().sidebar)
-            .border_b_1()
-            .border_color(cx.theme().sidebar_border)
-            .child(
-                Button::new("mobile-board-back")
-                    .label("←")
-                    .large()
-                    .accessibility_label("Back")
-                    .on_click(cx.listener(|v, _, w, cx| v.navigate(None, w, cx))),
-            )
+            .test_support()
+            .flex_shrink_0()
+            .pt(self.safe_top)
+            .bg(cx.theme().background)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title.to_owned()),
-            )
-            .child(
-                Button::new("mobile-board-more")
-                    .label("⋯")
-                    .large()
-                    .accessibility_label("Board options")
-                    .dropdown_menu(move |menu, _, _| {
-                        let actions = weak.clone();
-                        let share = weak.clone();
-                        let reload = weak.clone();
-                        menu.when(board_actions, |menu| {
-                            menu.item(PopupMenuItem::new("Board actions").on_click(
-                                move |_, w, cx| {
-                                    let _ = actions.update(cx, |view, cx| {
-                                        view.open_mobile_board_actions(w, cx)
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    // ShellTopBar's 64 dp row sits below the platform safe area.
+                    .h(rems(4.))
+                    .pl_1()
+                    .pr_3()
+                    .child(
+                        Button::new("mobile-board-back")
+                            .label("←")
+                            .large()
+                            .ghost()
+                            .p_0()
+                            .size(rems(2.75))
+                            .accessibility_label("Back")
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                if let Some(table) = &v.table
+                                    && table.update(cx, |table, cx| {
+                                        table.prepare_map_navigation_back(w, cx)
+                                    })
+                                {
+                                    v.back(w, cx);
+                                    return;
+                                }
+                                if let Some(table) = &v.table
+                                    && table
+                                        .update(cx, |table, cx| table.dismiss_map_overlay(w, cx))
+                                {
+                                    return;
+                                }
+                                v.navigate(None, w, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .child(title.to_owned()),
+                    )
+                    .child(
+                        Button::new("mobile-board-more")
+                            .label("⋯")
+                            .large()
+                            .ghost()
+                            .p_0()
+                            .size(rems(2.75))
+                            .rounded(px(14.))
+                            .bg(cx.theme().muted)
+                            .accessibility_label("Board options")
+                            .dropdown_menu(move |menu, _, _| {
+                                let actions = weak.clone();
+                                let share = weak.clone();
+                                let reload = weak.clone();
+                                menu.when(board_actions, |menu| {
+                                    menu.item(PopupMenuItem::new("Board actions").on_click(
+                                        move |_, w, cx| {
+                                            let _ = actions.update(cx, |view, cx| {
+                                                view.open_mobile_board_actions(w, cx)
+                                            });
+                                        },
+                                    ))
+                                })
+                                .item(PopupMenuItem::new("Share").on_click(move |_, _, cx| {
+                                    let _ = share.update(cx, |v, cx| {
+                                        v.share = true;
+                                        cx.notify();
                                     });
-                                },
-                            ))
-                        })
-                        .item(PopupMenuItem::new("Share").on_click(move |_, _, cx| {
-                            let _ = share.update(cx, |v, cx| {
-                                v.share = true;
-                                cx.notify();
-                            });
-                        }))
-                        .item(
-                            PopupMenuItem::new("Reload board").on_click(move |_, w, cx| {
-                                let _ = reload.update(cx, |v, cx| v.refresh(w, cx));
+                                }))
+                                .item(
+                                    PopupMenuItem::new("Reload board").on_click(move |_, w, cx| {
+                                        let _ = reload.update(cx, |v, cx| v.refresh(w, cx));
+                                    }),
+                                )
                             }),
-                        )
-                    }),
+                    ),
             )
     }
 
@@ -3636,6 +3690,17 @@ impl Render for Workspace {
                         && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
                     {
                         v.open_global_search(SearchMode::Quick, None, w, cx);
+                        cx.stop_propagation();
+                    } else if event.keystroke.key == "browserback"
+                        && v.presentation.is_touch()
+                        && matches!(v.page, Page::Board)
+                        && let Some(table) = &v.table
+                        && table.update(cx, |table, cx| table.prepare_map_navigation_back(w, cx))
+                    {
+                        // Tuesday's native Back follows the board return route;
+                        // its fullscreen dialog only handles physical Escape.
+                        v.back(w, cx);
+                        w.prevent_default();
                         cx.stop_propagation();
                     } else if event.keystroke.key == "escape" && v.back(w, cx) {
                         cx.stop_propagation();

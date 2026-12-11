@@ -2,12 +2,18 @@
 //! Quick-filter choices retain their meaning when a view is reopened.
 use crate::BoardId;
 use postgres::{GenericClient, error::SqlState};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+mod query;
+mod settings;
+pub use query::{view_facets, view_principals};
+pub use settings::*;
 
 pub const VIEW_LIMIT: i64 = 200;
 pub const FILTER_LIMIT: usize = 240;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SavedView {
     pub id: Uuid,
     pub name: String,
@@ -15,18 +21,26 @@ pub struct SavedView {
     pub shared: bool,
     pub owner: Uuid,
     pub filters: ViewFilters,
+    pub kind: String,
+    pub settings: Option<ViewSettings>,
+    pub revision: i64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ViewFilters {
     pub status_values: Vec<String>,
     pub include_empty_status: bool,
     pub group_ids: Vec<String>,
 }
 
+#[derive(Debug)]
 pub enum ViewError {
     Invalid,
+    Validation(&'static str),
     Conflict,
+    Missing,
+    Permission,
     Database(postgres::Error),
 }
 
@@ -57,7 +71,7 @@ pub fn list(
     account: Uuid,
 ) -> Result<Vec<SavedView>, ViewError> {
     db.query(
-        "SELECT id, name, filter, shared, created_by, status_values, include_empty_status, group_ids FROM saved_views
+        "SELECT id, name, filter, shared, created_by, status_values, include_empty_status, group_ids, kind, settings::text, revision FROM saved_views
          WHERE board_id=$1 AND (shared OR created_by=$2)
          ORDER BY lower(name), id LIMIT $3",
         &[&board.as_uuid(), &account, &VIEW_LIMIT],
@@ -76,6 +90,9 @@ pub fn list(
                 include_empty_status: row.get(6),
                 group_ids: row.get(7),
             },
+            kind: row.get(8),
+            settings: row.get::<_, Option<String>>(9).map(|raw| serde_json::from_str(&raw).map_err(|_| ViewError::Invalid)).transpose()?,
+            revision: row.get(10),
         })
     })
     .collect()
@@ -105,6 +122,31 @@ pub fn create_with_filters(
 ) -> Result<SavedView, ViewError> {
     let name = view_name(name)?;
     let filter = view_filter(filter)?;
+    validate_filters(db, board, &mut filters)?;
+    db.execute(
+        "INSERT INTO saved_views(id, board_id, name, filter, created_by, shared, status_values, include_empty_status, group_ids)
+         VALUES ($1,$2,$3,$4,$5,false,$6,$7,$8)",
+        &[&id, &board.as_uuid(), &name, &filter, &owner, &filters.status_values, &filters.include_empty_status, &filters.group_ids],
+    )
+    .map_err(save_error)?;
+    Ok(SavedView {
+        id,
+        name: name.to_owned(),
+        filter: filter.to_owned(),
+        shared: false,
+        owner,
+        filters,
+        kind: "table".into(),
+        settings: None,
+        revision: 1,
+    })
+}
+
+fn validate_filters(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    filters: &mut ViewFilters,
+) -> Result<(), ViewError> {
     if filters.status_values.len() > 256
         || filters.group_ids.len() > 256
         || (filters.include_empty_status && !filters.status_values.is_empty())
@@ -123,21 +165,195 @@ pub fn create_with_filters(
     if !valid {
         return Err(ViewError::Invalid);
     }
-    db.execute(
-        "INSERT INTO saved_views(id, board_id, name, filter, created_by, shared, status_values, include_empty_status, group_ids)
-         VALUES ($1,$2,$3,$4,$5,false,$6,$7,$8)",
-        &[&id, &board.as_uuid(), &name, &filter, &owner, &filters.status_values, &filters.include_empty_status, &filters.group_ids],
-    )
-    .map_err(|error| match error.code() {
+    Ok(())
+}
+
+fn save_error(error: postgres::Error) -> ViewError {
+    match error.code() {
         Some(code) if code == &SqlState::UNIQUE_VIOLATION => ViewError::Conflict,
         _ => ViewError::Database(error),
-    })?;
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MapViewDraft {
+    pub id: Uuid,
+    pub name: String,
+    pub expected_revision: i64,
+    pub settings: ViewSettings,
+}
+
+/// The caller authorizes board writes and runs this inside its transaction.
+pub fn save_map(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    owner: Uuid,
+    administrator: bool,
+    draft: MapViewDraft,
+) -> Result<SavedView, ViewError> {
+    if draft.id.is_nil() || draft.expected_revision < 0 {
+        return Err(ViewError::Invalid);
+    }
+    let name = view_name(&draft.name)?.to_owned();
+    db.query_opt(
+        "SELECT id FROM boards WHERE id=$1 FOR UPDATE",
+        &[&board.as_uuid()],
+    )
+    .map_err(ViewError::Database)?
+    .ok_or(ViewError::Missing)?;
+    let previous = db
+        .query_opt(
+            "SELECT board_id,created_by,shared,kind,revision FROM saved_views WHERE id=$1",
+            &[&draft.id],
+        )
+        .map_err(ViewError::Database)?;
+    if let Some(previous) = &previous {
+        if previous.get::<_, Uuid>(0) != board.as_uuid() {
+            return Err(ViewError::Conflict);
+        }
+        if previous.get::<_, Uuid>(1) != owner && !administrator {
+            return Err(ViewError::Permission);
+        }
+        // Never turn an earlier personal Map into a board-wide definition as
+        // an incidental save. New Maps follow Tuesday's board-wide contract.
+        if !previous.get::<_, bool>(2) {
+            return Err(ViewError::Conflict);
+        }
+        if previous.get::<_, String>(3) != "map" {
+            return Err(ViewError::Conflict);
+        }
+        // Retry a lost create response using the same identity, as Tuesday does.
+        if draft.expected_revision == 0 {
+            if previous.get::<_, Uuid>(1) != owner {
+                return Err(ViewError::Conflict);
+            }
+            return list(db, board, owner)?
+                .into_iter()
+                .find(|view| view.id == draft.id)
+                .ok_or(ViewError::Missing);
+        }
+        if previous.get::<_, i64>(4) != draft.expected_revision {
+            return Err(ViewError::Conflict);
+        }
+    } else {
+        if draft.expected_revision != 0 {
+            return Err(ViewError::Conflict);
+        }
+        let count: i64 = db
+            .query_one(
+                "SELECT count(*) FROM saved_views WHERE board_id=$1",
+                &[&board.as_uuid()],
+            )
+            .map_err(ViewError::Database)?
+            .get(0);
+        if count >= 100 {
+            return Err(ViewError::Invalid);
+        }
+    }
+    query::validate(db, board, owner, &draft.settings, true)?;
+    let revision = if previous.is_some() {
+        draft
+            .expected_revision
+            .checked_add(1)
+            .ok_or(ViewError::Invalid)?
+    } else {
+        1
+    };
+    let settings = serde_json::to_string(&draft.settings).map_err(|_| ViewError::Invalid)?;
+    db.execute(
+        "INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,kind,revision,settings)
+         VALUES($1,$2,$3,'',$4,true,'map',$5,$6::text::jsonb)
+         ON CONFLICT(id) DO UPDATE SET name=excluded.name,revision=excluded.revision,settings=excluded.settings",
+        &[&draft.id,&board.as_uuid(),&name,&owner,&revision,&settings],
+    ).map_err(save_error)?;
+    db.execute(
+        "UPDATE boards SET revision=revision+1 WHERE id=$1",
+        &[&board.as_uuid()],
+    )
+    .map_err(ViewError::Database)?;
     Ok(SavedView {
-        id,
-        name: name.to_owned(),
-        filter: filter.to_owned(),
-        shared: false,
-        owner,
-        filters,
+        id: draft.id,
+        name,
+        filter: String::new(),
+        shared: true,
+        owner: previous.as_ref().map_or(owner, |previous| previous.get(1)),
+        filters: ViewFilters::default(),
+        kind: "map".into(),
+        settings: Some(draft.settings),
+        revision,
     })
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MapQuery {
+    #[serde(default)]
+    pub settings: Option<ViewSettings>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MapPoint {
+    pub id: Uuid,
+    pub name: String,
+    pub address: String,
+    pub latitude: String,
+    pub longitude: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MapReport {
+    pub board_id: Uuid,
+    pub view_id: Uuid,
+    pub view_revision: i64,
+    pub matched_items: usize,
+    pub points: Vec<MapPoint>,
+    pub issues: Vec<String>,
+    pub evaluated_at: String,
+    pub time_zone: String,
+}
+
+/// Read in the caller's repeatable-read snapshot. No geocoding or partial maps.
+pub fn map_report(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    account: Uuid,
+    view: Uuid,
+    query: MapQuery,
+) -> Result<MapReport, ViewError> {
+    let saved = list(db, board, account)?
+        .into_iter()
+        .find(|saved| saved.id == view && saved.kind == "map")
+        .ok_or(ViewError::Missing)?;
+    let preview = query.settings.is_some();
+    let settings = query
+        .settings
+        .or(saved.settings)
+        .ok_or(ViewError::Invalid)?;
+    query::map_report(db, board, account, view, saved.revision, &settings, preview)
+}
+#[cfg(test)]
+mod map_tests {
+    #[test]
+    fn stored_map_coordinates_are_decimal_and_bounded() {
+        use crate::store::valid_location_coordinate;
+        for value in ["90.0000", "-90", "+90", "+.5", "0", "1."] {
+            assert!(valid_location_coordinate(value, "90"), "{value}");
+        }
+        for value in [
+            "90.00000000000000000000000001",
+            "90.1",
+            "91",
+            "NaN",
+            "inf",
+            "1e1",
+            " 1",
+            "1 ",
+            ".",
+            "",
+            "1.2.3",
+        ] {
+            assert!(!valid_location_coordinate(value, "90"), "{value}");
+        }
+    }
 }

@@ -467,6 +467,20 @@ fn build(
         ("GET", ["navigation", "boards", board, "views"]) => {
             board_call(board, "savedViews", "query", "boardId")
         }
+        ("POST", ["navigation", "boards", board, "views", view, "map"]) => call(
+            "mapReport", "query",
+            &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
+            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().unwrap_or_else(||"null".into())})),
+        ),
+        ("POST", ["navigation", "boards", board, "view-facets"]) => call(
+            "viewFacets", "query", &[("boardId","UUID!"),("input","String!")], &[],
+            Some(json!({"boardId":board,"input":input_text.clone().unwrap_or_else(||"null".into())})),
+        ),
+        ("POST", ["navigation", "boards", board, "view-principals"]) => call(
+            "viewPrincipals", "query", &[("boardId","UUID!"),("input","String!")], &[],
+            Some(json!({"boardId":board,"input":input_text.clone().unwrap_or_else(||"null".into())})),
+        ),
+        ("PUT", ["navigation", "boards", board, "map-views"]) => board_input("saveMapView",board,input_text.clone().ok_or(EditError::InvalidDraft)?),
         ("GET", ["navigation", "boards", board, "items", item, "name"]) => {
             item_read(board, item, "mainTableItem")
         }
@@ -1213,8 +1227,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "{id boardId revision name kind groupId phoneColumnId reportedByColumnId ",
         "messageColumnId enabled hasToken actorId createdBy}"
     );
-    const VIEW: &str =
-        "{id name filter shared owner filters{statusValues includeEmptyStatus groupIds}}";
+    const VIEW: &str = "{id name filter shared owner kind settings{search locationColumnId configurationNote filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}} sorts{columnId direction statusSort} groupIds hiddenColumnIds columnOrder columnWidths{columnId width} collapsedGroupIds presentation groupByColumnId showEmptyGroups groupByStatusSort groupByDirection} revision filters{statusValues includeEmptyStatus groupIds}}";
     const COLUMNS: &str = "{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}}";
     const STATUS_CHOICE: &str = "{key label color state}";
     const STATUS_CELL: &str = "{itemId revision value}";
@@ -1279,7 +1292,14 @@ fn selection_for(field: &str) -> Option<&'static str> {
         }
         "board" => Some(SNAPSHOT),
         "mainTableItem" | "saveItem" | "moveItem" => Some(ITEM),
-        "savedViews" | "saveView" => Some(VIEW),
+        "savedViews" | "saveView" | "saveMapView" => Some(VIEW),
+        "mapReport" => Some(
+            "{boardId viewId viewRevision matchedItems points{id name address latitude longitude} issues evaluatedAt timeZone}",
+        ),
+        "viewFacets" => {
+            Some("{matchedItems columns{columnId values{value label count color} hasMore} issues}")
+        }
+        "viewPrincipals" => Some("{id name label kind eligible}"),
         "columns"
         | "saveColumn"
         | "saveColumnOptions"

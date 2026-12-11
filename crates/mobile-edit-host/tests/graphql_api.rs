@@ -80,6 +80,877 @@ fn payload(reply: &Value, field: &str) -> Value {
 }
 
 #[test]
+fn map_views_share_canonical_settings_isolate_previews_and_enforce_bounds() {
+    use boardcraft_mobile_edit_client::{
+        EditClient, EditError, MapQuery, SaveMapView, ViewColumnWidth, ViewFacetsQuery, ViewFilter,
+        ViewFilterGroup, ViewFilterMode, ViewFilterOperator, ViewPresentation, ViewRelativeDate,
+        ViewSettings, ViewSort, ViewSortDirection, ViewStatusSort, ViewValidation,
+    };
+    let f = Fixture::with_titles(["Venue A", "Polar"]);
+    let owner = f.seed_account("map-owner", "password", Role::Owner);
+    f.set_creator(owner);
+    let native_host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "map-owner", "password").unwrap();
+    let client = EditClient::with_bearer(native_host.port, token.encoded()).unwrap();
+    let column = Uuid::new_v4();
+    let alternate = Uuid::new_v4();
+    let amount = Uuid::new_v4();
+    let segment = Uuid::new_v4();
+    let assignee = Uuid::new_v4();
+    let approved = Uuid::new_v4();
+    let recorded = Uuid::new_v4();
+    let created = Uuid::new_v4();
+    let updated = Uuid::new_v4();
+    let automatic = Uuid::new_v4();
+    let team = Uuid::new_v4();
+    let invalid = Uuid::new_v4();
+    let child = Uuid::new_v4();
+    let inactive = Uuid::new_v4();
+    let workspace = Uuid::new_v4();
+    let mut db = f.connect();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Map CRM',0,true,false)", &[&workspace,&owner]).unwrap();
+    db.execute("UPDATE board_policies SET workspace_id=$2,name='CRM Map test',position=0 WHERE board_id=$1", &[&f.board,&workspace]).unwrap();
+    for (id, title, kind, position) in [
+        (column, "Venue map location", "location", 1_i64),
+        (alternate, "Alternate location", "location", 2),
+        (amount, "Amount", "number", 3),
+        (segment, "Segment", "text", 4),
+        (assignee, "Assignee", "people", 5),
+        (approved, "Approved", "checkbox", 6),
+        (recorded, "Recorded", "date", 7),
+        (created, "Created", "creation_log", 8),
+        (updated, "Updated", "last_updated", 9),
+        (automatic, "Sequence", "auto_number", 10),
+    ] {
+        db.execute(
+            "INSERT INTO board_columns(board_id,id,title,kind,position) VALUES($1,$2,$3,$4,$5)",
+            &[&f.board, &id, &title, &kind, &position],
+        )
+        .unwrap();
+    }
+    let status: Uuid = db.query_one("SELECT id FROM board_columns WHERE board_id=$1 AND kind='status' AND state=0 ORDER BY position,id LIMIT 1", &[&f.board]).unwrap().get(0);
+    let status_keys: Vec<String> = db.query("SELECT key FROM status_labels WHERE column_id=$1 AND key<>'empty' ORDER BY position LIMIT 2", &[&status]).unwrap().into_iter().map(|row| row.get(0)).collect();
+    db.execute("INSERT INTO board_items(id,board_id,group_id,title,position) VALUES($1,$2,'main','Broken',3)", &[&invalid,&f.board]).unwrap();
+    db.execute("INSERT INTO board_items(id,board_id,group_id,title,position,parent_item_id) VALUES($1,$2,'main','Child',4,$3)", &[&child,&f.board,&FIRST]).unwrap();
+    db.execute("INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'retired','Retired',1,false)", &[&f.board]).unwrap();
+    db.execute("INSERT INTO board_items(id,board_id,group_id,title,position) VALUES($1,$2,'retired','Inactive group',0)", &[&inactive,&f.board]).unwrap();
+    for (item, address, latitude, longitude) in [
+        (FIRST, "Brisbane", "-27.470500", "153.026000"),
+        (SECOND, "North Pole", "90.0000", "180.0000"),
+        (invalid, "Broken coordinates", "NaN", "1"),
+        (child, "Child address", "1", "1"),
+        (inactive, "Inactive group", "1", "1"),
+    ] {
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,location_address,location_latitude,location_longitude) VALUES($1,$2,$3,'location',1,$4,$5,$6)", &[&f.board,&column,&item,&address,&latitude,&longitude]).unwrap();
+    }
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,location_address,location_latitude,location_longitude) VALUES($1,$2,$3,'location',1,'Alternate','-28','152')", &[&f.board,&alternate,&FIRST]).unwrap();
+    for (item, number, text, status_key) in [
+        (FIRST, 10_i32, "North", &status_keys[0]),
+        (SECOND, 20, "South", &status_keys[1]),
+        (invalid, 30, "", &status_keys[1]),
+    ] {
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,number_value) VALUES($1,$2,$3,'number',1,$4::int)", &[&f.board,&amount,&item,&number]).unwrap();
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,text_value) VALUES($1,$2,$3,'text',1,$4)", &[&f.board,&segment,&item,&text]).unwrap();
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,value) VALUES($1,$2,$3,'status',1,$4) ON CONFLICT(column_id,item_id) DO UPDATE SET value=excluded.value", &[&f.board,&status,&item,&status_key]).unwrap();
+    }
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,checked_value) VALUES($1,$2,$3,'checkbox',1,true),($1,$2,$4,'checkbox',1,false)", &[&f.board,&approved,&FIRST,&SECOND]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,date_value) VALUES($1,$2,$3,'date',1,(CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Brisbane')::date),($1,$2,$4,'date',1,(CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Brisbane')::date-10)", &[&f.board,&recorded,&FIRST,&SECOND]).unwrap();
+    db.execute(
+        "INSERT INTO teams(id,name) VALUES($1,'Map inspectors')",
+        &[&team],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO team_members(team_id,account_id) VALUES($1,$2)",
+        &[&team, &owner],
+    )
+    .unwrap();
+    for (item, principal) in [(FIRST, owner.to_string()), (SECOND, format!("team:{team}"))] {
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,people) VALUES($1,$2,$3,'people',1,$4)", &[&f.board,&assignee,&item,&vec![principal]]).unwrap();
+    }
+    db.execute("UPDATE board_items SET created_at=CASE WHEN id=$2 THEN '2099-02-03 15:30:45+00'::timestamptz ELSE '2099-02-03 02:00:00+00'::timestamptz END WHERE board_id=$1 AND id=ANY($3)", &[&f.board,&FIRST,&vec![FIRST,SECOND]]).unwrap();
+    db.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,occurred_at,field,before_value,after_value) VALUES($1,$2,1,$3,'map-owner','2099-02-05 19:15:30+00','Name','Old venue','Venue A')", &[&f.board,&FIRST,&owner]).unwrap();
+
+    let note = "Choose a Location column in Settings to configure this map.";
+    let mut unconfigured_settings = ViewSettings::default();
+    unconfigured_settings.configuration_note = Some(note.into());
+    let id = Uuid::new_v4();
+    let create = SaveMapView::new(id, "Venue Map".into(), 0, unconfigured_settings.clone());
+    let unconfigured = client.save_map_view(f.board, &create).unwrap();
+    assert!(unconfigured.shared);
+    assert_eq!(unconfigured.revision, 1);
+    assert_eq!(unconfigured.settings.as_ref(), Some(&unconfigured_settings));
+    let no_location = SaveMapView::new(id, "Venue Map".into(), 1, ViewSettings::default());
+    assert_eq!(
+        client.save_map_view(f.board, &no_location),
+        Err(EditError::ViewValidation(ViewValidation::Location))
+    );
+    let all = MapQuery::saved();
+    let empty = client.read_map_report(f.board, id, &all).unwrap();
+    assert!(empty.points.is_empty());
+    assert!(
+        empty
+            .issues
+            .iter()
+            .any(|issue| issue.contains("Choose an available Location column"))
+    );
+    assert!(!empty.issues.iter().any(|issue| issue == note));
+    let mut configured_settings = unconfigured_settings.clone();
+    configured_settings.location_column_id = Some(column);
+    let preview = client
+        .read_map_report(f.board, id, &MapQuery::preview(configured_settings.clone()))
+        .unwrap();
+    assert_eq!((preview.matched_items, preview.points.len()), (3, 2));
+    assert_eq!(
+        preview
+            .points
+            .iter()
+            .find(|point| point.id == FIRST)
+            .unwrap()
+            .latitude,
+        "-27.470500"
+    );
+    assert_eq!(
+        preview
+            .points
+            .iter()
+            .find(|point| point.id == SECOND)
+            .unwrap()
+            .latitude,
+        "90.0000"
+    );
+    // A saved Map's review note belongs to the view banner, independently of
+    // the report's coordinate/filter issues, as in Tuesday's Map definition.
+    assert!(!preview.issues.iter().any(|issue| issue == note));
+    assert_eq!(client.list_views(f.board).unwrap(), vec![unconfigured]);
+    let save = SaveMapView::new(id, "Venue Map".into(), 1, configured_settings.clone());
+    let mut saved = client.save_map_view(f.board, &save).unwrap();
+    assert_eq!(saved.revision, 2);
+    configured_settings.configuration_note = None;
+    let clear_preview = client
+        .read_map_report(f.board, id, &MapQuery::preview(configured_settings.clone()))
+        .unwrap();
+    assert_eq!(clear_preview.points, preview.points);
+    assert!(!clear_preview.issues.iter().any(|issue| issue == note));
+    assert_eq!(client.list_views(f.board).unwrap()[0], saved);
+    let mut too_long = configured_settings.clone();
+    too_long.configuration_note = Some("🗺".repeat(1001));
+    assert_eq!(
+        client.save_map_view(
+            f.board,
+            &SaveMapView::new(id, "Venue Map".into(), 2, too_long)
+        ),
+        Err(EditError::ViewValidation(ViewValidation::Limits))
+    );
+    saved = client
+        .save_map_view(
+            f.board,
+            &SaveMapView::new(id, "Venue Map".into(), 2, configured_settings.clone()),
+        )
+        .unwrap();
+    assert_eq!(saved.revision, 3);
+    assert_eq!(saved.settings.as_ref(), Some(&configured_settings));
+    assert_eq!(client.save_map_view(f.board, &create).unwrap(), saved);
+    assert_eq!(
+        client.save_map_view(f.board, &save),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(
+        client.read_map_report(f.board, id, &all).unwrap().points,
+        preview.points
+    );
+    let mut alternate_settings = configured_settings.clone();
+    alternate_settings.location_column_id = Some(alternate);
+    let alternate_preview = client
+        .read_map_report(f.board, id, &MapQuery::preview(alternate_settings.clone()))
+        .unwrap();
+    assert_eq!(alternate_preview.points.len(), 1);
+    assert_eq!(alternate_preview.points[0].address, "Alternate");
+    assert_eq!(
+        client.list_views(f.board).unwrap()[0].settings.as_ref(),
+        Some(&configured_settings)
+    );
+    let mut searched_settings = configured_settings.clone();
+    searched_settings.search = "Venue A".into();
+    let one_venue = MapQuery::preview(searched_settings);
+    let searched = client.read_map_report(f.board, id, &one_venue).unwrap();
+    assert_eq!((searched.matched_items, searched.points.len()), (1, 1));
+
+    let other_actor = f.seed_account("map-other", "password", Role::Member);
+    let reader_actor = f.seed_account("map-reader", "password", Role::Viewer);
+    for actor in [other_actor, reader_actor] {
+        db.execute(
+            "INSERT INTO workspace_members(workspace_id,account_id) VALUES($1,$2)",
+            &[&workspace, &actor],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+            &[&f.board, &actor],
+        )
+        .unwrap();
+    }
+    let other_token = sign_in(&f.schema.config, "map-other", "password").unwrap();
+    let other = EditClient::with_bearer(native_host.port, other_token.encoded()).unwrap();
+    let reader_token = sign_in(&f.schema.config, "map-reader", "password").unwrap();
+    let reader = EditClient::with_bearer(native_host.port, reader_token.encoded()).unwrap();
+    for allowed in [&other, &reader] {
+        assert_eq!(allowed.list_views(f.board).unwrap(), vec![saved.clone()]);
+        assert_eq!(
+            allowed.read_map_report(f.board, id, &all).unwrap().points,
+            preview.points
+        );
+    }
+    assert_eq!(
+        other
+            .read_map_report(f.board, id, &MapQuery::preview(alternate_settings.clone()))
+            .unwrap()
+            .points,
+        alternate_preview.points
+    );
+    assert_eq!(
+        client.read_map_report(f.board, id, &all).unwrap().points,
+        preview.points
+    );
+    assert_eq!(other.list_views(f.board).unwrap(), vec![saved.clone()]);
+    let forbidden = SaveMapView::new(
+        id,
+        "Hijacked".into(),
+        saved.revision,
+        alternate_settings.clone(),
+    );
+    assert_eq!(
+        other.save_map_view(f.board, &forbidden),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        reader.save_map_view(f.board, &forbidden),
+        Err(EditError::PermissionDenied)
+    );
+    let member_view = SaveMapView::new(
+        Uuid::new_v4(),
+        "Member Map".into(),
+        0,
+        configured_settings.clone(),
+    );
+    let mut member_saved = other.save_map_view(f.board, &member_view).unwrap();
+    assert_eq!(member_saved.owner, other_actor);
+    let author_save = SaveMapView::new(
+        member_saved.id,
+        "Member Map".into(),
+        member_saved.revision,
+        alternate_settings.clone(),
+    );
+    member_saved = other.save_map_view(f.board, &author_save).unwrap();
+    assert_eq!(member_saved.revision, 2);
+    assert_eq!(
+        other.save_map_view(f.board, &author_save),
+        Err(EditError::Conflict)
+    );
+    member_saved = client
+        .save_map_view(
+            f.board,
+            &SaveMapView::new(
+                member_saved.id,
+                "Reviewed Member Map".into(),
+                member_saved.revision,
+                configured_settings.clone(),
+            ),
+        )
+        .unwrap();
+    assert_eq!(
+        (member_saved.owner, member_saved.revision),
+        (other_actor, 3)
+    );
+
+    let condition = |column: String, operator, values: &[&str]| {
+        let mut filter = ViewFilter::new(column, operator);
+        filter.values = values.iter().map(|value| (*value).into()).collect();
+        filter
+    };
+    for (filter, matched, plotted) in [
+        (
+            condition(
+                segment.to_string(),
+                ViewFilterOperator::Contains,
+                &["north"],
+            ),
+            1,
+            1,
+        ),
+        (
+            condition(
+                segment.to_string(),
+                ViewFilterOperator::NotContains,
+                &["north"],
+            ),
+            2,
+            1,
+        ),
+        (
+            condition(segment.to_string(), ViewFilterOperator::IsEmpty, &[]),
+            1,
+            0,
+        ),
+        (
+            condition(segment.to_string(), ViewFilterOperator::IsNotEmpty, &[]),
+            2,
+            2,
+        ),
+        (
+            condition(amount.to_string(), ViewFilterOperator::GreaterThan, &["15"]),
+            2,
+            1,
+        ),
+        (
+            condition(amount.to_string(), ViewFilterOperator::Equals, &["10.00"]),
+            1,
+            1,
+        ),
+        (
+            condition(approved.to_string(), ViewFilterOperator::Equals, &["true"]),
+            1,
+            1,
+        ),
+        (
+            condition(approved.to_string(), ViewFilterOperator::Equals, &["false"]),
+            1,
+            1,
+        ),
+        (
+            condition(recorded.to_string(), ViewFilterOperator::InLastDays, &["5"]),
+            1,
+            1,
+        ),
+    ] {
+        let mut filtered_settings = configured_settings.clone();
+        filtered_settings.filters.push(filter.clone());
+        let report = reader
+            .read_map_report(f.board, id, &MapQuery::preview(filtered_settings))
+            .unwrap();
+        assert_eq!(
+            (report.matched_items, report.points.len()),
+            (matched, plotted),
+            "{filter:?}"
+        );
+    }
+    for preset in [ViewRelativeDate::Today, ViewRelativeDate::ThisWeek] {
+        let mut relative = ViewFilter::new(recorded.to_string(), ViewFilterOperator::Equals);
+        relative.relative_date = Some(preset);
+        let mut relative_settings = configured_settings.clone();
+        relative_settings.filters.push(relative);
+        let report = reader
+            .read_map_report(f.board, id, &MapQuery::preview(relative_settings))
+            .unwrap();
+        assert_eq!((report.matched_items, report.points.len()), (1, 1));
+        assert_eq!(report.points[0].id, FIRST);
+    }
+    for (audit_column, brisbane_date, timestamp_sql) in [
+        (
+            created,
+            "2099-02-04",
+            "SELECT created_at::text FROM board_items WHERE id=$1",
+        ),
+        (
+            updated,
+            "2099-02-06",
+            "SELECT max(occurred_at)::text FROM item_activity WHERE item_id=$1 AND field<>''",
+        ),
+    ] {
+        let mut audit_settings = configured_settings.clone();
+        audit_settings.filters.push(condition(
+            audit_column.to_string(),
+            ViewFilterOperator::Equals,
+            &[brisbane_date],
+        ));
+        let report = reader
+            .read_map_report(f.board, id, &MapQuery::preview(audit_settings))
+            .unwrap();
+        assert_eq!(
+            report
+                .points
+                .iter()
+                .map(|point| point.id)
+                .collect::<Vec<_>>(),
+            vec![FIRST]
+        );
+        let expected_timestamp: String = db.query_one(timestamp_sql, &[&FIRST]).unwrap().get(0);
+        let audit_facets = reader
+            .read_view_facets(
+                f.board,
+                &ViewFacetsQuery::new(configured_settings.clone(), vec![audit_column.to_string()]),
+            )
+            .unwrap();
+        assert!(
+            audit_facets.columns[0]
+                .values
+                .iter()
+                .any(|value| value.value == expected_timestamp && value.count == 1),
+            "audit facets preserve the full timestamp rather than the filter's Brisbane date"
+        );
+    }
+    let mut automatic_settings = configured_settings.clone();
+    automatic_settings.filters.push(condition(
+        automatic.to_string(),
+        ViewFilterOperator::Equals,
+        &["2"],
+    ));
+    let automatic_report = reader
+        .read_map_report(f.board, id, &MapQuery::preview(automatic_settings))
+        .unwrap();
+    assert_eq!(
+        automatic_report
+            .points
+            .iter()
+            .map(|point| point.id)
+            .collect::<Vec<_>>(),
+        vec![SECOND]
+    );
+    let automatic_facets = reader
+        .read_view_facets(
+            f.board,
+            &ViewFacetsQuery::new(configured_settings.clone(), vec![automatic.to_string()]),
+        )
+        .unwrap();
+    for sequence in ["1", "2", "3"] {
+        assert!(
+            automatic_facets.columns[0]
+                .values
+                .iter()
+                .any(|value| value.value == sequence && value.count == 1)
+        );
+    }
+    let mut full = configured_settings.clone();
+    full.filter_mode = ViewFilterMode::Any;
+    full.filters = vec![
+        condition(amount.to_string(), ViewFilterOperator::GreaterThan, &["5"]),
+        condition(amount.to_string(), ViewFilterOperator::LessThan, &["0"]),
+    ];
+    let mut deepest = ViewFilterGroup::new(ViewFilterMode::Any);
+    deepest.filters.push(condition(
+        "$name".into(),
+        ViewFilterOperator::Equals,
+        &["Venue A"],
+    ));
+    let mut third = ViewFilterGroup::new(ViewFilterMode::All);
+    third.filters.push(condition(
+        status.to_string(),
+        ViewFilterOperator::Equals,
+        &[&status_keys[0]],
+    ));
+    third.groups.push(deepest);
+    let mut second = ViewFilterGroup::new(ViewFilterMode::Any);
+    second.filters.push(condition(
+        "$name".into(),
+        ViewFilterOperator::Equals,
+        &["No match"],
+    ));
+    second.groups.push(third);
+    let mut root = ViewFilterGroup::new(ViewFilterMode::All);
+    root.filters.push(condition(
+        segment.to_string(),
+        ViewFilterOperator::Contains,
+        &["north"],
+    ));
+    root.groups.push(second);
+    full.filter_group = Some(root);
+    let mut amount_sort = ViewSort::new(amount.to_string());
+    amount_sort.direction = ViewSortDirection::Desc;
+    let mut status_sort = ViewSort::new(status.to_string());
+    status_sort.status_sort = ViewStatusSort::Alphabetical;
+    full.sorts = vec![amount_sort, status_sort];
+    full.group_ids = vec!["main".into()];
+    full.hidden_column_ids = vec![column.to_string()];
+    full.column_order = vec![amount.to_string(), column.to_string(), segment.to_string()];
+    full.column_widths = vec![ViewColumnWidth::new(column.to_string(), 320)];
+    full.collapsed_group_ids = vec!["main".into()];
+    full.presentation = ViewPresentation::Flat;
+    full.group_by_column_id = Some(status);
+    full.show_empty_groups = true;
+    full.group_by_status_sort = ViewStatusSort::Alphabetical;
+    full.group_by_direction = ViewSortDirection::Desc;
+    let detailed_id = Uuid::new_v4();
+    let detailed = client
+        .save_map_view(
+            f.board,
+            &SaveMapView::new(detailed_id, "Filtered offices".into(), 0, full.clone()),
+        )
+        .unwrap();
+    assert_eq!(
+        detailed.settings.as_ref(),
+        Some(&full),
+        "the typed GraphQL catalog retains every supported setting and all four group levels"
+    );
+    assert_eq!(
+        client
+            .list_views(f.board)
+            .unwrap()
+            .into_iter()
+            .find(|view| view.id == detailed_id)
+            .unwrap(),
+        detailed
+    );
+    let filtered = reader
+        .read_map_report(f.board, detailed_id, &MapQuery::saved())
+        .unwrap();
+    assert_eq!((filtered.matched_items, filtered.points.len()), (1, 1));
+    assert_eq!(
+        filtered.points[0].id, FIRST,
+        "view-scoped column hiding leaves its active Location dependency eligible"
+    );
+    let mut ordered = full.clone();
+    ordered.filters.clear();
+    ordered.filter_group = None;
+    assert_eq!(
+        reader
+            .read_map_report(f.board, id, &MapQuery::preview(ordered))
+            .unwrap()
+            .points,
+        preview.points,
+        "saved sort/group/column presentation settings do not reorder Map details"
+    );
+    let facets = reader
+        .read_view_facets(
+            f.board,
+            &ViewFacetsQuery::new(
+                full.clone(),
+                vec![segment.to_string(), status.to_string(), "$group".into()],
+            ),
+        )
+        .unwrap();
+    assert_eq!(facets.matched_items, 1);
+    assert!(
+        facets
+            .columns
+            .iter()
+            .find(|facet| facet.column_id == segment.to_string())
+            .unwrap()
+            .values
+            .iter()
+            .any(|value| value.value == "North" && value.count == 1)
+    );
+    let status_facet = facets
+        .columns
+        .iter()
+        .find(|facet| facet.column_id == status.to_string())
+        .unwrap();
+    assert!(
+        status_facet
+            .values
+            .iter()
+            .any(|value| value.value == status_keys[0] && value.count == 1)
+    );
+    assert!(
+        status_facet
+            .values
+            .iter()
+            .any(|value| value.value == status_keys[1] && value.count == 0)
+    );
+    let mut me = configured_settings.clone();
+    let mut me_filter = ViewFilter::new(assignee.to_string(), ViewFilterOperator::Contains);
+    me_filter.current_user = true;
+    me.filters.push(me_filter);
+    let mine = client
+        .read_map_report(f.board, id, &MapQuery::preview(me))
+        .unwrap();
+    assert_eq!(
+        mine.points.len(),
+        2,
+        "Me includes direct and team assignments"
+    );
+    let unknown_principal = Uuid::new_v4().to_string();
+    let principals = reader
+        .read_view_principals(
+            f.board,
+            &[
+                owner.to_string(),
+                format!("team:{team}"),
+                unknown_principal.clone(),
+            ],
+        )
+        .unwrap();
+    assert!(
+        principals
+            .iter()
+            .any(|principal| principal.id == owner.to_string())
+    );
+    assert!(
+        principals
+            .iter()
+            .any(|principal| principal.id == format!("team:{team}")
+                && principal.name == "Map inspectors")
+    );
+    assert!(
+        !principals
+            .iter()
+            .any(|principal| principal.id == unknown_principal)
+    );
+
+    let mut invalid_settings = configured_settings.clone();
+    invalid_settings.filters.push(condition(
+        amount.to_string(),
+        ViewFilterOperator::Contains,
+        &["1"],
+    ));
+    assert_eq!(
+        client.read_map_report(f.board, id, &MapQuery::preview(invalid_settings)),
+        Err(EditError::ViewValidation(ViewValidation::Operator))
+    );
+    let invalid_facets =
+        ViewFacetsQuery::new(configured_settings.clone(), vec!["$name".into(); 13]);
+    assert_eq!(
+        reader.read_view_facets(f.board, &invalid_facets),
+        Err(EditError::ViewValidation(ViewValidation::Facets))
+    );
+    let outsider_actor = f.seed_account("map-outsider", "password", Role::Member);
+    assert_ne!(outsider_actor, owner);
+    let outsider_token = sign_in(&f.schema.config, "map-outsider", "password").unwrap();
+    let outsider = EditClient::with_bearer(native_host.port, outsider_token.encoded()).unwrap();
+    assert_eq!(
+        outsider.read_map_report(f.board, id, &all),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        outsider.read_view_facets(
+            f.board,
+            &ViewFacetsQuery::new(configured_settings.clone(), vec!["$group".into()])
+        ),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        outsider.read_view_principals(f.board, &[format!("team:{team}")]),
+        Err(EditError::PermissionDenied)
+    );
+
+    let web = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let origin = format!("http://127.0.0.1:{}", web.port);
+    let login = send(
+        web.port,
+        "POST",
+        "/web/api/session",
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"map-reader","password":"password"}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.unwrap();
+    let cookie = cookie.split(';').next().unwrap();
+    for call in [
+        boardcraft_mobile_edit_client::gql::translate(
+            "POST",
+            &format!("/navigation/boards/{}/views/{detailed_id}/map", f.board),
+            Some(&serde_json::to_value(MapQuery::saved()).unwrap()),
+        )
+        .unwrap(),
+        boardcraft_mobile_edit_client::gql::translate(
+            "POST",
+            &format!("/navigation/boards/{}/view-facets", f.board),
+            Some(
+                &serde_json::to_value(ViewFacetsQuery::new(full.clone(), vec!["$group".into()]))
+                    .unwrap(),
+            ),
+        )
+        .unwrap(),
+        boardcraft_mobile_edit_client::gql::translate(
+            "POST",
+            &format!("/navigation/boards/{}/view-principals", f.board),
+            Some(&json!({"retained_ids":[owner.to_string()]})),
+        )
+        .unwrap(),
+    ] {
+        let reply = send(
+            web.port,
+            "POST",
+            "/web/api/graphql",
+            &[
+                ("Origin", &origin),
+                ("Cookie", cookie),
+                ("Boardcraft-Web", &binding),
+            ],
+            &json!({"query":call.document,"variables":call.variables}).to_string(),
+        );
+        let result = json_body(&reply);
+        assert!(result.get("errors").is_none(), "{result}");
+        assert!(
+            !result["data"][call.field].is_string(),
+            "settings query results are typed GraphQL objects"
+        );
+    }
+
+    // The source permits three million UTF-16 value units. Control characters
+    // occupy six JSON bytes each, then seven in GraphQL's JSON-string input.
+    let escaped_value = "\u{1}".repeat(1000);
+    assert_eq!(serde_json::to_string(&escaped_value).unwrap().len(), 6002);
+    let mut maximal_filter = ViewFilter::new(segment.to_string(), ViewFilterOperator::Equals);
+    maximal_filter.values = vec![escaped_value; 100];
+    let mut maximal_settings = configured_settings.clone();
+    maximal_settings.filters = vec![maximal_filter; 30];
+    maximal_settings.search = "\u{1}".repeat(240);
+    maximal_settings.configuration_note = Some("\u{1}".repeat(2000));
+    let maximal_id = Uuid::new_v4();
+    let maximal_draft = SaveMapView::new(
+        maximal_id,
+        "Maximum escaped settings".into(),
+        0,
+        maximal_settings.clone(),
+    );
+    let maximal_json = serde_json::to_string(&maximal_draft).unwrap();
+    assert!(maximal_json.len() > 18_000_000);
+    let maximal_call = boardcraft_mobile_edit_client::gql::translate_text(
+        "PUT",
+        &format!("/navigation/boards/{}/map-views", f.board),
+        Some(&maximal_json),
+    )
+    .unwrap();
+    let maximal_envelope =
+        json!({"query":maximal_call.document,"variables":maximal_call.variables}).to_string();
+    assert!(maximal_envelope.len() > 21_000_000);
+    assert!(maximal_envelope.len() < 32 * 1024 * 1024);
+    let maximal_saved = client.save_map_view(f.board, &maximal_draft).unwrap();
+    assert_eq!(maximal_saved.settings.as_ref(), Some(&maximal_settings));
+    assert_eq!(
+        client
+            .list_views(f.board)
+            .unwrap()
+            .into_iter()
+            .find(|view| view.id == maximal_id)
+            .unwrap(),
+        maximal_saved
+    );
+    let maximal_report = client
+        .read_map_report(
+            f.board,
+            maximal_id,
+            &MapQuery::preview(maximal_settings.clone()),
+        )
+        .unwrap();
+    assert_eq!(maximal_report.matched_items, 0);
+    assert!(maximal_report.points.is_empty());
+    assert_eq!(
+        client
+            .read_view_facets(
+                f.board,
+                &ViewFacetsQuery::new(maximal_settings, vec!["$name".into()])
+            )
+            .unwrap()
+            .matched_items,
+        0
+    );
+
+    db.execute("INSERT INTO board_items(id,board_id,group_id,title,position) SELECT gen_random_uuid(),$1,'main','Bulk '||n,n+10 FROM generate_series(1,9000)n", &[&f.board]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,location_address,location_latitude,location_longitude) SELECT $1,$2,id,'location',1,repeat('x',1300),'-27','153' FROM board_items WHERE board_id=$1 AND title LIKE 'Bulk %'", &[&f.board,&column]).unwrap();
+    let large = client.read_map_report(f.board, id, &all).unwrap();
+    assert_eq!(large.points.len(), 9002);
+    assert!(large.points.iter().any(|point| point.address.len() == 1300));
+    let whole_facets = reader
+        .read_view_facets(
+            f.board,
+            &ViewFacetsQuery::new(
+                configured_settings.clone(),
+                vec!["$group".into(), "$name".into()],
+            ),
+        )
+        .unwrap();
+    assert_eq!(whole_facets.matched_items, 9003);
+    assert!(
+        whole_facets
+            .columns
+            .iter()
+            .find(|facet| facet.column_id == "$group")
+            .unwrap()
+            .values
+            .iter()
+            .any(|value| value.value == "main" && value.count == 9003)
+    );
+    let names = whole_facets
+        .columns
+        .iter()
+        .find(|facet| facet.column_id == "$name")
+        .unwrap();
+    assert!(names.has_more);
+    assert_eq!(names.values.len(), 100);
+    db.execute("INSERT INTO board_items(id,board_id,group_id,title,position) SELECT gen_random_uuid(),$1,'main','Overflow '||n,n+10000 FROM generate_series(1,1001)n", &[&f.board]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,location_address,location_latitude,location_longitude) SELECT $1,$2,id,'location',1,'Stored location','-27','153' FROM board_items WHERE board_id=$1 AND title LIKE 'Overflow %'", &[&f.board,&column]).unwrap();
+    let overflow = client.read_map_report(f.board, id, &all).unwrap();
+    assert!(overflow.points.is_empty());
+    assert!(
+        overflow
+            .issues
+            .iter()
+            .any(|issue| issue.contains("more than 10,000"))
+    );
+    assert_eq!(
+        client
+            .read_map_report(f.board, id, &one_venue)
+            .unwrap()
+            .points,
+        searched.points
+    );
+
+    for state in [1_i16, 2] {
+        db.execute(
+            "UPDATE board_columns SET state=$2 WHERE id=$1",
+            &[&column, &state],
+        )
+        .unwrap();
+        let unavailable = client.read_map_report(f.board, id, &one_venue).unwrap();
+        assert_eq!(unavailable.matched_items, 0);
+        assert!(unavailable.points.is_empty());
+        assert!(
+            unavailable
+                .issues
+                .iter()
+                .any(|issue| issue.contains("Venue map location") && issue.contains("unavailable"))
+        );
+        assert_eq!(
+            client
+                .list_views(f.board)
+                .unwrap()
+                .into_iter()
+                .find(|view| view.id == id)
+                .unwrap()
+                .settings
+                .as_ref()
+                .unwrap()
+                .location_column_id,
+            Some(column)
+        );
+        if state == 2 {
+            let retained = SaveMapView::new(
+                id,
+                "Venue Map".into(),
+                saved.revision,
+                configured_settings.clone(),
+            );
+            let accepted = client.save_map_view(f.board, &retained).unwrap();
+            assert_eq!(accepted.settings.as_ref(), Some(&configured_settings));
+            assert_eq!(accepted.revision, saved.revision + 1);
+            assert_eq!(
+                client.save_map_view(f.board, &retained),
+                Err(EditError::Conflict)
+            );
+            assert!(
+                client
+                    .read_map_report(f.board, id, &one_venue)
+                    .unwrap()
+                    .points
+                    .is_empty()
+            );
+        }
+        db.execute("UPDATE board_columns SET state=0 WHERE id=$1", &[&column])
+            .unwrap();
+        assert_eq!(
+            client
+                .read_map_report(f.board, id, &one_venue)
+                .unwrap()
+                .points,
+            searched.points
+        );
+    }
+}
+
+#[test]
 fn selection_tools_preserve_rows_and_destination_values() {
     use boardcraft_mobile_edit_client::{
         ColumnMapping, EditClient, EditError, SelectionAction, TableCommand,

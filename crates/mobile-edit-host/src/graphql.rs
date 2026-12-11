@@ -982,6 +982,43 @@ impl Query {
         )?)
     }
 
+    fn map_report(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        view_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlMapReport> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/views/{view_id}/map"),
+            &input,
+        )?)
+    }
+
+    fn view_facets(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlViewFacets> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/view-facets"),
+            &input,
+        )?)
+    }
+
+    fn view_principals(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<Vec<GqlViewPrincipal>> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/view-principals"),
+            &input,
+        )?)
+    }
+
     fn columns(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -1630,6 +1667,18 @@ impl Mutation {
         payload(context.call_text(
             Method::Post,
             format!("/navigation/boards/{board_id}/views"),
+            &input,
+        )?)
+    }
+
+    fn save_map_view(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlSavedView> {
+        payload(context.call_text(
+            Method::Put,
+            format!("/navigation/boards/{board_id}/map-views"),
             &input,
         )?)
     }
@@ -2549,6 +2598,12 @@ fn status_error(error: ApiError) -> FieldError<DefaultScalarValue> {
         }
         (ApiError::DependencyExists, _) => "This board already has an active Dependency column.",
         (ApiError::SelectionRejected(code), _) => selection::message(code),
+        (ApiError::ViewRejected(code), _) => {
+            boardcraft_mobile_edit_client::ViewValidation::from_code(code)
+                .map_or("The view settings were rejected.", |reason| {
+                    reason.message()
+                })
+        }
         (_, 401) => "Sign in to continue.",
         (_, 403) => "This action is not available.",
         (_, 404) => "This record is unavailable.",
@@ -2580,8 +2635,8 @@ pub(crate) fn route(
     if req.method() != &Method::Post {
         return Err(ApiError::Status(405));
     }
-    let request: GraphQLRequest<DefaultScalarValue> =
-        crate::read_json_limit(req, 1024 * 1024).map_err(ApiError::Status)?;
+    let schema = schema();
+    let request = read_request(req, &schema).map_err(ApiError::Status)?;
 
     let mut db = config.connect(NoTls).map_err(|error| {
         log::error!("connect for GraphQL request: {error}");
@@ -2608,7 +2663,7 @@ pub(crate) fn route(
         metadata: Mutex::new(None),
         status_label_revisions: Mutex::new(Vec::new()),
     };
-    let response = request.execute_sync(&schema(), &context);
+    let response = request.execute_sync(&schema, &context);
     let mut body = serde_json::to_value(&response).unwrap_or_else(|_| Value::Null);
     if let Value::Object(ref mut map) = body {
         let mut boardcraft = serde_json::Map::new();
@@ -2642,4 +2697,107 @@ pub(crate) fn route(
         serde_json::to_vec(&body).expect("serializable GraphQL response"),
         None,
     ))
+}
+
+fn read_request(
+    req: &mut dyn WireRequest,
+    schema: &Schema,
+) -> Result<GraphQLRequest<DefaultScalarValue>, u16> {
+    if crate::web_session::one(req, "Content-Type")?.and_then(|value| value.split(';').next())
+        != Some("application/json")
+    {
+        return Err(415);
+    }
+    let body = crate::read_body(req, crate::MAP_SETTINGS_REQUEST_LIMIT)?;
+    let request: GraphQLRequest<DefaultScalarValue> =
+        serde_json::from_slice(&body).map_err(|_| {
+            if body.len() > 1024 * 1024 {
+                413u16
+            } else {
+                400u16
+            }
+        })?;
+    if body.len() > 1024 * 1024 && !is_large_map_request(&request, schema) {
+        return Err(413);
+    }
+    Ok(request)
+}
+
+fn is_large_map_request(request: &GraphQLRequest<DefaultScalarValue>, schema: &Schema) -> bool {
+    use juniper::{Definition, OperationType, Selection};
+
+    let Ok(document) = juniper::parser::parse_document_source(&request.query, &schema.schema)
+    else {
+        return false;
+    };
+    // A larger envelope is only for one Map settings operation. In particular,
+    // additional aliased fields, other operations and root fragments cannot admit an
+    // unrelated large write under a Map field's allowance.
+    let [Definition::Operation(operation)] = document.as_slice() else {
+        return false;
+    };
+    let [Selection::Field(field)] = operation.item.selection_set.as_slice() else {
+        return false;
+    };
+    matches!(
+        (operation.item.operation_type, field.item.name.item),
+        (OperationType::Mutation, "saveMapView")
+            | (OperationType::Query, "mapReport" | "viewFacets")
+    )
+}
+
+#[cfg(test)]
+mod map_admission_tests {
+    use super::*;
+
+    #[test]
+    fn larger_graphql_envelopes_only_admit_a_single_map_settings_operation() {
+        let schema = schema();
+        for document in [
+            "mutation { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
+            "query { mapReport(boardId: \"00000000-0000-4000-8000-000000000001\", viewId: \"00000000-0000-4000-8000-000000000002\", input: \"{}\") { matchedItems } }",
+            "query { viewFacets(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { matchedItems } }",
+        ] {
+            assert!(is_large_map_request(
+                &GraphQLRequest::new(document.into(), None, None),
+                &schema
+            ));
+        }
+        for document in [
+            "query { viewPrincipals(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
+            "mutation { saveView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
+            "mutation { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } other: saveView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
+            "mutation { ...Write } fragment Write on Mutation { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
+            "mutation A { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } } query B { __typename }",
+        ] {
+            assert!(!is_large_map_request(
+                &GraphQLRequest::new(document.into(), None, None),
+                &schema
+            ));
+        }
+
+        for (field, expected) in [("mapReport", true), ("viewPrincipals", false)] {
+            let document = format!(
+                "query($input:String!) {{ {field}(boardId: \"00000000-0000-4000-8000-000000000001\", {}input: $input) {{ {} }} }}",
+                if field == "mapReport" {
+                    "viewId: \"00000000-0000-4000-8000-000000000002\", "
+                } else {
+                    ""
+                },
+                if field == "mapReport" {
+                    "matchedItems"
+                } else {
+                    "id"
+                }
+            );
+            let envelope = serde_json::json!({"query": document, "variables": {"input": "x".repeat(1024 * 1024)}});
+            let mut request = BufferedRequest::post("/graphql").json(&envelope).unwrap();
+            let result = read_request(&mut request, &schema);
+            if expected {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result.unwrap_err(), 413);
+            }
+        }
+    }
 }
