@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 92
+percent: 93
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -19,6 +19,8 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [ ] All supported views.
 
 ## Notes
+
+2026-12-11: Catalogue keyboard entry and rename focus raise verified Views **92 →93%**. The selected desktop tab is now the sole tab stop, using its retained FocusHandle. Successful inline rename and Escape restore that handle on the next frame; failed requests retain their input/draft and mobile keeps its picker focus. Source, Windows and final Chrome accepted temporary Chart rename/restoration, then Left opened Gantt and Right returned to Chart. Windows also verified Escape cancellation followed by arrows. Final signed Pixel preserved sign-in, picker search/selection and native Back dismissal without a desktop strip. Three focused catalogue checks pass0.56s, formatting and all three builds pass. CU exposed a separate double-click failure: current-view selection shows Loading/remount before the second click can open rename. Correct that next while retaining canonical selection/default writes and refresh. Concurrent `/root/kanban_ui` and `/root/kanban_platform`, GPT-6.1 Sol high; no failed calls. [Keyboard evidence](../docs/workflows.md#2026-12-11--catalogue-keyboard-entry-and-rename-focus).
 
 2026-12-11: The Chart editor's Map Locations section now follows Tuesday's direct compact layout, **91 →92%** after Windows, Chrome and dedicated Pixel CU. One shared SelectState keeps its natural measured option width and20px trigger beside the14px label; the paragraph has14px margins and no extra accordion inset. Other chart fields retain their padded stacked layout. Matching1280px desktop windows and the existing phone fixture show the corrected row; popup/Escape, current-value confirmation, retained focus and native dock restoration remain functional. All nine Charts tests pass1.14s, including fitting/wrapping geometry with the GPUI test font; formatting and all three builds pass. Concurrent `/root/kanban_ui` and `/root/kanban_platform`, GPT-6.1 Sol high. [Location evidence](../docs/workflows.md#2026-12-11--map-widget-location-layout). Catalogue keyboard Tab entry and successful rename focus are next; earlier rotated-label/native-popup/OS/shell gaps remain.
 
