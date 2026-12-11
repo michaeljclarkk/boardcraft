@@ -80,18 +80,17 @@ pub fn duplicate_board_structure(
 
     tx.execute(
         "INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,created_at,
-             status_values,include_empty_status,group_ids,kind,location_column_id,revision,configuration_note)
+             status_values,include_empty_status,group_ids,kind,location_column_id,revision,configuration_note,position,is_main)
          SELECT gen_random_uuid(),$2::uuid,v.name,v.filter,$3::uuid,v.shared,v.created_at,
              v.status_values,v.include_empty_status,
              array(SELECT coalesce(m.new_id,g.id)
                    FROM unnest(v.group_ids) AS g(id)
                    LEFT JOIN duplicate_groups m ON m.old_id=g.id),v.kind,
-             (SELECT m.new_id FROM duplicate_columns m WHERE m.old_id=v.location_column_id),1,v.configuration_note
-         FROM saved_views v WHERE v.board_id=$1 AND v.kind<>'map'
-         ON CONFLICT DO NOTHING",
+             (SELECT m.new_id FROM duplicate_columns m WHERE m.old_id=v.location_column_id),1,v.configuration_note,v.position,v.is_main
+         FROM saved_views v WHERE v.board_id=$1 AND v.settings IS NULL AND NOT v.deleted AND(v.shared OR v.created_by=$3)",
         &[&source.0, &copy.0, &created_by],
     )?;
-    duplicate_map_settings(tx, source, copy, created_by)?;
+    duplicate_view_settings(tx, source, copy, created_by)?;
     tx.execute(
         "INSERT INTO main_tables(board_id,revision)
          SELECT $2::uuid,1 FROM main_tables WHERE board_id=$1
@@ -215,7 +214,7 @@ pub fn duplicate_board_structure(
     Ok(())
 }
 
-fn duplicate_map_settings(
+fn duplicate_view_settings(
     tx: &mut Transaction<'_>,
     source: BoardId,
     copy: BoardId,
@@ -265,8 +264,8 @@ fn duplicate_map_settings(
         }
     }
     for row in tx.query(
-        "SELECT name,shared,created_at,settings::text FROM saved_views WHERE board_id=$1 AND kind='map'",
-        &[&source.0],
+        "SELECT name,shared,created_at,settings::text,kind,position,is_main,filter,status_values,include_empty_status,group_ids FROM saved_views WHERE board_id=$1 AND settings IS NOT NULL AND NOT deleted AND(shared OR created_by=$2)",
+        &[&source.0,&created_by],
     )? {
         let mut settings: ViewSettings = serde_json::from_str(&row.get::<_,String>(3)).map_err(|_| ReorderError::Invalid)?;
         // Derived Status group identities include their column identity. Preserve
@@ -292,12 +291,27 @@ fn duplicate_map_settings(
         for values in [&mut settings.group_ids, &mut settings.collapsed_group_ids] {
             for value in values { remap(value, &groups); }
         }
-        for id in [&mut settings.location_column_id, &mut settings.group_by_column_id] {
-            if let Some(old) = id { *id = columns.get(&old.to_string()).and_then(|new| Uuid::parse_str(new).ok()); }
+        for id in [&mut settings.location_column_id, &mut settings.group_by_column_id,&mut settings.status_column_id,&mut settings.date_column_id,&mut settings.end_date_column_id] {
+            if let Some(old) = id { if let Some(new)=columns.get(&old.to_string()) { *old=Uuid::parse_str(new).map_err(|_|ReorderError::Invalid)?; } }
         }
+        for widget in &mut settings.chart_widgets {
+            for group in &mut widget.group_ids {remap(group,&groups);}
+            for leaf in &mut widget.filters {filter(leaf,&columns,&groups);}
+            if let Some(group)=&mut widget.filter_group {tree(group,&columns,&groups);}
+            for column in [&mut widget.breakdown_column_id,&mut widget.date_column_id,&mut widget.stack_column_id,&mut widget.value_column_id].into_iter().flatten() {remap(column,&columns);}
+        }
+        if let Some(form)=&mut settings.form {
+            remap(&mut form.destination_group_id,&groups);
+            for question in &mut form.questions {
+                remap(&mut question.column_id,&columns);
+                if let Some(condition)=&mut question.show_when {remap(&mut condition.column_id,&columns);}
+            }
+        }
+        let mut legacy_groups:Vec<String>=row.get(10);
+        for value in &mut legacy_groups {remap(value,&groups);}
         let json = serde_json::to_string(&settings).map_err(|_| ReorderError::Invalid)?;
-        tx.execute("INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,created_at,kind,revision,settings) VALUES(gen_random_uuid(),$1,$2,'',$3,$4,$5,'map',1,$6::text::jsonb)",
-            &[&copy.0,&row.get::<_,String>(0),&created_by,&row.get::<_,bool>(1),&row.get::<_,std::time::SystemTime>(2),&json])?;
+        tx.execute("INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,created_at,kind,revision,settings,position,is_main,status_values,include_empty_status,group_ids) VALUES(gen_random_uuid(),$1,$2,$10,$3,$4,$5,$7,1,$6::text::jsonb,$8,$9,$11,$12,$13)",
+            &[&copy.0,&row.get::<_,String>(0),&created_by,&row.get::<_,bool>(1),&row.get::<_,std::time::SystemTime>(2),&json,&row.get::<_,String>(4),&row.get::<_,i64>(5),&row.get::<_,bool>(6),&row.get::<_,String>(7),&row.get::<_,Vec<String>>(8),&row.get::<_,bool>(9),&legacy_groups])?;
     }
     Ok(())
 }

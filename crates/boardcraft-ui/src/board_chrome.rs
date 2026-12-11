@@ -11,7 +11,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         input::{Input, InputState},
         spinner::Spinner,
-        tab::{Tab, TabBar},
     },
     div,
     prelude::FluentBuilder,
@@ -456,47 +455,6 @@ impl RenderOnce for BoardHeader {
     }
 }
 
-#[derive(IntoElement)]
-pub struct BoardTabs {
-    tabs: TabBar,
-}
-
-impl Default for BoardTabs {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl BoardTabs {
-    pub fn new() -> Self {
-        Self {
-            tabs: TabBar::new("board-views")
-                .underline()
-                .menu(true)
-                .selected_index(0)
-                .child(Tab::new().label("Main table")),
-        }
-    }
-    pub fn tab(mut self, tab: Tab) -> Self {
-        self.tabs = self.tabs.child(tab);
-        self
-    }
-    pub fn selected_index(mut self, index: usize) -> Self {
-        self.tabs = self.tabs.selected_index(index);
-        self
-    }
-    pub fn on_select(mut self, listener: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
-        self.tabs = self.tabs.on_click(listener);
-        self
-    }
-}
-
-impl RenderOnce for BoardTabs {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.tabs
-    }
-}
-
 /// Tuesday mobile's view row: the current view picker and, for an editable
 /// board, the adjacent add-view button. The desktop tab strip is not shown on
 /// the phone, so this shared component carries the same saved-view commands.
@@ -789,6 +747,7 @@ pub struct BoardRow {
     horizontal_offset: f32,
     viewport_width: Option<gpui_kit::Pixels>,
     column_extent: Option<f32>,
+    name_width: Option<f32>,
     /// Subitem rows indent their frozen name lane without moving the columns.
     name_indent: f32,
 }
@@ -821,11 +780,16 @@ impl BoardRow {
             horizontal_offset: 0.,
             viewport_width: None,
             column_extent: None,
+            name_width: None,
             name_indent: 0.,
         }
     }
     pub(crate) fn name_indent(mut self, indent: f32) -> Self {
         self.name_indent = indent.max(0.);
+        self
+    }
+    pub(crate) fn name_width(mut self, width: f32) -> Self {
+        self.name_width = Some(width.max(0.));
         self
     }
     pub fn leading(mut self, leading: impl IntoElement) -> Self {
@@ -926,8 +890,8 @@ fn board_row_viewport(
     let (left, right) = board_content_insets(presentation);
     (width / window.rem_size() - left - right).max(0.)
 }
-fn compact_name_track(viewport: f32) -> f32 {
-    (viewport - 4.).clamp(10., 22.5)
+fn compact_name_track(viewport: f32, name_width: Option<f32>) -> f32 {
+    (viewport - 4.).clamp(10., name_width.unwrap_or(22.5).max(10.))
 }
 
 /// Track positions and clipping use the same fixed lanes as the rendered row.
@@ -935,11 +899,12 @@ pub(crate) fn board_column_viewport(
     width: gpui_kit::Pixels,
     presentation: UiPresentation,
     offset: f32,
+    name_width: Option<f32>,
     window: &Window,
 ) -> (f32, std::ops::Range<f32>, f32) {
     let viewport = board_row_viewport(width, presentation, window);
     if compact_board_rows(presentation, window) {
-        let name = compact_name_track(viewport);
+        let name = compact_name_track(viewport, name_width);
         let fixed = 2.375 + name;
         let frozen = 2.375 + (name - offset).clamp(10., name);
         (
@@ -948,7 +913,8 @@ pub(crate) fn board_column_viewport(
             8.75,
         )
     } else {
-        (26., offset..offset + viewport - 26., 10.)
+        let fixed = 3.5 + name_width.unwrap_or(22.5);
+        (fixed, offset..offset + viewport - fixed, 10.)
     }
 }
 
@@ -966,7 +932,7 @@ impl RenderOnce for BoardRow {
             // remains frozen while the same table scroll owner reveals columns.
             // Match the table's presentation-specific content insets when
             // capping the name track against its usable viewport.
-            let name_track = compact_name_track(viewport);
+            let name_track = compact_name_track(viewport, self.name_width);
             let rail = 2.375;
             let extent = self.column_extent.unwrap_or_else(|| {
                 self.cells.iter().map(|cell| cell.width(8.75)).sum::<f32>()
@@ -1060,13 +1026,15 @@ impl RenderOnce for BoardRow {
             .px_2()
             .flex()
             .items_center()
-            .w(rems(22.5 - self.name_indent))
+            .w(rems(
+                (self.name_width.unwrap_or(22.5) - self.name_indent).max(0.),
+            ))
             .flex_shrink_0()
             .when(!self.summary, |name| {
                 name.border_l_1().border_color(cx.theme().border)
             })
             .child(self.name);
-        let fixed_width = 26.;
+        let fixed_width = 3.5 + self.name_width.unwrap_or(22.5);
         let extent = self.column_extent.unwrap_or_else(|| {
             self.cells.iter().map(|cell| cell.width(10.)).sum::<f32>()
                 + if self.trailing.is_some() { 4.25 } else { 0. }
@@ -1163,7 +1131,8 @@ impl RenderOnce for BoardRow {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
-    use super::{BoardFindDock, BoardHeader, BoardRow, BoardTabs, BoardToolbar, BoardViewRow};
+    use super::{BoardFindDock, BoardHeader, BoardRow, BoardToolbar, BoardViewRow};
+    use gpui_kit::prelude::FluentBuilder;
     use gpui_kit::{
         App, AppContext, Bounds, Context, Entity, FocusHandle, IntoElement, MouseButton,
         ParentElement, Render, Styled, Subscription, TestAppContext, Window, WindowBounds,
@@ -1172,16 +1141,15 @@ mod tests {
         component::{
             button::Button,
             input::{InputEvent, InputState},
-            tab::Tab,
         },
         div, px, size,
-        test::{TestEventExt, TestQueryExt, TestWindowExt},
+        test::{TestEventExt, TestWindowExt},
     };
     use std::{cell::Cell, rc::Rc};
 
     struct Board {
         search: Entity<InputState>,
-        selected: usize,
+        name_width: Option<f32>,
         added: usize,
         disabled: bool,
     }
@@ -1367,15 +1335,6 @@ mod tests {
                 .size_full()
                 .child(BoardHeader::new("Roadmap"))
                 .child(
-                    BoardTabs::new()
-                        .tab(Tab::new().label("Planning"))
-                        .selected_index(self.selected)
-                        .on_select(cx.listener(|board, index, _, cx| {
-                            board.selected = *index;
-                            cx.notify();
-                        })),
-                )
-                .child(
                     BoardToolbar::new()
                         .new_item(Button::new("new-item").disabled(self.disabled).on_click(
                             cx.listener(|board, _, _, cx| {
@@ -1389,11 +1348,13 @@ mod tests {
                 .child(
                     BoardRow::new(Button::new("header-name").label("Item").w_full())
                         .cell(Button::new("header-status").label("Status").w_full())
+                        .when_some(self.name_width, |row, width| row.name_width(width))
                         .header(),
                 )
                 .child(
                     BoardRow::new(Button::new("row-name").label("Review").w_full())
-                        .cell(Button::new("row-status").label("Done").w_full()),
+                        .cell(Button::new("row-status").label("Done").w_full())
+                        .when_some(self.name_width, |row, width| row.name_width(width)),
                 )
         }
     }
@@ -1414,7 +1375,7 @@ mod tests {
                 |w, cx| {
                     cx.new(|cx| Board {
                         search: cx.new(|cx| InputState::new(w, cx)),
-                        selected: 0,
+                        name_width: None,
                         added: 0,
                         disabled: false,
                     })
@@ -1435,9 +1396,37 @@ mod tests {
             assert!(w.find("row-status").bounds().left() > row.right());
             w.click("new-item", cx);
             assert_eq!(board.read(cx).added, 1);
-            let tab = w.find_by_label("Planning");
-            w.click(tab.path().last().unwrap().clone(), cx);
-            assert_eq!(board.read(cx).selected, 1);
+            board.update(cx, |board, cx| {
+                board.name_width = Some(15.);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            let custom_header = w.find("header-name").bounds();
+            let custom_row = w.find("row-name").bounds();
+            assert_eq!(custom_header.left(), custom_row.left());
+            assert_eq!(custom_header.size.width, custom_row.size.width);
+            assert!(
+                (header.size.width - custom_header.size.width - w.rem_size() * 7.5).abs() < px(1.)
+            );
+            let (fixed, _, _) = super::board_column_viewport(
+                w.viewport_size().width,
+                crate::UiPresentation::Desktop,
+                0.,
+                Some(15.),
+                w,
+            );
+            assert!(
+                (w.find("header-status").bounds().left() - w.rem_size() * fixed).abs() <= px(1.)
+            );
+            assert_eq!(
+                w.find("header-status").bounds().left(),
+                w.find("row-status").bounds().left()
+            );
+            board.update(cx, |board, cx| {
+                board.name_width = None;
+                cx.notify();
+            });
+            w.render_frame(cx);
             w.click("search", cx);
             w.input("Review", cx);
             assert_eq!(board.read(cx).search.read(cx).value().as_ref(), "Review");

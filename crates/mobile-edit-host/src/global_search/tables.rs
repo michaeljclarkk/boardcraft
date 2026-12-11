@@ -56,6 +56,7 @@ pub(super) fn read(
                 });
             }
             items.push(SavedItem {
+                group_id: Some(group_id.into()),
                 id: row.get(3),
                 title: row.get(4),
                 revision: row.get(5),

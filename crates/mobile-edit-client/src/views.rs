@@ -689,6 +689,12 @@ pub struct ViewPrincipal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ViewValidation {
+    CatalogLimit,
+    MainKind,
+    MainDelete,
+    LegacySettings,
+    TableLimit,
+    SelectionLimit,
     SettingsRequired,
     Limits,
     TreeLimits,
@@ -746,6 +752,12 @@ pub enum ViewValidation {
 impl ViewValidation {
     pub fn from_code(code: &str) -> Option<Self> {
         Some(match code {
+            "view_catalog_limit" => Self::CatalogLimit,
+            "view_main_kind" => Self::MainKind,
+            "view_main_delete" => Self::MainDelete,
+            "view_legacy_settings" => Self::LegacySettings,
+            "view_table_limit" => Self::TableLimit,
+            "view_selection_limit" => Self::SelectionLimit,
             "view_settings_required" => Self::SettingsRequired,
             "view_limits" => Self::Limits,
             "view_tree_limits" => Self::TreeLimits,
@@ -804,6 +816,24 @@ impl ViewValidation {
 
     fn description(self) -> (&'static str, &'static str) {
         match self {
+            Self::CatalogLimit => (
+                "view_catalog_limit",
+                "A board supports up to 100 saved views.",
+            ),
+            Self::MainKind => ("view_main_kind", "The main table must remain a table."),
+            Self::MainDelete => ("view_main_delete", "The main table cannot be deleted."),
+            Self::LegacySettings => (
+                "view_legacy_settings",
+                "This legacy view retains its original filters and privacy. Its settings are read-only until an explicit conversion is reviewed.",
+            ),
+            Self::TableLimit => (
+                "view_table_limit",
+                "This table has more than 100,000 rows or 500 groups. Narrow the view before displaying it; no partial table is shown.",
+            ),
+            Self::SelectionLimit => (
+                "view_selection_limit",
+                "Select up to 10,000 items at a time.",
+            ),
             Self::ChartWidget => (
                 "view_chart_widget",
                 "Use distinct widget identities and valid chart names.",
@@ -1045,6 +1075,8 @@ mod tests {
 #[serde(deny_unknown_fields)]
 pub struct SavedView {
     pub id: Uuid,
+    #[serde(default)]
+    pub board_id: Uuid,
     pub name: String,
     pub filter: String,
     pub shared: bool,
@@ -1059,6 +1091,131 @@ pub struct SavedView {
     pub revision: i64,
     #[serde(default)]
     pub issues: Vec<String>,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
+    pub is_main: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct TableViewQuery {
+    pub view_id: Option<Uuid>,
+    pub settings: Option<ViewSettings>,
+}
+impl TableViewQuery {
+    pub fn saved(view_id: Option<Uuid>) -> Self {
+        Self {
+            view_id,
+            settings: None,
+        }
+    }
+    pub fn preview(view_id: Option<Uuid>, settings: ViewSettings) -> Self {
+        Self {
+            view_id,
+            settings: Some(settings),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct TableViewGroup {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub total_count: usize,
+    pub subitem_count: usize,
+    pub source_group_id: Option<String>,
+    pub status_column_id: Option<Uuid>,
+    pub status_label_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ViewCatalog {
+    pub views: Vec<SavedView>,
+    pub selected_view_id: Uuid,
+    pub board_revision: i64,
+    pub selection_revision: i64,
+}
+impl ViewCatalog {
+    pub fn checked(self, board: Uuid) -> Result<Self, crate::EditError> {
+        let mut ids = std::collections::HashSet::new();
+        if board.is_nil()
+            || self.board_revision < 1
+            || self.selection_revision < 0
+            || self.views.iter().filter(|view| view.is_main).count() != 1
+            || !self
+                .views
+                .iter()
+                .any(|view| view.id == self.selected_view_id)
+            || self.views.iter().any(|view| {
+                view.id.is_nil()
+                    || view.board_id != board
+                    || view.revision < 1
+                    || !ids.insert(view.id)
+            })
+        {
+            return Err(crate::EditError::Transport);
+        }
+        Ok(self)
+    }
+}
+
+pub type SaveBoardView = SaveVisualView;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DuplicateView {
+    pub expected_revision: i64,
+    pub new_id: Uuid,
+    pub name: String,
+}
+impl DuplicateView {
+    pub fn new(expected_revision: i64, new_id: Uuid, name: String) -> Self {
+        Self {
+            expected_revision,
+            new_id,
+            name,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DeleteView {
+    pub expected_revision: i64,
+}
+impl DeleteView {
+    pub fn new(expected_revision: i64) -> Self {
+        Self { expected_revision }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ReorderViews {
+    pub expected_board_revision: i64,
+    pub expected_selection_revision: Option<i64>,
+    pub ids: Vec<Uuid>,
+}
+impl ReorderViews {
+    pub fn new(
+        expected_board_revision: i64,
+        expected_selection_revision: Option<i64>,
+        ids: Vec<Uuid>,
+    ) -> Self {
+        Self {
+            expected_board_revision,
+            expected_selection_revision,
+            ids,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1274,17 +1431,104 @@ impl CreateKanbanItem {
 }
 
 #[cfg(not(target_family = "wasm"))]
-#[derive(Serialize)]
-#[serde(deny_unknown_fields)]
-struct NewView<'a> {
-    id: Uuid,
-    name: &'a str,
-    filter: &'a str,
-    filters: &'a ViewFilters,
-}
-
-#[cfg(not(target_family = "wasm"))]
 impl super::EditClient {
+    pub fn read_view_catalog(&self, board: Uuid) -> Result<ViewCatalog, crate::EditError> {
+        let (catalog, _): (ViewCatalog, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/boards/{board}/views/catalogue"),
+            None,
+        )?;
+        catalog.checked(board)
+    }
+    pub fn save_board_view(
+        &self,
+        board: Uuid,
+        input: &SaveBoardView,
+    ) -> Result<SavedView, crate::EditError> {
+        let (saved, _): (SavedView, _) = self.gql_as(
+            "PUT",
+            &format!("/navigation/boards/{board}/views"),
+            Some(serde_json::to_value(input).map_err(|_| crate::EditError::InvalidDraft)?),
+        )?;
+        if saved.board_id != board
+            || saved.id != input.id
+            || (input.expected_revision != 0 && saved.kind != input.kind)
+            || saved.revision < 1
+        {
+            return Err(crate::EditError::Transport);
+        }
+        Ok(saved)
+    }
+    pub fn duplicate_board_view(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        input: &DuplicateView,
+    ) -> Result<SavedView, crate::EditError> {
+        let (saved, _): (SavedView, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/boards/{board}/views/{view}/duplicate"),
+            Some(serde_json::to_value(input).map_err(|_| crate::EditError::InvalidDraft)?),
+        )?;
+        if saved.board_id != board
+            || saved.id != input.new_id
+            || saved.id == view
+            || saved.revision < 1
+        {
+            return Err(crate::EditError::Transport);
+        }
+        Ok(saved)
+    }
+    pub fn delete_board_view(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        input: &DeleteView,
+    ) -> Result<bool, crate::EditError> {
+        let (removed, _): (bool, _) = self.gql_as(
+            "DELETE",
+            &format!("/navigation/boards/{board}/views/{view}"),
+            Some(serde_json::to_value(input).map_err(|_| crate::EditError::InvalidDraft)?),
+        )?;
+        Ok(removed)
+    }
+    pub fn select_board_view(
+        &self,
+        board: Uuid,
+        view: Uuid,
+    ) -> Result<ViewCatalog, crate::EditError> {
+        let (catalog, _): (ViewCatalog, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/boards/{board}/views/{view}/select"),
+            None,
+        )?;
+        let catalog = catalog.checked(board)?;
+        if catalog.selected_view_id != view {
+            return Err(crate::EditError::Transport);
+        }
+        Ok(catalog)
+    }
+    pub fn reorder_board_views(
+        &self,
+        board: Uuid,
+        input: &ReorderViews,
+    ) -> Result<ViewCatalog, crate::EditError> {
+        let (catalog, _): (ViewCatalog, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/boards/{board}/views/reorder"),
+            Some(serde_json::to_value(input).map_err(|_| crate::EditError::InvalidDraft)?),
+        )?;
+        let catalog = catalog.checked(board)?;
+        if catalog
+            .views
+            .iter()
+            .map(|view| view.id)
+            .ne(input.ids.iter().copied())
+        {
+            return Err(crate::EditError::Transport);
+        }
+        Ok(catalog)
+    }
     pub fn save_board_form(
         &self,
         board: Uuid,
@@ -1511,47 +1755,6 @@ impl super::EditClient {
             return Err(super::EditError::Transport);
         }
         Ok(saved)
-    }
-
-    pub fn list_views(&self, board: Uuid) -> Result<Vec<SavedView>, super::EditError> {
-        let (views, _): (Vec<SavedView>, _) =
-            self.gql_as("GET", &format!("/navigation/boards/{board}/views"), None)?;
-        Ok(views)
-    }
-
-    /// Saving is personal in this slice; sharing is a separate later action.
-    pub fn create_view(
-        &self,
-        board: Uuid,
-        id: Uuid,
-        name: &str,
-        filter: &str,
-    ) -> Result<SavedView, super::EditError> {
-        self.create_view_with_filters(board, id, name, filter, &ViewFilters::default())
-    }
-
-    pub fn create_view_with_filters(
-        &self,
-        board: Uuid,
-        id: Uuid,
-        name: &str,
-        filter: &str,
-        filters: &ViewFilters,
-    ) -> Result<SavedView, super::EditError> {
-        let (view, _): (SavedView, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/boards/{board}/views"),
-            Some(
-                serde_json::to_value(NewView {
-                    id,
-                    name,
-                    filter,
-                    filters,
-                })
-                .map_err(|_| super::EditError::InvalidDraft)?,
-            ),
-        )?;
-        Ok(view)
     }
 }
 

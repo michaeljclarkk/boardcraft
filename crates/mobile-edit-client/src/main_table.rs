@@ -24,6 +24,74 @@ pub struct MainTableRead {
     manageable: bool,
     name_only: bool,
     structure: bool,
+    saved_view: Option<SavedView>,
+    view_groups: Vec<TableViewGroup>,
+    issues: Vec<String>,
+    column_summaries: Vec<GroupColumnSummary>,
+}
+
+/// Canonical structure wire response, normalized into the existing table cache.
+#[derive(Deserialize)]
+pub struct TableStructure {
+    pub groups: Vec<MainTableGroup>,
+    pub saved_view: SavedView,
+    pub view_groups: Vec<TableViewGroup>,
+    pub issues: Vec<String>,
+    pub column_summaries: Vec<GroupColumnSummary>,
+}
+impl TableStructure {
+    pub fn checked(
+        self,
+        board: Uuid,
+        query: &TableViewQuery,
+        meta: crate::gql::Meta,
+    ) -> Result<MainTableRead, EditError> {
+        if self.saved_view.board_id != board
+            || self.saved_view.id.is_nil()
+            || query.view_id.is_some_and(|view| view != self.saved_view.id)
+            || self.saved_view.revision < 1
+            || meta
+                .search_revision
+                .is_none_or(|revision| revision.is_nil())
+            || meta.view_revision != Some(self.saved_view.revision)
+        {
+            return Err(EditError::Transport);
+        }
+        let mut ids = HashSet::new();
+        if self.view_groups.iter().any(|group| {
+            group.id.trim().is_empty()
+                || !ids.insert(&group.id)
+                || group.total_count.saturating_add(group.subitem_count)
+                    > MainTableRead::MAX_WINDOWED_ROWS
+                || group.source_group_id.as_ref().is_some_and(|source| {
+                    !self.groups.iter().any(|physical| physical.id() == source)
+                })
+        }) {
+            return Err(EditError::Transport);
+        }
+        if self.column_summaries.iter().any(|summary| {
+            summary.column_id.is_nil()
+                || summary
+                    .group_id
+                    .as_ref()
+                    .is_none_or(|group| group != "$all" && !ids.contains(group))
+        }) {
+            return Err(EditError::Transport);
+        }
+        let mut read = MainTableRead::from_structure_response(
+            self.groups,
+            meta.board_revision()?,
+            self.saved_view.revision,
+            meta.editable,
+            meta.manageable,
+        )?
+        .with_search_revision(meta.search_revision);
+        read.saved_view = Some(self.saved_view);
+        read.view_groups = self.view_groups;
+        read.issues = self.issues;
+        read.column_summaries = self.column_summaries;
+        Ok(read)
+    }
 }
 
 impl MainTableRead {
@@ -101,6 +169,10 @@ impl MainTableRead {
             manageable,
             name_only: false,
             structure,
+            saved_view: None,
+            view_groups: Vec::new(),
+            issues: Vec::new(),
+            column_summaries: Vec::new(),
         })
     }
 
@@ -141,6 +213,34 @@ impl MainTableRead {
     pub fn groups(&self) -> &[MainTableGroup] {
         &self.groups
     }
+    pub fn saved_view(&self) -> Option<&SavedView> {
+        self.saved_view.as_ref()
+    }
+    pub fn with_view_definition(
+        mut self,
+        saved_view: SavedView,
+        view_groups: Vec<TableViewGroup>,
+        issues: Vec<String>,
+        column_summaries: Vec<GroupColumnSummary>,
+        fingerprint: Uuid,
+    ) -> Self {
+        self.view_revision = saved_view.revision;
+        self.saved_view = Some(saved_view);
+        self.view_groups = view_groups;
+        self.issues = issues;
+        self.column_summaries = column_summaries;
+        self.search_revision = Some(fingerprint);
+        self
+    }
+    pub fn view_groups(&self) -> &[TableViewGroup] {
+        &self.view_groups
+    }
+    pub fn issues(&self) -> &[String] {
+        &self.issues
+    }
+    pub fn column_summaries(&self) -> &[GroupColumnSummary] {
+        &self.column_summaries
+    }
     /// Refresh aggregates for the same projection without replacing any loaded rows.
     pub fn replace_summaries(&mut self, from: &Self) -> bool {
         if !self.is_structure()
@@ -161,6 +261,8 @@ impl MainTableRead {
     }
 
     fn adopt_summaries(&mut self, from: &Self) {
+        self.column_summaries.clone_from(&from.column_summaries);
+        self.view_groups.clone_from(&from.view_groups);
         for (current, incoming) in self.groups.iter_mut().zip(&from.groups) {
             if incoming.summaries.is_some() {
                 current.summaries.clone_from(&incoming.summaries);
@@ -387,12 +489,25 @@ impl GroupSelection {
     pub const MAX_ITEMS: usize = 10_000;
 
     pub fn checked(self, group: &str, search: &str) -> Result<Self, EditError> {
+        self.checked_projection(group, !search.trim().is_empty())
+    }
+    pub fn checked_view(self, group: &str) -> Result<Self, EditError> {
+        if self.items.iter().any(|item| {
+            item.group_id
+                .as_ref()
+                .is_none_or(|group| group.trim().is_empty())
+        }) {
+            return Err(EditError::Transport);
+        }
+        self.checked_projection(group, true)
+    }
+    fn checked_projection(self, group: &str, projected: bool) -> Result<Self, EditError> {
         let mut ids = HashSet::with_capacity(self.items.len().min(Self::MAX_ITEMS));
         if self.group_id != group
             || self.group_id.trim().is_empty()
             || self.board_revision < 1
             || self.view_revision < 1
-            || self.search_revision.is_none() != search.trim().is_empty()
+            || self.search_revision.is_some() != projected
             || self
                 .search_revision
                 .is_some_and(|revision| revision.is_nil())
@@ -432,13 +547,31 @@ impl RangeSelection {
     pub const MAX_ITEMS: usize = GroupSelection::MAX_ITEMS;
 
     pub fn checked(self, anchor: Uuid, target: Uuid, search: &str) -> Result<Self, EditError> {
+        self.checked_projection(anchor, target, !search.trim().is_empty())
+    }
+    pub fn checked_view(self, anchor: Uuid, target: Uuid) -> Result<Self, EditError> {
+        if self.items.iter().any(|item| {
+            item.group_id
+                .as_ref()
+                .is_none_or(|group| group.trim().is_empty())
+        }) {
+            return Err(EditError::Transport);
+        }
+        self.checked_projection(anchor, target, true)
+    }
+    fn checked_projection(
+        self,
+        anchor: Uuid,
+        target: Uuid,
+        projected: bool,
+    ) -> Result<Self, EditError> {
         let endpoints = self.items.first().zip(self.items.last());
         let mut ids = HashSet::with_capacity(self.items.len().min(Self::MAX_ITEMS));
         if self.anchor_id != anchor
             || self.target_id != target
             || self.board_revision < 1
             || self.view_revision < 1
-            || self.search_revision.is_none() != search.trim().is_empty()
+            || self.search_revision.is_some() != projected
             || self
                 .search_revision
                 .is_some_and(|revision| revision.is_nil())
@@ -498,6 +631,18 @@ pub struct TableWindow {
 
 impl TableWindow {
     pub const MAX_ROWS: usize = 128;
+    pub fn checked_view(self, offset: usize, limit: usize) -> Result<Self, EditError> {
+        if self.search_revision.is_none()
+            || self.items.iter().any(|item| {
+                item.group_id
+                    .as_ref()
+                    .is_none_or(|group| group.trim().is_empty())
+            })
+        {
+            return Err(EditError::Transport);
+        }
+        self.checked(offset, limit)
+    }
 
     /// Validate the bounded response to an exact projected-row request.
     pub fn checked_projected_item(self, item: Uuid) -> Result<Self, EditError> {
@@ -576,6 +721,73 @@ fn revision(headers: &ureq::http::HeaderMap, key: &str) -> Result<i64, EditError
 
 #[cfg(not(target_family = "wasm"))]
 impl EditClient {
+    pub fn read_table_structure(
+        &self,
+        board: Uuid,
+        query: &TableViewQuery,
+    ) -> Result<MainTableRead, EditError> {
+        let (structure, meta): (TableStructure, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/boards/{board}/main-table/structure"),
+            Some(serde_json::to_value(query).map_err(|_| EditError::InvalidDraft)?),
+        )?;
+        structure.checked(board, query, meta)
+    }
+    pub fn read_table_window(
+        &self,
+        board: Uuid,
+        query: &TableViewQuery,
+        offset: usize,
+        limit: usize,
+    ) -> Result<TableWindow, EditError> {
+        let (window, _): (TableWindow, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/boards/{board}/main-table/window/{offset}/{limit}"),
+            Some(serde_json::to_value(query).map_err(|_| EditError::InvalidDraft)?),
+        )?;
+        window.checked_view(offset, limit)
+    }
+    pub fn read_projected_table_view_item(
+        &self,
+        board: Uuid,
+        query: &TableViewQuery,
+        item: Uuid,
+    ) -> Result<TableWindow, EditError> {
+        let (window, _): (TableWindow, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/boards/{board}/main-table/window/0/1?item={item}"),
+            Some(serde_json::to_value(query).map_err(|_| EditError::InvalidDraft)?),
+        )?;
+        let window = window.checked_projected_item(item)?;
+        let offset = window.offset;
+        window.checked_view(offset, 1)
+    }
+    pub fn read_table_group_selection(
+        &self,
+        board: Uuid,
+        query: &TableViewQuery,
+        group: &str,
+    ) -> Result<GroupSelection, EditError> {
+        let (selection, _): (GroupSelection, _) = self.gql_as(
+            "POST",
+            &format!(
+                "/navigation/boards/{board}/main-table/group-selection?group={}",
+                crate::encode_query(group)
+            ),
+            Some(serde_json::to_value(query).map_err(|_| EditError::InvalidDraft)?),
+        )?;
+        selection.checked_view(group)
+    }
+    pub fn read_table_range_selection(
+        &self,
+        board: Uuid,
+        query: &TableViewQuery,
+        anchor: Uuid,
+        target: Uuid,
+    ) -> Result<RangeSelection, EditError> {
+        let (selection,_): (RangeSelection,_) = self.gql_as("POST",&format!("/navigation/boards/{board}/main-table/range-selection?anchor={anchor}&target={target}"),Some(serde_json::to_value(query).map_err(|_|EditError::InvalidDraft)?))?;
+        selection.checked_view(anchor, target)
+    }
     /// Append roots in request order using the shared batch operation. Submit once;
     /// an uncertain acknowledgment requires an authorized read before another write.
     pub fn move_main_table_selection(
@@ -892,12 +1104,14 @@ mod tests {
         };
         let item = SavedItem {
             parent_item_id: None,
+            group_id: None,
             id: Uuid::from_u128(1),
             title: "Moved".into(),
             revision: 4,
         };
         let sibling = SavedItem {
             parent_item_id: None,
+            group_id: None,
             id: Uuid::from_u128(2),
             title: "Sibling".into(),
             revision: 2,
@@ -908,6 +1122,7 @@ mod tests {
         let next = snapshot([1, 1, 3], 11);
         let stale = SavedItem {
             parent_item_id: None,
+            group_id: None,
             revision: 3,
             ..item.clone()
         };
@@ -942,6 +1157,7 @@ mod tests {
                 .into_iter()
                 .map(|id| SavedItem {
                     parent_item_id: None,
+                    group_id: None,
                     id,
                     title: "Review".into(),
                     revision: 1,
@@ -985,6 +1201,7 @@ mod tests {
                 .into_iter()
                 .map(|id| SavedItem {
                     parent_item_id: None,
+                    group_id: None,
                     id,
                     title: "Review".into(),
                     revision: 1,
@@ -1025,12 +1242,14 @@ mod tests {
     fn group_selection_checks_identity_order_and_search_revision() {
         let first = SavedItem {
             parent_item_id: None,
+            group_id: None,
             id: Uuid::from_u128(7),
             title: "Same title".into(),
             revision: 2,
         };
         let last = SavedItem {
             parent_item_id: None,
+            group_id: None,
             id: Uuid::from_u128(3),
             ..first.clone()
         };
@@ -1075,12 +1294,14 @@ mod tests {
         let rows = vec![
             SavedItem {
                 parent_item_id: None,
+                group_id: None,
                 id: Uuid::from_u128(59),
                 title: "Review".into(),
                 revision: 3,
             },
             SavedItem {
                 parent_item_id: None,
+                group_id: None,
                 id: Uuid::from_u128(61),
                 title: "Review".into(),
                 revision: 7,

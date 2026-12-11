@@ -1057,6 +1057,7 @@ impl Table {
         self.status.pending = Some(target);
         self.status.notice = None;
         let filters = self.view_filters.clone();
+        let query = self.accepted_table_query.clone();
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
@@ -1105,6 +1106,7 @@ impl Table {
                         ordinal,
                         &search,
                         &filters,
+                        query.as_ref(),
                     )
                     .await
                 }
@@ -1141,6 +1143,7 @@ impl Table {
         self.status.pending = Some(review.target);
         let (binding, board) = (self.binding.clone(), self.board);
         let filters = self.view_filters.clone();
+        let query = self.accepted_table_query.clone();
         self.status.request = Some(cx.spawn_in(w, async move |table, cx| {
             let reread = row_windows::read_projected_saved_row(
                 &binding,
@@ -1149,6 +1152,7 @@ impl Table {
                 ordinal,
                 &search,
                 &filters,
+                query.as_ref(),
             )
             .await;
             let _ = table.update_in(cx, |table, w, cx| {
@@ -1179,7 +1183,7 @@ impl Table {
                     self.accept_changed_row(target.item, minimum, layout, *row, w, cx)
                 }
                 row_windows::StatusRowRead::Removed(layout, columns, saved) => {
-                    self.accept_status_removal(target.item, minimum, layout, columns, saved, cx)
+                    self.accept_status_removal(target.item, minimum, layout, columns, saved, w, cx)
                 }
             }
             .then_some(())
@@ -1415,6 +1419,7 @@ mod tests {
                         });
                 }
                 SavedItem {
+                    group_id: None,
                     parent_item_id: None,
                     id: item,
                     revision,
@@ -1499,6 +1504,7 @@ mod tests {
                         large_status_structure_with_counts(0, 1).with_search_revision(after),
                         columns,
                         SavedItem {
+                            group_id: None,
                             parent_item_id: None,
                             id: item,
                             title: "Ink".into(),

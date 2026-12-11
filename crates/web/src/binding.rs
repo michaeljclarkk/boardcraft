@@ -146,6 +146,7 @@ fn draft_key(key: &str) -> Result<(), ()> {
         .or_else(|| key.strip_prefix("gantt-view:"))
         .or_else(|| key.strip_prefix("charts-view:"))
         .or_else(|| key.strip_prefix("chart-widgets:"))
+        .or_else(|| key.strip_prefix("table-view:"))
         .or_else(|| key.strip_prefix("form-draft:"))
         .or_else(|| key.strip_prefix("form-response:"))
     {

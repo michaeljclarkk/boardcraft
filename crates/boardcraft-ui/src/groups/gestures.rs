@@ -203,7 +203,7 @@ impl Element for GroupViewport {
             geometry.clear_layout();
             geometry.set_viewport(clip);
             for bands in &self.plan.groups {
-                let group = &table.read.groups()[bands.group];
+                let group = &table.presented_groups()[bands.group];
                 if let Some(section) = geometry.section_mut(group.id()) {
                     let origin = point(bounds.left(), bounds.top() + bands.top);
                     if let Some(index) = bands.heading {
@@ -352,7 +352,10 @@ impl Element for GroupViewport {
             .read_with(cx, |table, cx| {
                 let drag = table.drag.borrow();
                 if let Some(id) = drag.moving_id() {
-                    let group = table.read.groups().iter().find(|group| group.id() == id)?;
+                    let group = table
+                        .presented_groups()
+                        .iter()
+                        .find(|group| group.id() == id)?;
                     return Some((drag.pointer()?, format!("Moving {}", group.name()), false));
                 }
                 table.row_drags.values().find_map(|drag| {
@@ -476,11 +479,26 @@ fn selection_cell() -> gpui_kit::Div {
 
 impl Table {
     pub(super) fn is_filtering(&self) -> bool {
+        if let Some(settings) = self
+            .accepted_table_query
+            .as_ref()
+            .and_then(|query| query.settings.as_ref())
+            .or_else(|| {
+                self.read
+                    .saved_view()
+                    .and_then(|saved| saved.settings.as_ref())
+            })
+        {
+            return !settings.search.is_empty()
+                || !settings.filters.is_empty()
+                || settings.filter_group.is_some()
+                || !settings.group_ids.is_empty();
+        }
         !self.result_search.is_empty() || self.view_filters != ViewFilters::default()
     }
 
     fn group_visible_ids(&self, index: usize, cx: &App) -> Vec<Uuid> {
-        self.read.groups()[index]
+        self.presented_groups()[index]
             .items()
             .iter()
             .filter(|item| {
@@ -503,7 +521,7 @@ impl Table {
         filtered: Option<&Vec<Uuid>>,
         cx: &App,
     ) -> (usize, usize) {
-        let g = &self.read.groups()[index];
+        let g = &self.presented_groups()[index];
         if let Some(filtered) = filtered {
             return filtered.iter().fold((0, 0), |(roots, subitems), id| {
                 if self.parent_item(*id, cx).is_some() {
@@ -537,8 +555,7 @@ impl Table {
         cx: &mut Context<Self>,
     ) {
         if let Some(index) = self
-            .read
-            .groups()
+            .presented_groups()
             .iter()
             .position(|read| read.id() == group)
         {
@@ -573,7 +590,7 @@ impl Table {
             .chain(self.mirror_slot(cx).map(|(_, item)| item))
             .collect();
         let mut ordinal = 0;
-        for (group, g) in self.read.groups().iter().enumerate() {
+        for (group, g) in self.presented_groups().iter().enumerate() {
             let start = ordinal;
             ordinal += g.item_count();
             if !self.view_filters.group_ids.is_empty()
@@ -589,7 +606,7 @@ impl Table {
             let count = filtered.as_ref().map_or(g.item_count(), Vec::len);
             let (root_count, subitem_count) =
                 self.group_heading_counts(group, filtered.as_ref(), cx);
-            let heading = (!name_only).then(|| {
+            let heading = (!name_only && !self.table_is_flat(cx)).then(|| {
                 let index = board.bands.len();
                 board.push(
                     Band::Heading {
@@ -710,7 +727,10 @@ impl Table {
                         bottom_gap,
                     );
                 }
-                if let Some(entry) = self.entries.get(g.id()) {
+                if let Some(entry) = self
+                    .table_entry_group(g.id())
+                    .and_then(|id| self.entries.get(&id))
+                {
                     if entry.input.read(cx).focus_handle(cx).is_focused(w) {
                         board.focused.push(board.bands.len());
                     }
@@ -807,7 +827,7 @@ impl Table {
                     .child(child),
             );
             if rail {
-                let colour = group_colour(self.read.groups()[group].colour(), cx);
+                let colour = group_colour(self.presented_groups()[group].colour(), cx);
                 let mut strip = div()
                     .absolute()
                     .left(gpui_kit::rems(offset))
@@ -838,7 +858,7 @@ impl Table {
         if self.read.is_name_only() {
             return None;
         }
-        let hue = group_colour(self.read.groups()[group].colour(), cx);
+        let hue = group_colour(self.presented_groups()[group].colour(), cx);
         let surface = cx.theme().background;
         let rail = div()
             .absolute()
@@ -891,7 +911,7 @@ impl Table {
         if self.read.is_name_only() {
             return None;
         }
-        let hue = group_colour(self.read.groups()[group].colour(), cx);
+        let hue = group_colour(self.presented_groups()[group].colour(), cx);
         let surface = cx.theme().background;
         Some(
             div()
@@ -932,7 +952,7 @@ impl Table {
         opacity: f32,
         cx: &App,
     ) -> impl IntoElement {
-        let hue = group_colour(self.read.groups()[group].colour(), cx);
+        let hue = group_colour(self.presented_groups()[group].colour(), cx);
         div()
             .id(id)
             .test_support()
@@ -974,7 +994,7 @@ impl Table {
                 subitem,
                 ..
             } => {
-                let id = self.read.groups()[group].id();
+                let id = self.presented_groups()[group].id();
                 let row = if let Some((item, drag)) = item.zip(self.row_drags.get(id)) {
                     self.render_item_row(
                         item, drag, height, width, offset, tracks, editing, subitem, cx,
@@ -1006,7 +1026,7 @@ impl Table {
             }
             Band::Add(group) => self.render_add_row(group, height, width, offset, tracks, cx),
             Band::Notice(group) => {
-                let id = self.read.groups()[group].id().to_owned();
+                let id = self.presented_groups()[group].id().to_owned();
                 let entry = &self.entries[&id];
                 self.group_grid(
                     group,
@@ -1047,7 +1067,7 @@ impl Table {
                 .into_any_element()
             }
             Band::Summary(group) => {
-                let id = self.read.groups()[group].id();
+                let id = self.presented_groups()[group].id();
                 let summary = self.column_summary(id, offset, width, tracks, cx);
                 let body = div().w_full().h_full().flex().children(summary);
                 self.group_grid(group, offset, height, true, true, false, body, cx)
@@ -1075,11 +1095,12 @@ impl Table {
         height: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let g = &self.read.groups()[ix];
+        let g = &self.presented_groups()[ix];
         let id = g.id().to_owned();
         let name = g.name().to_owned();
         let hue = group_colour(g.colour(), cx);
         let collapsed = self.folded(g.id(), g.is_collapsed());
+        let derived = self.table_is_derived(cx);
         let touch = self.presentation.is_touch();
         let text_icons = cfg!(target_os = "android") || touch;
         let mut header = div()
@@ -1146,7 +1167,7 @@ impl Table {
                         .accessibility_label(name.clone())
                         .child(div().text_lg().text_color(hue).child(name.clone()))
                         .accessibility_id(format!("heading-{id}"))
-                        .disabled(self.busy() || !self.read.is_manageable())
+                        .disabled(self.busy() || !self.read.is_manageable() || derived)
                         .on_click(cx.listener(move |t, e: &gpui_kit::ClickEvent, w, cx| {
                             if e.click_count() == 2 || e.is_keyboard() {
                                 t.open_editor(Kind::Group(Some(edit_id.clone())), w, cx);
@@ -1172,7 +1193,7 @@ impl Table {
         let menu_id = id.clone();
         let manageable = self.read.is_manageable();
         let busy = self.busy();
-        let last = ix + 1 == self.read.groups().len();
+        let last = ix + 1 == self.presented_groups().len();
         header = header.child(
             Button::new(key(format!("group-menu-{id}")))
                 .small()
@@ -1207,7 +1228,10 @@ impl Table {
                         menu = menu.item(PopupMenuItem::new(label).on_click(move |_, w, cx| {
                             let _ = weak.update(cx, |t, cx| {
                                 let ids = if all {
-                                    t.read.groups().iter().map(|g| g.id().to_owned()).collect()
+                                    t.presented_groups()
+                                        .iter()
+                                        .map(|g| g.id().to_owned())
+                                        .collect()
                                 } else {
                                     vec![id.clone()]
                                 };
@@ -1226,6 +1250,9 @@ impl Table {
                                 });
                             }),
                     );
+                    if derived {
+                        return menu;
+                    }
                     for label in ["Rename group", "Change group colour"] {
                         let weak = weak.clone();
                         let id = menu_id.clone();
@@ -1322,7 +1349,7 @@ impl Table {
         tracks: &ColumnViewport,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let g = &self.read.groups()[ix];
+        let g = &self.presented_groups()[ix];
         let id = g.id().to_owned();
         let name = g.name().to_owned();
         let name_only = self.read.is_name_only();
@@ -1375,6 +1402,8 @@ impl Table {
                             .flex_1()
                             .items_center()
                             .justify_center()
+                            .children(self.table_sort_controls(&id, "$name", "Item", cx))
+                            .children(self.name_resize_handle(&id, cx))
                             .child("Item"),
                     )
                     .header()
@@ -1425,7 +1454,7 @@ impl Table {
         tracks: &ColumnViewport,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let id = self.read.groups()[ix].id().to_owned();
+        let id = self.presented_groups()[ix].id().to_owned();
         let name_only = self.read.is_name_only();
         let mut grid = self.group_grid(
             ix,
@@ -1581,8 +1610,10 @@ impl Table {
         tracks: &ColumnViewport,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let g = &self.read.groups()[ix];
-        let id = g.id().to_owned();
+        let g = &self.presented_groups()[ix];
+        let Some(id) = self.table_entry_group(g.id()) else {
+            return div().into_any_element();
+        };
         let name = g.name();
         let entry = &self.entries[&id];
         let group = id.clone();
@@ -1934,7 +1965,7 @@ impl Table {
     /// constant-time lookup rather than a scan of every loaded row.
     fn item_subitem_count(&self, item: Uuid, cx: &App) -> usize {
         let mut had_counts = false;
-        for group in self.read.groups() {
+        for group in self.presented_groups() {
             if group.has_subitem_counts() {
                 had_counts = true;
                 let count = group.subitem_count_for(item);
@@ -2012,9 +2043,10 @@ impl Table {
 
     fn row_drag_enabled(&self, cx: &App) -> bool {
         self.read.is_editable()
+            && self.table_manual_order(cx)
             && !self.read.is_name_only()
-            && self.result_search.is_empty()
-            && self.view_filters == ViewFilters::default()
+            && (self.accepted_table_query.is_some()
+                || (self.result_search.is_empty() && self.view_filters == ViewFilters::default()))
             && self.recovery.is_none()
             && self.mirror_slot(cx).is_none()
             && !self.exact_commands_blocked(cx)
@@ -2032,7 +2064,7 @@ impl Table {
         {
             return None;
         }
-        for group in self.read.groups() {
+        for group in self.presented_groups() {
             if self.folded(group.id(), group.is_collapsed()) {
                 continue;
             }
@@ -2070,8 +2102,7 @@ impl Table {
                     && let (Some(id), Some((anchor, after))) = (source, edge)
                     && let Ok(anchor) = anchor.parse::<Uuid>()
                     && let Some(item) = self
-                        .read
-                        .groups()
+                        .presented_groups()
                         .iter()
                         .find(|g| g.id() == group)
                         .and_then(|g| g.items().iter().find(|row| row.id == id))
@@ -2122,7 +2153,11 @@ impl Table {
                         {
                             return;
                         }
-                        if t.read.is_manageable() && t.view_filters == ViewFilters::default() {
+                        if t.read.is_manageable()
+                            && !t.table_is_derived(cx)
+                            && !t.table_is_flat(cx)
+                            && t.view_filters == ViewFilters::default()
+                        {
                             t.drag.borrow_mut().press(e.position);
                         }
                         if t.drag.borrow().is_held() {
@@ -2196,9 +2231,28 @@ impl Table {
                         if t.drag.borrow_mut().consume_click() {
                             cx.stop_propagation();
                         }
-                        let command = order.map(|ids| TableCommand::GroupOrder {
-                            board_revision: t.read.revision(),
-                            ids: ids.iter().map(ToString::to_string).collect(),
+                        let command = order.map(|ids| {
+                            // Hidden physical groups keep their slots; a view's
+                            // visible headings are only a subset of board order.
+                            let moved: std::collections::HashSet<_> =
+                                ids.iter().map(ToString::to_string).collect();
+                            let mut visible = ids.iter().map(ToString::to_string);
+                            let ids = t
+                                .read
+                                .groups()
+                                .iter()
+                                .map(|group| {
+                                    if moved.contains(group.id()) {
+                                        visible.next().expect("visible group order is complete")
+                                    } else {
+                                        group.id().to_owned()
+                                    }
+                                })
+                                .collect();
+                            TableCommand::GroupOrder {
+                                board_revision: t.read.revision(),
+                                ids,
+                            }
                         });
                         let (row, suppress_click) = t.release_row_drag(e.position, None, cx);
                         if suppress_click {

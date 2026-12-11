@@ -1,7 +1,7 @@
 //! The signed-in application. Every host mounts this same retained view.
 use crate::{
-    ActivityContent, BoardHeader, BoardTabs, InboxContent, InboxEvent, InboxSwipe,
-    NotificationAction, NotificationFilter, UiPresentation,
+    ActivityContent, BoardHeader, InboxContent, InboxEvent, InboxSwipe, NotificationAction,
+    NotificationFilter, UiPresentation,
     board_chrome::BoardViewRow,
     global_search::{GlobalSearch, GlobalSearchEvent, MobileSearchCommand},
     groups::{
@@ -43,7 +43,6 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         label::Label,
         menu::{DropdownMenu, PopupMenuItem},
-        tab::Tab,
     },
     div,
     prelude::FluentBuilder,
@@ -1164,41 +1163,39 @@ impl Workspace {
         let session = self.session.clone();
         let executor = cx.background_executor().clone();
         self.requests.clear();
-        let paged = view_id.is_none() && !matches!(self.pending_item, Some(PendingItem::Row(_)));
-        let first_window = board
-            .filter(|_| paged)
-            .map(|board| Table::initial_row_window(session.clone(), board, cx));
         self.requests
             .push(cx.spawn_in(window, async move |view, cx| {
                 let read_table = async {
                     let board = board?;
-                    if let Some(id) = view_id {
-                        Some(
-                            async {
-                                let saved = session::list_views(&session, board, &executor)
-                                    .await?
-                                    .into_iter()
-                                    .find(|saved| saved.id == id)
-                                    .ok_or(EditError::Missing)?;
-                                let (read, columns, first) =
-                                    Table::saved_view_snapshot(&session, board, &saved).await?;
-                                Ok((read, columns, Some((saved, first))))
+                    Some(
+                        async {
+                            let mut catalog =
+                                session::read_view_catalog(&session, board, &executor).await?;
+                            let id = view_id.unwrap_or(catalog.selected_view_id);
+                            let selected = catalog
+                                .views
+                                .iter()
+                                .find(|saved| saved.id == id)
+                                .cloned()
+                                .ok_or(EditError::Missing)?;
+                            let (read, columns, first) =
+                                Table::saved_view_snapshot(&session, board, &selected).await?;
+                            let selected = read
+                                .saved_view()
+                                .filter(|saved| saved.id == id && saved.board_id == board)
+                                .cloned()
+                                .ok_or(EditError::HostFault)?;
+                            if let Some(entry) = catalog
+                                .views
+                                .iter_mut()
+                                .find(|entry| entry.id == selected.id)
+                            {
+                                *entry = selected.clone();
                             }
-                            .await,
-                        )
-                    } else if paged {
-                        Some(
-                            session::table_structure(&session, board, "")
-                                .await
-                                .map(|(read, columns)| (read, columns, None)),
-                        )
-                    } else {
-                        Some(
-                            session::table(&session, board, &executor)
-                                .await
-                                .map(|read| (read, None, None)),
-                        )
-                    }
+                            Ok((read, columns, selected, first, catalog))
+                        }
+                        .await,
+                    )
                 };
                 let (boards, table) = futures::join!(services.list_boards(), read_table);
                 _ = view.update_in(cx, |view, w, cx| {
@@ -1222,7 +1219,7 @@ impl Workspace {
                         nav.loaded(Some(&view.boards), board, false, w, cx)
                     });
                     match table {
-                        Some(Ok((read, columns, saved))) => {
+                        Some(Ok((read, columns, saved, first, catalog))) => {
                             let board = board.expect("selected board");
                             let name = view
                                 .boards
@@ -1235,11 +1232,8 @@ impl Workspace {
                             let table = if let Some(table) = keep_table {
                                 table.update(cx, |table, cx| {
                                     table.replace_view_read(read);
-                                    if let Some((saved, first)) = saved {
-                                        table.mount_saved_view(&saved, columns, first, w, cx);
-                                    } else {
-                                        table.mount_main_view(columns, first_window, w, cx);
-                                    }
+                                    table.mount_saved_view(&saved, columns, first, w, cx);
+                                    table.accept_view_catalog(catalog, saved.id, w, cx);
                                 });
                                 table
                             } else {
@@ -1254,17 +1248,18 @@ impl Workspace {
                                         cx,
                                     );
                                     table.set_presentation(presentation, cx);
-                                    if let Some((saved, first)) = saved {
-                                        table.mount_saved_view(&saved, columns, first, w, cx);
-                                    } else if let Some(columns) = columns {
-                                        table.set_column_structure(columns, first_window, w, cx);
-                                    }
+                                    table.mount_saved_view(&saved, columns, first, w, cx);
+                                    table.accept_view_catalog(catalog, saved.id, w, cx);
                                     table
                                 })
                             };
                             view.attach_table(&table, w, cx);
                             view.table = Some(table.clone());
                             view.page = Page::Board;
+                            if view_id.is_none() {
+                                view.destination =
+                                    Some(BoardDestination::view(board, Some(saved.id)));
+                            }
                             if view.pending_board_import == Some(board) {
                                 view.pending_board_import = None;
                                 view.pending_board_import_wait = 0;
@@ -1273,7 +1268,7 @@ impl Workspace {
                             match view.pending_item.take() {
                                 Some(PendingItem::Linked { item, title }) => {
                                     view.show_linked_item(
-                                        destination.expect("selected board"),
+                                        view.destination.expect("selected board"),
                                         item,
                                         title,
                                         w,
@@ -1310,7 +1305,7 @@ impl Workspace {
                             view.page = Page::List;
                         }
                     }
-                    cx.emit(WorkspaceEvent::BoardChanged(destination));
+                    cx.emit(WorkspaceEvent::BoardChanged(view.destination));
                     cx.notify();
                 });
             }));
@@ -2635,7 +2630,9 @@ impl Workspace {
         }
         if matches!(self.page, Page::Board)
             && let Some(table) = &self.table
-            && table.update(cx, |table, cx| table.dismiss_map_overlay(window, cx))
+            && table.update(cx, |table, cx| {
+                table.dismiss_views(window, cx) || table.dismiss_map_overlay(window, cx)
+            })
         {
             return true;
         }
@@ -2807,48 +2804,6 @@ impl Workspace {
         self.pending = false;
         self.navigation
             .update(cx, |nav, cx| nav.set_busy(false, cx));
-    }
-
-    fn desktop_board_tabs(&self, cx: &Context<Self>) -> BoardTabs {
-        let tabs = BoardTabs::new();
-        let (Some(destination), Some(table)) = (self.destination, self.table.as_ref()) else {
-            return tabs;
-        };
-        let table = table.read(cx);
-        let mut views = table.saved_view_labels(cx);
-        if let Some(current) = destination.view_id
-            && !views.iter().any(|(id, _)| *id == current)
-        {
-            views.push((current, table.view_label().to_owned()));
-        }
-        let selected = views
-            .iter()
-            .position(|(id, _)| Some(*id) == destination.view_id)
-            .map_or(0, |index| index + 1);
-        let tabs = views.iter().fold(tabs, |tabs, (_, name)| {
-            tabs.tab(Tab::new().label(name.clone()))
-        });
-        tabs.selected_index(selected).on_select(cx.listener(
-            move |workspace, index: &usize, w, cx| {
-                let view_id = if *index == 0 {
-                    None
-                } else {
-                    let Some((id, _)) = views.get(index - 1) else {
-                        return;
-                    };
-                    Some(*id)
-                };
-                if workspace.destination != Some(BoardDestination::board(destination.board_id))
-                    || view_id.is_some()
-                {
-                    workspace.navigate(
-                        Some(BoardDestination::view(destination.board_id, view_id)),
-                        w,
-                        cx,
-                    );
-                }
-            },
-        ))
     }
 
     fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3301,7 +3256,17 @@ impl Render for Workspace {
                     }
                     content = content
                         .child(header)
-                        .children((!name_only).then(|| self.desktop_board_tabs(cx)))
+                        .children(
+                            (!name_only)
+                                .then(|| {
+                                    self.table.as_ref().map(|table| {
+                                        table.update(cx, |table, cx| {
+                                            table.desktop_view_navigation(window, cx)
+                                        })
+                                    })
+                                })
+                                .flatten(),
+                        )
                         .children(self.table.clone())
                         .children(self.item_screen.as_ref().map(|screen| {
                             div()
@@ -3659,6 +3624,21 @@ impl Render for Workspace {
                 )),
             )
         });
+        let native_catalogue = if touch && matches!(self.page, Page::Board) {
+            self.table.as_ref().and_then(|table| {
+                table.update(cx, |table, cx| {
+                    table.native_view_catalogue(
+                        self.safe_top,
+                        self.safe_bottom,
+                        palette,
+                        window,
+                        cx,
+                    )
+                })
+            })
+        } else {
+            None
+        };
         div()
             .id("boardcraft-workspace")
             .role(Role::Application)
@@ -3729,6 +3709,7 @@ impl Render for Workspace {
                     }),
             )
             .children(tab_bar)
+            .children(native_catalogue)
             .children(
                 self.global_search_open
                     .then(|| gpui_kit::deferred(self.global_search.clone()).with_priority(3)),

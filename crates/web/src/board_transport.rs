@@ -579,9 +579,110 @@ impl BoardTransport for BrowserSessionTransport {
             async move { session::save_status_defaults(&s.binding, &input, &s.executor).await },
         )
     }
-    fn list_views(&self, board: Uuid) -> BoardFuture<Vec<SavedView>> {
+    fn read_view_catalog(&self, board: Uuid) -> BoardFuture<ViewCatalog> {
         let s = self.clone();
-        Box::pin(async move { session::list_views(&s.binding, board, &s.executor).await })
+        Box::pin(async move { session::read_view_catalog(&s.binding, board, &s.executor).await })
+    }
+    fn save_board_view(&self, board: Uuid, input: SaveBoardView) -> BoardFuture<SavedView> {
+        let s = self.clone();
+        Box::pin(
+            async move { session::save_board_view(&s.binding, board, &input, &s.executor).await },
+        )
+    }
+    fn duplicate_board_view(
+        &self,
+        board: Uuid,
+        view: Uuid,
+        input: DuplicateView,
+    ) -> BoardFuture<SavedView> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::duplicate_board_view(&s.binding, board, view, &input, &s.executor).await
+        })
+    }
+    fn delete_board_view(&self, board: Uuid, view: Uuid, input: DeleteView) -> BoardFuture<bool> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::delete_board_view(&s.binding, board, view, &input, &s.executor).await
+        })
+    }
+    fn select_board_view(&self, board: Uuid, view: Uuid) -> BoardFuture<ViewCatalog> {
+        let s = self.clone();
+        Box::pin(
+            async move { session::select_board_view(&s.binding, board, view, &s.executor).await },
+        )
+    }
+    fn reorder_board_views(&self, board: Uuid, input: ReorderViews) -> BoardFuture<ViewCatalog> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::reorder_board_views(&s.binding, board, &input, &s.executor).await
+        })
+    }
+    fn read_table_structure(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+    ) -> BoardFuture<MainTableRead> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::read_table_structure(&s.binding, board, &query, &s.executor).await
+        })
+    }
+    fn read_table_window(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        offset: usize,
+        limit: usize,
+    ) -> BoardFuture<TableWindow> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::read_table_window(&s.binding, board, &query, offset, limit, &s.executor).await
+        })
+    }
+    fn read_projected_table_item(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        item: Uuid,
+    ) -> BoardFuture<TableWindow> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::read_projected_table_view_item(&s.binding, board, &query, item, &s.executor)
+                .await
+        })
+    }
+    fn read_table_group_selection(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        group: String,
+    ) -> BoardFuture<GroupSelection> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::read_table_group_selection(&s.binding, board, &query, &group, &s.executor)
+                .await
+        })
+    }
+    fn read_table_range_selection(
+        &self,
+        board: Uuid,
+        query: TableViewQuery,
+        anchor: Uuid,
+        target: Uuid,
+    ) -> BoardFuture<RangeSelection> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::read_table_range_selection(
+                &s.binding,
+                board,
+                &query,
+                anchor,
+                target,
+                &s.executor,
+            )
+            .await
+        })
     }
     fn map_report(&self, board: Uuid, view: Uuid, query: MapQuery) -> BoardFuture<MapReport> {
         let s = self.clone();
@@ -682,19 +783,6 @@ impl BoardTransport for BrowserSessionTransport {
         let s = self.clone();
         Box::pin(async move {
             session::create_kanban_item(&s.binding, board, view, &input, &s.executor).await
-        })
-    }
-    fn save_view(
-        &self,
-        board: Uuid,
-        id: Uuid,
-        name: String,
-        filter: String,
-        filters: ViewFilters,
-    ) -> BoardFuture<SavedView> {
-        let s = self.clone();
-        Box::pin(async move {
-            session::save_view(&s.binding, board, id, &name, &filter, &filters, &s.executor).await
         })
     }
     fn read_label_draft(&self, key: String) -> BoardFuture<Option<String>> {

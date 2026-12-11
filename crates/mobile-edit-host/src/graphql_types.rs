@@ -166,6 +166,7 @@ pub(crate) struct GqlBoardIntegration {
 #[derive(Clone, Debug, GraphQLObject)]
 #[graphql(name = "GroupColumnSummary")]
 pub(crate) struct GqlGroupColumnSummary {
+    pub group_id: Option<String>,
     pub column_id: Uuid,
     pub label_id: Option<String>,
     pub count: i32,
@@ -212,6 +213,10 @@ pub(crate) struct GqlWorkItem {
 #[derive(Clone, Debug, GraphQLObject)]
 #[graphql(name = "BoardSnapshot")]
 pub(crate) struct GqlBoardSnapshot {
+    pub column_summaries: Vec<GqlGroupColumnSummary>,
+    pub saved_view: Option<GqlSavedView>,
+    pub view_groups: Vec<GqlTableViewGroup>,
+    pub issues: Vec<String>,
     pub board: GqlBoardRecord,
     pub groups: Vec<GqlBoardGroup>,
     pub items: Vec<GqlWorkItem>,
@@ -539,6 +544,9 @@ pub(crate) struct GqlViewFilters {
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "SavedView")]
 pub(crate) struct GqlSavedView {
+    pub board_id: Uuid,
+    pub position: i32,
+    pub is_main: bool,
     #[serde(default)]
     pub issues: Vec<String>,
     pub id: Uuid,
@@ -550,6 +558,27 @@ pub(crate) struct GqlSavedView {
     pub kind: GqlViewKind,
     pub settings: Option<GqlViewSettings>,
     pub revision: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "ViewCatalog")]
+pub(crate) struct GqlViewCatalog {
+    pub views: Vec<GqlSavedView>,
+    pub selected_view_id: Uuid,
+    pub board_revision: i32,
+    pub selection_revision: i32,
+}
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "TableViewGroup")]
+pub(crate) struct GqlTableViewGroup {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub total_count: i32,
+    pub subitem_count: i32,
+    pub source_group_id: Option<String>,
+    pub status_column_id: Option<Uuid>,
+    pub status_label_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLEnum)]

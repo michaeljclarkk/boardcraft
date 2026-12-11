@@ -80,6 +80,461 @@ fn payload(reply: &Value, field: &str) -> Value {
 }
 
 #[test]
+fn view_catalogue_presets_drive_atomic_table_queries_and_personal_order() {
+    use boardcraft_mobile_edit_client::{
+        DeleteView, DuplicateView, EditClient, ReorderViews, SaveBoardView, TableViewQuery,
+        ViewKind, ViewSettings,
+    };
+    let f = Fixture::with_titles(["Alpha", "Beta"]);
+    let owner = f.seed_account("catalogue-owner", "password", Role::Owner);
+    let peer = f.seed_account("catalogue-peer", "password", Role::Member);
+    f.set_creator(owner);
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Views',0,true,false)",&[&workspace,&owner]).unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Views',position=0 WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    db.execute("UPDATE board_groups SET name='Approved Bug Fix Development' WHERE board_id=$1 AND id='main'",&[&f.board]).unwrap();
+    db.execute("INSERT INTO board_groups(board_id,id,name,colour,position,active) VALUES($1,'feature','Approved New Feature Development','#579bfc',1,true)",&[&f.board]).unwrap();
+    db.execute(
+        "INSERT INTO workspace_members(workspace_id,account_id) VALUES($1,$2)",
+        &[&workspace, &peer],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+        &[&f.board, &peer],
+    )
+    .unwrap();
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND kind='status'",
+            &[&f.board],
+        )
+        .unwrap()
+        .get(0);
+    db.execute(
+        "UPDATE board_columns SET title='Status' WHERE id=$1",
+        &[&status],
+    )
+    .unwrap();
+    for (key, name, position) in [
+        ("backlog", "In Backlog", 10_i16),
+        ("please", "Done - Please Update", 11),
+        ("notdoing", "Not Doing", 12),
+    ] {
+        db.execute("INSERT INTO status_labels(column_id,key,label,color,position) VALUES($1,$2,$3,'#579bfc',$4)",&[&status,&key,&name,&position]).unwrap();
+    }
+    let mut ids = std::collections::HashMap::new();
+    for (index, (name, kind)) in [
+        ("Assigned", "people"),
+        ("Entered", "people"),
+        ("Notify", "people"),
+        ("Due", "date"),
+        ("Priority", "status"),
+        ("Complexity", "status"),
+        ("Category", "status"),
+        ("Completed", "date"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = Uuid::new_v4();
+        ids.insert(name, id);
+        db.execute(
+            "INSERT INTO board_columns(id,board_id,title,kind,position) VALUES($1,$2,$3,$4,$5)",
+            &[&id, &f.board, &name, &kind, &((index + 1) as i64)],
+        )
+        .unwrap();
+        if kind == "status" {
+            db.execute("DELETE FROM status_labels WHERE column_id=$1", &[&id])
+                .unwrap();
+            db.execute("INSERT INTO status_labels(column_id,key,label,color,position) VALUES($1,'low','Low','#579bfc',0),($1,'high','High','#fdab3d',1),($1,'empty','','#c4c4c4',2)",&[&id]).unwrap();
+        }
+    }
+    for (item, person) in [(FIRST, owner), (SECOND, peer)] {
+        for role in ["Assigned", "Entered", "Notify"] {
+            db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,people) VALUES($1,$2,$3,'people',1,$4)",&[&f.board,&ids[role],&item,&vec![person.to_string()]]).unwrap();
+        }
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,value) VALUES($1,$2,$3,'status',1,$4)",&[&f.board,&ids["Priority"],&item,&if item==FIRST{"low"}else{"high"}]).unwrap();
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,date_value) VALUES($1,$2,$3,'date',1,(CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Brisbane')::date+$4::int)",&[&f.board,&ids["Due"],&item,&if item==FIRST{-1_i32}else{1}]).unwrap();
+    }
+    db.execute(
+        "UPDATE board_items SET position=CASE WHEN id=$2 THEN 10 ELSE 0 END WHERE board_id=$1",
+        &[&f.board, &FIRST],
+    )
+    .unwrap();
+    let child = Uuid::new_v4();
+    db.execute("INSERT INTO board_items(id,board_id,group_id,title,position,parent_item_id) VALUES($1,$2,'main','Child never filters itself',0,$3)",&[&child,&f.board,&FIRST]).unwrap();
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "catalogue-owner", "password").unwrap();
+    let peer_token = sign_in(&f.schema.config, "catalogue-peer", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let other = EditClient::with_bearer(host.port, peer_token.encoded()).unwrap();
+    let catalog = client.read_view_catalog(f.board).unwrap();
+    assert_eq!(
+        catalog
+            .views
+            .iter()
+            .map(|view| view.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Main table",
+            "TODO for me",
+            "Charts",
+            "Entered by me",
+            "Notify for me",
+            "Due Tasks",
+            "Priority View",
+            "Next in line"
+        ]
+    );
+    assert_eq!(catalog.selection_revision, 0);
+    let main = catalog.views[0].id;
+    let todo = catalog.views[1].id;
+    let due = catalog.views[5].id;
+    let priority = catalog.views[6].id;
+    assert!(catalog.views[0].is_main);
+    let query = TableViewQuery::saved(Some(todo));
+    let read = client.read_table_structure(f.board, &query).unwrap();
+    assert_eq!(read.saved_view().unwrap().id, todo);
+    assert_eq!(
+        read.groups()
+            .iter()
+            .map(|group| group.item_count())
+            .sum::<usize>(),
+        2
+    );
+    assert!(read.search_revision().is_some());
+    let page = client.read_table_window(f.board, &query, 0, 48).unwrap();
+    assert_eq!(
+        page.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+        [FIRST, child]
+    );
+    assert!(
+        page.items
+            .iter()
+            .all(|item| item.group_id.as_deref() == Some("main"))
+    );
+    assert_eq!(page.search_revision, read.search_revision());
+    let peer_page = other.read_table_window(f.board, &query, 0, 48).unwrap();
+    assert_eq!(
+        peer_page
+            .items
+            .iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>(),
+        [SECOND]
+    );
+    // Any writer may maintain a preset; an ordinary shared definition retains ownership.
+    let preset = catalog.views.iter().find(|view| view.id == todo).unwrap();
+    assert_eq!(
+        other
+            .save_board_view(
+                f.board,
+                &SaveBoardView::new(
+                    todo,
+                    preset.name.clone(),
+                    preset.revision,
+                    ViewKind::Table,
+                    preset.settings.clone().unwrap()
+                )
+            )
+            .unwrap()
+            .revision,
+        2
+    );
+    let due_page = client
+        .read_table_window(f.board, &TableViewQuery::saved(Some(due)), 0, 48)
+        .unwrap();
+    assert_eq!(due_page.items[0].id, FIRST);
+    let selected = client.select_board_view(f.board, todo).unwrap();
+    assert_eq!(selected.selection_revision, 2);
+    assert_eq!(
+        client
+            .read_table_structure(f.board, &TableViewQuery::saved(None))
+            .unwrap()
+            .saved_view()
+            .unwrap()
+            .id,
+        todo
+    );
+    assert_eq!(
+        other.read_view_catalog(f.board).unwrap().selected_view_id,
+        main
+    );
+    let mut order = selected
+        .views
+        .iter()
+        .map(|view| view.id)
+        .collect::<Vec<_>>();
+    order.reverse();
+    let ordered = client
+        .reorder_board_views(
+            f.board,
+            &ReorderViews::new(
+                selected.board_revision,
+                Some(selected.selection_revision),
+                order.clone(),
+            ),
+        )
+        .unwrap();
+    assert_eq!(
+        ordered.views.iter().map(|view| view.id).collect::<Vec<_>>(),
+        order
+    );
+    assert_eq!(ordered.board_revision, selected.board_revision);
+    assert!(
+        client
+            .reorder_board_views(
+                f.board,
+                &ReorderViews::new(
+                    selected.board_revision,
+                    Some(selected.selection_revision),
+                    order
+                )
+            )
+            .is_err()
+    );
+    db.execute(
+        "UPDATE item_cells SET people=$2 WHERE item_id=$1 AND column_id=$3",
+        &[&SECOND, &vec![owner.to_string()], &ids["Assigned"]],
+    )
+    .unwrap();
+    let sorted = client
+        .read_table_window(f.board, &TableViewQuery::saved(Some(priority)), 0, 48)
+        .unwrap();
+    assert_eq!(
+        sorted.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+        [FIRST, child, SECOND]
+    );
+    let id = Uuid::new_v4();
+    let mut settings = ViewSettings::default();
+    settings.group_by_column_id = Some(ids["Priority"]);
+    settings.show_empty_groups = true;
+    let saved = client
+        .save_board_view(
+            f.board,
+            &SaveBoardView::new(
+                id,
+                "By priority".into(),
+                0,
+                ViewKind::Table,
+                settings.clone(),
+            ),
+        )
+        .unwrap();
+    assert_eq!(
+        client
+            .save_board_view(
+                f.board,
+                &SaveBoardView::new(
+                    id,
+                    "Lost acknowledgement".into(),
+                    0,
+                    ViewKind::Table,
+                    ViewSettings::default()
+                )
+            )
+            .unwrap(),
+        saved
+    );
+    assert!(
+        other
+            .save_board_view(
+                f.board,
+                &SaveBoardView::new(id, "Not mine".into(), 1, ViewKind::Table, settings.clone())
+            )
+            .is_err()
+    );
+    let grouped = TableViewQuery::saved(Some(id));
+    let structure = client.read_table_structure(f.board, &grouped).unwrap();
+    assert_eq!(structure.view_groups().len(), 3);
+    let low = structure
+        .view_groups()
+        .iter()
+        .find(|group| group.status_label_id.as_deref() == Some("low"))
+        .unwrap();
+    assert!(low.source_group_id.is_none());
+    assert_eq!((low.total_count, low.subitem_count), (1, 1));
+    assert!(
+        structure
+            .column_summaries()
+            .iter()
+            .any(|summary| summary.group_id.as_deref() == Some(low.id.as_str()))
+    );
+    let selection = client
+        .read_table_group_selection(f.board, &grouped, &low.id)
+        .unwrap();
+    assert_eq!(selection.items[0].id, FIRST);
+    assert_eq!(selection.items[0].group_id.as_deref(), Some("main"));
+    let all = client.read_table_window(f.board, &grouped, 0, 48).unwrap();
+    assert_eq!(all.items[0].id, FIRST);
+    let range = client
+        .read_table_range_selection(f.board, &grouped, FIRST, SECOND)
+        .unwrap();
+    assert_eq!(range.items.len(), 2);
+    let mut preview = settings.clone();
+    preview.search = "Alpha".into();
+    let preview = client
+        .read_table_structure(f.board, &TableViewQuery::preview(Some(id), preview))
+        .unwrap();
+    assert_eq!(preview.saved_view().unwrap(), &saved);
+    let mut flat = settings.clone();
+    flat.presentation = boardcraft_mobile_edit_client::ViewPresentation::Flat;
+    let flat = TableViewQuery::preview(Some(id), flat);
+    let flat_read = client.read_table_structure(f.board, &flat).unwrap();
+    assert!(
+        flat_read
+            .column_summaries()
+            .iter()
+            .all(|summary| summary.group_id.as_deref() == Some("$all"))
+    );
+    assert_eq!(
+        client
+            .read_table_group_selection(f.board, &flat, "$all")
+            .unwrap()
+            .items
+            .len(),
+        2
+    );
+    assert_eq!(
+        client
+            .read_table_range_selection(f.board, &flat, FIRST, SECOND)
+            .unwrap()
+            .groups[0]
+            .group_id,
+        "$all"
+    );
+    assert!(
+        client
+            .read_table_group_selection(f.board, &grouped, "$status:untrusted")
+            .is_err()
+    );
+    let copy_id = Uuid::new_v4();
+    let duplicate = client
+        .duplicate_board_view(f.board, id, &DuplicateView::new(1, copy_id, "Copy".into()))
+        .unwrap();
+    assert_eq!(
+        client
+            .duplicate_board_view(
+                f.board,
+                id,
+                &DuplicateView::new(999, copy_id, "Ignored retry".into())
+            )
+            .unwrap(),
+        duplicate
+    );
+    client.select_board_view(f.board, copy_id).unwrap();
+    client
+        .delete_board_view(f.board, copy_id, &DeleteView::new(1))
+        .unwrap();
+    assert_eq!(
+        client.read_view_catalog(f.board).unwrap().selected_view_id,
+        main
+    );
+    assert!(
+        client
+            .delete_board_view(f.board, main, &DeleteView::new(1))
+            .is_err()
+    );
+    // Legacy rows remain private, readable with their original predicates, and explicitly read-only.
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,value) VALUES($1,$2,$3,'status',1,'empty')",&[&f.board,&status,&SECOND]).unwrap();
+    let legacy = Uuid::new_v4();
+    db.execute("INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,include_empty_status) VALUES($1,$2,'Legacy','',$3,false,true)",&[&legacy,&f.board,&owner]).unwrap();
+    let legacy_read = client
+        .read_table_structure(f.board, &TableViewQuery::saved(Some(legacy)))
+        .unwrap();
+    assert!(!legacy_read.issues().is_empty());
+    let legacy_page = client
+        .read_table_window(f.board, &TableViewQuery::saved(Some(legacy)), 0, 48)
+        .unwrap();
+    assert_eq!(
+        legacy_page
+            .items
+            .iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>(),
+        [FIRST, child]
+    );
+    let legacy_copy = client
+        .duplicate_board_view(
+            f.board,
+            legacy,
+            &DuplicateView::new(1, Uuid::new_v4(), "Legacy copy".into()),
+        )
+        .unwrap();
+    assert!(!legacy_copy.shared && legacy_copy.settings.is_none());
+
+    assert!(
+        !other
+            .read_view_catalog(f.board)
+            .unwrap()
+            .views
+            .iter()
+            .any(|view| view.id == legacy)
+    );
+    assert!(
+        client
+            .save_board_view(
+                f.board,
+                &SaveBoardView::new(
+                    legacy,
+                    "Legacy".into(),
+                    1,
+                    ViewKind::Table,
+                    ViewSettings::default()
+                )
+            )
+            .is_err()
+    );
+    // A legacy board may already exceed the creation cap; reads never hide accepted rows.
+    db.execute("INSERT INTO saved_views(id,board_id,name,filter,created_by,shared) SELECT gen_random_uuid(),$1,'Historic '||n,'',$2,false FROM generate_series(1,101) n",&[&f.board,&owner]).unwrap();
+    assert!(client.read_view_catalog(f.board).unwrap().views.len() > 100);
+    assert!(
+        client
+            .save_board_view(
+                f.board,
+                &SaveBoardView::new(
+                    Uuid::new_v4(),
+                    "Over limit".into(),
+                    0,
+                    ViewKind::Table,
+                    ViewSettings::default()
+                )
+            )
+            .is_err()
+    );
+    // A lost create acknowledgement recovers the latest definition even after a peer changes its kind.
+    let before = client.read_view_catalog(f.board).unwrap();
+    let same_actor_peer = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let mut dates = ViewSettings::default();
+    dates.date_column_id = Some(ids["Due"]);
+    let changed = same_actor_peer
+        .save_board_view(
+            f.board,
+            &SaveBoardView::new(id, "Peer calendar".into(), 1, ViewKind::Calendar, dates),
+        )
+        .unwrap();
+    let retried = client
+        .save_board_view(
+            f.board,
+            &SaveBoardView::new(id, "By priority".into(), 0, ViewKind::Table, settings),
+        )
+        .unwrap();
+    assert_eq!(retried, changed);
+    assert_eq!(retried.kind, ViewKind::Calendar);
+    assert_eq!(retried.revision, 2);
+    let after = client.read_view_catalog(f.board).unwrap();
+    assert_eq!(after.views.len(), before.views.len());
+    assert_eq!(after.board_revision, before.board_revision + 1);
+}
+
+#[test]
 fn forms_keep_atomic_typed_answers_files_receipts_and_revision_recovery() {
     use boardcraft_mobile_edit_client::{
         BoardFormError, BoardFormUpload, EditClient, FormAnswerInput, SaveVisualView,
@@ -587,8 +1042,9 @@ fn charts_reports_keep_complete_memberships_metrics_and_canonical_previews() {
     assert_eq!(full.widgets[0].series[0].points[1].value, 4.0);
     assert!(
         !client
-            .list_views(f.board)
+            .read_view_catalog(f.board)
             .unwrap()
+            .views
             .iter()
             .find(|view| view.id == id)
             .unwrap()
@@ -1028,7 +1484,28 @@ fn interval_visual_reports_share_complete_census_and_canonical_date_settings() {
         let setup = client
             .read_visual_report(f.board, noted.id, &VisualQuery::saved())
             .unwrap();
-        assert_eq!(setup.saved_view, noted);
+        let canonical = client
+            .read_view_catalog(f.board)
+            .unwrap()
+            .views
+            .into_iter()
+            .find(|view| view.id == noted.id)
+            .unwrap();
+        assert_eq!(setup.saved_view, canonical);
+        assert_eq!(
+            (
+                setup.saved_view.revision,
+                setup.saved_view.settings.as_ref()
+            ),
+            (noted.revision, noted.settings.as_ref())
+        );
+        assert!(
+            setup
+                .saved_view
+                .issues
+                .iter()
+                .any(|issue| issue.contains("Choose a Date or Timeline"))
+        );
         assert!(setup.cards.is_empty() && !setup.issues.is_empty());
         let draft = SaveVisualView::new(Uuid::new_v4(), name.into(), 0, kind, settings.clone());
         let saved = client.save_visual_view(f.board, &draft).unwrap();
@@ -1218,7 +1695,28 @@ fn calendar_visual_reports_keep_raw_dates_colors_and_personal_calendar_context()
         .read_visual_report(f.board, noted.id, &VisualQuery::saved())
         .unwrap();
     assert!(setup.cards.is_empty() && !setup.issues.is_empty());
-    assert_eq!(setup.saved_view, noted);
+    let canonical = client
+        .read_view_catalog(f.board)
+        .unwrap()
+        .views
+        .into_iter()
+        .find(|view| view.id == noted.id)
+        .unwrap();
+    assert_eq!(setup.saved_view, canonical);
+    assert_eq!(
+        (
+            setup.saved_view.revision,
+            setup.saved_view.settings.as_ref()
+        ),
+        (noted.revision, noted.settings.as_ref())
+    );
+    assert!(
+        setup
+            .saved_view
+            .issues
+            .iter()
+            .any(|issue| issue.contains("Choose a Date or Timeline"))
+    );
     let mut invalid = SaveVisualView::new(
         Uuid::new_v4(),
         "End only".into(),
@@ -1430,7 +1928,28 @@ fn calendar_visual_reports_keep_raw_dates_colors_and_personal_calendar_context()
         .read_visual_report(f.board, id, &VisualQuery::saved())
         .unwrap();
     assert!(unavailable.cards.is_empty() && !unavailable.issues.is_empty());
-    assert_eq!(unavailable.saved_view, peer_saved);
+    let canonical = client
+        .read_view_catalog(f.board)
+        .unwrap()
+        .views
+        .into_iter()
+        .find(|view| view.id == id)
+        .unwrap();
+    assert_eq!(unavailable.saved_view, canonical);
+    assert_eq!(
+        (
+            unavailable.saved_view.revision,
+            unavailable.saved_view.settings.as_ref()
+        ),
+        (peer_saved.revision, peer_saved.settings.as_ref())
+    );
+    assert!(
+        unavailable
+            .saved_view
+            .issues
+            .iter()
+            .any(|issue| issue.contains("Interval") && issue.contains("unavailable"))
+    );
 }
 
 #[test]
@@ -1810,7 +2329,22 @@ fn map_views_share_canonical_settings_isolate_previews_and_enforce_bounds() {
     // A saved Map's review note belongs to the view banner, independently of
     // the report's coordinate/filter issues, as in Tuesday's Map definition.
     assert!(!preview.issues.iter().any(|issue| issue == note));
-    assert_eq!(client.list_views(f.board).unwrap(), vec![unconfigured]);
+    let accepted = client
+        .read_view_catalog(f.board)
+        .unwrap()
+        .views
+        .into_iter()
+        .find(|view| view.id == id)
+        .unwrap();
+    assert_eq!(
+        (accepted.id, accepted.revision, accepted.settings.as_ref()),
+        (
+            unconfigured.id,
+            unconfigured.revision,
+            unconfigured.settings.as_ref()
+        )
+    );
+    assert!(accepted.issues.iter().any(|issue| issue == note));
     let save = SaveMapView::new(id, "Venue Map".into(), 1, configured_settings.clone());
     let mut saved = client.save_map_view(f.board, &save).unwrap();
     assert_eq!(saved.revision, 2);
@@ -1820,7 +2354,17 @@ fn map_views_share_canonical_settings_isolate_previews_and_enforce_bounds() {
         .unwrap();
     assert_eq!(clear_preview.points, preview.points);
     assert!(!clear_preview.issues.iter().any(|issue| issue == note));
-    assert_eq!(client.list_views(f.board).unwrap()[0], saved);
+    let accepted = client
+        .read_view_catalog(f.board)
+        .unwrap()
+        .views
+        .into_iter()
+        .find(|view| view.id == id)
+        .unwrap();
+    assert_eq!(
+        (accepted.id, accepted.revision, accepted.settings.as_ref()),
+        (saved.id, saved.revision, saved.settings.as_ref())
+    );
     let mut too_long = configured_settings.clone();
     too_long.configuration_note = Some("🗺".repeat(1001));
     assert_eq!(
@@ -1855,7 +2399,15 @@ fn map_views_share_canonical_settings_isolate_previews_and_enforce_bounds() {
     assert_eq!(alternate_preview.points.len(), 1);
     assert_eq!(alternate_preview.points[0].address, "Alternate");
     assert_eq!(
-        client.list_views(f.board).unwrap()[0].settings.as_ref(),
+        client
+            .read_view_catalog(f.board)
+            .unwrap()
+            .views
+            .into_iter()
+            .find(|view| view.id == id)
+            .unwrap()
+            .settings
+            .as_ref(),
         Some(&configured_settings)
     );
     let mut searched_settings = configured_settings.clone();
@@ -1883,7 +2435,16 @@ fn map_views_share_canonical_settings_isolate_previews_and_enforce_bounds() {
     let reader_token = sign_in(&f.schema.config, "map-reader", "password").unwrap();
     let reader = EditClient::with_bearer(native_host.port, reader_token.encoded()).unwrap();
     for allowed in [&other, &reader] {
-        assert_eq!(allowed.list_views(f.board).unwrap(), vec![saved.clone()]);
+        assert_eq!(
+            allowed
+                .read_view_catalog(f.board)
+                .unwrap()
+                .views
+                .into_iter()
+                .find(|view| view.id == id)
+                .unwrap(),
+            saved
+        );
         assert_eq!(
             allowed.read_map_report(f.board, id, &all).unwrap().points,
             preview.points
@@ -1900,7 +2461,16 @@ fn map_views_share_canonical_settings_isolate_previews_and_enforce_bounds() {
         client.read_map_report(f.board, id, &all).unwrap().points,
         preview.points
     );
-    assert_eq!(other.list_views(f.board).unwrap(), vec![saved.clone()]);
+    assert_eq!(
+        other
+            .read_view_catalog(f.board)
+            .unwrap()
+            .views
+            .into_iter()
+            .find(|view| view.id == id)
+            .unwrap(),
+        saved
+    );
     let forbidden = SaveMapView::new(
         id,
         "Hijacked".into(),
@@ -2171,8 +2741,9 @@ fn map_views_share_canonical_settings_isolate_previews_and_enforce_bounds() {
     );
     assert_eq!(
         client
-            .list_views(f.board)
+            .read_view_catalog(f.board)
             .unwrap()
+            .views
             .into_iter()
             .find(|view| view.id == detailed_id)
             .unwrap(),
@@ -2396,15 +2967,26 @@ fn map_views_share_canonical_settings_isolate_previews_and_enforce_bounds() {
     assert!(maximal_envelope.len() < 32 * 1024 * 1024);
     let maximal_saved = client.save_map_view(f.board, &maximal_draft).unwrap();
     assert_eq!(maximal_saved.settings.as_ref(), Some(&maximal_settings));
-    assert_eq!(
-        client
-            .list_views(f.board)
-            .unwrap()
-            .into_iter()
-            .find(|view| view.id == maximal_id)
-            .unwrap(),
-        maximal_saved
+    let canonical_maximal = client
+        .read_view_catalog(f.board)
+        .unwrap()
+        .views
+        .into_iter()
+        .find(|view| view.id == maximal_id)
+        .unwrap();
+    assert!(
+        canonical_maximal.id == maximal_saved.id
+            && canonical_maximal.revision == maximal_saved.revision
+            && canonical_maximal.settings == maximal_saved.settings,
+        "The complete maximum-sized accepted definition must survive catalogue projection."
     );
+    assert!(
+        canonical_maximal
+            .issues
+            .iter()
+            .any(|issue| Some(issue) == maximal_settings.configuration_note.as_ref())
+    );
+
     let maximal_report = client
         .read_map_report(
             f.board,
@@ -2492,8 +3074,9 @@ fn map_views_share_canonical_settings_isolate_previews_and_enforce_bounds() {
         );
         assert_eq!(
             client
-                .list_views(f.board)
+                .read_view_catalog(f.board)
                 .unwrap()
+                .views
                 .into_iter()
                 .find(|view| view.id == id)
                 .unwrap()

@@ -286,6 +286,7 @@ pub(super) fn item_body(
         .ok_or(404u16)?;
     tx.commit().map_err(unavailable)?;
     Ok(serde_json::to_vec(&SavedItem {
+        group_id: None,
         id: row.id.as_uuid(),
         title: row.title,
         revision: row.revision,

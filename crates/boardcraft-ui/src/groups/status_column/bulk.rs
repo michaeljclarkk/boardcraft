@@ -1563,10 +1563,18 @@ async fn read_selection_status(
     binding: &session::Session,
     board: Uuid,
     target: Target,
+    query: Option<&boardcraft_mobile_edit_client::TableViewQuery>,
 ) -> Result<(StatusCell, SavedItem), EditError> {
-    let window =
+    let window = if let Some(query) = query {
+        let proof = boardcraft_mobile_edit_client::TableViewQuery::preview(
+            query.view_id,
+            boardcraft_mobile_edit_client::ViewSettings::default(),
+        );
+        session::read_projected_table_item(binding, board, &proof, target.item).await?
+    } else {
         session::projected_table_item(binding, board, target.item, "", &ViewFilters::default())
-            .await?;
+            .await?
+    };
     selection_status_proof(&window, target).ok_or(EditError::Conflict)
 }
 
@@ -2226,6 +2234,7 @@ impl Table {
         let board = self.board;
         let executor = cx.background_executor().clone();
         let projection = self.bulk_status_projection_query();
+        let table_query = self.accepted_table_query.clone();
         if projection.is_some() {
             self.row_windows.invalidate();
         }
@@ -2283,11 +2292,9 @@ impl Table {
                     });
                     return;
                 }
-                let checked = futures::stream::iter(
-                    failed
-                        .into_iter()
-                        .map(|item| read_selection_status(&binding, board, item)),
-                )
+                let checked = futures::stream::iter(failed.into_iter().map(|item| {
+                    read_selection_status(&binding, board, item, table_query.as_ref())
+                }))
                 .buffer_unordered(4)
                 .collect::<Vec<_>>()
                 .await;
@@ -2387,6 +2394,7 @@ impl Table {
         let binding = self.binding.clone();
         let board = self.board;
         let filters = self.view_filters.clone();
+        let table_query = self.accepted_table_query.clone();
         let executor = cx.background_executor().clone();
         let generation = selection.generation;
         let operation_id = selection.operation_id.unwrap_or(batch);
@@ -2432,6 +2440,7 @@ impl Table {
                             ordinal,
                             &search,
                             &filters,
+                            table_query.as_ref(),
                         )
                         .await,
                     )
@@ -2475,6 +2484,7 @@ impl Table {
                                 layout,
                                 columns,
                                 row,
+                                w,
                                 cx,
                             ) && status_confirmed
                         }
@@ -2713,9 +2723,11 @@ impl Table {
         self.pending = true;
         let (binding, board) = (self.binding.clone(), self.board);
         let projection = self.bulk_status_projection_query();
+        let table_query = self.accepted_table_query.clone();
         self.status.request = Some(cx.spawn_in(w, async move |table, cx| {
             let result = async {
-                let (cell, row) = read_selection_status(&binding, board, target).await?;
+                let (cell, row) =
+                    read_selection_status(&binding, board, target, table_query.as_ref()).await?;
                 let projection = if let Some(query) = projection {
                     Some(
                         query

@@ -388,6 +388,10 @@ fn build(
         ("GET", ["navigation", "boards", board]) => snapshot_call(board),
         ("GET", ["boards", board]) => snapshot_call(board),
         ("GET", ["navigation", "boards", board, "main-table"]) => snapshot_call(board),
+        ("POST", ["navigation", "boards", board, "main-table", "structure"]) => canonical_table_call(board, "board", body, &query, None),
+        ("POST", ["navigation", "boards", board, "main-table", "window", offset, limit]) => canonical_table_call(board, "mainTableWindow", body, &query, Some((offset,limit))),
+        ("POST", ["navigation", "boards", board, "main-table", "group-selection"]) => canonical_table_call(board, "groupSelection", body, &query, None),
+        ("POST", ["navigation", "boards", board, "main-table", "range-selection"]) => canonical_table_call(board, "rangeSelection", body, &query, None),
         ("GET", ["navigation", "boards", board, "main-table", "structure"]) => {
             let mut variables = json!({"boardId": board});
             let (declarations, arguments, stamp) = main_table_projection(&query, &mut variables)?;
@@ -464,9 +468,12 @@ fn build(
             &[("groupRevision", "Int!"), ("groupOffset", "Int!")],
             Some(json!({"groupRevision": int(revision)?, "groupOffset": int(offset)?})),
         ),
-        ("GET", ["navigation", "boards", board, "views"]) => {
-            board_call(board, "savedViews", "query", "boardId")
-        }
+        ("GET", ["navigation", "boards", board, "views", "catalogue"]) => board_call(board,"viewCatalog","query","boardId"),
+        ("PUT", ["navigation", "boards", board, "views"]) => board_input("saveBoardView",board,input_text.clone().ok_or(EditError::InvalidDraft)?),
+        ("POST", ["navigation", "boards", board, "views", view, "duplicate"]) => call("duplicateBoardView","mutation",&[("boardId","UUID!"),("viewId","UUID!"),("input","String!")],&[],Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?}))),
+        ("DELETE", ["navigation", "boards", board, "views", view]) => call("deleteBoardView","mutation",&[("boardId","UUID!"),("viewId","UUID!"),("input","String!")],&[],Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?}))),
+        ("POST", ["navigation", "boards", board, "views", view, "select"]) => call("selectBoardView","mutation",&[("boardId","UUID!"),("viewId","UUID!")],&[],Some(json!({"boardId":board,"viewId":view}))),
+        ("POST", ["navigation", "boards", board, "views", "reorder"]) => board_input("reorderBoardViews",board,input_text.clone().ok_or(EditError::InvalidDraft)?),
         ("POST", ["navigation", "boards", board, "views", view, "form-submissions"]) => call(
             "submitBoardForm", "mutation",
             &[("boardId", "UUID!"), ("viewId", "UUID!"), ("input", "String!")], &[],
@@ -876,15 +883,6 @@ fn build(
                 json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
             ),
         ),
-        ("POST", ["navigation", "boards", board, "views"]) => call(
-            "saveView",
-            "mutation",
-            &[("boardId", "UUID!"), ("input", "String!")],
-            &[],
-            Some(
-                json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
-            ),
-        ),
         ("POST", ["navigation", "columns", board]) => call(
             "saveColumn",
             "mutation",
@@ -1233,11 +1231,18 @@ fn call(
         }
         document.push(')');
     }
-    if let Some(selection) = selection_for(field) {
+    if matches!(
+        field,
+        "viewCatalog" | "selectBoardView" | "reorderBoardViews"
+    ) {
+        document.push_str("{views");
+        document.push_str(selection_for("saveBoardView").expect("saved view selection"));
+        document.push_str(" selectedViewId boardRevision selectionRevision}");
+    } else if let Some(selection) = selection_for(field) {
         if matches!(field, "visualReport" | "chartReport") {
             document.push_str(selection.strip_suffix('}').expect("object selection"));
             document.push_str(" savedView");
-            document.push_str(selection_for("savedViews").expect("saved view selection"));
+            document.push_str(selection_for("saveBoardView").expect("saved view selection"));
             document.push('}');
         } else {
             document.push_str(selection);
@@ -1263,7 +1268,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "{id boardId revision name kind groupId phoneColumnId reportedByColumnId ",
         "messageColumnId enabled hasToken actorId createdBy}"
     );
-    const VIEW: &str = "{id name filter shared owner kind issues settings{form{title description accentColor backgroundColor headerAlignment destinationGroupId acceptResponses submitButtonText successTitle successMessage submitAgain importIssues questions{columnId kind title description visible required showWhen{columnId values}}} chartWidgets{id name kind groupIds filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}}} breakdownColumnId dateColumnId stackColumnId aggregation valueColumnId dateBucket includeEmpty includeSubitems configurationNote} search locationColumnId statusColumnId dateColumnId endDateColumnId configurationNote filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}} sorts{columnId direction statusSort} groupIds hiddenColumnIds columnOrder columnWidths{columnId width} collapsedGroupIds presentation groupByColumnId showEmptyGroups groupByStatusSort groupByDirection} revision filters{statusValues includeEmptyStatus groupIds}}";
+    const VIEW: &str = "{id boardId position isMain name filter shared owner kind issues settings{form{title description accentColor backgroundColor headerAlignment destinationGroupId acceptResponses submitButtonText successTitle successMessage submitAgain importIssues questions{columnId kind title description visible required showWhen{columnId values}}} chartWidgets{id name kind groupIds filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}}} breakdownColumnId dateColumnId stackColumnId aggregation valueColumnId dateBucket includeEmpty includeSubitems configurationNote} search locationColumnId statusColumnId dateColumnId endDateColumnId configurationNote filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}} sorts{columnId direction statusSort} groupIds hiddenColumnIds columnOrder columnWidths{columnId width} collapsedGroupIds presentation groupByColumnId showEmptyGroups groupByStatusSort groupByDirection} revision filters{statusValues includeEmptyStatus groupIds}}";
     const COLUMNS: &str = "{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision legacyField isImportedConnection labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} hiddenColumns{id title kind position width revision legacyField isImportedConnection labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}}";
     const STATUS_CHOICE: &str = "{key label color state}";
     const STATUS_CELL: &str = "{itemId revision value}";
@@ -1328,7 +1333,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
         }
         "board" => Some(SNAPSHOT),
         "mainTableItem" | "saveItem" | "moveItem" | "createKanbanItem" => Some(ITEM),
-        "savedViews" | "saveView" | "saveMapView" | "saveVisualView" => Some(VIEW),
+        "saveMapView" | "saveVisualView" | "saveBoardView" | "duplicateBoardView" => Some(VIEW),
         "visualReport" => Some(
             "{boardId viewId viewRevision boardRevision matchedItems lanes{id name color total} cards{id name revision groupId statusLabelId people startDate endDate color} issues peopleColumnId peopleColumnName today timeZone weekStart}",
         ),
@@ -1400,6 +1405,68 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "boardIntegrations" | "saveBoardIntegration" => Some(INTEGRATION),
         _ => None,
     }
+}
+
+fn canonical_table_call(
+    board: &str,
+    field: &'static str,
+    body: Option<&Value>,
+    query: &Query,
+    window: Option<(&str, &str)>,
+) -> Result<Call, EditError> {
+    let body = body.ok_or(EditError::InvalidDraft)?;
+    let mut variables = json!({"boardId":board,"viewId":body.get("view_id"),"viewSettings":body.get("settings").filter(|settings| !settings.is_null()).map(Value::to_string)});
+    let mut declarations = String::from("$boardId:UUID!,$viewId:UUID,$viewSettings:String");
+    let mut arguments = String::from("boardId:$boardId,viewId:$viewId,viewSettings:$viewSettings");
+    let rows = "items{id title revision parentItemId groupId}";
+    let selection = match field {
+        "board" => {
+            arguments.push_str(",includeItems:false,includeColumnSummaries:true");
+            let saved = selection_for("saveVisualView").expect("saved view selection");
+            format!(
+                "searchRevision savedView{saved} viewGroups{{id name color totalCount subitemCount sourceGroupId statusColumnId statusLabelId}} issues columnSummaries{{groupId columnId labelId count start end value}} groups{{id name color revision collapsed itemCount subitemCount subitemCounts{{itemId count}} summaries{{columnId labelId count start end value}}}}"
+            )
+        }
+        "mainTableWindow" => {
+            let (offset, limit) = window.ok_or(EditError::InvalidDraft)?;
+            variables["offset"] =
+                json!(offset.parse::<i32>().map_err(|_| EditError::InvalidDraft)?);
+            variables["limit"] = json!(limit.parse::<i32>().map_err(|_| EditError::InvalidDraft)?);
+            declarations.push_str(",$offset:Int!,$limit:Int!");
+            arguments.push_str(",offset:$offset,limit:$limit");
+            if let Some(item) = query.get("item") {
+                variables["itemId"] = json!(item);
+                declarations.push_str(",$itemId:UUID!");
+                arguments.push_str(",itemId:$itemId");
+            }
+            let columns = selection_for("columns").expect("column selection");
+            let status = selection_for("statusTable").expect("status selection");
+            format!(
+                "offset boardRevision viewRevision searchRevision {rows} columns{columns} status{status}"
+            )
+        }
+        "groupSelection" => {
+            variables["groupId"] = json!(query.required("group")?);
+            declarations.push_str(",$groupId:String!");
+            arguments.push_str(",groupId:$groupId");
+            format!("groupId boardRevision viewRevision searchRevision {rows}")
+        }
+        "rangeSelection" => {
+            variables["anchorId"] = json!(query.required("anchor")?);
+            variables["targetId"] = json!(query.required("target")?);
+            declarations.push_str(",$anchorId:UUID!,$targetId:UUID!");
+            arguments.push_str(",anchorId:$anchorId,targetId:$targetId");
+            format!(
+                "anchorId targetId boardRevision viewRevision searchRevision {rows} groups{{groupId itemIds}}"
+            )
+        }
+        _ => return Err(EditError::InvalidDraft),
+    };
+    Ok(Call {
+        field,
+        document: format!("query({declarations}){{{field}({arguments}){{{selection}}}}}"),
+        variables,
+    })
 }
 
 fn snapshot_call(board: &str) -> Result<Call, EditError> {
@@ -1643,6 +1710,10 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
     }
     let search_revision = if matches!(call.field, "board" | "mainTableWindow")
         && (call.variables["filters"].is_object()
+            || call
+                .variables
+                .as_object()
+                .is_some_and(|variables| variables.contains_key("viewId"))
             || call.variables["search"]
                 .as_str()
                 .is_some_and(|search| !search.trim().is_empty()))
@@ -2001,6 +2072,7 @@ fn snapshot_keys_to_client_dto(value: Value) -> Value {
                 && !object.contains_key("title")
                 && !object.contains_key("has_token")
                 && !object.contains_key("enabled")
+                && !(object.contains_key("kind") && object.contains_key("settings"))
                 && object.contains_key("revision")
                 && (object.contains_key("board_id")
                     || object.contains_key("group_id")
@@ -2106,6 +2178,138 @@ impl Query {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn canonical_table_catalogue_projection_keeps_definition_physical_identity_and_footers() {
+        use crate::{TableStructure, TableViewQuery, TableWindow, ViewCatalog, ViewSettings};
+        let board = Uuid::from_u128(701);
+        let view = Uuid::from_u128(702);
+        let actor = Uuid::from_u128(703);
+        let item = Uuid::from_u128(704);
+        let column = Uuid::from_u128(705);
+        let fingerprint = Uuid::from_u128(706);
+        let mut preview = ViewSettings::default();
+        preview.search = "Preview search".into();
+        preview.group_by_column_id = Some(column);
+        let query = TableViewQuery::preview(Some(view), preview);
+        let body = serde_json::to_value(&query).unwrap();
+        let structure = translate(
+            "POST",
+            &format!("/navigation/boards/{board}/main-table/structure"),
+            Some(&body),
+        )
+        .unwrap();
+        assert_eq!(structure.variables["viewId"], json!(view));
+        let settings: Value =
+            serde_json::from_str(structure.variables["viewSettings"].as_str().unwrap()).unwrap();
+        assert_eq!(settings["search"], "Preview search");
+        assert!(structure.document.contains("sourceGroupId"));
+        assert!(structure.document.contains("columnSummaries{groupId"));
+        let saved = json!({"id":view,"boardId":board,"name":"Canonical","filter":"","shared":true,"owner":actor,"kind":"table","settings":{"search":"Saved search"},"revision":3,"position":0,"isMain":true,"issues":[]});
+        let response = json!({"data":{"board":{"savedView":saved.clone(),"searchRevision":fingerprint,"issues":[],"groups":[{"id":"physical","name":"Physical","color":"#123456","revision":2,"collapsed":false,"itemCount":1,"subitemCount":0,"summaries":[]}],"viewGroups":[{"id":"$status:bucket","name":"Done","color":"#123456","totalCount":1,"subitemCount":0,"sourceGroupId":null,"statusColumnId":column,"statusLabelId":"done"}],"columnSummaries":[{"groupId":"$status:bucket","columnId":column,"labelId":"done","count":1,"start":null,"end":null,"value":null}]}},"extensions":{"boardcraft":{"editable":true,"manageable":true,"boardRevision":9,"viewRevision":3}}});
+        let (wire, meta) = decode::<TableStructure>(&structure, &response).unwrap();
+        let read = wire.checked(board, &query, meta).unwrap();
+        assert_eq!(read.saved_view().unwrap().name, "Canonical");
+        assert_eq!(
+            read.saved_view().unwrap().settings.as_ref().unwrap().search,
+            "Saved search"
+        );
+        assert_eq!(read.groups()[0].id(), "physical");
+        assert_eq!(read.view_groups()[0].source_group_id, None);
+        assert_eq!(
+            read.column_summaries()[0].group_id.as_deref(),
+            Some("$status:bucket")
+        );
+        assert_eq!(read.search_revision(), Some(fingerprint));
+        let page_call = translate(
+            "POST",
+            &format!("/navigation/boards/{board}/main-table/window/0/1"),
+            Some(&body),
+        )
+        .unwrap();
+        assert_eq!(
+            page_call.variables["viewSettings"],
+            structure.variables["viewSettings"]
+        );
+        let page_reply = json!({"data":{"mainTableWindow":{"offset":0,"boardRevision":9,"viewRevision":3,"searchRevision":fingerprint,"items":[{"id":item,"title":"Physical identity","revision":2,"parentItemId":null,"groupId":"physical"}],"columns":{"actorId":actor,"userPresentation":{"revision":1,"dateFormat":"day_first","timeFormat":"twenty_four_hour"},"boardRevision":9,"canManage":true,"columns":[],"cells":[]},"status":null}}});
+        let (page, _) = decode::<TableWindow>(&page_call, &page_reply).unwrap();
+        let page = page.checked_view(0, 1).unwrap();
+        assert_eq!(page.items[0].group_id.as_deref(), Some("physical"));
+        for suffix in [
+            format!("group-selection?group=%24status%3Abucket"),
+            format!("range-selection?anchor={item}&target={item}"),
+        ] {
+            let call = translate(
+                "POST",
+                &format!("/navigation/boards/{board}/main-table/{suffix}"),
+                Some(&body),
+            )
+            .unwrap();
+            assert_eq!(
+                call.variables["viewSettings"],
+                structure.variables["viewSettings"]
+            );
+            assert!(call.document.contains("groupId"));
+        }
+        let catalog_call = translate(
+            "GET",
+            &format!("/navigation/boards/{board}/views/catalogue"),
+            None,
+        )
+        .unwrap();
+        let catalog_reply = json!({"data":{"viewCatalog":{"views":[saved],"selectedViewId":view,"boardRevision":9,"selectionRevision":2}}});
+        let (catalog, _) = decode::<ViewCatalog>(&catalog_call, &catalog_reply).unwrap();
+        assert_eq!(catalog.checked(board).unwrap().selected_view_id, view);
+        for (method, suffix, input, field) in [
+            (
+                "PUT",
+                "".to_owned(),
+                json!({"id":view,"name":"Renamed","expected_revision":3,"kind":"table","settings":{}}),
+                "saveBoardView",
+            ),
+            (
+                "POST",
+                format!("/{view}/duplicate"),
+                json!({"expected_revision":3,"new_id":item,"name":"Copy"}),
+                "duplicateBoardView",
+            ),
+            (
+                "DELETE",
+                format!("/{view}"),
+                json!({"expected_revision":3}),
+                "deleteBoardView",
+            ),
+            (
+                "POST",
+                "/reorder".to_owned(),
+                json!({"expected_board_revision":9,"expected_selection_revision":2,"ids":[view]}),
+                "reorderBoardViews",
+            ),
+        ] {
+            assert_eq!(
+                translate(
+                    method,
+                    &format!("/navigation/boards/{board}/views{suffix}"),
+                    Some(&input)
+                )
+                .unwrap()
+                .field,
+                field
+            );
+        }
+        assert_eq!(
+            translate(
+                "POST",
+                &format!("/navigation/boards/{board}/views/{view}/select"),
+                None
+            )
+            .unwrap()
+            .field,
+            "selectBoardView"
+        );
+        let mut missing = response;
+        missing["data"]["board"]["searchRevision"] = Value::Null;
+        assert!(decode::<TableStructure>(&structure, &missing).is_err());
+    }
+    #[test]
     fn form_definition_submission_and_rejection_keep_source_contract() {
         use crate::{
             BoardFormDefinition, BoardFormError, BoardFormResult, FormAnswerInput,
@@ -2180,7 +2384,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read.field, "chartReport");
-        assert!(read.document.contains("savedView{id name"));
+        assert!(
+            read.document
+                .contains("savedView{id boardId position isMain name")
+        );
         assert!(read.document.contains("chartWidgets{id name kind"));
         assert!(
             read.document
@@ -2258,10 +2465,9 @@ mod tests {
             query
         );
         assert!(read.document.contains("boardRevision"));
-        assert!(
-            read.document
-                .contains("savedView{id name filter shared owner kind settings{")
-        );
+        assert!(read.document.contains(
+            "savedView{id boardId position isMain name filter shared owner kind issues settings{"
+        ));
         assert!(read.document.contains(
             "cards{id name revision groupId statusLabelId people startDate endDate color}"
         ));

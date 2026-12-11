@@ -22,8 +22,15 @@ pub struct GroupColumnSummary {
 /// The filtered group footer aggregates. One grouped row per label for Status
 /// and one per column for the other aggregate kinds.
 fn summary_rows() -> String {
+    summary_rows_for(
+        &format!("{MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}"),
+        "g.id",
+    )
+}
+
+pub(crate) fn summary_rows_for(predicate: &str, group_key: &str) -> String {
     format!(
-        "SELECT g.id AS group_id, c.id AS column_id,
+        "SELECT {group_key} AS group_id, c.id AS column_id,
                 CASE WHEN c.kind='status' THEN v.value END AS label_id,
                 CASE WHEN c.kind='vote' THEN count(voter.id) ELSE count(*) END AS count_value,
                 to_char(min(v.date_value) FILTER (WHERE c.kind IN ('date','week')), 'YYYY-MM-DD') AS start_value,
@@ -40,8 +47,8 @@ fn summary_rows() -> String {
          LEFT JOIN item_cells v ON (v.column_id,v.item_id)=(c.id,i.id)
          LEFT JOIN LATERAL unnest(CASE WHEN c.kind='vote' THEN v.people END) voter(id) ON true
          WHERE g.board_id=$1 AND g.active AND i.state=0 AND i.parent_item_id IS NULL
-               AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}
-         GROUP BY g.id,c.id,c.kind,label_id"
+               AND {predicate}
+         GROUP BY 1,c.id,c.kind,label_id"
     )
 }
 

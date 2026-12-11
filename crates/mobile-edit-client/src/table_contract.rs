@@ -3,6 +3,8 @@ use super::{Deserialize, SavedItem, Uuid};
 /// A column aggregate over the matching root items in a group.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct GroupColumnSummary {
+    #[serde(default)]
+    pub group_id: Option<String>,
     pub column_id: Uuid,
     pub label_id: Option<String>,
     pub count: usize,
@@ -55,6 +57,10 @@ impl MainTableGroup {
     }
     pub fn items(&self) -> &[SavedItem] {
         &self.items
+    }
+    pub fn replace_loaded_items(&mut self, items: Vec<SavedItem>) {
+        debug_assert!(items.len() <= self.item_count());
+        self.items = items;
     }
     /// The parent row's true subitem total, independent of loaded windows.
     pub fn subitem_count_for(&self, item: Uuid) -> usize {

@@ -3407,14 +3407,11 @@ fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
 }
 
 #[test]
-fn saved_quick_filters_reopen_across_clients_and_keep_personal_names_private() {
-    use boardcraft_mobile_edit_client::{SavedView, ViewFilters};
+fn historical_quick_filters_keep_their_predicates_and_personal_privacy() {
     use selection::SELECTED;
     use serde_json::json;
-    use uuid::Uuid;
-
     let f = Fixture::start();
-    let password = Uuid::new_v4().to_string();
+    let password = uuid::Uuid::new_v4().to_string();
     let member = f.seed_account("reader", &password, Role::Member);
     let catalog = selection::Catalog::new(&f, member);
     let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
@@ -3436,124 +3433,87 @@ fn saved_quick_filters_reopen_across_clients_and_keep_personal_names_private() {
         ("Boardcraft-Web", binding.as_str()),
         ("Origin", origin.as_str()),
     ];
-    let path = format!("/web/api/navigation/boards/{SELECTED}/views");
-    let filters = ViewFilters {
-        status_values: vec!["stuck".into()],
-        include_empty_status: false,
-        group_ids: vec!["main".into()],
-    };
-    let id = Uuid::new_v4();
-    let draft = json!({"id":id,"name":"Scope","filter":"Ink","filters":filters});
-    let reply = send(
-        host.port,
-        "POST",
-        &path,
-        &authority,
-        &pair,
-        &draft.to_string(),
-    );
-    assert_eq!(reply.status, 200);
-    let saved: SavedView = serde_json::from_str(&reply.body).unwrap();
-    assert_eq!(
-        (&saved.filters, saved.shared, saved.owner),
-        (&filters, false, member)
-    );
+    let id = uuid::Uuid::new_v4();
+    let mut db = f.connect();
+    // Historical records are arranged directly; the retired private-creation API is not product behavior.
+    db.execute("INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,status_values,group_ids) VALUES($1,$2,'Scope','Ink',$3,false,ARRAY['stuck'],ARRAY['main'])",&[&id,&SELECTED,&member]).unwrap();
     let token = boardcraft_account::sign_in(&f.schema.config, "reader", &password).unwrap();
     let native = EditClient::with_bearer(host.port, token.encoded()).unwrap();
-    assert_eq!(native.list_views(SELECTED).unwrap(), vec![saved.clone()]);
-    for (name, query) in [
-        ("🎨".repeat(81), String::new()),
-        ("Too long".into(), "🎨".repeat(121)),
-    ] {
-        assert!(matches!(
-            native.create_view_with_filters(SELECTED, Uuid::new_v4(), &name, &query, &filters),
-            Err(boardcraft_mobile_edit_client::EditError::InvalidDraft)
-        ));
-    }
-    for bad in [
-        ViewFilters {
-            status_values: vec!["missing".into()],
-            ..filters.clone()
-        },
-        ViewFilters {
-            group_ids: vec!["missing".into()],
-            ..filters.clone()
-        },
-        ViewFilters {
-            include_empty_status: true,
-            ..filters.clone()
-        },
-    ] {
-        assert!(matches!(
-            native.create_view_with_filters(SELECTED, Uuid::new_v4(), "Bad", "", &bad),
-            Err(boardcraft_mobile_edit_client::EditError::InvalidDraft)
-        ));
-    }
-    let second_password = Uuid::new_v4().to_string();
+    let visible = native.read_view_catalog(SELECTED).unwrap();
+    let saved = visible.views.iter().find(|view| view.id == id).unwrap();
+    assert_eq!(saved.filter, "Ink");
+    assert_eq!(saved.filters.status_values, ["stuck"]);
+    assert!(!saved.shared && saved.settings.is_none());
+    assert!(!saved.issues.is_empty());
+    let second_password = uuid::Uuid::new_v4().to_string();
     let second = f.seed_account("second", &second_password, Role::Member);
-    let mut db = f.connect();
-    db.execute("INSERT INTO workspace_members(workspace_id,account_id) SELECT workspace_id,$2 FROM board_policies WHERE board_id=$1", &[&SELECTED,&second]).unwrap();
+    db.execute("INSERT INTO workspace_members(workspace_id,account_id) SELECT workspace_id,$2 FROM board_policies WHERE board_id=$1",&[&SELECTED,&second]).unwrap();
     db.execute(
-        "INSERT INTO board_subscribers VALUES ($1,$2)",
+        "INSERT INTO board_subscribers VALUES($1,$2)",
         &[&SELECTED, &second],
     )
     .unwrap();
     let token = boardcraft_account::sign_in(&f.schema.config, "second", &second_password).unwrap();
     let other = EditClient::with_bearer(host.port, token.encoded()).unwrap();
-    assert!(other.list_views(SELECTED).unwrap().is_empty());
-    let own = other
-        .create_view_with_filters(
-            SELECTED,
-            Uuid::new_v4(),
-            "Scope",
-            "Sketch",
-            &ViewFilters::default(),
-        )
+    assert!(
+        !other
+            .read_view_catalog(SELECTED)
+            .unwrap()
+            .views
+            .iter()
+            .any(|view| view.id == id)
+    );
+    let own = uuid::Uuid::new_v4();
+    db.execute("INSERT INTO saved_views(id,board_id,name,filter,created_by,shared) VALUES($1,$2,'Scope','Sketch',$3,false)",&[&own,&SELECTED,&second]).unwrap();
+    assert!(
+        other
+            .read_view_catalog(SELECTED)
+            .unwrap()
+            .views
+            .iter()
+            .any(|view| view.id == own)
+    );
+    assert!(
+        !native
+            .read_view_catalog(SELECTED)
+            .unwrap()
+            .views
+            .iter()
+            .any(|view| view.id == own)
+    );
+    db.execute("UPDATE saved_views SET shared=true WHERE id=$1", &[&own])
         .unwrap();
-    assert_eq!(other.list_views(SELECTED).unwrap(), vec![own.clone()]);
-    assert_eq!(native.list_views(SELECTED).unwrap(), vec![saved]);
-    db.execute("UPDATE saved_views SET shared=true WHERE id=$1", &[&own.id])
-        .unwrap();
-    let visible = native.list_views(SELECTED).unwrap();
-    assert_eq!(visible.len(), 2);
-    assert!(visible.iter().any(|view| view.id == own.id && view.shared));
-    // Migration reruns do not erase already-saved filters.
+    let accepted = native.read_view_catalog(SELECTED).unwrap();
+    assert!(
+        accepted
+            .views
+            .iter()
+            .any(|view| view.id == own && view.shared)
+    );
     boardcraft_board::store::migrate(&mut db).unwrap();
-    assert_eq!(native.list_views(SELECTED).unwrap(), visible);
+    assert_eq!(native.read_view_catalog(SELECTED).unwrap(), accepted);
     db.execute("UPDATE accounts SET role='viewer' WHERE id=$1", &[&member])
         .unwrap();
-    assert_eq!(native.list_views(SELECTED).unwrap(), visible);
+    assert_eq!(native.read_view_catalog(SELECTED).unwrap(), accepted);
     assert_eq!(
         send(
             host.port,
             "POST",
-            &path,
+            &format!("/web/api/navigation/boards/{SELECTED}/views"),
             &authority,
             &pair,
-            &draft.to_string()
+            &json!({"id":id,"name":"Retired","filter":""}).to_string()
         )
         .status,
-        403
+        404
     );
     db.execute("UPDATE accounts SET role='member' WHERE id=$1", &[&member])
         .unwrap();
     catalog.membership(&f, false);
     assert!(matches!(
-        native.list_views(SELECTED),
+        native.read_view_catalog(SELECTED),
         Err(boardcraft_mobile_edit_client::EditError::PermissionDenied)
     ));
-    assert_eq!(
-        send(
-            host.port,
-            "POST",
-            &path,
-            &authority,
-            &pair,
-            &draft.to_string()
-        )
-        .status,
-        403
-    );
 }
 
 pub(super) fn check() {

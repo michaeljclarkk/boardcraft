@@ -6,8 +6,8 @@ use boardcraft_mobile_edit_client::{
     WorkspaceAsset, WorkspaceCollaborator,
 };
 use gpui_kit::{
-    AnyWindowHandle, Bounds, InputEvent, MouseButton, ScrollDelta, ScrollEvent, ScrollSource,
-    TestAppContext, TouchEvent, TouchId, TouchPhase, WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, Bounds, InputEvent, MouseButton, ScrollDelta, TestAppContext, TouchEvent,
+    TouchId, TouchPhase, WindowBounds, WindowOptions, point, px, size,
     test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
 use std::{
@@ -1451,6 +1451,8 @@ fn desktop_profile_retains_the_board_and_conflicted_notification_draft(cx: &mut 
         service,
     );
     let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let destination = cx.read(|cx| workspace.read(cx).destination().unwrap());
+    assert!(destination.view_id.is_some());
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
@@ -2087,6 +2089,8 @@ fn time_tracking_history_takes_focus_and_dismisses_before_board_search(cx: &mut 
     );
     cx.update(|cx| cx.set_reduce_motion(true));
     let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let destination = cx.read(|cx| workspace.read(cx).destination().unwrap());
+    assert!(destination.view_id.is_some());
     let search_focus = cx
         .update_window(window, |_, w, cx| {
             let table = workspace.read(cx).table.clone().unwrap();
@@ -2362,7 +2366,16 @@ fn linked_preview_board_destination_uses_shared_workspace_navigation(cx: &mut Te
         assert!(matches!(workspace.read(cx).page, Page::Board));
         assert_eq!(
             workspace.read(cx).destination,
-            Some(BoardDestination::board(target))
+            Some(BoardDestination::view(
+                target,
+                workspace
+                    .read(cx)
+                    .table
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .canonical_main_view_id(cx)
+            ))
         );
         assert!(workspace.read(cx).pending_item.is_none());
     })
@@ -2476,6 +2489,9 @@ fn map_item_details_return_to_the_retained_saved_view_on_desktop_and_mobile(
         let mut settings = boardcraft_mobile_edit_client::ViewSettings::default();
         settings.location_column_id = Some(Uuid::from_u128(306));
         let saved = SavedView {
+            board_id: Uuid::from_u128(201),
+            position: 1,
+            is_main: false,
             issues: Vec::new(),
             id: view,
             name: "CRM Map".into(),
@@ -2640,16 +2656,25 @@ fn map_item_details_return_to_the_retained_saved_view_on_desktop_and_mobile(
             cx.run_until_parked();
             cx.update_window(window, |_, w, cx| {
                 w.render_frame(cx);
-                assert!(w.has_active_sheet(cx));
-                assert!(w.try_find("saved-main-table").is_some());
-                assert!(w.try_find("map-native-settings-sheet").is_none());
+                assert!(w.try_find("native-view-catalogue").is_some());
+                let main = workspace
+                    .read(cx)
+                    .table
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .canonical_main_view_id(cx)
+                    .unwrap();
+                assert!(w.try_find(format!("open-view-{main}")).is_some());
+                // The retained native Filters remain mounted below the picker.
+                assert!(w.try_find("map-native-settings-sheet").is_some());
                 w.click("close-views", cx);
             })
             .unwrap();
             cx.run_until_parked();
             cx.update_window(window, |_, w, cx| {
                 w.render_frame(cx);
-                assert!(!w.has_active_sheet(cx));
+                assert!(w.try_find("native-view-catalogue").is_none());
                 assert!(w.try_find("map-native-settings-sheet").is_some());
                 workspace.update(cx, |view, cx| {
                     // A board opened from Everything still owns its return route.
@@ -2768,7 +2793,8 @@ fn mirror_cross_board_link_emits_one_item_destination_and_back_returns_to_the_so
 ) {
     let (window, visit) = visit(cx);
     let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
-    let source = BoardDestination::board(Uuid::from_u128(201));
+    let source = cx.read(|cx| workspace.read(cx).destination().unwrap());
+    assert!(source.view_id.is_some());
     let target = BoardDestination::board(Uuid::from_u128(202));
     let item = Uuid::from_u128(61);
     let events = Rc::new(RefCell::new(Vec::new()));
@@ -2792,9 +2818,11 @@ fn mirror_cross_board_link_emits_one_item_destination_and_back_returns_to_the_so
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
-        assert_eq!(workspace.read(cx).destination, Some(target));
+        let resolved_target = BoardDestination::view(target.board_id,
+            workspace.read(cx).table.as_ref().unwrap().read(cx).canonical_main_view_id(cx));
+        assert_eq!(workspace.read(cx).destination, Some(resolved_target));
         assert_eq!(w.find("desktop-item-title").label(), Some("Cross-board review"));
-        assert!(matches!(events.borrow().as_slice(), [WorkspaceEvent::LinkedItemChanged { destination, item: Some(opened) }] if *destination == target && *opened == item));
+        assert!(matches!(events.borrow().as_slice(), [WorkspaceEvent::LinkedItemChanged { destination, item: Some(opened) }] if *destination == resolved_target && *opened == item));
         workspace.update(cx, |view, cx| view.navigate_history(Some(source), w, cx));
     }).unwrap();
     cx.run_until_parked();
@@ -2814,6 +2842,9 @@ fn picking_a_saved_view_raises_it_through_the_shared_destination(cx: &mut TestAp
         Session::with_snapshot_and_views_for_tests(
             read(),
             vec![SavedView {
+                board_id: Uuid::from_u128(201),
+                position: 1,
+                is_main: false,
                 issues: Vec::new(),
                 id: view,
                 name: "Reviews".into(),
@@ -2872,6 +2903,16 @@ fn form_results_navigates_to_main_table_and_loads_current_rows(cx: &mut TestAppC
         Some(form_destination),
     );
     let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let main = cx.read(|cx| {
+        workspace
+            .read(cx)
+            .table
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .canonical_main_view_id(cx)
+            .unwrap()
+    });
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         assert_eq!(workspace.read(cx).destination, Some(form_destination));
@@ -2893,7 +2934,10 @@ fn form_results_navigates_to_main_table_and_loads_current_rows(cx: &mut TestAppC
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         let state = workspace.read(cx);
-        assert_eq!(state.destination, Some(BoardDestination::board(board)));
+        assert_eq!(
+            state.destination,
+            Some(BoardDestination::view(board, Some(main)))
+        );
         assert!(matches!(state.page, Page::Board));
         assert_eq!(
             state.table.as_ref().unwrap().read(cx).view_label(),
@@ -2908,6 +2952,242 @@ fn form_results_navigates_to_main_table_and_loads_current_rows(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn catalogue_mobile_selection_keeps_identity_search_and_native_close(cx: &mut TestAppContext) {
+    let board = Uuid::from_u128(201);
+    let active = Uuid::from_u128(708);
+    let main = Uuid::from_u128(700);
+    let views: Vec<SavedView> = (0..9)
+        .map(|n| {
+            serde_json::from_value(serde_json::json!({
+        "id":Uuid::from_u128(700+n),"board_id":board,"name":if n==0 {"Main table"} else {"Map"},
+        "filter":"","shared":true,"owner":Uuid::from_u128(1),"filters":{},
+        "kind":if n==0 {"table"} else {"map"},"settings":{},"revision":1,"issues":[],
+        "position":n,"is_main":n==0
+    })).unwrap()
+        })
+        .collect();
+    let (window, visit) = visit_with_presentation(
+        cx,
+        Session::with_snapshot_and_views_for_tests(read_open(), views),
+        Some(BoardDestination::view(board, Some(active))),
+        Rc::new(Services),
+        UiPresentation::Mobile,
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.simulate_window_resize(window, size(px(390.), px(860.)));
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |workspace, cx| workspace.set_safe_area(24., 24., cx));
+        w.render_frame(cx);
+        w.click("mobile-views-open", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let panel = w.find("native-view-catalogue").bounds();
+        assert_eq!(panel.top(), px(116.));
+        assert_eq!(panel.bottom(), px(836.));
+        assert_eq!(panel.size.width, px(390.));
+        assert_eq!(w.find("view-picker-header").bounds().size.height, px(68.));
+        assert!((w.find("view-picker-title").bounds().center().x - px(195.)).abs() < px(1.));
+        assert_eq!(w.find("close-views").bounds().size, size(px(48.), px(48.)));
+        let search = w.find("view-search").bounds();
+        assert_eq!(
+            search.top(),
+            w.find("view-picker-header").bounds().bottom() + px(12.)
+        );
+        assert_eq!(search.size.height, px(48.));
+        assert!(w.try_find("add-view-Map").is_none());
+        w.click("view-search", cx);
+        w.input("MAP", cx);
+        w.render_frame(cx);
+        assert!(w.try_find(format!("open-view-{main}")).is_none());
+        for n in 701..=708 {
+            assert_eq!(
+                w.find(format!("open-view-{}", Uuid::from_u128(n))).label(),
+                Some(if n == 708 { "Map, selected" } else { "Map" })
+            );
+        }
+        w.click(format!("open-view-{}", Uuid::from_u128(701)), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            workspace.read(cx).destination(),
+            Some(BoardDestination::view(board, Some(Uuid::from_u128(701))))
+        );
+        assert!(w.try_find("native-view-catalogue").is_none());
+        w.click("mobile-views-open", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("view-search").value(), Some(""));
+        assert!(w.find(format!("open-view-{main}")).visible());
+        w.click("close-views", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("native-view-catalogue").is_none());
+        w.click("mobile-views-open", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("native-view-catalogue").is_none());
+        assert!(matches!(workspace.read(cx).page, Page::Board));
+        assert_eq!(
+            workspace.read(cx).destination(),
+            Some(BoardDestination::view(board, Some(Uuid::from_u128(701))))
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn canonical_catalogue_tabs_keep_overflow_active_and_keyboard_selection(cx: &mut TestAppContext) {
+    let board = Uuid::from_u128(201);
+    let views: Vec<SavedView> = (0..9).map(|n| serde_json::from_value(serde_json::json!({
+        "id":Uuid::from_u128(700+n),"board_id":board,"name":if n==0 {"Main table".into()} else {format!("Map {n}")},
+        "filter":"","shared":true,"owner":Uuid::from_u128(1),"filters":{},
+        "kind":if n==0 {"table"} else {"map"},"settings":{},"revision":1,"issues":[],
+        "position":n,"is_main":n==0
+    })).unwrap()).collect();
+    let active = Uuid::from_u128(708);
+    let main = Uuid::from_u128(700);
+    let (window, visit) = visit_with(
+        cx,
+        Session::with_snapshot_and_views_for_tests(read_open(), views),
+        Some(BoardDestination::view(board, Some(active))),
+    );
+    cx.simulate_window_resize(window, size(px(560.), px(860.)));
+    cx.run_until_parked();
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let linked_events = Rc::new(RefCell::new(Vec::new()));
+    let _linked_subscription = cx.update(|cx| {
+        let events = linked_events.clone();
+        cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, _| {
+            if matches!(event, WorkspaceEvent::LinkedItemChanged { .. }) {
+                events.borrow_mut().push(event.clone());
+            }
+        })
+    });
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find(format!("view-tab-{active}")).visible());
+        assert_eq!(w.find(format!("view-tab-{active}")).selected(), Some(true));
+        assert!(w.find("all-board-views").visible());
+        w.click(format!("view-tab-{active}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.press("home", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            workspace.read(cx).destination(),
+            Some(BoardDestination::view(board, Some(main)))
+        );
+        assert!(
+            matches!(workspace.read(cx).page, Page::Board),
+            "{}",
+            workspace.read(cx).message
+        );
+        assert_eq!(w.find(format!("view-tab-{main}")).selected(), Some(true));
+        assert!(w.find(format!("row-{}", Uuid::from_u128(59))).visible());
+        w.press("end", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            workspace.read(cx).destination(),
+            Some(BoardDestination::view(board, Some(active)))
+        );
+        assert!(w.find(format!("view-tab-{active}")).visible());
+        w.click(format!("view-menu-{active}"), cx);
+        w.render_frame(cx);
+        let rename = w.find_by_label("Rename view");
+        w.click(rename.path().last().unwrap().clone(), cx);
+        w.render_frame(cx);
+        assert!(w.find("view-inline-rename").visible());
+        w.press("secondary-a", cx);
+        w.input("Do not save this name", cx);
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("view-inline-rename").is_none());
+        assert_eq!(w.find(format!("view-tab-{active}")).label(), Some("Map 8"));
+        workspace.update(cx, |workspace, cx| {
+            workspace.navigate(Some(BoardDestination::board(board)), w, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            workspace.read(cx).destination(),
+            Some(BoardDestination::view(board, Some(active)))
+        );
+        assert_eq!(w.find(format!("view-tab-{active}")).selected(), Some(true));
+        assert!(w.find(format!("view-tab-{active}")).visible());
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_linked_item_address(
+                BoardDestination::board(board),
+                Uuid::from_u128(59),
+                w,
+                cx,
+            )
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let workspace = workspace.read(cx);
+        assert!(workspace.linked_item_open);
+        assert!(matches!(linked_events.borrow().as_slice(),
+            [WorkspaceEvent::LinkedItemChanged { destination, item: Some(item) }]
+                if *destination == BoardDestination::view(board, Some(active)) && *item == Uuid::from_u128(59)));
+        assert_eq!(
+            workspace.destination(),
+            Some(BoardDestination::view(board, Some(active)))
+        );
+        assert_eq!(
+            format!(
+                "{}/pulses/{}",
+                workspace.destination().unwrap().web_path(),
+                Uuid::from_u128(59)
+            ),
+            format!(
+                "/web/boards/{board}/views/{active}/pulses/{}",
+                Uuid::from_u128(59)
+            )
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn deep_linked_view_applies_its_saved_filters(cx: &mut TestAppContext) {
     let view = Uuid::from_u128(302);
     let (window, visit) = visit_with(
@@ -2915,6 +3195,9 @@ fn deep_linked_view_applies_its_saved_filters(cx: &mut TestAppContext) {
         Session::with_snapshot_and_views_for_tests(
             read(),
             vec![SavedView {
+                board_id: Uuid::from_u128(201),
+                position: 1,
+                is_main: false,
                 issues: Vec::new(),
                 id: view,
                 name: "Blank".into(),
@@ -2985,6 +3268,9 @@ fn large_saved_view_pages_its_combined_filters_and_returns_to_main_table(cx: &mu
         ..Default::default()
     };
     let saved = SavedView {
+        board_id: Uuid::from_u128(201),
+        position: 1,
+        is_main: false,
         issues: Vec::new(),
         id: view,
         name: "Blocked releases".into(),
@@ -3028,6 +3314,7 @@ fn large_saved_view_pages_its_combined_filters_and_returns_to_main_table(cx: &mu
         let start = if named { 3000_u128 } else { 2000_u128 };
         let items = (offset..(offset + 48).min(count))
             .map(|ordinal| SavedItem {
+                group_id: None,
                 parent_item_id: None,
                 id: Uuid::from_u128(start + ordinal as u128),
                 title: if named {
@@ -3111,22 +3398,27 @@ fn large_saved_view_pages_its_combined_filters_and_returns_to_main_table(cx: &mu
         let table = workspace.read(cx).table.as_ref().unwrap().read(cx);
         assert_eq!(table.row_window_position(502).0, Some(last));
         assert!(w.find(format!("row-{last}")).visible());
+        let main = table.canonical_main_view_id(cx).unwrap();
         w.scroll(
             "content-scroll",
             ScrollDelta::Pixels(point(px(0.), px(1_000_000.))),
             cx,
         );
-        w.click("board-views", cx);
-        w.render_frame(cx);
-        w.click("saved-main-table", cx);
+        w.click(format!("view-tab-{main}"), cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         let workspace = workspace.read(cx);
-        assert_eq!(workspace.destination, Some(BoardDestination::board(board)));
         let table = workspace.table.as_ref().unwrap().read(cx);
+        assert_eq!(
+            workspace.destination,
+            Some(BoardDestination::view(
+                board,
+                table.canonical_main_view_id(cx)
+            ))
+        );
         assert_eq!(table.view_label(), "Main table");
         assert_eq!(table.filters(), &ViewFilters::default());
         assert_eq!(w.find("board-search-input").value(), Some(""));
@@ -3254,7 +3546,16 @@ fn name_submission_blocks_share_and_navigation_until_it_settles(cx: &mut TestApp
         assert!(matches!(workspace.read(cx).page, Page::Board));
         assert_eq!(
             workspace.read(cx).destination,
-            Some(BoardDestination::board(Uuid::from_u128(201)))
+            Some(BoardDestination::view(
+                Uuid::from_u128(201),
+                workspace
+                    .read(cx)
+                    .table
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .canonical_main_view_id(cx)
+            ))
         );
         window.press("escape", cx);
         assert!(matches!(workspace.read(cx).page, Page::Board));

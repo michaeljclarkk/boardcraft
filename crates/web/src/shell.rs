@@ -344,11 +344,29 @@ impl Shell {
                     WorkspaceEvent::BoardChanged(destination) => {
                         let path = destination
                             .map_or_else(|| "/web/".to_owned(), BoardDestination::web_path);
-                        push_address(&path);
+                        if matches!((browser_address(), destination),
+                            (BrowserAddress::Board(current), Some(next))
+                                if current.board_id == next.board_id && current.view_id.is_none()
+                                    && next.view_id.is_some())
+                            && let Some(history) = web_sys::window().and_then(|window| window.history().ok())
+                        {
+                            let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
+                        } else {
+                            push_address(&path);
+                        }
                     }
                     WorkspaceEvent::LinkedItemChanged { destination, item } => {
                         if let Some(item) = item {
-                            push_address(&format!("{}/pulses/{item}", destination.web_path()));
+                            let path = format!("{}/pulses/{item}", destination.web_path());
+                            if matches!(browser_address(), BrowserAddress::LinkedItem(current, current_item)
+                                if current.board_id == destination.board_id && current.view_id.is_none()
+                                    && destination.view_id.is_some() && current_item == *item)
+                                && let Some(history) = web_sys::window().and_then(|window| window.history().ok())
+                            {
+                                let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
+                            } else {
+                                push_address(&path);
+                            }
                         } else if matches!(browser_address(), BrowserAddress::LinkedItem(current, _) if current == *destination)
                             && let Some(history) = web_sys::window().and_then(|window| window.history().ok())
                         {

@@ -457,7 +457,7 @@ pub fn submit_board_form(
             form_revision:row.get(6),success_title:row.get(7),success_message:row.get(8),
             submit_again:if row.get::<_,String>(9)=="button" {FormSubmitAgainMode::Button}else{FormSubmitAgainMode::None}});
     }
-    let row=db.query_opt("SELECT settings::text,revision FROM saved_views WHERE board_id=$1 AND id=$2 AND kind='form' AND(shared OR created_by=$3)",&[&board.as_uuid(),&view,&actor])?.ok_or_else(||reject("NOT_FOUND","This form is no longer available on this board."))?;
+    let row=db.query_opt("SELECT settings::text,revision FROM saved_views WHERE board_id=$1 AND id=$2 AND kind='form' AND NOT deleted AND(shared OR created_by=$3)",&[&board.as_uuid(),&view,&actor])?.ok_or_else(||reject("NOT_FOUND","This form is no longer available on this board."))?;
     let revision: i64 = row.get(1);
     if revision != input.expected_revision {
         return Err(reject(

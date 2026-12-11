@@ -143,6 +143,8 @@ impl GraphqlContext {
         include_column_summaries: bool,
         search: &str,
         filters: &ViewFilters,
+        view_id: Option<Uuid>,
+        view_settings: Option<String>,
     ) -> FieldResult<GqlBoardSnapshot> {
         let board = BoardId::new(requested).ok_or_else(|| status_error(ApiError::Status(404)))?;
         if self.mode == Mode::Scoped && (board != self.board || !include_items) {
@@ -154,13 +156,7 @@ impl GraphqlContext {
             access::Operation::SelectedRead
         };
         let mut db = self.db.lock().map_err(|_| internal())?;
-        let isolation =
-            if !include_column_summaries && search.is_empty() && *filters == ViewFilters::default()
-            {
-                postgres::IsolationLevel::ReadCommitted
-            } else {
-                postgres::IsolationLevel::RepeatableRead
-            };
+        let isolation = postgres::IsolationLevel::RepeatableRead;
         let mut tx = db
             .build_transaction()
             .isolation_level(isolation)
@@ -185,73 +181,95 @@ impl GraphqlContext {
                 }
                 Err(status) => return Err(status_error(ApiError::from(status))),
             };
-        let map_error = |error| match error {
-            store::GroupReadError::Missing => status_error(ApiError::Status(404)),
-            store::GroupReadError::TooLarge => internal(),
-            store::GroupReadError::Database(_) => internal(),
-        };
-        // The paged structure read carries its footer aggregates. Reading both
-        // in one statement keeps groups, counts and summaries on one snapshot
-        // instead of a second aggregate scan.
-        let fused = !include_items && include_column_summaries && can_read_summaries;
-        let (board_revision, view_revision, groups, mut summaries) = if fused {
-            let (board_revision, view_revision, groups, summaries) =
-                store::load_main_table_structure_summaries(&mut tx, board, search, filters)
-                    .map_err(map_error)?;
-            let mut by_group = HashMap::<_, Vec<_>>::new();
-            for summary in summaries {
-                by_group
+        let input = table_query_input(
+            &mut tx,
+            board,
+            self.account.id,
+            view_id,
+            view_settings,
+            search,
+            filters,
+        )?;
+        let projection =
+            boardcraft_board::views::table_structure(&mut tx, board, self.account.id, &input)
+                .map_err(table_error)?;
+        let board_revision = projection.board_revision;
+        let view_revision = projection.saved_view.revision;
+        let saved_view = Some(
+            serde_json::from_value(
+                serde_json::to_value(&projection.saved_view).map_err(|_| internal())?,
+            )
+            .map_err(|_| internal())?,
+        );
+        let view_groups = serde_json::from_value(
+            serde_json::to_value(&projection.view_groups).map_err(|_| internal())?,
+        )
+        .map_err(|_| internal())?;
+        let issues = projection.issues;
+        let mut column_summaries = Vec::new();
+        let mut summary_groups = HashMap::<String, Vec<GqlGroupColumnSummary>>::new();
+        if include_column_summaries && can_read_summaries {
+            for summary in projection.summaries {
+                let value = GqlGroupColumnSummary {
+                    group_id: Some(summary.group_id.clone()),
+                    column_id: summary.column_id,
+                    label_id: summary.label_id,
+                    count: i32::try_from(summary.count).map_err(|_| internal())?,
+                    start: summary.start,
+                    end: summary.end,
+                    value: summary.value,
+                };
+                summary_groups
                     .entry(summary.group_id)
                     .or_default()
-                    .push(GqlGroupColumnSummary {
-                        column_id: summary.column_id,
-                        label_id: summary.label_id,
-                        count: i32::try_from(summary.count).map_err(|_| internal())?,
-                        start: summary.start,
-                        end: summary.end,
-                        value: summary.value,
-                    });
+                    .push(value.clone());
+                column_summaries.push(value);
             }
-            (board_revision, view_revision, groups, Some(by_group))
-        } else {
-            let snapshot = if include_items {
-                store::load_main_table(&mut tx, board)
-            } else {
-                store::load_main_table_structure_with_filters(&mut tx, board, search, filters)
-            };
-            let (board_revision, view_revision, groups) = snapshot.map_err(map_error)?;
-            let summaries = if include_column_summaries && can_read_summaries {
-                let mut by_group = HashMap::<_, Vec<_>>::new();
-                for summary in store::load_main_table_summaries(&mut tx, board, search, filters)
-                    .map_err(|_| internal())?
-                {
-                    by_group
-                        .entry(summary.group_id)
-                        .or_default()
-                        .push(GqlGroupColumnSummary {
-                            column_id: summary.column_id,
-                            label_id: summary.label_id,
-                            count: i32::try_from(summary.count).map_err(|_| internal())?,
-                            start: summary.start,
-                            end: summary.end,
-                            value: summary.value,
-                        });
-                }
-                Some(by_group)
-            } else {
-                None
-            };
-            (board_revision, view_revision, groups, summaries)
-        };
-        let search_revision = store::main_table_filter_revision(&mut tx, board, search, filters)
-            .map_err(|_| internal())?;
+        }
+        let mut summaries = include_column_summaries.then_some(summary_groups);
+        let mut groups = projection.groups;
+        let search_revision = Some(projection.search_revision);
+        let mut group_ids = HashMap::new();
         let rows = if include_items {
-            store::load_items(&mut tx, board)
-                .map_err(|_| internal())?
-                .ok_or_else(|| status_error(ApiError::Status(404)))?
+            let page = boardcraft_board::views::table_window(
+                &mut tx,
+                board,
+                self.account.id,
+                &input,
+                0,
+                128,
+                None,
+            )
+            .map_err(table_error)?;
+            page.items
+                .into_iter()
+                .map(|item| {
+                    group_ids.insert(item.id, item.group_id.clone());
+                    store::StoredItem {
+                        id: ItemId::new(item.id).expect("stored identity"),
+                        title: item.title,
+                        revision: item.revision,
+                        parent_item_id: item.parent_item_id,
+                    }
+                })
+                .collect::<Vec<_>>()
         } else {
             Vec::new()
         };
+        // Physical definitions remain available for commands even when display buckets differ.
+        for item in &rows {
+            if let Some(group) = groups
+                .iter_mut()
+                .find(|group| group.id == group_ids[&item.id.as_uuid()])
+            {
+                group.items.push(store::StoredItem {
+                    id: item.id,
+                    title: item.title.clone(),
+                    revision: item.revision,
+                    parent_item_id: item.parent_item_id,
+                });
+            }
+        }
         let record = tx
             .query_one(
                 "SELECT b.id, COALESCE(p.workspace_id, b.id), COALESCE(p.name, 'Board'),
@@ -281,15 +299,6 @@ impl GraphqlContext {
             favorite: record.get(9),
             subscriber_ids: record.get(10),
         };
-        let group_ids: std::collections::HashMap<Uuid, String> = groups
-            .iter()
-            .flat_map(|group| {
-                group
-                    .items
-                    .iter()
-                    .map(move |item| (item.id.as_uuid(), group.id.clone()))
-            })
-            .collect();
         let mut subitem_counts = HashMap::<String, Vec<GqlSubitemCount>>::new();
         for (item_id, group_id, count) in
             store::load_subitem_counts(&mut tx, board).map_err(|_| internal())?
@@ -353,6 +362,10 @@ impl GraphqlContext {
             groups,
             items,
             search_revision,
+            saved_view,
+            view_groups,
+            issues,
+            column_summaries,
         })
     }
 
@@ -712,6 +725,8 @@ impl Query {
         #[graphql(default = false)] include_column_summaries: bool,
         search: Option<String>,
         filters: Option<GqlViewFilters>,
+        view_id: Option<Uuid>,
+        view_settings: Option<String>,
     ) -> FieldResult<GqlBoardSnapshot> {
         let search = main_table_search(search.as_deref())?;
         let filters = main_table_filters(filters)?;
@@ -724,6 +739,8 @@ impl Query {
             include_column_summaries,
             search,
             &filters,
+            view_id,
+            view_settings,
         )
     }
 
@@ -735,6 +752,8 @@ impl Query {
         search: Option<String>,
         filters: Option<GqlViewFilters>,
         item_id: Option<Uuid>,
+        view_id: Option<Uuid>,
+        view_settings: Option<String>,
     ) -> FieldResult<GqlMainTableWindow> {
         if context.mode == Mode::Scoped {
             return Err(status_error(ApiError::Status(404)));
@@ -761,23 +780,31 @@ impl Query {
         .map_err(|status| status_error(ApiError::from(status)))?;
         let search = main_table_search(search.as_deref())?;
         let filters = main_table_filters(filters)?;
-        let (board_revision, view_revision, offset, items) =
-            store::load_main_table_window_with_filters(
-                &mut tx,
-                board,
-                i64::from(offset),
-                i64::from(limit),
-                search,
-                &filters,
-                item_id,
-            )
-            .map_err(|error| match error {
-                store::GroupReadError::Missing => status_error(ApiError::Status(404)),
-                _ => internal(),
-            })?;
-        let search_revision = store::main_table_filter_revision(&mut tx, board, search, &filters)
-            .map_err(|_| internal())?;
-        let ids: Vec<_> = items.iter().map(|item| item.id.as_uuid()).collect();
+        let input = table_query_input(
+            &mut tx,
+            board,
+            context.account.id,
+            view_id,
+            view_settings,
+            search,
+            &filters,
+        )?;
+        let page = boardcraft_board::views::table_window(
+            &mut tx,
+            board,
+            context.account.id,
+            &input,
+            i64::from(offset),
+            i64::from(limit),
+            item_id,
+        )
+        .map_err(table_error)?;
+        let board_revision = page.board_revision;
+        let view_revision = page.view_revision;
+        let offset = page.offset;
+        let items = page.items;
+        let search_revision = Some(page.search_revision);
+        let ids: Vec<_> = items.iter().map(|item| item.id).collect();
         let projection = store::read_column_window(&mut tx, board, &ids)
             .map_err(|error| status_error(column_cells::error(error)))?;
         let columns = column_cells::project_table(
@@ -799,10 +826,10 @@ impl Query {
             .into_iter()
             .map(|item| {
                 Ok(GqlSavedItem {
-                    id: item.id.as_uuid(),
+                    id: item.id,
                     title: item.title,
                     revision: i32_revision(item.revision)?,
-                    group_id: None,
+                    group_id: Some(item.group_id),
                     parent_item_id: item.parent_item_id,
                 })
             })
@@ -825,6 +852,8 @@ impl Query {
         board_id: Uuid,
         group_id: String,
         search: Option<String>,
+        view_id: Option<Uuid>,
+        view_settings: Option<String>,
     ) -> FieldResult<GqlGroupSelection> {
         if context.mode == Mode::Scoped {
             return Err(status_error(ApiError::Status(404)));
@@ -847,28 +876,36 @@ impl Query {
             access::Operation::SelectedRead,
         )
         .map_err(|status| status_error(ApiError::from(status)))?;
-        let (board_revision, view_revision, items) =
-            store::load_main_table_group_selection(&mut tx, board, &group_id, search).map_err(
-                |error| match error {
-                    store::GroupReadError::Missing => status_error(ApiError::Status(404)),
-                    store::GroupReadError::TooLarge => FieldError::new(
-                        "This group has more than 10,000 matching items. Narrow the view before selecting the group.",
-                        graphql_value!({ "http": 422 }),
-                    ),
-                    store::GroupReadError::Database(_) => internal(),
-                },
-            )?;
-        let search_revision =
-            store::main_table_search_revision(&mut tx, board, search).map_err(|_| internal())?;
+        let input = table_query_input(
+            &mut tx,
+            board,
+            context.account.id,
+            view_id,
+            view_settings,
+            search,
+            &ViewFilters::default(),
+        )?;
+        let selected = boardcraft_board::views::table_group_selection(
+            &mut tx,
+            board,
+            context.account.id,
+            &input,
+            &group_id,
+        )
+        .map_err(table_error)?;
+        let board_revision = selected.board_revision;
+        let view_revision = selected.view_revision;
+        let items = selected.items;
+        let search_revision = Some(selected.search_revision);
         tx.commit().map_err(|_| internal())?;
         let items = items
             .into_iter()
             .map(|item| {
                 Ok(GqlSavedItem {
-                    id: item.id.as_uuid(),
+                    id: item.id,
                     title: item.title,
                     revision: i32_revision(item.revision)?,
-                    group_id: Some(group_id.clone()),
+                    group_id: Some(item.group_id),
                     parent_item_id: item.parent_item_id,
                 })
             })
@@ -888,6 +925,8 @@ impl Query {
         anchor_id: Uuid,
         target_id: Uuid,
         search: Option<String>,
+        view_id: Option<Uuid>,
+        view_settings: Option<String>,
     ) -> FieldResult<GqlRangeSelection> {
         if context.mode == Mode::Scoped {
             return Err(status_error(ApiError::Status(404)));
@@ -909,31 +948,36 @@ impl Query {
             access::Operation::SelectedRead,
         )
         .map_err(|status| status_error(ApiError::from(status)))?;
-        let range = store::load_main_table_range_selection(&mut tx, board, anchor, target, search)
-            .map_err(|error| match error {
-                store::SelectionRangeError::Missing => status_error(ApiError::Status(404)),
-                store::SelectionRangeError::DifferentParents => FieldError::new(
-                    "Shift-select between parent items, or between subitems of the same parent.",
-                    graphql_value!({ "http": 422, "code": "selection_parent" }),
-                ),
-                store::SelectionRangeError::TooLarge => FieldError::new(
-                    "Select up to 10,000 items at a time.",
-                    graphql_value!({ "http": 422 }),
-                ),
-                store::SelectionRangeError::Database(_) => internal(),
-            })?;
-        let search_revision =
-            store::main_table_search_revision(&mut tx, board, search).map_err(|_| internal())?;
+        let input = table_query_input(
+            &mut tx,
+            board,
+            context.account.id,
+            view_id,
+            view_settings,
+            search,
+            &ViewFilters::default(),
+        )?;
+        let range = boardcraft_board::views::table_range_selection(
+            &mut tx,
+            board,
+            context.account.id,
+            &input,
+            anchor.as_uuid(),
+            target.as_uuid(),
+        )
+        .map_err(table_error)?;
+        let search_revision = Some(range.selection.search_revision);
         tx.commit().map_err(|_| internal())?;
         let items = range
+            .selection
             .items
             .into_iter()
             .map(|item| {
                 Ok(GqlSavedItem {
-                    id: item.id.as_uuid(),
+                    id: item.id,
                     title: item.title,
                     revision: i32_revision(item.revision)?,
-                    group_id: None,
+                    group_id: Some(item.group_id),
                     parent_item_id: item.parent_item_id,
                 })
             })
@@ -941,8 +985,8 @@ impl Query {
         Ok(GqlRangeSelection {
             anchor_id,
             target_id,
-            board_revision: i32_revision(range.board_revision)?,
-            view_revision: i32_revision(range.view_revision)?,
+            board_revision: i32_revision(range.selection.board_revision)?,
+            view_revision: i32_revision(range.selection.view_revision)?,
             search_revision,
             items,
             groups: range
@@ -974,10 +1018,10 @@ impl Query {
         Ok(item)
     }
 
-    fn saved_views(context: &GraphqlContext, board_id: Uuid) -> FieldResult<Vec<GqlSavedView>> {
+    fn view_catalog(context: &GraphqlContext, board_id: Uuid) -> FieldResult<GqlViewCatalog> {
         payload(context.call(
             Method::Get,
-            format!("/navigation/boards/{board_id}/views"),
+            format!("/navigation/boards/{board_id}/views/catalogue"),
             None,
         )?)
     }
@@ -1698,14 +1742,60 @@ impl Mutation {
         )?)
     }
 
-    fn save_view(
+    fn save_board_view(
         context: &GraphqlContext,
         board_id: Uuid,
         input: String,
     ) -> FieldResult<GqlSavedView> {
         payload(context.call_text(
-            Method::Post,
+            Method::Put,
             format!("/navigation/boards/{board_id}/views"),
+            &input,
+        )?)
+    }
+    fn duplicate_board_view(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        view_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlSavedView> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/views/{view_id}/duplicate"),
+            &input,
+        )?)
+    }
+    fn delete_board_view(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        view_id: Uuid,
+        input: String,
+    ) -> FieldResult<bool> {
+        payload(context.call_text(
+            Method::Delete,
+            format!("/navigation/boards/{board_id}/views/{view_id}"),
+            &input,
+        )?)
+    }
+    fn select_board_view(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        view_id: Uuid,
+    ) -> FieldResult<GqlViewCatalog> {
+        payload(context.call(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/views/{view_id}/select"),
+            None,
+        )?)
+    }
+    fn reorder_board_views(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlViewCatalog> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/views/reorder"),
             &input,
         )?)
     }
@@ -2624,6 +2714,67 @@ fn internal() -> FieldError<DefaultScalarValue> {
     )
 }
 
+fn table_error(error: boardcraft_board::views::ViewError) -> FieldError {
+    use boardcraft_board::views::ViewError;
+    match error {
+        ViewError::Validation(code) => {
+            FieldError::new(code, graphql_value!({"http":422,"code":code}))
+        }
+        ViewError::Database(error) => {
+            log::error!("table projection sqlstate={:?}", error.code());
+            internal()
+        }
+        error => status_error(ApiError::Status(crate::view_error(error))),
+    }
+}
+fn table_query_input(
+    tx: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    actor: Uuid,
+    view_id: Option<Uuid>,
+    settings: Option<String>,
+    search: &str,
+    filters: &ViewFilters,
+) -> FieldResult<boardcraft_board::views::TableViewQuery> {
+    use boardcraft_board::views::*;
+    let mut input = TableViewQuery {
+        view_id,
+        settings: settings
+            .map(|raw| serde_json::from_str(&raw).map_err(|_| bad_input()))
+            .transpose()?,
+    };
+    if !search.is_empty() || *filters != ViewFilters::default() {
+        let catalog = read_catalog(tx, board, actor).map_err(table_error)?;
+        let saved = catalog
+            .views
+            .iter()
+            .find(|view| view.id == view_id.unwrap_or(catalog.selected_view_id))
+            .ok_or_else(|| status_error(ApiError::Status(404)))?;
+        let mut effective = input
+            .settings
+            .take()
+            .or_else(|| saved.settings.clone())
+            .ok_or_else(|| table_error(ViewError::Validation("view_legacy_settings")))?;
+        if !search.is_empty() {
+            effective.search = search.into();
+        }
+        if filters.include_empty_status {
+            return Err(table_error(ViewError::Validation("view_legacy_settings")));
+        }
+        if !filters.group_ids.is_empty() {
+            effective.group_ids = filters.group_ids.clone();
+        }
+        if !filters.status_values.is_empty() {
+            let id:Uuid=tx.query_opt("SELECT id FROM board_columns WHERE board_id=$1 AND kind='status' AND state=0 ORDER BY position,id LIMIT 1",&[&board.as_uuid()]).map_err(|_|internal())?.ok_or_else(bad_input)?.get(0);
+            let mut filter = ViewFilter::new(id.to_string(), ViewFilterOperator::Equals);
+            filter.values = filters.status_values.clone();
+            effective.filters.push(filter);
+        }
+        input.settings = Some(effective);
+    }
+    Ok(input)
+}
+
 fn main_table_search(search: Option<&str>) -> FieldResult<&str> {
     let search = search.unwrap_or_default();
     if search.encode_utf16().count() > 240 {
@@ -2822,9 +2973,9 @@ fn is_large_map_request(request: &GraphQLRequest<DefaultScalarValue>, schema: &S
     else {
         return false;
     };
-    // A larger envelope is only for one Map settings operation. In particular,
+    // A larger envelope is only for one operation carrying canonical view settings.
     // additional aliased fields, other operations and root fragments cannot admit an
-    // unrelated large write under a Map field's allowance.
+    // unrelated large write under a view settings allowance.
     let [Definition::Operation(operation)] = document.as_slice() else {
         return false;
     };
@@ -2833,11 +2984,20 @@ fn is_large_map_request(request: &GraphQLRequest<DefaultScalarValue>, schema: &S
     };
     matches!(
         (operation.item.operation_type, field.item.name.item),
-        (OperationType::Mutation, "saveMapView" | "saveVisualView")
-            | (
-                OperationType::Query,
-                "mapReport" | "visualReport" | "viewFacets"
-            )
+        (
+            OperationType::Mutation,
+            "saveMapView" | "saveVisualView" | "saveBoardView"
+        ) | (
+            OperationType::Query,
+            "mapReport"
+                | "visualReport"
+                | "chartReport"
+                | "viewFacets"
+                | "board"
+                | "mainTableWindow"
+                | "groupSelection"
+                | "rangeSelection"
+        )
     )
 }
 
@@ -2846,9 +3006,15 @@ mod map_admission_tests {
     use super::*;
 
     #[test]
-    fn larger_graphql_envelopes_only_admit_a_single_map_settings_operation() {
+    fn larger_graphql_envelopes_only_admit_a_single_view_settings_operation() {
         let schema = schema();
         for document in [
+            "mutation { saveBoardView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
+            "query { board(boardId: \"00000000-0000-4000-8000-000000000001\", viewSettings: \"{}\") { issues } }",
+            "query { mainTableWindow(boardId: \"00000000-0000-4000-8000-000000000001\", offset:0, limit:1, viewSettings: \"{}\") { offset } }",
+            "query { groupSelection(boardId: \"00000000-0000-4000-8000-000000000001\", groupId: \"main\", viewSettings: \"{}\") { groupId } }",
+            "query { rangeSelection(boardId: \"00000000-0000-4000-8000-000000000001\", anchorId: \"00000000-0000-4000-8000-000000000002\", targetId: \"00000000-0000-4000-8000-000000000003\", viewSettings: \"{}\") { anchorId } }",
+            "query { chartReport(boardId: \"00000000-0000-4000-8000-000000000001\", viewId: \"00000000-0000-4000-8000-000000000002\", input: \"{}\") { viewId } }",
             "mutation { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
             "query { mapReport(boardId: \"00000000-0000-4000-8000-000000000001\", viewId: \"00000000-0000-4000-8000-000000000002\", input: \"{}\") { matchedItems } }",
             "query { viewFacets(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { matchedItems } }",
@@ -2860,8 +3026,8 @@ mod map_admission_tests {
         }
         for document in [
             "query { viewPrincipals(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
-            "mutation { saveView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
-            "mutation { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } other: saveView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
+            "mutation { renameItem(boardId: \"00000000-0000-4000-8000-000000000001\", itemId: \"00000000-0000-4000-8000-000000000002\", input: \"{}\") { id } }",
+            "mutation { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } other: saveBoardView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
             "mutation { ...Write } fragment Write on Mutation { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
             "mutation A { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } } query B { __typename }",
         ] {
