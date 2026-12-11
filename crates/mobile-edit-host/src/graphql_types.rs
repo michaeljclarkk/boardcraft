@@ -562,6 +562,10 @@ pub(crate) enum GqlViewKind {
     Kanban,
     #[graphql(name = "calendar")]
     Calendar,
+    #[graphql(name = "timeline")]
+    Timeline,
+    #[graphql(name = "gantt")]
+    Gantt,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

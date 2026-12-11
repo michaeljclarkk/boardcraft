@@ -485,7 +485,9 @@ fn new_visual_settings(
         .iter()
         .filter(|column| match kind {
             ViewKind::Kanban => column.kind == ColumnKind::Status,
-            ViewKind::Calendar => matches!(column.kind, ColumnKind::Date | ColumnKind::Timeline),
+            ViewKind::Calendar | ViewKind::Timeline | ViewKind::Gantt => {
+                matches!(column.kind, ColumnKind::Date | ColumnKind::Timeline)
+            }
             _ => false,
         })
         .min_by_key(|column| (column.position, column.id))
@@ -495,7 +497,9 @@ fn new_visual_settings(
             settings.status_column_id = source;
             settings.group_by_column_id = source;
         }
-        ViewKind::Calendar => settings.date_column_id = source,
+        ViewKind::Calendar | ViewKind::Timeline | ViewKind::Gantt => {
+            settings.date_column_id = source
+        }
         ViewKind::Map => {
             settings.configuration_note =
                 Some("Choose a Location column in Settings to configure this map.".into())
@@ -714,11 +718,19 @@ impl ViewsDialog {
         self.creation_kind = Some(kind);
         let label = match kind {
             boardcraft_mobile_edit_client::ViewKind::Calendar => "Calendar",
+            boardcraft_mobile_edit_client::ViewKind::Timeline => "Timeline",
+            boardcraft_mobile_edit_client::ViewKind::Gantt => "Gantt",
             boardcraft_mobile_edit_client::ViewKind::Kanban => "Kanban",
             _ => "Map",
         };
         let name = self.name.read(cx).value().trim().to_owned();
-        let name = if name.is_empty() || kind == boardcraft_mobile_edit_client::ViewKind::Calendar {
+        let name = if name.is_empty()
+            || matches!(
+                kind,
+                boardcraft_mobile_edit_client::ViewKind::Calendar
+                    | boardcraft_mobile_edit_client::ViewKind::Timeline
+                    | boardcraft_mobile_edit_client::ViewKind::Gantt
+            ) {
             label.to_owned()
         } else {
             name
@@ -951,6 +963,28 @@ impl Render for ViewsDialog {
                                 w,
                                 cx,
                             )
+                        })),
+                )
+                .child(
+                    Button::new("add-timeline-view")
+                        .with_size(self.control_size(cx))
+                        .label("Add Timeline")
+                        .disabled(self.pending || self.uncertain.is_some())
+                        .on_click(cx.listener(|dialog, _, w, cx| {
+                            dialog.add_visual(
+                                boardcraft_mobile_edit_client::ViewKind::Timeline,
+                                w,
+                                cx,
+                            )
+                        })),
+                )
+                .child(
+                    Button::new("add-gantt-view")
+                        .with_size(self.control_size(cx))
+                        .label("Add Gantt")
+                        .disabled(self.pending || self.uncertain.is_some())
+                        .on_click(cx.listener(|dialog, _, w, cx| {
+                            dialog.add_visual(boardcraft_mobile_edit_client::ViewKind::Gantt, w, cx)
                         })),
                 )
                 .child(div().font_semibold().child("Save current view"))
@@ -1415,7 +1449,7 @@ mod tests {
     };
 
     #[test]
-    fn calendar_creation_uses_first_date_or_timeline_and_keeps_missing_setup_explicit() {
+    fn date_view_creation_uses_first_date_or_timeline_and_keeps_missing_setup_explicit() {
         use boardcraft_mobile_edit_client::{BoardColumn, ViewKind};
         let column = |id: u128, kind: &str, position: i64| -> BoardColumn {
             serde_json::from_value(serde_json::json!({"id":Uuid::from_u128(id),"title":kind,"kind":kind,"position":position,"width":160,"revision":1})).unwrap()
@@ -1425,13 +1459,15 @@ mod tests {
             column(2, "date", 2),
             column(3, "timeline", 1),
         ];
-        let settings = new_visual_settings(ViewKind::Calendar, &columns);
-        assert_eq!(settings.date_column_id, Some(Uuid::from_u128(3)));
-        assert_eq!(settings.end_date_column_id, None);
-        assert_eq!(settings.configuration_note, None);
-        let missing = new_visual_settings(ViewKind::Calendar, &columns[..1]);
-        assert_eq!(missing.date_column_id, None);
-        assert_eq!(missing.configuration_note, None);
+        for kind in [ViewKind::Calendar, ViewKind::Timeline, ViewKind::Gantt] {
+            let settings = new_visual_settings(kind, &columns);
+            assert_eq!(settings.date_column_id, Some(Uuid::from_u128(3)));
+            assert_eq!(settings.end_date_column_id, None);
+            assert_eq!(settings.configuration_note, None);
+            let missing = new_visual_settings(kind, &columns[..1]);
+            assert_eq!(missing.date_column_id, None);
+            assert_eq!(missing.configuration_note, None);
+        }
         let kanban = new_visual_settings(ViewKind::Kanban, &columns);
         assert_eq!(kanban.status_column_id, Some(Uuid::from_u128(1)));
         assert_eq!(kanban.group_by_column_id, kanban.status_column_id);
@@ -1699,13 +1735,23 @@ mod tests {
                 last,
                 gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
                     gpui_kit::px(0.),
-                    gpui_kit::px(-900.),
+                    gpui_kit::px(-200.),
                 )),
                 cx,
             );
             w.render_frame(cx);
             assert!(w.find("add-kanban-view").visible());
             assert!(w.find("add-calendar-view").visible());
+            assert!(w.find("add-timeline-view").visible());
+            assert!(w.find("add-gantt-view").visible());
+            w.scroll(
+                "add-gantt-view",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-900.),
+                )),
+                cx,
+            );
             assert!(w.find("close-views").visible());
             w.click("close-views", cx);
             assert!(!table.read(cx).views_open);
