@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 28
+percent: 35
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -19,6 +19,8 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [ ] All supported views.
 
 ## Notes
+
+2026-12-11: Calendar now shares `ViewScreen`, canonical settings, filtered census, personal drafts and revision review with Map/Kanban on Windows, Chrome and Android. All three displayed the five-item overlap and full day list, then the matched Date/End date fixture with inclusive ranges, status colors, reversed-date warning and one unscheduled item. Final builds visibly confirm compact left-aligned day controls, the Today circle and the mobile body's single horizontal owner. Chrome's revision 3 save refreshed an open pristine phone selector; Windows retained its revision 2 draft with overwrite disabled, reviewed the newer definition and discarded it. Android restored Date/End date/Status at revision 4, observed by both desktop clients. Reports now carry their exact canonical saved definition so controls and cards cannot silently use different revisions. Twenty-eight focused shared checks, three final rendered-bounds checks, client/HTTP checks and all three builds pass. Views **28 → 35%** after visible verification. Exact native month-input/popup presentation, live large-page/permission/regional variants, full shell geometry and the other view/catalogue gaps remain open; this is not full Calendar/Views parity. [Calendar evidence and fixture dates](../docs/workflows.md#2026-12-11--calendar-on-the-linked-demo-boards). Concurrent sessions `/root/kanban_ui` and `/root/kanban_platform`, plus `/root/views_rules`, all GPT-6.1 Sol high.
 
 2026-12-11: Kanban now uses the same shared `ViewScreen` as Map, canonical settings/filters, personal drafts and revision review. Windows, Chrome and the dedicated Pixel displayed the linked Venues fixture's Working on it/Done/Stuck/Blank counts 0/0/1/4. Native status drag and Alt-arrow changes, lane creation/archive, item return, Me filtering, hidden People preview/Discard and cross-client shared saves were observed. A stale revision 3 save against revision 4 retained the draft; expanded review scrolled to a working Discard, and the original all-column settings were restored at revision 5. Browser entry text survived reload; Android text survived a signed update/cold restart and its keyboard Enter created one card, subsequently archived. Final Windows/WASM/signed Android builds pass, as do 15 focused shared checks, the client operation check and Kanban/Map HTTP checks. Views **20 → 28%** after these observations. Remaining Kanban gaps include profile-image avatars and unverified touch card dragging/drag-over appearance; full shell geometry and broader catalogue/presets/creation/order/defaults, Calendar/Timeline/Gantt/Charts/Forms remain open. [Kanban evidence](../docs/workflows.md#2026-12-11--kanban-on-the-linked-demo-boards). Concurrent `/root/kanban_ui` and `/root/kanban_platform`, with owner-authorized `/root/views_rules`, all GPT-6.1 Sol high.
 

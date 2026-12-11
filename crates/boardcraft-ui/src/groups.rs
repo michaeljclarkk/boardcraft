@@ -2014,7 +2014,7 @@ impl Table {
 
     pub(super) fn accept_kanban_report(
         &mut self,
-        report: &boardcraft_mobile_edit_client::KanbanReport,
+        report: &boardcraft_mobile_edit_client::VisualReport,
     ) {
         if report.board_id != self.board {
             return;
@@ -2041,7 +2041,7 @@ impl Table {
     pub(super) fn kanban_item_menu(
         &mut self,
         menu: PopupMenu,
-        card: &boardcraft_mobile_edit_client::KanbanCard,
+        card: &boardcraft_mobile_edit_client::VisualItem,
         cx: &mut Context<Self>,
     ) -> PopupMenu {
         self.selection_records.insert(
@@ -2073,7 +2073,7 @@ impl Table {
 
     pub(super) fn kanban_change_status(
         &mut self,
-        card: &boardcraft_mobile_edit_client::KanbanCard,
+        card: &boardcraft_mobile_edit_client::VisualItem,
         column: Uuid,
         label: Option<String>,
         w: &mut Window,

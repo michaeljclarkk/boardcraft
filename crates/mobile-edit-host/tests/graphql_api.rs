@@ -80,6 +80,318 @@ fn payload(reply: &Value, field: &str) -> Value {
 }
 
 #[test]
+fn calendar_visual_reports_keep_raw_dates_colors_and_personal_calendar_context() {
+    use boardcraft_mobile_edit_client::{
+        EditClient, EditError, SaveVisualView, UserWeekStart, ViewKind, ViewSettings, ViewSort,
+        ViewSortDirection, ViewValidation, VisualQuery,
+    };
+    let f = Fixture::with_titles(["Alpha", "Missing end"]);
+    let owner = f.seed_account("calendar-owner", "password", Role::Owner);
+    f.set_creator(owner);
+    let host =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "calendar-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Calendar',0,true,false)",&[&workspace,&owner]).unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Calendar',position=0 WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    db.execute("INSERT INTO personal_profiles(account_id,time_zone,week_start) VALUES($1,'America/Los_Angeles','sunday')",&[&owner]).unwrap();
+    let (start, end, timeline) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for (id, title, kind, position) in [
+        (start, "Starts", "date", 1_i64),
+        (end, "Ends", "date", 2),
+        (timeline, "Interval", "timeline", 3),
+    ] {
+        db.execute(
+            "INSERT INTO board_columns(id,board_id,title,kind,position) VALUES($1,$2,$3,$4,$5)",
+            &[&id, &f.board, &title, &kind, &position],
+        )
+        .unwrap();
+    }
+    let status: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 AND kind='status'",
+            &[&f.board],
+        )
+        .unwrap()
+        .get(0);
+    let reversed = Uuid::new_v4();
+    let missing_start = Uuid::new_v4();
+    let child = Uuid::new_v4();
+    db.execute("INSERT INTO board_items(id,board_id,group_id,title,position) VALUES($1,$3,'main','Reversed',2),($2,$3,'main','Missing start',3)",&[&reversed,&missing_start,&f.board]).unwrap();
+    db.execute("INSERT INTO board_items(id,board_id,group_id,title,position,parent_item_id) VALUES($1,$2,'main','Child',4,$3)",&[&child,&f.board,&FIRST]).unwrap();
+    for (item, column, date, clock) in [
+        (FIRST, start, "2026-12-10", "23:45:00"),
+        (FIRST, end, "2026-12-12", "00:00:00"),
+        (SECOND, start, "2026-12-11", "01:00:00"),
+        (reversed, start, "2026-12-20", "12:00:00"),
+        (reversed, end, "2026-12-19", "13:00:00"),
+        (missing_start, end, "2026-12-22", "00:00:00"),
+        (child, start, "2026-12-11", "00:00:00"),
+    ] {
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,date_value,time_value) VALUES($1,$2,$3,'date',1,$4::text::date,$5::text::time)",&[&f.board,&column,&item,&date,&clock]).unwrap();
+    }
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,timeline_start,timeline_end) VALUES($1,$2,$3,'timeline',1,'2026-11-30','2026-12-02')",&[&f.board,&timeline,&FIRST]).unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,value) VALUES($1,$2,$3,'status',1,'working')",&[&f.board,&status,&FIRST]).unwrap();
+    db.execute(
+        "UPDATE board_groups SET colour='#123456' WHERE board_id=$1 AND id='main'",
+        &[&f.board],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE status_labels SET color='#fdab3d' WHERE column_id=$1 AND key='working'",
+        &[&status],
+    )
+    .unwrap();
+    let rejected_id = Uuid::new_v4();
+    let missing = SaveVisualView::new(
+        rejected_id,
+        "Calendar".into(),
+        0,
+        ViewKind::Calendar,
+        ViewSettings::default(),
+    );
+    assert_eq!(
+        client.save_visual_view(f.board, &missing),
+        Err(EditError::ViewValidation(ViewValidation::DateColumn))
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM saved_views WHERE id=$1",
+            &[&rejected_id]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        0
+    );
+    let mut noted = missing.clone();
+    noted.settings.configuration_note = Some("Review imported date configuration.".into());
+    let noted = client.save_visual_view(f.board, &noted).unwrap();
+    let setup = client
+        .read_visual_report(f.board, noted.id, &VisualQuery::saved())
+        .unwrap();
+    assert!(setup.cards.is_empty() && !setup.issues.is_empty());
+    assert_eq!(setup.saved_view, noted);
+    let mut invalid = SaveVisualView::new(
+        Uuid::new_v4(),
+        "End only".into(),
+        0,
+        ViewKind::Calendar,
+        ViewSettings::default(),
+    );
+    invalid.settings.end_date_column_id = Some(end);
+    invalid.settings.configuration_note = Some("Imported".into());
+    assert_eq!(
+        client.save_visual_view(f.board, &invalid),
+        Err(EditError::ViewValidation(ViewValidation::EndDate))
+    );
+    invalid.settings.date_column_id = Some(status);
+    assert_eq!(
+        client.save_visual_view(f.board, &invalid),
+        Err(EditError::ViewValidation(ViewValidation::DateColumn))
+    );
+    let mut settings = ViewSettings::default();
+    settings.date_column_id = Some(start);
+    settings.end_date_column_id = Some(end);
+    settings.status_column_id = Some(status);
+    settings.sorts = vec![ViewSort::new("$name")];
+    let id = Uuid::new_v4();
+    let draft = SaveVisualView::new(id, "Dates".into(), 0, ViewKind::Calendar, settings.clone());
+    let saved = client.save_visual_view(f.board, &draft).unwrap();
+    assert_eq!(saved.kind, ViewKind::Calendar);
+    assert_eq!(saved.settings.as_ref().unwrap().group_by_column_id, None);
+    let report = client
+        .read_visual_report(f.board, id, &VisualQuery::saved())
+        .unwrap();
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    assert_eq!(report.saved_view, saved);
+    assert_eq!(report.saved_view.revision, report.view_revision);
+    assert_eq!(report.matched_items, 4);
+    assert_eq!(report.cards.len(), 4);
+    assert!(report.lanes.is_empty());
+    assert_eq!(report.time_zone, "America/Los_Angeles");
+    assert_eq!(report.week_start, UserWeekStart::Sunday);
+    let today: String = db
+        .query_one(
+            "SELECT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'America/Los_Angeles','YYYY-MM-DD')",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(report.today, today);
+    let first = report.cards.iter().find(|card| card.id == FIRST).unwrap();
+    assert_eq!(first.start_date.as_deref(), Some("2026-12-10"));
+    assert_eq!(first.end_date.as_deref(), Some("2026-12-12"));
+    assert_eq!(first.color, "#fdab3d");
+    let second = report.cards.iter().find(|card| card.id == SECOND).unwrap();
+    assert_eq!(second.start_date.as_deref(), Some("2026-12-11"));
+    assert_eq!(second.end_date, None);
+    assert_eq!(second.color, "#123456");
+    let mut group_colors = settings.clone();
+    group_colors.status_column_id = None;
+    let group_colors = client
+        .read_visual_report(f.board, id, &VisualQuery::preview(group_colors))
+        .unwrap();
+    assert!(
+        group_colors
+            .cards
+            .iter()
+            .all(|card| card.color == "#123456")
+    );
+    let reversed_card = report
+        .cards
+        .iter()
+        .find(|card| card.id == reversed)
+        .unwrap();
+    assert_eq!(reversed_card.start_date.as_deref(), Some("2026-12-20"));
+    assert_eq!(reversed_card.end_date.as_deref(), Some("2026-12-19"));
+    let unscheduled = report
+        .cards
+        .iter()
+        .find(|card| card.id == missing_start)
+        .unwrap();
+    assert!(unscheduled.start_date.is_none());
+    assert_eq!(unscheduled.end_date.as_deref(), Some("2026-12-22"));
+    let mut preview = settings.clone();
+    preview.search = "Alpha".into();
+    preview.hidden_column_ids = vec![start.to_string()];
+    let filtered = client
+        .read_visual_report(f.board, id, &VisualQuery::preview(preview))
+        .unwrap();
+    assert_eq!(filtered.matched_items, 1);
+    assert_eq!(
+        filtered.saved_view, saved,
+        "a personal preview returns canonical settings, never its preview"
+    );
+    assert_eq!(filtered.cards[0].start_date, first.start_date);
+    assert_eq!(
+        client
+            .read_visual_report(f.board, id, &VisualQuery::saved())
+            .unwrap()
+            .matched_items,
+        4
+    );
+    let mut interval = settings.clone();
+    interval.date_column_id = Some(timeline);
+    let intervals = client
+        .read_visual_report(f.board, id, &VisualQuery::preview(interval))
+        .unwrap();
+    let first_interval = intervals
+        .cards
+        .iter()
+        .find(|card| card.id == FIRST)
+        .unwrap();
+    assert_eq!(first_interval.start_date.as_deref(), Some("2026-11-30"));
+    assert_eq!(first_interval.end_date.as_deref(), Some("2026-12-02"));
+    let mut imported_end = settings.clone();
+    imported_end.end_date_column_id = Some(timeline);
+    let imported = client
+        .read_visual_report(f.board, id, &VisualQuery::preview(imported_end))
+        .unwrap();
+    assert_eq!(
+        imported
+            .cards
+            .iter()
+            .find(|card| card.id == FIRST)
+            .unwrap()
+            .end_date
+            .as_deref(),
+        Some("2026-11-30")
+    );
+    let mut updated = draft.clone();
+    updated.expected_revision = saved.revision;
+    updated.settings.sorts[0].direction = ViewSortDirection::Desc;
+    let accepted = client.save_visual_view(f.board, &updated).unwrap();
+    assert_eq!(accepted.revision, 2);
+    assert_eq!(
+        client.save_visual_view(f.board, &updated),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(client.save_visual_view(f.board, &draft).unwrap(), accepted);
+    let peer = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let mut peer_draft = updated.clone();
+    peer_draft.name = "Peer configured".into();
+    peer_draft.expected_revision = accepted.revision;
+    peer_draft.settings.date_column_id = Some(timeline);
+    let peer_saved = peer.save_visual_view(f.board, &peer_draft).unwrap();
+    let refreshed = client
+        .read_visual_report(f.board, id, &VisualQuery::saved())
+        .unwrap();
+    assert_eq!(refreshed.saved_view, peer_saved);
+    assert_eq!(refreshed.view_revision, peer_saved.revision);
+    assert_eq!(
+        refreshed
+            .saved_view
+            .settings
+            .as_ref()
+            .unwrap()
+            .date_column_id,
+        Some(timeline)
+    );
+    assert_eq!(
+        refreshed
+            .cards
+            .iter()
+            .find(|card| card.id == FIRST)
+            .unwrap()
+            .start_date
+            .as_deref(),
+        Some("2026-11-30")
+    );
+    let mut retained_preview = settings.clone();
+    retained_preview.search = "Alpha".into();
+    let retained = client
+        .read_visual_report(f.board, id, &VisualQuery::preview(retained_preview))
+        .unwrap();
+    assert_eq!(
+        retained.saved_view, peer_saved,
+        "peer metadata stays canonical while local draft dates are evaluated"
+    );
+    assert_eq!(retained.view_revision, peer_saved.revision);
+    assert_eq!(retained.cards[0].start_date.as_deref(), Some("2026-12-10"));
+    assert!(
+        retained
+            .saved_view
+            .settings
+            .as_ref()
+            .unwrap()
+            .search
+            .is_empty()
+    );
+    assert_eq!(
+        client.save_visual_view(f.board, &draft).unwrap(),
+        peer_saved
+    );
+    db.execute("UPDATE personal_profiles SET time_zone='Invalid time zone',week_start='monday' WHERE account_id=$1",&[&owner]).unwrap();
+    let fallback = client
+        .read_visual_report(f.board, id, &VisualQuery::saved())
+        .unwrap();
+    assert_eq!(fallback.time_zone, "Australia/Brisbane");
+    assert_eq!(fallback.week_start, UserWeekStart::Monday);
+    assert_eq!(
+        fallback
+            .cards
+            .iter()
+            .find(|card| card.id == FIRST)
+            .unwrap()
+            .start_date,
+        Some("2026-11-30".into())
+    );
+    db.execute("UPDATE board_columns SET state=1 WHERE id=$1", &[&timeline])
+        .unwrap();
+    let unavailable = client
+        .read_visual_report(f.board, id, &VisualQuery::saved())
+        .unwrap();
+    assert!(unavailable.cards.is_empty() && !unavailable.issues.is_empty());
+    assert_eq!(unavailable.saved_view, peer_saved);
+}
+
+#[test]
 fn kanban_views_keep_real_groups_and_recover_accepted_lane_creation() {
     let f = Fixture::with_titles(["Alpha", "Zulu"]);
     let owner = f.seed_account("kanban-owner", "password", Role::Owner);
@@ -116,23 +428,23 @@ fn kanban_views_keep_real_groups_and_recover_accepted_lane_creation() {
         assert_eq!(response.status, 200, "{}", response.body);
         json_body(&response)
     };
-    let save = "mutation($b:UUID!,$i:String!){saveKanbanView(boardId:$b,input:$i){id kind revision settings{statusColumnId groupByColumnId}}}";
+    let save = "mutation($b:UUID!,$i:String!){saveVisualView(boardId:$b,input:$i){id kind revision settings{statusColumnId groupByColumnId}}}";
     let settings =
         json!({"status_column_id":status,"sorts":[{"column_id":"$name","direction":"desc"}]});
     let saved = call(
         save,
-        json!({"b":f.board,"i":json!({"id":id,"name":"Workflow","expected_revision":0,"settings":settings}).to_string()}),
+        json!({"b":f.board,"i":json!({"id":id,"name":"Workflow","expected_revision":0,"kind":"kanban","settings":settings}).to_string()}),
     );
     assert!(saved.get("errors").is_none(), "{saved}");
-    assert_eq!(saved["data"]["saveKanbanView"]["kind"], "kanban");
+    assert_eq!(saved["data"]["saveVisualView"]["kind"], "kanban");
     assert_eq!(
-        saved["data"]["saveKanbanView"]["settings"]["groupByColumnId"],
+        saved["data"]["saveVisualView"]["settings"]["groupByColumnId"],
         status.to_string()
     );
-    let report = "query($b:UUID!,$v:UUID!,$i:String!){kanbanReport(boardId:$b,viewId:$v,input:$i){matchedItems issues peopleColumnId peopleColumnName lanes{id name total} cards{id name revision groupId statusLabelId people}}}";
+    let report = "query($b:UUID!,$v:UUID!,$i:String!){visualReport(boardId:$b,viewId:$v,input:$i){matchedItems issues peopleColumnId peopleColumnName lanes{id name total} cards{id name revision groupId statusLabelId people}}}";
     let accepted = call(report, json!({"b":f.board,"v":id,"i":"{}"}));
     assert!(accepted.get("errors").is_none(), "{accepted}");
-    let accepted = &accepted["data"]["kanbanReport"];
+    let accepted = &accepted["data"]["visualReport"];
     assert_eq!(accepted["matchedItems"], 2);
     assert_eq!(accepted["cards"][0]["name"], "Zulu");
     assert_eq!(accepted["cards"][1]["people"], json!([owner.to_string()]));
@@ -153,8 +465,8 @@ fn kanban_views_keep_real_groups_and_recover_accepted_lane_creation() {
         json!({"b":f.board,"v":id,"i":json!({"settings":{"status_column_id":status,"group_by_column_id":status,"search":"Alpha","hidden_column_ids":[people.to_string()]}}).to_string()}),
     );
     assert!(preview.get("errors").is_none(), "{preview}");
-    assert_eq!(preview["data"]["kanbanReport"]["matchedItems"], 1);
-    assert!(preview["data"]["kanbanReport"]["peopleColumnId"].is_null());
+    assert_eq!(preview["data"]["visualReport"]["matchedItems"], 1);
+    assert!(preview["data"]["visualReport"]["peopleColumnId"].is_null());
     for sort in [json!({"column_id":status}), json!({"column_id":people})] {
         let sorted = call(
             report,
@@ -162,7 +474,7 @@ fn kanban_views_keep_real_groups_and_recover_accepted_lane_creation() {
         );
         assert!(sorted.get("errors").is_none(), "{sorted}");
         assert_eq!(
-            sorted["data"]["kanbanReport"]["cards"][0]["id"],
+            sorted["data"]["visualReport"]["cards"][0]["id"],
             FIRST.to_string()
         );
     }
@@ -214,7 +526,7 @@ fn kanban_views_keep_real_groups_and_recover_accepted_lane_creation() {
     assert!(stale.get("errors").is_some(), "{stale}");
     let invalid = call(
         save,
-        json!({"b":f.board,"i":json!({"id":Uuid::new_v4(),"name":"Invalid","expected_revision":0,"settings":{"status_column_id":people}}).to_string()}),
+        json!({"b":f.board,"i":json!({"id":Uuid::new_v4(),"name":"Invalid","expected_revision":0,"kind":"kanban","settings":{"status_column_id":people}}).to_string()}),
     );
     assert!(invalid.get("errors").is_some(), "{invalid}");
     db.execute(
@@ -262,22 +574,50 @@ fn kanban_views_keep_real_groups_and_recover_accepted_lane_creation() {
     db.execute("INSERT INTO board_items(id,board_id,group_id,title,position) SELECT gen_random_uuid(),$1,'main','Overflow card',generate_series(4,50004)",&[&f.board]).unwrap();
     let bounded = call(report, json!({"b":f.board,"v":id,"i":"{}"}));
     assert!(bounded.get("errors").is_none(), "{bounded}");
-    assert_eq!(bounded["data"]["kanbanReport"]["matchedItems"], 50004);
-    assert_eq!(bounded["data"]["kanbanReport"]["cards"], json!([]));
-    assert_eq!(bounded["data"]["kanbanReport"]["lanes"], json!([]));
+    assert_eq!(bounded["data"]["visualReport"]["matchedItems"], 50004);
+    assert_eq!(bounded["data"]["visualReport"]["cards"], json!([]));
+    assert_eq!(bounded["data"]["visualReport"]["lanes"], json!([]));
     assert!(
-        bounded["data"]["kanbanReport"]["issues"][0]
+        bounded["data"]["visualReport"]["issues"][0]
             .as_str()
             .unwrap()
             .contains("50,000")
     );
+    db.execute("DELETE FROM board_items WHERE id IN (SELECT id FROM board_items WHERE board_id=$1 AND title='Overflow card' ORDER BY id LIMIT 4)",&[&f.board]).unwrap();
+    {
+        let mut tx = db
+            .build_transaction()
+            .isolation_level(postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .unwrap();
+        let complete = boardcraft_board::views::visual_report(
+            &mut tx,
+            BoardId::new(f.board).unwrap(),
+            owner,
+            id,
+            boardcraft_board::views::VisualQuery { settings: None },
+            boardcraft_board::views::VisualContext {
+                today: "2026-12-11".into(),
+                time_zone: "Australia/Brisbane".into(),
+                week_start: boardcraft_board::views::UserWeekStart::Monday,
+            },
+        )
+        .unwrap();
+        assert!(complete.issues.is_empty(), "{:?}", complete.issues);
+        assert_eq!(complete.matched_items, 50_000);
+        assert_eq!(complete.cards.len(), 50_000);
+        assert_eq!(
+            complete.lanes.iter().map(|lane| lane.total).sum::<usize>(),
+            50_000
+        );
+    }
     db.execute("UPDATE board_columns SET state=1 WHERE id=$1", &[&status])
         .unwrap();
     let unavailable = call(report, json!({"b":f.board,"v":id,"i":"{}"}));
     assert!(unavailable.get("errors").is_none(), "{unavailable}");
-    assert_eq!(unavailable["data"]["kanbanReport"]["cards"], json!([]));
+    assert_eq!(unavailable["data"]["visualReport"]["cards"], json!([]));
     assert!(
-        !unavailable["data"]["kanbanReport"]["issues"]
+        !unavailable["data"]["visualReport"]["issues"]
             .as_array()
             .unwrap()
             .is_empty()

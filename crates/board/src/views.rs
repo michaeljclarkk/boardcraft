@@ -195,19 +195,42 @@ pub fn save_map(
     save_visual(db, board, owner, administrator, draft, "map")
 }
 
-pub type KanbanViewDraft = MapViewDraft;
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisualViewDraft {
+    pub id: Uuid,
+    pub name: String,
+    pub expected_revision: i64,
+    pub kind: String,
+    pub settings: ViewSettings,
+}
 
-pub fn save_kanban(
+pub fn save_visual_view(
     db: &mut impl GenericClient,
     board: BoardId,
     owner: Uuid,
     administrator: bool,
-    mut draft: KanbanViewDraft,
+    mut draft: VisualViewDraft,
 ) -> Result<SavedView, ViewError> {
-    if draft.settings.group_by_column_id.is_none() {
+    if !matches!(draft.kind.as_str(), "kanban" | "calendar") {
+        return Err(ViewError::Invalid);
+    }
+    if draft.kind == "kanban" && draft.settings.group_by_column_id.is_none() {
         draft.settings.group_by_column_id = draft.settings.status_column_id;
     }
-    save_visual(db, board, owner, administrator, draft, "kanban")
+    save_visual(
+        db,
+        board,
+        owner,
+        administrator,
+        MapViewDraft {
+            id: draft.id,
+            name: draft.name,
+            expected_revision: draft.expected_revision,
+            settings: draft.settings,
+        },
+        &draft.kind,
+    )
 }
 
 fn save_visual(
@@ -292,6 +315,9 @@ fn save_visual(
         {
             return Err(ViewError::Validation("view_kanban"));
         }
+        if kind == "calendar" && draft.settings.date_column_id.is_none() {
+            return Err(ViewError::Validation("view_date_column"));
+        }
     }
     let revision = if previous.is_some() {
         draft
@@ -326,7 +352,21 @@ fn save_visual(
     })
 }
 
-pub type KanbanQuery = MapQuery;
+pub type VisualQuery = MapQuery;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserWeekStart {
+    #[default]
+    Monday,
+    Sunday,
+}
+
+pub struct VisualContext {
+    pub today: String,
+    pub time_zone: String,
+    pub week_start: UserWeekStart,
+}
 
 #[derive(Debug, Serialize)]
 pub struct KanbanLane {
@@ -337,46 +377,54 @@ pub struct KanbanLane {
 }
 
 #[derive(Debug, Serialize)]
-pub struct KanbanCard {
+pub struct VisualItem {
     pub id: Uuid,
     pub name: String,
     pub revision: i64,
     pub group_id: String,
     pub status_label_id: Option<String>,
     pub people: Vec<String>,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub color: String,
 }
 
 #[derive(Debug, Serialize)]
-pub struct KanbanReport {
+pub struct VisualReport {
     pub board_id: Uuid,
     pub view_id: Uuid,
     pub view_revision: i64,
+    pub saved_view: SavedView,
     pub board_revision: i64,
     pub matched_items: usize,
     pub lanes: Vec<KanbanLane>,
-    pub cards: Vec<KanbanCard>,
+    pub cards: Vec<VisualItem>,
     pub people_column_id: Option<Uuid>,
     pub people_column_name: Option<String>,
     pub issues: Vec<String>,
+    pub today: String,
+    pub time_zone: String,
+    pub week_start: UserWeekStart,
 }
 
-pub fn kanban_report(
+pub fn visual_report(
     db: &mut impl GenericClient,
     board: BoardId,
     account: Uuid,
     view: Uuid,
-    query: KanbanQuery,
-) -> Result<KanbanReport, ViewError> {
+    query: VisualQuery,
+    context: VisualContext,
+) -> Result<VisualReport, ViewError> {
     let saved = list(db, board, account)?
         .into_iter()
-        .find(|saved| saved.id == view && saved.kind == "kanban")
+        .find(|saved| saved.id == view && matches!(saved.kind.as_str(), "kanban" | "calendar"))
         .ok_or(ViewError::Missing)?;
     let preview = query.settings.is_some();
     let settings = query
         .settings
-        .or(saved.settings)
+        .or_else(|| saved.settings.clone())
         .ok_or(ViewError::Invalid)?;
-    query::kanban_report(db, board, account, view, saved.revision, &settings, preview)
+    query::visual_report(db, board, account, saved, &settings, preview, context)
 }
 
 #[derive(Clone, Debug, Deserialize)]

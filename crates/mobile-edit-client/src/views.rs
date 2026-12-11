@@ -9,6 +9,7 @@ pub enum ViewKind {
     Table,
     Map,
     Kanban,
+    Calendar,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +159,8 @@ pub struct ViewSettings {
     pub search: String,
     pub location_column_id: Option<Uuid>,
     pub status_column_id: Option<Uuid>,
+    pub date_column_id: Option<Uuid>,
+    pub end_date_column_id: Option<Uuid>,
     pub configuration_note: Option<String>,
     pub filters: Vec<ViewFilter>,
     pub filter_mode: ViewFilterMode,
@@ -266,6 +269,8 @@ pub enum ViewValidation {
     GroupBy,
     Location,
     Kanban,
+    DateColumn,
+    EndDate,
     CollapsedGroups,
     CollapsedUnique,
     Widths,
@@ -314,6 +319,8 @@ impl ViewValidation {
             "view_group_by" => Self::GroupBy,
             "view_location" => Self::Location,
             "view_kanban" => Self::Kanban,
+            "view_date_column" => Self::DateColumn,
+            "view_end_date" => Self::EndDate,
             "view_collapsed_groups" => Self::CollapsedGroups,
             "view_collapsed_unique" => Self::CollapsedUnique,
             "view_widths" => Self::Widths,
@@ -443,6 +450,14 @@ impl ViewValidation {
             Self::Kanban => (
                 "view_kanban",
                 "Choose the same Status column for Kanban and Group by.",
+            ),
+            Self::DateColumn => (
+                "view_date_column",
+                "Choose a Date or Timeline column to configure this view.",
+            ),
+            Self::EndDate => (
+                "view_end_date",
+                "Choose a start-date column before an end-date column.",
             ),
             Self::CollapsedGroups => ("view_collapsed_groups", "Choose this view's status groups."),
             Self::CollapsedUnique => ("view_collapsed_unique", "Use distinct collapsed groups."),
@@ -577,27 +592,6 @@ impl SaveMapView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
-pub struct SaveKanbanView {
-    pub id: Uuid,
-    pub name: String,
-    pub expected_revision: i64,
-    pub settings: ViewSettings,
-}
-
-impl SaveKanbanView {
-    pub fn new(id: Uuid, name: String, expected_revision: i64, settings: ViewSettings) -> Self {
-        Self {
-            id,
-            name,
-            expected_revision,
-            settings,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
 pub struct MapQuery {
     pub settings: Option<ViewSettings>,
 }
@@ -616,11 +610,11 @@ impl MapQuery {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
-pub struct KanbanQuery {
+pub struct VisualQuery {
     pub settings: Option<ViewSettings>,
 }
 
-impl KanbanQuery {
+impl VisualQuery {
     pub fn saved() -> Self {
         Self { settings: None }
     }
@@ -629,6 +623,43 @@ impl KanbanQuery {
             settings: Some(settings),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SaveVisualView {
+    pub id: Uuid,
+    pub name: String,
+    pub expected_revision: i64,
+    pub kind: ViewKind,
+    pub settings: ViewSettings,
+}
+
+impl SaveVisualView {
+    pub fn new(
+        id: Uuid,
+        name: String,
+        expected_revision: i64,
+        kind: ViewKind,
+        settings: ViewSettings,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            expected_revision,
+            kind,
+            settings,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserWeekStart {
+    #[default]
+    Monday,
+    Sunday,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -671,29 +702,42 @@ pub struct KanbanLane {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
-pub struct KanbanCard {
+pub struct VisualItem {
     pub id: Uuid,
     pub name: String,
     pub revision: i64,
     pub group_id: String,
     pub status_label_id: Option<String>,
     pub people: Vec<String>,
+    #[serde(default)]
+    pub start_date: Option<String>,
+    #[serde(default)]
+    pub end_date: Option<String>,
+    #[serde(default)]
+    pub color: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
-pub struct KanbanReport {
+pub struct VisualReport {
     pub board_id: Uuid,
     pub view_id: Uuid,
     pub view_revision: i64,
+    pub saved_view: SavedView,
     pub board_revision: i64,
     pub matched_items: usize,
     pub lanes: Vec<KanbanLane>,
-    pub cards: Vec<KanbanCard>,
+    pub cards: Vec<VisualItem>,
     pub issues: Vec<String>,
     pub people_column_id: Option<Uuid>,
     pub people_column_name: Option<String>,
+    #[serde(default)]
+    pub today: String,
+    #[serde(default)]
+    pub time_zone: String,
+    #[serde(default)]
+    pub week_start: UserWeekStart,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -796,42 +840,45 @@ impl super::EditClient {
         Ok(saved)
     }
 
-    pub fn read_kanban_report(
+    pub fn read_visual_report(
         &self,
         board: Uuid,
         view: Uuid,
-        query: &KanbanQuery,
-    ) -> Result<KanbanReport, super::EditError> {
-        let (report, _): (KanbanReport, _) = self.gql_as(
+        query: &VisualQuery,
+    ) -> Result<VisualReport, super::EditError> {
+        let (report, _): (VisualReport, _) = self.gql_as(
             "POST",
-            &format!("/navigation/boards/{board}/views/{view}/kanban"),
+            &format!("/navigation/boards/{board}/views/{view}/visual"),
             Some(serde_json::to_value(query).map_err(|_| super::EditError::InvalidDraft)?),
         )?;
         if report.board_id != board
             || report.view_id != view
             || report.view_revision < 1
             || report.board_revision < 1
+            || report.saved_view.id != view
+            || report.saved_view.revision != report.view_revision
+            || !matches!(
+                report.saved_view.kind,
+                ViewKind::Kanban | ViewKind::Calendar
+            )
+            || report.saved_view.settings.is_none()
         {
             return Err(super::EditError::Transport);
         }
         Ok(report)
     }
 
-    pub fn save_kanban_view(
+    pub fn save_visual_view(
         &self,
         board: Uuid,
-        input: &SaveKanbanView,
+        input: &SaveVisualView,
     ) -> Result<SavedView, super::EditError> {
         let (saved, _): (SavedView, _) = self.gql_as(
             "PUT",
-            &format!("/navigation/boards/{board}/kanban-views"),
+            &format!("/navigation/boards/{board}/visual-views"),
             Some(serde_json::to_value(input).map_err(|_| super::EditError::InvalidDraft)?),
         )?;
-        if saved.id != input.id
-            || saved.kind != ViewKind::Kanban
-            || !saved.shared
-            || saved.revision < 1
-        {
+        if saved.id != input.id || saved.kind != input.kind || !saved.shared || saved.revision < 1 {
             return Err(super::EditError::Transport);
         }
         Ok(saved)

@@ -2,12 +2,12 @@
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     ColumnSaveError, ColumnState, ColumnTable, CreateColumn, CreateKanbanItem, EditError,
-    FileEntry, FilePage, GroupSelection, KanbanQuery, KanbanReport, MAXIMUM_FILE_BYTES,
-    MainTableGroup, MainTableRead, MapQuery, MapReport, NameEdit, RangeSelection, RecoveryRequest,
-    RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SaveKanbanView,
-    SaveMapView, SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable,
-    TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFacets, ViewFacetsQuery,
-    ViewFilters, ViewPrincipal,
+    FileEntry, FilePage, GroupSelection, MAXIMUM_FILE_BYTES, MainTableGroup, MainTableRead,
+    MapQuery, MapReport, NameEdit, RangeSelection, RecoveryRequest, RemoveColumnFile,
+    ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SaveMapView, SaveVisualView,
+    SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable, TableCommand,
+    TableWindow, TypedCell, UploadColumnFile, ViewFacets, ViewFacetsQuery, ViewFilters,
+    ViewPrincipal, VisualQuery, VisualReport,
 };
 use boardcraft_mobile_edit_client::{
     ChangeDecoder, ChangeEvent, ChangeTimeSession, ConnectionBoardPage, ConnectionCell,
@@ -1248,17 +1248,17 @@ pub(super) async fn map_report(
     }
     Ok(report)
 }
-pub(super) async fn read_kanban_report(
+pub(super) async fn read_visual_report(
     binding: &str,
     board: Uuid,
     view: Uuid,
-    query: &KanbanQuery,
+    query: &VisualQuery,
     executor: &gpui_kit::BackgroundExecutor,
-) -> Result<KanbanReport, EditError> {
-    let (report, _) = request::<KanbanReport>(
+) -> Result<VisualReport, EditError> {
+    let (report, _) = request::<VisualReport>(
         binding,
         "POST",
-        &format!("/navigation/boards/{board}/views/{view}/kanban"),
+        &format!("/navigation/boards/{board}/views/{view}/visual"),
         body(query)?,
         executor,
     )
@@ -1267,6 +1267,14 @@ pub(super) async fn read_kanban_report(
         || report.view_id != view
         || report.view_revision < 1
         || report.board_revision < 1
+        || report.saved_view.id != view
+        || report.saved_view.revision != report.view_revision
+        || !matches!(
+            report.saved_view.kind,
+            boardcraft_mobile_edit_client::ViewKind::Kanban
+                | boardcraft_mobile_edit_client::ViewKind::Calendar
+        )
+        || report.saved_view.settings.is_none()
     {
         return Err(EditError::Transport);
     }
@@ -1329,25 +1337,21 @@ pub(super) async fn save_map_view(
     Ok(saved)
 }
 
-pub(super) async fn save_kanban_view(
+pub(super) async fn save_visual_view(
     binding: &str,
     board: Uuid,
-    input: &SaveKanbanView,
+    input: &SaveVisualView,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<SavedView, EditError> {
     let (saved, _) = request::<SavedView>(
         binding,
         "PUT",
-        &format!("/navigation/boards/{board}/kanban-views"),
+        &format!("/navigation/boards/{board}/visual-views"),
         body(input)?,
         executor,
     )
     .await?;
-    if saved.id != input.id
-        || saved.kind != boardcraft_mobile_edit_client::ViewKind::Kanban
-        || !saved.shared
-        || saved.revision < 1
-    {
+    if saved.id != input.id || saved.kind != input.kind || !saved.shared || saved.revision < 1 {
         return Err(EditError::Transport);
     }
     Ok(saved)

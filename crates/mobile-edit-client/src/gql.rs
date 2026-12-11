@@ -472,8 +472,8 @@ fn build(
             &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
             Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().unwrap_or_else(||"null".into())})),
         ),
-        ("POST", ["navigation", "boards", board, "views", view, "kanban"]) => call(
-            "kanbanReport", "query",
+        ("POST", ["navigation", "boards", board, "views", view, "visual"]) => call(
+            "visualReport", "query",
             &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
             Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().unwrap_or_else(||"null".into())})),
         ),
@@ -482,7 +482,7 @@ fn build(
             &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
             Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?})),
         ),
-        ("PUT", ["navigation", "boards", board, "kanban-views"]) => board_input("saveKanbanView",board,input_text.clone().ok_or(EditError::InvalidDraft)?),
+        ("PUT", ["navigation", "boards", board, "visual-views"]) => board_input("saveVisualView",board,input_text.clone().ok_or(EditError::InvalidDraft)?),
         ("POST", ["navigation", "boards", board, "view-facets"]) => call(
             "viewFacets", "query", &[("boardId","UUID!"),("input","String!")], &[],
             Some(json!({"boardId":board,"input":input_text.clone().unwrap_or_else(||"null".into())})),
@@ -1216,7 +1216,14 @@ fn call(
         document.push(')');
     }
     if let Some(selection) = selection_for(field) {
-        document.push_str(selection);
+        if field == "visualReport" {
+            document.push_str(selection.strip_suffix('}').expect("object selection"));
+            document.push_str(" savedView");
+            document.push_str(selection_for("savedViews").expect("saved view selection"));
+            document.push('}');
+        } else {
+            document.push_str(selection);
+        }
     }
     document.push('}');
     Ok(Call {
@@ -1238,7 +1245,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "{id boardId revision name kind groupId phoneColumnId reportedByColumnId ",
         "messageColumnId enabled hasToken actorId createdBy}"
     );
-    const VIEW: &str = "{id name filter shared owner kind settings{search locationColumnId statusColumnId configurationNote filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}} sorts{columnId direction statusSort} groupIds hiddenColumnIds columnOrder columnWidths{columnId width} collapsedGroupIds presentation groupByColumnId showEmptyGroups groupByStatusSort groupByDirection} revision filters{statusValues includeEmptyStatus groupIds}}";
+    const VIEW: &str = "{id name filter shared owner kind settings{search locationColumnId statusColumnId dateColumnId endDateColumnId configurationNote filters{columnId operator values currentUser relativeDate} filterMode filterGroup{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate} groups{mode filters{columnId operator values currentUser relativeDate}}}}} sorts{columnId direction statusSort} groupIds hiddenColumnIds columnOrder columnWidths{columnId width} collapsedGroupIds presentation groupByColumnId showEmptyGroups groupByStatusSort groupByDirection} revision filters{statusValues includeEmptyStatus groupIds}}";
     const COLUMNS: &str = "{actorId userPresentation{revision dateFormat timeFormat} boardRevision canManage columns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} hiddenColumns{id title kind position width revision labels{id name color position archived} connectionConfig{boardIds allowMultiple} connectedBoards{id name workspaceName} button{text color} autoNumber{acrossBoard descending prefix} progressTracking{sources{columnId basisPoints}} statusCompletion{key label isDone state} formula{expression scope} mirror{connectionColumnId targets{boardId columnId} numbers doneOnly} extraction{sourceColumnId mode instructions}} cells{columnId itemId revision value{kind value{__typename ... on TextCellValue{text audit{actorId actorName at localDate localTime}} ... on FilesCellValue{count} ... on ProgressTrackingCellValue{basisPoints} ... on FormulaCellValue{numberText error applicable} ... on MirrorCellValue{kind values{itemId boardId itemName columnId text color done} numberResult doneOnly issue} ... on TimeTrackingCellValue{completedSeconds runningSince runningId} ... on CheckboxCellValue{checked} ... on DateCellValue{date time} ... on LinkCellValue{url label} ... on EmailCellValue{address label} ... on PhoneCellValue{number country} ... on CountryCellValue{code name} ... on LocationCellValue{address latitude longitude} ... on TimelineCellValue{start end} ... on DocCellValue{title html} ... on VoteCellValue{voters checked} ... on PeopleCellValue{people} ... on DropdownCellValue{labelIds} ... on TagsCellValue{tags} ... on ConnectionCell{itemRevision columnRevision links{itemId boardId itemName available} totalCount hasMore originalText}}}}}";
     const STATUS_CHOICE: &str = "{key label color state}";
     const STATUS_CELL: &str = "{itemId revision value}";
@@ -1303,9 +1310,9 @@ fn selection_for(field: &str) -> Option<&'static str> {
         }
         "board" => Some(SNAPSHOT),
         "mainTableItem" | "saveItem" | "moveItem" | "createKanbanItem" => Some(ITEM),
-        "savedViews" | "saveView" | "saveMapView" | "saveKanbanView" => Some(VIEW),
-        "kanbanReport" => Some(
-            "{boardId viewId viewRevision boardRevision matchedItems lanes{id name color total} cards{id name revision groupId statusLabelId people} issues peopleColumnId peopleColumnName}",
+        "savedViews" | "saveView" | "saveMapView" | "saveVisualView" => Some(VIEW),
+        "visualReport" => Some(
+            "{boardId viewId viewRevision boardRevision matchedItems lanes{id name color total} cards{id name revision groupId statusLabelId people startDate endDate color} issues peopleColumnId peopleColumnName today timeZone weekStart}",
         ),
         "mapReport" => Some(
             "{boardId viewId viewRevision matchedItems points{id name address latitude longitude} issues evaluatedAt timeZone}",
@@ -1630,7 +1637,7 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
         _ => payload.clone(),
     };
     let value = cell_payloads_to_client_wire(graphql_keys_to_snake(value));
-    let value = if matches!(call.field, "createMyWorkItem" | "kanbanReport") {
+    let value = if matches!(call.field, "createMyWorkItem" | "visualReport") {
         // These DTOs retain `name`; table snapshots project item names to `title`.
         value
     } else {
@@ -2043,18 +2050,18 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
-    fn kanban_operations_keep_view_identity_settings_and_card_revision() {
+    fn visual_operations_keep_view_identity_dates_and_card_revision() {
         let board = Uuid::from_u128(1);
         let view = Uuid::from_u128(2);
         let status = Uuid::from_u128(3);
         let query = json!({"settings":{"status_column_id":status,"group_by_column_id":status}});
         let read = translate(
             "POST",
-            &format!("/navigation/boards/{board}/views/{view}/kanban"),
+            &format!("/navigation/boards/{board}/views/{view}/visual"),
             Some(&query),
         )
         .unwrap();
-        assert_eq!(read.field, "kanbanReport");
+        assert_eq!(read.field, "visualReport");
         assert_eq!(read.variables["viewId"], view.to_string());
         assert_eq!(
             serde_json::from_str::<Value>(read.variables["input"].as_str().unwrap()).unwrap(),
@@ -2063,27 +2070,79 @@ mod tests {
         assert!(read.document.contains("boardRevision"));
         assert!(
             read.document
-                .contains("cards{id name revision groupId statusLabelId people}")
+                .contains("savedView{id name filter shared owner kind settings{")
         );
-        let reply = json!({"data":{"kanbanReport":{
+        assert!(read.document.contains(
+            "cards{id name revision groupId statusLabelId people startDate endDate color}"
+        ));
+        let reply = json!({"data":{"visualReport":{
             "boardId":board,"viewId":view,"viewRevision":4,"boardRevision":9,"matchedItems":1,
+            "savedView":{"id":view,"name":"Canonical","filter":"","shared":true,"owner":board,"kind":"calendar","revision":4,"filters":{},"settings":{"dateColumnId":status,"search":"Saved search"}},
             "lanes":[{"id":"","name":"Blank","color":"#cccccc","total":1}],
-            "cards":[{"id":Uuid::from_u128(5),"name":"Draft","revision":7,"groupId":"main","statusLabelId":null,"people":["Michael"]}],
-            "issues":[],"peopleColumnId":null,"peopleColumnName":null
+            "cards":[{"id":Uuid::from_u128(5),"name":"Draft","revision":7,"groupId":"main","statusLabelId":null,"people":["Michael"],"startDate":"2026-12-12","endDate":"2026-12-10","color":"#fdab3d"}],
+            "issues":[],"peopleColumnId":null,"peopleColumnName":null,"today":"2026-12-11","timeZone":"Australia/Brisbane","weekStart":"sunday"
         }}});
-        let (report, _) = decode::<crate::KanbanReport>(&read, &reply).unwrap();
+        let (report, _) = decode::<crate::VisualReport>(&read, &reply).unwrap();
         assert_eq!(report.board_revision, 9);
+        assert_eq!(report.saved_view.id, view);
+        assert_eq!(report.saved_view.revision, report.view_revision);
+        assert_eq!(report.saved_view.name, "Canonical");
+        assert_eq!(
+            report.saved_view.settings.as_ref().unwrap().search,
+            "Saved search"
+        );
+        assert_ne!(
+            serde_json::to_value(&report.saved_view.settings).unwrap(),
+            query["settings"]
+        );
         assert_eq!(report.cards[0].revision, 7);
         assert_eq!(report.cards[0].status_label_id, None);
+        assert_eq!(report.cards[0].start_date.as_deref(), Some("2026-12-12"));
+        assert_eq!(report.cards[0].end_date.as_deref(), Some("2026-12-10"));
+        assert_eq!(report.cards[0].color, "#fdab3d");
+        assert_eq!(report.today, "2026-12-11");
+        assert_eq!(report.time_zone, "Australia/Brisbane");
+        assert_eq!(report.week_start, crate::UserWeekStart::Sunday);
         assert_eq!(report.lanes[0].id, "");
+        let mut missing = reply.clone();
+        missing["data"]["visualReport"]
+            .as_object_mut()
+            .unwrap()
+            .remove("savedView");
+        assert!(matches!(
+            decode::<crate::VisualReport>(&read, &missing),
+            Err(EditError::Transport)
+        ));
+        let mut settings = crate::ViewSettings::default();
+        settings.date_column_id = Some(status);
+        settings.end_date_column_id = Some(Uuid::from_u128(4));
+        let calendar = serde_json::to_value(crate::SaveVisualView::new(
+            view,
+            "Calendar".into(),
+            4,
+            crate::ViewKind::Calendar,
+            settings,
+        ))
+        .unwrap();
         let saved = translate(
             "PUT",
-            &format!("/navigation/boards/{board}/kanban-views"),
-            Some(&query),
+            &format!("/navigation/boards/{board}/visual-views"),
+            Some(&calendar),
         )
         .unwrap();
-        assert_eq!(saved.field, "saveKanbanView");
-        assert!(saved.document.contains("statusColumnId"));
+        assert_eq!(saved.field, "saveVisualView");
+        assert!(saved.document.contains("dateColumnId endDateColumnId"));
+        let saved_input: Value =
+            serde_json::from_str(saved.variables["input"].as_str().unwrap()).unwrap();
+        assert_eq!(saved_input["kind"], "calendar");
+        assert_eq!(
+            saved_input["settings"]["date_column_id"],
+            status.to_string()
+        );
+        assert_eq!(
+            saved_input["settings"]["end_date_column_id"],
+            Uuid::from_u128(4).to_string()
+        );
         let input = json!({"id":Uuid::from_u128(5),"expected_view_revision":4,"name":"Draft","status_label_id":null});
         let create = translate(
             "POST",

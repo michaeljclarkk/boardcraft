@@ -1,0 +1,1619 @@
+//! One retained civil-calendar presentation, including the phone's horizontal grid.
+use super::super::text_cell::{civil_date, civil_days, civil_key, week_parts};
+use super::*;
+use boardcraft_mobile_edit_client::{UserWeekStart, VisualItem, VisualQuery, VisualReport};
+use gpui_kit::base::{CalendarState as MonthPickerState, CalendarView, Date};
+use gpui_kit::component::calendar::Calendar as MonthPicker;
+
+#[derive(Default)]
+pub(super) struct CalendarState {
+    pub(super) report: Option<VisualReport>,
+    scope: Option<ViewSettings>,
+    month: Option<(i64, i64)>,
+    selected: Option<i64>,
+    date_page: usize,
+    unscheduled_page: usize,
+    unscheduled_open: bool,
+    jump_today: bool,
+    month_input: Option<Entity<InputState>>,
+    _month_events: Option<Subscription>,
+    month_picker: Option<Entity<MonthPickerState>>,
+    _picker_events: Option<Subscription>,
+    pub(super) month_popup: bool,
+    scroll: gpui_kit::ScrollHandle,
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, test::TestWindowExt};
+    use serde_json::json;
+
+    fn item(id: u128, start: Option<&str>, end: Option<&str>) -> VisualItem {
+        serde_json::from_value(json!({"id":Uuid::from_u128(id),"name":format!("Event {id}"),"revision":1,"group_id":"g-a","status_label_id":null,"people":[],"start_date":start,"end_date":end,"color":"#1565c0"})).unwrap()
+    }
+    fn mount(
+        table: &Entity<Table>,
+        cards: Vec<VisualItem>,
+        week: UserWeekStart,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Entity<ViewScreen> {
+        let saved:SavedView=serde_json::from_value(json!({"id":Uuid::from_u128(905),"name":"Calendar","filter":"","shared":false,"owner":Uuid::from_u128(1),"filters":{},"kind":"calendar","settings":{"date_column_id":Uuid::from_u128(502)},"revision":1})).unwrap();
+        table.update(cx, |table, cx| {
+            table.mount_saved_view(&saved, None, None, w, cx)
+        });
+        let screen = table.read(cx).map_view.clone().unwrap();
+        screen.update(cx,|screen,cx|{
+            screen.request=None;screen.draft_request=None;screen.draft_loading=false;screen.loading=false;
+            let report:VisualReport=serde_json::from_value(json!({"board_id":screen.board,"view_id":screen.view.id,"view_revision":1,"saved_view":screen.view.clone(),"board_revision":1,"matched_items":cards.len(),"cards":cards,"lanes":[],"issues":[],"people_column_id":null,"people_column_name":null,"today":"2024-02-15","time_zone":"Australia/Brisbane","week_start":week})).unwrap();
+            screen.accept_calendar_report(screen.generation,Ok(report),w,cx);
+        });
+        screen
+    }
+    #[test]
+    fn calendar_civil_grid_keeps_42_days_leap_day_and_accepted_week_start() {
+        let monday = month_days((2024, 2), UserWeekStart::Monday);
+        let sunday = month_days((2024, 2), UserWeekStart::Sunday);
+        assert_eq!(civil_key(monday[0]).as_deref(), Some("2024-01-29"));
+        assert_eq!(civil_key(sunday[0]).as_deref(), Some("2024-01-28"));
+        assert_eq!(monday.len(), 42);
+        assert!(monday.contains(&day_key("2024-02-29").unwrap()));
+        assert!(day_key("2023-02-29").is_none());
+        assert_eq!(
+            item_range(&item(1, Some("2024-03-02"), Some("2024-03-01"))),
+            Some((
+                day_key("2024-03-02").unwrap(),
+                day_key("2024-03-02").unwrap(),
+                true
+            ))
+        );
+        assert_eq!(
+            item_range(&item(2, Some("2024-02-29"), None)),
+            Some((
+                day_key("2024-02-29").unwrap(),
+                day_key("2024-02-29").unwrap(),
+                false
+            ))
+        );
+    }
+    #[gpui_kit::test]
+    fn calendar_month_controls_and_selected_day_are_shared_and_retained(cx: &mut TestAppContext) {
+        let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.simulate_window_resize(window, gpui_kit::size(px(1100.), px(1500.)));
+        cx.update_window(window, |_, w, cx| {
+            let screen = mount(
+                &table,
+                vec![item(1, Some("2024-02-15"), Some("2024-02-17"))],
+                UserWeekStart::Monday,
+                w,
+                cx,
+            );
+            w.render_frame(cx);
+            let today_cell = w.find("calendar-day-2024-02-15").bounds();
+            let today_button = w.find("calendar-select-2024-02-15").bounds();
+            assert!(
+                today_button.size.width < px(40.),
+                "Today stays a compact day-number circle"
+            );
+            assert!(
+                today_button.left() >= today_cell.left()
+                    && today_button.left() <= today_cell.left() + px(8.),
+                "day numbers start at the cell's left padding"
+            );
+            for day in month_days((2024, 2), UserWeekStart::Monday) {
+                assert!(
+                    w.find(format!("calendar-day-{}", civil_key(day).unwrap()))
+                        .visible()
+                );
+            }
+            w.click("calendar-select-2024-02-15", cx);
+            assert_eq!(screen.read(cx).calendar.selected, day_key("2024-02-15"));
+            w.click("calendar-select-2024-02-15", cx);
+            assert!(screen.read(cx).calendar.selected.is_none());
+            w.click("calendar-next-month", cx);
+            assert_eq!(screen.read(cx).calendar.month, Some((2024, 3)));
+            w.click("calendar-previous-month", cx);
+            assert_eq!(screen.read(cx).calendar.month, Some((2024, 2)));
+            w.click("calendar-go-month", cx);
+            w.press("secondary-a", cx);
+            w.input("2025-07", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let screen = table.read(cx).map_view.clone().unwrap();
+            assert_eq!(screen.read(cx).calendar.month, Some((2025, 7)));
+            w.render_frame(cx);
+            w.click("calendar-select-2025-07-10", cx);
+            assert_eq!(screen.read(cx).calendar.selected, day_key("2025-07-10"));
+            w.render_frame(cx);
+            assert_eq!(
+                screen.read(cx).calendar.month,
+                Some((2025, 7)),
+                "rendering and item-return retain the chosen month"
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn calendar_more_opens_complete_100_item_pages_and_warns_about_reversed_ranges(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.simulate_window_resize(window, gpui_kit::size(px(1100.), px(1600.)));
+        cx.update_window(window, |_, w, cx| {
+            let mut cards: Vec<_> = (1..=105)
+                .map(|id| item(id, Some("2024-02-15"), None))
+                .collect();
+            cards.push(item(106, Some("2024-02-18"), Some("2024-02-17")));
+            let screen = mount(&table, cards, UserWeekStart::Sunday, w, cx);
+            w.render_frame(cx);
+            assert!(w.find("calendar-reversed-ranges").visible());
+            assert!(
+                w.try_find(format!("calendar-event-2024-02-15-{}", Uuid::from_u128(5)))
+                    .is_none()
+            );
+            let more = w.find("calendar-more-2024-02-15").bounds();
+            let cell = w.find("calendar-day-2024-02-15").bounds();
+            assert!(more.size.width < px(100.), "+N more remains compact");
+            assert!(
+                more.left() >= cell.left() && more.left() <= cell.left() + px(8.),
+                "+N more starts at the day cell's left padding"
+            );
+            w.click("calendar-more-2024-02-15", cx);
+            w.scroll(
+                "content-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-1000.))),
+                cx,
+            );
+            w.click("calendar-selected-next", cx);
+            assert_eq!(screen.read(cx).calendar.date_page, 1);
+            assert!(
+                w.try_find(format!("calendar-selected-row-{}", Uuid::from_u128(1)))
+                    .is_none()
+            );
+            assert!(
+                w.find(format!("calendar-selected-row-{}", Uuid::from_u128(105)))
+                    .visible()
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn calendar_retains_unscheduled_page_and_clamps_after_a_smaller_report(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.simulate_window_resize(window, gpui_kit::size(px(1100.), px(1500.)));
+        cx.update_window(window, |_, w, cx| {
+            let screen = mount(
+                &table,
+                (1..=205).map(|id| item(id, None, None)).collect(),
+                UserWeekStart::Monday,
+                w,
+                cx,
+            );
+            w.render_frame(cx);
+            let disclosure = w.find("calendar-unscheduled-toggle").bounds();
+            let section = w.find("calendar-unscheduled").bounds();
+            assert!(
+                disclosure.size.width < px(300.),
+                "the unscheduled disclosure remains compact"
+            );
+            assert!(
+                disclosure.left() >= section.left() && disclosure.left() <= section.left() + px(8.),
+                "the disclosure starts at the section's left edge"
+            );
+            w.click("calendar-unscheduled-toggle", cx);
+            w.click("calendar-unscheduled-next", cx);
+            assert_eq!(screen.read(cx).calendar.unscheduled_page, 1);
+            w.click("calendar-unscheduled-toggle", cx);
+            w.click("calendar-unscheduled-toggle", cx);
+            assert_eq!(screen.read(cx).calendar.unscheduled_page, 1);
+            screen.update(cx, |screen, cx| {
+                let mut report = screen.calendar.report.clone().unwrap();
+                report.cards.truncate(1);
+                report.matched_items = 1;
+                screen.accept_calendar_report(screen.generation, Ok(report), w, cx);
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                screen.read(cx).calendar.unscheduled_page,
+                1,
+                "retain the requested page while presentation clamps it"
+            );
+            assert!(w.try_find("calendar-unscheduled-next").is_none());
+            assert!(
+                w.find(format!("calendar-unscheduled-row-{}", Uuid::from_u128(1)))
+                    .visible()
+            );
+        })
+        .unwrap();
+    }
+    #[gpui_kit::test]
+    fn calendar_first_loading_retry_and_old_reports_keep_the_right_census(cx: &mut TestAppContext) {
+        let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.update_window(window, |_, w, cx| {
+            let screen = mount(
+                &table,
+                vec![item(1, Some("2024-02-15"), None)],
+                UserWeekStart::Monday,
+                w,
+                cx,
+            );
+            screen.update(cx, |screen, cx| {
+                let saved = screen.calendar.report.take().unwrap();
+                screen.loading = true;
+                cx.notify();
+                screen.calendar.report = Some(saved);
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("calendar-grid").is_none());
+            screen.update(cx, |screen, cx| {
+                screen.accept_calendar_report(screen.generation, Err(EditError::Conflict), w, cx);
+            });
+            w.render_frame(cx);
+            assert!(w.find("calendar-retry").visible());
+            assert!(w.find("calendar-grid").visible());
+            screen.update(cx, |screen, cx| {
+                let mut stale = screen.calendar.report.clone().unwrap();
+                stale.cards.clear();
+                screen.accept_calendar_report(screen.generation.wrapping_sub(1), Ok(stale), w, cx);
+            });
+            assert_eq!(
+                screen
+                    .read(cx)
+                    .calendar
+                    .report
+                    .as_ref()
+                    .unwrap()
+                    .cards
+                    .len(),
+                1
+            );
+            assert!(screen.read(cx).error.is_some());
+            screen.update(cx,|screen,cx|{let mut capped=screen.calendar.report.clone().unwrap();capped.cards.clear();capped.matched_items=50_001;capped.issues=vec!["This view has 50,001 matching items. Apply filters to show at most 50,000 items.".into()];screen.accept_calendar_report(screen.generation,Ok(capped),w,cx);});
+            w.render_frame(cx);assert!(w.find("calendar-retry").visible());assert!(w.find("calendar-grid").visible());assert!(w.try_find("calendar-setup").is_none());assert_eq!(screen.read(cx).calendar.report.as_ref().unwrap().cards.len(),1,"a same-scope cap failure never replaces the accepted full census");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn calendar_month_year_popup_selects_all_months_and_preserves_editable_navigation(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.update_window(window, |_, w, cx| {
+            mount(
+                &table,
+                vec![item(1, Some("2024-02-15"), None)],
+                UserWeekStart::Monday,
+                w,
+                cx,
+            );
+            w.render_frame(cx);
+            w.click("calendar-open-month-picker", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            for month in 1..=12 {
+                assert!(w.find(format!("calendar-month-{month}")).visible());
+            }
+            w.click("calendar-month-7", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let screen = table.read(cx).map_view.clone().unwrap();
+            assert_eq!(screen.read(cx).calendar.month, Some((2024, 7)));
+            assert!(!screen.read(cx).calendar.month_popup);
+            w.click("calendar-open-month-picker", cx);
+            w.click("calendar-YearToggle", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("calendar-year-2025", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let screen = table.read(cx).map_view.clone().unwrap();
+            assert_eq!(screen.read(cx).calendar.month, Some((2025, 7)));
+            w.render_frame(cx);
+            assert_eq!(w.find("calendar-go-month").value(), Some("2025-07"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn calendar_mobile_touch_scrolls_the_shared_grid_and_modal_blocks_it(cx: &mut TestAppContext) {
+        fn pan(w: &mut Window, start: Point<Pixels>, cx: &mut App) {
+            for (phase, dx, time) in [
+                (TouchPhase::Started, 0., 0),
+                (TouchPhase::Moved, -80., 25),
+                (TouchPhase::Moved, -180., 50),
+                (TouchPhase::Ended, -180., 75),
+            ] {
+                w.dispatch_event(
+                    gpui_kit::PlatformInput::Touch(gpui_kit::TouchEvent {
+                        id: gpui_kit::TouchId(94),
+                        phase,
+                        position: start + gpui_kit::point(px(dx), px(0.)),
+                        predicted_position: None,
+                        force: None,
+                        timestamp: Some(Duration::from_millis(time)),
+                    }),
+                    cx,
+                );
+                w.render_frame(cx);
+            }
+        }
+        let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.simulate_window_resize(window, gpui_kit::size(px(420.), px(900.)));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(UiPresentation::Mobile, cx)
+            });
+            let screen = mount(
+                &table,
+                vec![item(1, Some("2024-02-15"), None)],
+                UserWeekStart::Monday,
+                w,
+                cx,
+            );
+            w.render_frame(cx);
+            let bounds = w.find("calendar-body-scroll").bounds();
+            let parent_y = table.read(cx).scroll.offset().y;
+            let toolbar_x = w.find("calendar-today").bounds().left();
+            let unscheduled_x = w.find("calendar-unscheduled").bounds().left();
+            let grid_x = w.find("calendar-grid").bounds().left();
+            assert!(screen.read(cx).calendar.scroll.max_offset().x > px(0.));
+            pan(w, bounds.origin + gpui_kit::point(px(300.), px(100.)), cx);
+            assert!(screen.read(cx).calendar.scroll.offset().x < px(0.));
+            assert!(w.find("calendar-today").bounds().left() < toolbar_x);
+            assert!(w.find("calendar-unscheduled").bounds().left() < unscheduled_x);
+            assert!(w.find("calendar-grid").bounds().left() < grid_x);
+            assert_eq!(table.read(cx).scroll.offset().y, parent_y);
+            assert!(screen.read(cx).calendar.selected.is_none());
+            screen.update(cx, |screen, cx| {
+                screen.open_section(Section::Filters, w, cx)
+            });
+            w.render_frame(cx);
+            let before = screen.read(cx).calendar.scroll.offset();
+            let modal = w.find("map-native-settings-sheet").bounds();
+            pan(w, modal.origin + gpui_kit::point(px(230.), px(200.)), cx);
+            assert_eq!(screen.read(cx).calendar.scroll.offset(), before);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn calendar_layout_switches_date_to_timeline_and_clears_the_optional_end(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        let mut setup_report = None;
+        cx.update_window(window, |_, w, cx| {
+            let mut columns = crate::groups::columns::tests::snapshot(160);
+            columns.columns[0].id = Uuid::from_u128(502);
+            columns.columns[0].kind = ColumnKind::Date;
+            columns.columns[0].title = "Start".into();
+            columns.columns[1].id = Uuid::from_u128(503);
+            columns.columns[1].kind = ColumnKind::Timeline;
+            columns.columns[1].title = "Schedule".into();
+            table.update(cx, |table, _| table.columns.accepted = Some(columns));
+            let screen = mount(
+                &table,
+                vec![item(1, Some("2024-02-15"), None)],
+                UserWeekStart::Monday,
+                w,
+                cx,
+            );
+            setup_report = screen.read(cx).calendar.report.clone();
+            w.render_frame(cx);
+            w.click("map-toolbar-settings", cx);
+            w.click("view-end-date-column", cx);
+            w.press("down", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let screen = table.read(cx).map_view.clone().unwrap();
+            assert_eq!(
+                screen.read(cx).settings_snapshot().end_date_column_id,
+                Some(Uuid::from_u128(502))
+            );
+            w.click("view-date-column", cx);
+            w.press("down", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let screen = table.read(cx).map_view.clone().unwrap();
+            assert_eq!(
+                screen.read(cx).settings_snapshot().date_column_id,
+                Some(Uuid::from_u128(503))
+            );
+            assert!(
+                screen
+                    .read(cx)
+                    .settings_snapshot()
+                    .end_date_column_id
+                    .is_none()
+            );
+            w.render_frame(cx);
+            assert!(w.try_find("view-end-date-column").is_none());
+            assert!(w.find("view-color-status-column").visible());
+            w.click("map-settings-discard", cx);
+            assert_eq!(
+                screen.read(cx).settings_snapshot().date_column_id,
+                Some(Uuid::from_u128(502))
+            );
+            assert!(screen.read(cx).draft.is_none());
+            screen.update(cx, |screen, cx| {
+                screen.request = None;
+                screen.loading = false;
+                let mut report = setup_report.clone().unwrap();
+                report.issues = vec![
+                    "The selected Date column is unavailable. Restore it or update the view."
+                        .into(),
+                ];
+                screen.calendar.report = Some(report);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.find("calendar-setup").visible());
+            assert!(w.try_find("calendar-previous-month").is_none());
+            assert!(w.try_find("calendar-go-month").is_none());
+            assert!(w.try_find("calendar-grid").is_none());
+            w.click("calendar-setup", cx);
+            assert!(w.find("view-date-column").visible());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn calendar_today_refresh_uses_the_new_accepted_zone_date(cx: &mut TestAppContext) {
+        let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.update_window(window, |_, w, cx| {
+            let screen = mount(
+                &table,
+                vec![item(1, Some("2024-02-15"), None)],
+                UserWeekStart::Monday,
+                w,
+                cx,
+            );
+            w.render_frame(cx);
+            w.click("calendar-next-month", cx);
+            w.click("calendar-today", cx);
+            assert!(screen.read(cx).calendar.jump_today);
+            screen.update(cx, |screen, cx| {
+                let mut report = screen.calendar.report.clone().unwrap();
+                report.today = "2024-03-01".into();
+                report.time_zone = "Pacific/Kiritimati".into();
+                screen.accept_calendar_report(screen.generation, Ok(report), w, cx);
+            });
+            assert_eq!(screen.read(cx).calendar.month, Some((2024, 3)));
+            assert!(!screen.read(cx).calendar.jump_today);
+            assert_eq!(
+                screen.read(cx).calendar.report.as_ref().unwrap().time_zone,
+                "Pacific/Kiritimati"
+            );
+            w.click("calendar-today", cx);
+            assert!(screen.read(cx).calendar.jump_today);
+            w.click("calendar-next-month", cx);
+            w.click("calendar-select-2024-04-10", cx);
+            assert!(!screen.read(cx).calendar.jump_today);
+            screen.update(cx, |screen, cx| {
+                let mut report = screen.calendar.report.clone().unwrap();
+                report.today = "2024-05-01".into();
+                screen.accept_calendar_report(screen.generation, Ok(report), w, cx);
+            });
+            assert_eq!(
+                screen.read(cx).calendar.month,
+                Some((2024, 4)),
+                "a manual choice after Today wins over its delayed refresh"
+            );
+            assert_eq!(screen.read(cx).calendar.selected, day_key("2024-04-10"));
+            assert_eq!(
+                screen.read(cx).calendar.report.as_ref().unwrap().today,
+                "2024-05-01",
+                "the accepted Today highlight still refreshes"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn calendar_peer_definition_refreshes_pristine_controls_and_rejects_stale_or_incoherent_reports(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.update_window(window, |_, w, cx| {
+            let screen = mount(
+                &table,
+                vec![item(1, Some("2024-02-15"), None)],
+                UserWeekStart::Monday,
+                w,
+                cx,
+            );
+            let older = screen.read(cx).calendar.report.clone().unwrap();
+            w.render_frame(cx);
+            w.click("calendar-select-2024-02-15", cx);
+            w.click("map-toolbar-settings", cx);
+            screen.update(cx, |screen, cx| {
+                let mut peer = screen.calendar.report.clone().unwrap();
+                peer.view_revision = 2;
+                peer.saved_view.revision = 2;
+                let saved = peer.saved_view.settings.as_mut().unwrap();
+                saved.date_column_id = Some(Uuid::from_u128(503));
+                saved.end_date_column_id = Some(Uuid::from_u128(504));
+                saved.status_column_id = Some(Uuid::from_u128(505));
+                peer.cards[0].start_date = Some("2024-02-16".into());
+                screen.accept_calendar_report(screen.generation, Ok(peer), w, cx);
+            });
+            assert_eq!(screen.read(cx).view.revision, 2);
+            assert_eq!(
+                screen.read(cx).settings_snapshot().date_column_id,
+                Some(Uuid::from_u128(503))
+            );
+            assert!(screen.read(cx).draft.is_none());
+            assert_eq!(screen.read(cx).calendar.month, Some((2024, 2)));
+            assert_eq!(screen.read(cx).calendar.selected, day_key("2024-02-15"));
+            let panel = screen.read(cx).settings.clone().unwrap();
+            assert_eq!(panel.read(cx).accepted.revision, 2);
+            assert_eq!(panel.read(cx).expected_revision, 2);
+            assert_eq!(
+                panel
+                    .read(cx)
+                    .location
+                    .read(cx)
+                    .selected_value()
+                    .copied()
+                    .flatten(),
+                Some(Uuid::from_u128(503))
+            );
+            assert_eq!(
+                panel
+                    .read(cx)
+                    .date_end
+                    .read(cx)
+                    .selected_value()
+                    .copied()
+                    .flatten(),
+                Some(Uuid::from_u128(504))
+            );
+            screen.update(cx, |screen, cx| {
+                assert_eq!(
+                    screen.calendar.scope.as_ref(),
+                    Some(&screen.settings_snapshot())
+                );
+                screen.reload(w, cx);
+                assert!(screen.calendar.report.is_some());
+                assert!(!screen.loading);
+                screen.request = None;
+                screen.accept_calendar_report(screen.generation, Ok(older), w, cx);
+                assert_eq!(screen.view.revision, 2);
+                assert_eq!(screen.calendar.report.as_ref().unwrap().view_revision, 2);
+                let mut invalid = screen.calendar.report.clone().unwrap();
+                invalid.view_revision = 3;
+                invalid.saved_view.revision = 3;
+                invalid.today = "not a date".into();
+                screen.accept_calendar_report(screen.generation, Ok(invalid), w, cx);
+                assert_eq!(screen.view.revision, 2);
+                let mut invalid = screen.calendar.report.clone().unwrap();
+                invalid.saved_view.kind = ViewKind::Kanban;
+                screen.accept_calendar_report(screen.generation, Ok(invalid), w, cx);
+                assert_eq!(screen.view.revision, 2);
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn calendar_peer_definition_preserves_a_dirty_personal_draft_and_its_review_baseline(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.simulate_window_resize(window, gpui_kit::size(px(1100.), px(1500.)));
+        cx.update_window(window, |_, w, cx| {
+            let screen = mount(
+                &table,
+                vec![item(1, Some("2024-02-15"), None)],
+                UserWeekStart::Monday,
+                w,
+                cx,
+            );
+            screen.update(cx, |screen, cx| {
+                let report = screen.calendar.report.clone().unwrap();
+                let mut draft = screen.settings_snapshot();
+                draft.search = "My retained search".into();
+                screen.preview_settings(draft, w, cx);
+                screen.accept_calendar_report(screen.generation, Ok(report), w, cx);
+            });
+            w.render_frame(cx);
+            w.click("calendar-select-2024-02-15", cx);
+            w.click("map-toolbar-settings", cx);
+            let retained = screen.read(cx).draft.clone().unwrap();
+            screen.update(cx, |screen, cx| {
+                screen.calendar.date_page = 2;
+                let mut peer = screen.calendar.report.clone().unwrap();
+                peer.view_revision = 2;
+                peer.saved_view.revision = 2;
+                peer.saved_view.settings.as_mut().unwrap().date_column_id =
+                    Some(Uuid::from_u128(503));
+                screen.accept_calendar_report(screen.generation, Ok(peer), w, cx);
+            });
+            assert_eq!(screen.read(cx).view.revision, 2);
+            let draft = screen.read(cx).draft.as_ref().unwrap();
+            assert_eq!(draft.revision, retained.revision);
+            assert_eq!(draft.settings, retained.settings);
+            assert_eq!(screen.read(cx).calendar.date_page, 2);
+            assert_eq!(screen.read(cx).calendar.selected, day_key("2024-02-15"));
+            assert_eq!(screen.read(cx).calendar.month, Some((2024, 2)));
+            let panel = screen.read(cx).settings.clone().unwrap();
+            assert_eq!(panel.read(cx).accepted.revision, 2);
+            assert_eq!(panel.read(cx).expected_revision, 1);
+            assert_eq!(
+                panel
+                    .read(cx)
+                    .location
+                    .read(cx)
+                    .selected_value()
+                    .copied()
+                    .flatten(),
+                Some(Uuid::from_u128(502))
+            );
+            w.render_frame(cx);
+            assert_eq!(w.find("map-settings-save").disabled(), Some(true));
+            w.click("map-settings-review", cx);
+            assert!(panel.read(cx).review);
+            assert_eq!(
+                panel
+                    .read(cx)
+                    .accepted
+                    .settings
+                    .as_ref()
+                    .unwrap()
+                    .date_column_id,
+                Some(Uuid::from_u128(503))
+            );
+            assert_eq!(
+                screen.read(cx).settings_snapshot().date_column_id,
+                Some(Uuid::from_u128(502))
+            );
+        })
+        .unwrap();
+    }
+}
+
+fn day_key(value: &str) -> Option<i64> {
+    let (year, month, day) = week_parts(value)?;
+    Some(civil_days(year, month, day))
+}
+fn month_name((year, month): (i64, i64)) -> String {
+    let name = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ][(month - 1) as usize];
+    format!("{name} {year}")
+}
+fn month_days((year, month): (i64, i64), week: UserWeekStart) -> [i64; 42] {
+    let first = civil_days(year, month, 1);
+    let offset = match week {
+        UserWeekStart::Monday => (first + 3).rem_euclid(7),
+        UserWeekStart::Sunday => (first + 4).rem_euclid(7),
+    };
+    std::array::from_fn(|index| first - offset + index as i64)
+}
+fn item_range(item: &VisualItem) -> Option<(i64, i64, bool)> {
+    let start = day_key(item.start_date.as_deref()?)?;
+    let end = item.end_date.as_deref().and_then(day_key).unwrap_or(start);
+    Some((start, end.max(start), end < start))
+}
+fn grouped_number(value: usize) -> String {
+    let digits = value.to_string();
+    let mut formatted = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            formatted.push(',');
+        }
+        formatted.push(digit);
+    }
+    formatted
+}
+
+impl ViewScreen {
+    pub(super) fn read_calendar(
+        &mut self,
+        delay: Duration,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = self.settings_snapshot();
+        if self
+            .calendar
+            .scope
+            .as_ref()
+            .is_some_and(|previous| previous != &scope)
+        {
+            self.calendar.report = None;
+            self.calendar.date_page = 0;
+        }
+        self.calendar.scope = Some(scope);
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.loading = self.calendar.report.is_none();
+        self.error = None;
+        self.request = None;
+        let (binding, board, view) = (self.binding.clone(), self.board, self.view.id);
+        let query = self
+            .draft
+            .as_ref()
+            .map_or_else(VisualQuery::saved, |draft| {
+                VisualQuery::preview(draft.settings.clone())
+            });
+        self.request = Some(cx.spawn_in(w, async move |screen, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let report = session::read_visual_report(
+                &binding,
+                board,
+                view,
+                &query,
+                cx.background_executor(),
+            )
+            .await;
+            let _ = screen.update_in(cx, |screen, w, cx| {
+                screen.accept_calendar_report(generation, report, w, cx)
+            });
+        }));
+        cx.notify();
+    }
+    fn accept_calendar_report(
+        &mut self,
+        generation: u64,
+        report: Result<VisualReport, EditError>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.generation != generation {
+            return;
+        }
+        self.request = None;
+        self.loading = false;
+        if let Ok(report) = &report
+            && day_key(&report.today).is_none()
+        {
+            self.error =
+                Some("The calendar date is unavailable. Retry view to load it again.".into());
+            cx.notify();
+            return;
+        }
+        let previous = self.settings_snapshot();
+        if let Ok(report) = &report {
+            if !self.accept_visual_definition(report, w, cx) {
+                cx.notify();
+                return;
+            }
+        }
+        if previous != self.settings_snapshot() {
+            self.calendar.date_page = 0;
+        }
+        match report {
+            Ok(report)
+                if report.board_id == self.board
+                    && report.view_id == self.view.id
+                    && report.matched_items > 50_000 =>
+            {
+                self.error = Some(if report.issues.is_empty() {
+                    "This view exceeds 50,000 matching items. Apply filters before displaying it."
+                        .into()
+                } else {
+                    report.issues.join(" ")
+                });
+            }
+            Ok(report) if report.board_id == self.board && report.view_id == self.view.id => {
+                self.error = None;
+                let Some(today) = day_key(&report.today) else {
+                    self.error = Some(
+                        "The calendar date is unavailable. Retry view to load it again.".into(),
+                    );
+                    cx.notify();
+                    return;
+                };
+                if self.calendar.month.is_none() || self.calendar.jump_today {
+                    let (year, month, _) = civil_date(today);
+                    self.calendar.month = Some((year, month));
+                    self.calendar.selected = None;
+                    self.calendar.date_page = 0;
+                    self.calendar.jump_today = false;
+                }
+                self.calendar.report = Some(report);
+                self.calendar.scope = Some(self.settings_snapshot());
+                self.sync_calendar_month(w, cx);
+            }
+            Ok(_) => {
+                self.error =
+                    Some("Calendar data is unavailable. Retry view to load it again.".into())
+            }
+            Err(error) => {
+                self.error=Some(match &error {EditError::ViewValidation(reason)=>reason.message().into(),_=>"Could not load all matching items. Your settings and previous calendar are kept.".into()});
+                if matches!(
+                    error,
+                    EditError::SessionRejected | EditError::PermissionDenied | EditError::Missing
+                ) {
+                    let _ = self.owner.update(cx, |_, cx| cx.emit(AccessLost(error)));
+                }
+            }
+        }
+        cx.notify();
+    }
+    fn ensure_calendar_month(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.calendar.month_input.is_some() {
+            return;
+        }
+        let value = self.calendar.month.map_or(String::new(), |(year, month)| {
+            format!("{year:04}-{month:02}")
+        });
+        let input = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("YYYY-MM")
+                .default_value(value)
+        });
+        let events = cx.subscribe_in(&input, w, |screen, input, event, _, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            let value = input.read(cx).value();
+            if value.len() != 7 {
+                return;
+            }
+            let Some((year, month, _)) = week_parts(&format!("{value}-01")) else {
+                return;
+            };
+            if screen.calendar.month != Some((year, month)) {
+                screen.calendar.jump_today = false;
+                screen.calendar.month = Some((year, month));
+                screen.calendar.selected = None;
+                screen.calendar.date_page = 0;
+                cx.notify();
+            }
+        });
+        self.calendar.month_input = Some(input);
+        self.calendar._month_events = Some(events);
+        let picker = cx.new(|cx| MonthPickerState::new(w, cx).year_range((1, 10000)));
+        let events = cx.observe_in(&picker, w, |screen, picker, w, cx| {
+            if !screen.calendar.month_popup {
+                return;
+            }
+            let picker = picker.read(cx);
+            if picker.view() == CalendarView::Day {
+                screen.calendar.jump_today = false;
+                screen.calendar.month =
+                    Some((picker.current_year() as i64, picker.current_month() as i64));
+                screen.calendar.selected = None;
+                screen.calendar.date_page = 0;
+                screen.calendar.month_popup = false;
+                screen.sync_calendar_month(w, cx);
+            }
+            cx.notify();
+        });
+        self.calendar.month_picker = Some(picker);
+        self.calendar._picker_events = Some(events);
+    }
+    fn sync_calendar_month(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(input), Some((year, month))) =
+            (&self.calendar.month_input, self.calendar.month)
+        {
+            let value = format!("{year:04}-{month:02}");
+            if input.read(cx).value().as_str() != value {
+                input.update(cx, |input, cx| input.set_value(value, w, cx));
+            }
+        }
+    }
+    fn shift_calendar_month(&mut self, shift: i64, w: &mut Window, cx: &mut Context<Self>) {
+        let Some((year, month)) = self.calendar.month else {
+            return;
+        };
+        let shifted = year * 12 + month - 1 + shift;
+        let next = (shifted.div_euclid(12), shifted.rem_euclid(12) + 1);
+        if !(1..=9999).contains(&next.0) {
+            return;
+        }
+        self.calendar.month = Some(next);
+        self.calendar.jump_today = false;
+        self.calendar.selected = None;
+        self.calendar.date_page = 0;
+        self.sync_calendar_month(w, cx);
+        cx.notify();
+    }
+    fn calendar_today(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(today) = self
+            .calendar
+            .report
+            .as_ref()
+            .and_then(|report| day_key(&report.today))
+        {
+            let (year, month, _) = civil_date(today);
+            self.calendar.month = Some((year, month));
+        }
+        self.calendar.selected = None;
+        self.calendar.date_page = 0;
+        self.calendar.jump_today = true;
+        self.sync_calendar_month(w, cx);
+        self.reload(w, cx);
+    }
+    fn select_calendar_day(&mut self, day: i64, toggle: bool, cx: &mut Context<Self>) {
+        self.calendar.jump_today = false;
+        self.calendar.selected = if toggle && self.calendar.selected == Some(day) {
+            None
+        } else {
+            Some(day)
+        };
+        self.calendar.date_page = 0;
+        cx.notify();
+    }
+    fn calendar_day_caption(&self, day: i64) -> String {
+        civil_key(day).map_or(String::new(), |key| {
+            super::super::text_cell::date_caption(
+                &key,
+                true,
+                self.binding.user_presentation().date_format,
+            )
+        })
+    }
+    fn calendar_month_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let owner = cx.weak_entity();
+        let picker = self.calendar.month_picker.as_ref().unwrap().clone();
+        Popover::new("calendar-month-popover")
+            .open(self.calendar.month_popup)
+            .trigger(
+                Button::new("calendar-open-month-picker")
+                    .icon(IconName::Calendar)
+                    .accessibility_label("Choose month and year")
+                    .ghost()
+                    .small(),
+            )
+            .on_open_change(move |open, w, cx| {
+                let _ = owner.update(cx, |screen, cx| {
+                    screen.calendar.month_popup = *open;
+                    if *open
+                        && let Some((year, month)) = screen.calendar.month
+                        && let Some(picker) = &screen.calendar.month_picker
+                    {
+                        picker.update(cx, |picker, cx| {
+                            if let Ok(date) = format!("{year:04}-{month:02}-01").parse() {
+                                picker.set_date(Date::Single(Some(date)), w, cx);
+                            }
+                            picker.set_year_range((1, 10000), cx);
+                            picker.set_view(CalendarView::Month);
+                            cx.notify();
+                        });
+                    }
+                    cx.notify();
+                });
+            })
+            .content(move |_, _, cx| {
+                div()
+                    .id("calendar-month-picker")
+                    .test_support()
+                    .p_3()
+                    .w(rems(18.))
+                    .bg(cx.theme().popover)
+                    .child(MonthPicker::new(&picker))
+            })
+            .into_any_element()
+    }
+    fn calendar_item_link(
+        &self,
+        item: &VisualItem,
+        context: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (id, title) = (item.id, item.name.clone());
+        Link::new(key(format!("calendar-item-{context}-{id}")))
+            .href(format!(
+                "{}/pulses/{id}",
+                crate::workspace::BoardDestination::view(self.board, Some(self.view.id)).web_path()
+            ))
+            .accessibility_label(title.clone())
+            .text_color(if context == "selected" {
+                cx.theme().link
+            } else {
+                cx.theme().foreground
+            })
+            .when(matches!(context, "selected" | "unscheduled"), |link| {
+                link.text_decoration_1()
+            })
+            .when(!matches!(context, "selected" | "unscheduled"), |link| {
+                link.text_size(rems(0.6875))
+                    .line_height(gpui_kit::relative(1.2))
+                    .p(rems(0.3125))
+            })
+            .hover(|style| style.text_decoration_1())
+            .min_w_0()
+            .w_full()
+            .child(title.clone())
+            .on_click(cx.listener(move |screen, event, _, cx| {
+                screen.activate_item_link(id, title.clone(), event, cx)
+            }))
+            .into_any_element()
+    }
+    fn calendar_pager(
+        &self,
+        total: usize,
+        page: usize,
+        unscheduled: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if total <= 100 {
+            return None;
+        }
+        let context = if unscheduled {
+            "unscheduled"
+        } else {
+            "selected"
+        };
+        Some(
+            div()
+                .id(key(format!("calendar-{context}-pager")))
+                .test_support()
+                .flex()
+                .items_center()
+                .gap_2()
+                .py_2()
+                .text_xs()
+                .child(
+                    map_button(format!("calendar-{context}-previous"), "Previous")
+                        .ghost()
+                        .disabled(page == 0)
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            if unscheduled {
+                                screen.calendar.unscheduled_page = page.saturating_sub(1)
+                            } else {
+                                screen.calendar.date_page = page.saturating_sub(1)
+                            };
+                            cx.notify();
+                        })),
+                )
+                .child(format!(
+                    "{}–{} of {}",
+                    grouped_number(page * 100 + 1),
+                    grouped_number(total.min((page + 1) * 100)),
+                    grouped_number(total)
+                ))
+                .child(
+                    map_button(format!("calendar-{context}-next"), "Next")
+                        .ghost()
+                        .disabled((page + 1) * 100 >= total)
+                        .on_click(cx.listener(move |screen, _, _, cx| {
+                            if unscheduled {
+                                screen.calendar.unscheduled_page = page + 1
+                            } else {
+                                screen.calendar.date_page = page + 1
+                            };
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+    fn calendar_body_scroll(&self, body: AnyElement) -> AnyElement {
+        div()
+            .id("calendar-body-scroll")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .overflow_x_scroll()
+            .when(
+                self.calendar.month_popup
+                    || (self.presentation.is_touch() && self.settings.is_some()),
+                |scroll| scroll.overflow_x_hidden(),
+            )
+            .restrict_scroll_to_axis()
+            .track_scroll(&self.calendar.scroll)
+            .child(body)
+            .into_any_element()
+    }
+    pub(super) fn render_calendar(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_calendar_month(w, cx);
+        let mut body = div()
+            .id("board-calendar-view")
+            .test_support()
+            .w_full()
+            .min_w(rems(46.25))
+            .flex()
+            .flex_col()
+            .pb_6();
+        if let Some(note) = self
+            .view
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.configuration_note.as_ref())
+            .filter(|note| !note.trim().is_empty())
+        {
+            let colors = crate::theme::map_palette(cx);
+            body = body.child(
+                div()
+                    .id("calendar-configuration-note")
+                    .role(Role::Status)
+                    .px_3()
+                    .py_2()
+                    .border_l(px(3.))
+                    .border_color(colors.notice_border)
+                    .bg(colors.notice_background)
+                    .text_sm()
+                    .child(note.clone()),
+            );
+        }
+        let setup = self.effective_settings().date_column_id.is_none()
+            || self
+                .calendar
+                .report
+                .as_ref()
+                .is_some_and(|report| !report.issues.is_empty());
+        if setup {
+            return self.calendar_body_scroll(
+                body.child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(div().font_semibold().child("Choose a date column"))
+                        .child("Choose the board dates to display in this view.")
+                        .children(
+                            self.calendar
+                                .report
+                                .as_ref()
+                                .into_iter()
+                                .flat_map(|report| report.issues.iter())
+                                .map(|issue| div().text_sm().child(issue.clone())),
+                        )
+                        .child(
+                            map_button("calendar-setup", "Open view settings")
+                                .ghost()
+                                .on_click(
+                                    cx.listener(|screen, _, w, cx| screen.open_settings(w, cx)),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+            );
+        }
+        let month = self.calendar.month;
+        let month_text = month.map_or(String::new(), month_name);
+        body = body.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .pt_1()
+                .pb(rems(1.125))
+                .child(
+                    map_button("calendar-previous-month", "‹")
+                        .ghost()
+                        .accessibility_label("Previous month")
+                        .disabled(month.is_none() || month == Some((1, 1)))
+                        .on_click(
+                            cx.listener(|screen, _, w, cx| screen.shift_calendar_month(-1, w, cx)),
+                        ),
+                )
+                .child(
+                    map_button("calendar-today", "Today")
+                        .ghost()
+                        .on_click(cx.listener(|screen, _, w, cx| screen.calendar_today(w, cx))),
+                )
+                .child(
+                    map_button("calendar-next-month", "›")
+                        .ghost()
+                        .accessibility_label("Next month")
+                        .disabled(month.is_none() || month == Some((9999, 12)))
+                        .on_click(
+                            cx.listener(|screen, _, w, cx| screen.shift_calendar_month(1, w, cx)),
+                        ),
+                )
+                .child(
+                    div()
+                        .mx_3()
+                        .font_medium()
+                        .text_size(rems(1.125))
+                        .child(month_text.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(rems(0.375))
+                        .text_xs()
+                        .child("Go to month")
+                        .child(
+                            Input::new(self.calendar.month_input.as_ref().unwrap())
+                                .id("calendar-go-month")
+                                .aria_label("Go to month")
+                                .w(rems(7.5))
+                                .small(),
+                        )
+                        .child(self.calendar_month_picker(cx)),
+                )
+                .child(
+                    map_button("calendar-view-settings", "View settings")
+                        .ghost()
+                        .on_click(cx.listener(|screen, _, w, cx| screen.open_settings(w, cx))),
+                )
+                .child(
+                    div()
+                        .id("calendar-match-count")
+                        .test_support()
+                        .role(Role::Status)
+                        .ml_auto()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(if self.loading {
+                            "Loading all matching items…".into()
+                        } else if self.error.is_some() {
+                            String::new()
+                        } else {
+                            self.calendar
+                                .report
+                                .as_ref()
+                                .map_or(String::new(), |report| {
+                                    format!(
+                                        "{} matching items",
+                                        grouped_number(report.matched_items)
+                                    )
+                                })
+                        }),
+                ),
+        );
+        if let Some(error) = &self.error {
+            body = body.child(
+                div()
+                    .id("calendar-error")
+                    .role(Role::Alert)
+                    .test_support()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone())
+                    .child(
+                        map_button("calendar-retry", "Retry view")
+                            .ghost()
+                            .on_click(cx.listener(|screen, _, w, cx| screen.reload(w, cx))),
+                    ),
+            );
+        }
+        if let Some(error) = &self.draft_error {
+            body = body.child(div().text_sm().child(error.clone()));
+        }
+        if self.loading {
+            return self.calendar_body_scroll(body.into_any_element());
+        }
+        let (Some(report), Some(month)) = (&self.calendar.report, month) else {
+            return self.calendar_body_scroll(body.into_any_element());
+        };
+        let empty = report.cards.is_empty() && self.error.is_none();
+        if empty {
+            body = body.child(
+                div()
+                    .p_6()
+                    .child(div().font_semibold().child("No matching items"))
+                    .child("Change the filters or add items in Main table."),
+            );
+        }
+        let dated: Vec<_> = report
+            .cards
+            .iter()
+            .filter_map(|item| item_range(item).map(|range| (item, range)))
+            .collect();
+        let unscheduled: Vec<_> = report
+            .cards
+            .iter()
+            .filter(|item| item_range(item).is_none())
+            .collect();
+        let reversed = dated
+            .iter()
+            .filter(|(_, (_, _, reversed))| *reversed)
+            .count();
+        if reversed > 0 {
+            let colors = crate::theme::map_palette(cx);
+            body=body.child(div().id("calendar-reversed-ranges").test_support().role(Role::Status).w_full().px_3().py_2().mb(rems(0.625)).border_l(px(3.)).border_color(colors.notice_border).bg(colors.notice_background).text_color(cx.theme().muted_foreground).text_size(rems(0.8125)).line_height(gpui_kit::relative(1.2)).child(format!("{} items have an end date before the start date. They appear on the start date; open an item to correct its dates.",grouped_number(reversed))));
+        }
+        let weekdays = match report.week_start {
+            UserWeekStart::Monday => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+            UserWeekStart::Sunday => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+        };
+        let mut grid = div()
+            .id("calendar-grid")
+            .test_support()
+            .role(Role::Grid)
+            .aria_label(month_text)
+            .grid()
+            .grid_cols(7)
+            .w_full()
+            .min_w(rems(46.25))
+            .border_l_1()
+            .border_t_1()
+            .border_color(cx.theme().border);
+        for name in weekdays {
+            grid = grid.child(
+                div()
+                    .id(key(format!("calendar-weekday-{name}")))
+                    .role(Role::ColumnHeader)
+                    .text_xs()
+                    .line_height(gpui_kit::relative(1.2))
+                    .text_center()
+                    .p(rems(0.625))
+                    .border_r_1()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(name),
+            );
+        }
+        let today = day_key(&report.today);
+        for day in month_days(month, report.week_start) {
+            let (_, actual_month, number) = civil_date(day);
+            let entries: Vec<_> = dated
+                .iter()
+                .filter(|(_, (start, end, _))| *start <= day && *end >= day)
+                .collect();
+            let key_date = civil_key(day).unwrap_or_else(|| format!("outside-{day}"));
+            let mut cell = div()
+                .id(key(format!("calendar-day-{key_date}")))
+                .test_support()
+                .role(Role::GridCell)
+                .min_h(rems(9.375))
+                .p(rems(0.3125))
+                .min_w_0()
+                .border_r_1()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .when(actual_month != month.1, |cell| {
+                    cell.bg(cx.theme().muted)
+                        .text_color(cx.theme().muted_foreground)
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .justify_start()
+                        .child(
+                            map_button(format!("calendar-select-{key_date}"), number.to_string())
+                                .accessibility_label(self.calendar_day_caption(day))
+                                .ghost()
+                                .w_auto()
+                                .self_start()
+                                .flex_none()
+                                .rounded_full()
+                                .px(rems(0.4375))
+                                .py(rems(0.3125))
+                                .mb_1()
+                                .disabled(civil_key(day).is_none())
+                                .when(today == Some(day), |button| {
+                                    button
+                                        .bg(cx.theme().primary)
+                                        .text_color(crate::theme::view_lane_foreground())
+                                })
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    screen.select_calendar_day(day, true, cx)
+                                })),
+                        ),
+                );
+            for (item, _) in entries.iter().take(4) {
+                let color = gpui_kit::Hsla::parse_hex(&item.color).unwrap_or(cx.theme().primary);
+                cell = cell.child(
+                    div()
+                        .id(key(format!("calendar-event-{key_date}-{}", item.id)))
+                        .test_support()
+                        .my(rems(0.1875))
+                        .rounded(rems(0.1875))
+                        .border_l(rems(0.25))
+                        .border_color(color)
+                        .bg(cx.theme().list_hover)
+                        .text_size(rems(0.6875))
+                        .line_height(gpui_kit::relative(1.2))
+                        .min_w_0()
+                        .truncate()
+                        .child(self.calendar_item_link(item, &key_date, cx)),
+                );
+            }
+            if entries.len() > 4 {
+                cell = cell.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .justify_start()
+                        .child(
+                            Button::new(format!("calendar-more-{key_date}"))
+                                .accessibility_label(format!("+{} more", entries.len() - 4))
+                                .child(
+                                    div()
+                                        .text_size(rems(0.6875))
+                                        .line_height(gpui_kit::relative(1.2))
+                                        .child(format!("+{} more", entries.len() - 4)),
+                                )
+                                .ghost()
+                                .xsmall()
+                                .h_auto()
+                                .w_auto()
+                                .flex_none()
+                                .self_start()
+                                .p_1()
+                                .text_color(cx.theme().primary)
+                                .on_click(cx.listener(move |screen, _, _, cx| {
+                                    screen.select_calendar_day(day, false, cx)
+                                })),
+                        ),
+                );
+            }
+            grid = grid.child(cell);
+        }
+        if !empty {
+            body = body.child(grid);
+        }
+        if let Some(selected) = self.calendar.selected.filter(|_| !empty) {
+            let items: Vec<_> = dated
+                .iter()
+                .filter(|(_, (start, end, _))| *start <= selected && *end >= selected)
+                .collect();
+            let page = self
+                .calendar
+                .date_page
+                .min(items.len().saturating_sub(1) / 100);
+            let mut list = div()
+                .id("calendar-selected-items")
+                .test_support()
+                .py(rems(1.125))
+                .child(
+                    div()
+                        .font_medium()
+                        .text_size(rems(0.9375))
+                        .my(rems(0.9375))
+                        .line_height(gpui_kit::relative(1.2))
+                        .child(format!(
+                            "{} · {} items",
+                            self.calendar_day_caption(selected),
+                            grouped_number(items.len())
+                        )),
+                )
+                .children(self.calendar_pager(items.len(), page, false, cx));
+            for (item, (start, end, _)) in items.iter().skip(page * 100).take(100) {
+                list = list.child(
+                    div()
+                        .id(key(format!("calendar-selected-row-{}", item.id)))
+                        .test_support()
+                        .flex()
+                        .justify_between()
+                        .gap_5()
+                        .p_2()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .text_size(rems(0.8125))
+                        .line_height(gpui_kit::relative(1.2))
+                        .child(self.calendar_item_link(item, "selected", cx))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!(
+                                    "{} – {}",
+                                    self.calendar_day_caption(*start),
+                                    self.calendar_day_caption(*end)
+                                )),
+                        ),
+                );
+            }
+            body = body.child(list);
+        }
+        if self.error.is_none() {
+            let mut list = div()
+                .id("calendar-unscheduled")
+                .test_support()
+                .mt_6()
+                .py(rems(1.125))
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .text_size(rems(0.8125))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .font_medium()
+                        .text_size(rems(0.9375))
+                        .my(rems(0.9375))
+                        .line_height(gpui_kit::relative(1.2))
+                        .child("Unscheduled")
+                        .child(
+                            div()
+                                .ml(rems(0.4375))
+                                .text_size(rems(0.8125))
+                                .font_normal()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(grouped_number(unscheduled.len())),
+                        ),
+                );
+            if unscheduled.is_empty() {
+                list = list.child(
+                    div()
+                        .mb(rems(0.8125))
+                        .line_height(gpui_kit::relative(1.2))
+                        .child("All matching items have dates."),
+                );
+            } else {
+                list = list.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .justify_start()
+                        .child(
+                            map_button("calendar-unscheduled-toggle", "Show items without a date")
+                                .icon(if self.calendar.unscheduled_open {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .ghost()
+                                .w_auto()
+                                .flex_none()
+                                .self_start()
+                                .on_click(cx.listener(|screen, _, _, cx| {
+                                    screen.calendar.unscheduled_open =
+                                        !screen.calendar.unscheduled_open;
+                                    cx.notify();
+                                })),
+                        ),
+                );
+                if self.calendar.unscheduled_open {
+                    let page = self
+                        .calendar
+                        .unscheduled_page
+                        .min(unscheduled.len().saturating_sub(1) / 100);
+                    list = list.children(self.calendar_pager(unscheduled.len(), page, true, cx));
+                    for (index, item) in unscheduled.iter().skip(page * 100).take(100).enumerate() {
+                        list = list.child(
+                            div()
+                                .id(key(format!("calendar-unscheduled-row-{}", item.id)))
+                                .test_support()
+                                .mt(rems(0.8125))
+                                .when(
+                                    index + 1
+                                        == unscheduled.len().saturating_sub(page * 100).min(100),
+                                    |row| row.mb(rems(0.8125)),
+                                )
+                                .line_height(gpui_kit::relative(1.2))
+                                .child(self.calendar_item_link(item, "unscheduled", cx)),
+                        );
+                    }
+                }
+            }
+            body = body.child(list);
+        }
+        self.calendar_body_scroll(body.into_any_element())
+    }
+}

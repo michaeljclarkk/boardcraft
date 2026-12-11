@@ -1675,7 +1675,19 @@ impl MapSettings {
         }
         if let Some(id) = settings.status_column_id {
             body = body.child(format!(
-                "Kanban status column: {}",
+                "Status column: {}",
+                self.summary_column(&id.to_string(), cx)
+            ));
+        }
+        if let Some(id) = settings.date_column_id {
+            body = body.child(format!(
+                "Calendar dates: {}",
+                self.summary_column(&id.to_string(), cx)
+            ));
+        }
+        if let Some(id) = settings.end_date_column_id {
+            body = body.child(format!(
+                "End date: {}",
                 self.summary_column(&id.to_string(), cx)
             ));
         }
