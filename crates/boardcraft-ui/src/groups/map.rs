@@ -4210,7 +4210,7 @@ impl Table {
         let dock = self.dock_visible
             && !map.read(cx).is_form()
             && !native_foreground
-            && !(self.presentation.is_touch() && map.read(cx).chart_title_focused(w, cx))
+            && !(self.presentation.is_touch() && map.read(cx).chart_editor_input_focused(w, cx))
             && !self.views_open
             && self.editor.is_none()
             && self.automation_panel.is_none()
