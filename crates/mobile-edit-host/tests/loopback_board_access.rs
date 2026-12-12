@@ -5962,7 +5962,7 @@ fn typed_date_columns_preserve_optional_seconds_history_effects_and_recovery() {
         AutomationAction, AutomationActionKind, AutomationCondition, AutomationConditionOperator,
         AutomationDefinition, AutomationTrigger, AutomationTriggerKind, CellEdit, CellValue,
         ColumnKind, CreateColumn, DateValue, EditClient, EditError, NameEdit, SaveAutomationRule,
-        UserDateFormat, UserPresentation, UserTimeFormat,
+        UserDateFormat, UserPresentation, UserTimeFormat, UserWeekStart,
     };
     use selection::{SELECTED, SIBLING, Selection};
     let f = fixture::Fixture::start();
@@ -5979,7 +5979,9 @@ fn typed_date_columns_preserve_optional_seconds_history_effects_and_recovery() {
         .get(0);
     assert_eq!(
         initial.user_presentation,
-        UserPresentation::default().with_calendar_today(today.clone())
+        UserPresentation::default()
+            .with_calendar_today(today.clone())
+            .with_calendar_week_start(UserWeekStart::Monday)
     );
     assert_eq!(
         f.connect()
@@ -6007,7 +6009,8 @@ fn typed_date_columns_preserve_optional_seconds_history_effects_and_recovery() {
     db.execute("INSERT INTO personal_users(id,revision,date_format,time_format) VALUES($1,9,'month_first','twelve_hour'),($2,3,'day_first','twenty_four_hour')", &[&initial.actor_id,&peer]).unwrap();
     let presentation =
         UserPresentation::new(9, UserDateFormat::MonthFirst, UserTimeFormat::TwelveHour)
-            .with_calendar_today(today.clone());
+            .with_calendar_today(today.clone())
+            .with_calendar_week_start(UserWeekStart::Monday);
     assert_eq!(
         c.read_columns(SELECTED).unwrap().user_presentation,
         presentation
@@ -6025,6 +6028,7 @@ fn typed_date_columns_preserve_optional_seconds_history_effects_and_recovery() {
         peer_read.user_presentation,
         UserPresentation::new(3, UserDateFormat::DayFirst, UserTimeFormat::TwentyFourHour)
             .with_calendar_today(today.clone())
+            .with_calendar_week_start(UserWeekStart::Monday)
     );
     assert_eq!(peer_read.cells, initial.cells);
     let column = uuid::Uuid::new_v4();

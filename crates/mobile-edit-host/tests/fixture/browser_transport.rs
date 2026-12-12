@@ -3161,7 +3161,7 @@ fn browser_typed_checkbox_columns_reject_coercion_and_share_nullable_boolean_val
 fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, ColumnTable, CreateColumn, DateValue, EditError,
-        TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
+        TypedCell, UserDateFormat, UserPresentation, UserTimeFormat, UserWeekStart,
     };
     use selection::SELECTED;
     use serde_json::json;
@@ -3199,7 +3199,9 @@ fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
         .get(0);
     assert_eq!(
         initial.user_presentation,
-        UserPresentation::default().with_calendar_today(today.clone())
+        UserPresentation::default()
+            .with_calendar_today(today.clone())
+            .with_calendar_week_start(UserWeekStart::Monday)
     );
     assert_eq!(
         f.connect()
@@ -3211,7 +3213,8 @@ fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
     f.connect().execute("INSERT INTO personal_users(id,revision,date_format,time_format) VALUES($1,5,'month_first','twelve_hour')",&[&owner]).unwrap();
     let presentation =
         UserPresentation::new(5, UserDateFormat::MonthFirst, UserTimeFormat::TwelveHour)
-            .with_calendar_today(today.clone());
+            .with_calendar_today(today.clone())
+            .with_calendar_week_start(UserWeekStart::Monday);
     let peer_password = Uuid::new_v4().to_string();
     let peer = f.seed_account("date-peer", &peer_password, Role::Member);
     f.connect()
@@ -3248,7 +3251,9 @@ fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
     assert_eq!(peer_read.actor_id, peer);
     assert_eq!(
         peer_read.user_presentation,
-        UserPresentation::default().with_calendar_today(today.clone())
+        UserPresentation::default()
+            .with_calendar_today(today.clone())
+            .with_calendar_week_start(UserWeekStart::Monday)
     );
     assert_eq!(peer_read.cells, initial.cells);
     assert_eq!(
@@ -3266,6 +3271,7 @@ fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
         peer_read.user_presentation,
         UserPresentation::new(6, UserDateFormat::DayFirst, UserTimeFormat::TwentyFourHour)
             .with_calendar_today(today.clone())
+            .with_calendar_week_start(UserWeekStart::Monday)
     );
     let own_read: ColumnTable =
         serde_json::from_str(&send(host.port, "GET", &path, &authority, &pair, "").body).unwrap();

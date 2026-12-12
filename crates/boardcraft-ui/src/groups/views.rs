@@ -103,6 +103,11 @@ impl Table {
                     .map(|group| group.root_count())
                     .sum(),
             );
+            let week_start = self
+                .columns
+                .accepted
+                .as_ref()
+                .and_then(|columns| columns.user_presentation.calendar_week_start());
             let map = cx.new(|cx| {
                 let mut screen = super::map::ViewScreen::new(
                     owner,
@@ -114,7 +119,7 @@ impl Table {
                     presentation,
                     cx,
                 );
-                screen.initialize_date_month(initial_today.as_deref(), loading_total);
+                screen.initialize_date_month(initial_today.as_deref(), week_start, loading_total);
                 screen
             });
             cx.observe(&map, |_, _, cx| cx.notify()).detach();

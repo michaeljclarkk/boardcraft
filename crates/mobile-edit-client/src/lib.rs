@@ -202,6 +202,7 @@ pub enum EditError {
     Conflict,
     Missing,
     HostFault,
+    Network,
     Transport,
 }
 
@@ -463,7 +464,33 @@ impl EditClient {
         };
         let value: serde_json::Value = if let Some(limit) = response_limit {
             response
-                .map_err(request_error)?
+                .map_err(|error| match (call.field, error) {
+                    (
+                        "visualReport",
+                        ureq::Error::HostNotFound
+                        | ureq::Error::ConnectionFailed
+                        | ureq::Error::Timeout(_),
+                    ) => EditError::Network,
+                    ("visualReport", ureq::Error::Io(error))
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::ConnectionRefused
+                                | std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::ConnectionAborted
+                                | std::io::ErrorKind::NotConnected
+                                | std::io::ErrorKind::TimedOut
+                                | std::io::ErrorKind::BrokenPipe
+                                | std::io::ErrorKind::UnexpectedEof
+                                | std::io::ErrorKind::AddrNotAvailable
+                                | std::io::ErrorKind::NetworkDown
+                                | std::io::ErrorKind::NetworkUnreachable
+                                | std::io::ErrorKind::HostUnreachable
+                        ) =>
+                    {
+                        EditError::Network
+                    }
+                    (_, error) => request_error(error),
+                })?
                 .body_mut()
                 .with_config()
                 .limit(limit)
@@ -722,6 +749,59 @@ fn request_error(error: ureq::Error) -> EditError {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_transport_errors_distinguish_network_from_incomplete_responses() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let refused = ureq::get(&format!("http://127.0.0.1:{port}/"))
+            .call()
+            .unwrap_err();
+        assert_eq!(request_error(refused), EditError::Transport);
+        let client = EditClient::new(port);
+        let board = Uuid::from_u128(1);
+        assert_eq!(
+            client.read_visual_report(board, Uuid::from_u128(2), &VisualQuery::saved()),
+            Err(EditError::Network)
+        );
+        assert_eq!(client.read_columns(board), Err(EditError::Transport));
+        assert_eq!(
+            request_error(ureq::Error::HostNotFound),
+            EditError::Transport
+        );
+        assert_eq!(
+            request_error(ureq::Error::ConnectionFailed),
+            EditError::Transport
+        );
+        let malformed = ureq::http::Response::new(ureq::Body::builder().data("{incomplete"));
+        assert_eq!(
+            decode::<serde_json::Value>(Ok(malformed)),
+            Err(EditError::Transport)
+        );
+        for (status, expected) in [
+            (401, EditError::SessionRejected),
+            (403, EditError::PermissionDenied),
+            (503, EditError::AccessUnavailable),
+            (404, EditError::Missing),
+            (409, EditError::Conflict),
+            (422, EditError::InvalidDraft),
+            (500, EditError::HostFault),
+        ] {
+            assert_eq!(request_error(ureq::Error::StatusCode(status)), expected);
+        }
+        for error in [
+            ureq::Error::BadUri("missing host".into()),
+            ureq::Error::Tls("invalid certificate"),
+            ureq::Error::InvalidProxyUrl,
+            ureq::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid response",
+            )),
+        ] {
+            assert_eq!(request_error(error), EditError::Transport);
+        }
+    }
 
     #[test]
     fn server_address_requires_nonzero_port_and_unicast_ipv4() {

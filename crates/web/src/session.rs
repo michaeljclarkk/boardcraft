@@ -528,7 +528,15 @@ async fn request_with_decoder<T: DeserializeOwned, E: From<EditError>>(
     };
     let controller = web_sys::AbortController::new().map_err(|_| EditError::Transport)?;
     let _abort = AbortOnDrop(controller.clone());
-    let timeout_error = std::cell::Cell::new(EditError::Transport);
+    let connection_error = if translated
+        .as_ref()
+        .is_some_and(|call| call.field == "visualReport")
+    {
+        EditError::Network
+    } else {
+        EditError::Transport
+    };
+    let timeout_error = std::cell::Cell::new(connection_error);
     let work = async {
         let options = RequestInit::new();
         options.set_method(request_method);
@@ -552,9 +560,10 @@ async fn request_with_decoder<T: DeserializeOwned, E: From<EditError>>(
         let window = web_sys::window().ok_or(EditError::Transport)?;
         let response: Response = JsFuture::from(window.fetch_with_request(&request))
             .await
-            .map_err(|_| EditError::Transport)?
+            .map_err(|_| connection_error)?
             .dyn_into()
             .map_err(|_| EditError::Transport)?;
+        timeout_error.set(EditError::Transport);
         match response.status() {
             200..=299 => (),
             401 => return Err(EditError::SessionRejected.into()),
