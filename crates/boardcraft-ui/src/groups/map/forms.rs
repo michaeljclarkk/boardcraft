@@ -8,7 +8,7 @@ use boardcraft_mobile_edit_client::{
 };
 use gpui_kit::Hsla;
 use gpui_kit::component::{
-    calendar::Date,
+    calendar::{Date, Matcher},
     date_picker::{DatePicker, DatePickerEvent, DatePickerState},
 };
 use gpui_kit::component::{
@@ -17,6 +17,7 @@ use gpui_kit::component::{
     tab::{Tab, TabBar},
 };
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex};
 
 mod editor;
 mod response;
@@ -101,7 +102,7 @@ pub(super) struct FormsState {
     input_events: Vec<Subscription>,
     textareas: BTreeMap<String, Entity<TextareaState>>,
     colors: BTreeMap<String, Entity<ColorPickerState>>,
-    dates: BTreeMap<String, Entity<DatePickerState>>,
+    dates: BTreeMap<String, (Entity<DatePickerState>, Option<Arc<Mutex<Date>>>)>,
     selects: BTreeMap<String, Entity<SelectState<Vec<Choice>>>>,
     select_events: Vec<Subscription>,
     outline_scroll: gpui_kit::ScrollHandle,

@@ -292,7 +292,7 @@ impl ViewScreen {
             return;
         }
         for part in ["date", "start", "end"] {
-            if let Some(date) = self.forms.dates.get(&format!("a|0|{id}|{part}")) {
+            if let Some((date, _)) = self.forms.dates.get(&format!("a|0|{id}|{part}")) {
                 date.read(cx).focus_handle(cx).focus(w, cx);
                 return;
             }
@@ -391,15 +391,29 @@ impl ViewScreen {
         action: String,
         label: &str,
         value: Option<String>,
+        minimum: Option<Date>,
         disabled: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let state = if let Some(state) = self.forms.dates.get(&action) {
+        let state = if let Some((state, bound)) = self.forms.dates.get(&action) {
+            if let Some(bound) = bound {
+                *bound.lock().unwrap() = minimum.unwrap_or(Date::Single(None));
+            }
             state.clone()
         } else {
+            let bound = minimum.map(|minimum| Arc::new(Mutex::new(minimum)));
             let state = cx.new(|cx| {
                 let mut state = DatePickerState::new(w, cx).date_format("%d/%m/%Y");
+                if let Some(bound) = bound.clone() {
+                    state = state.disabled_matcher(Matcher::custom(move |day| {
+                        bound
+                            .lock()
+                            .unwrap()
+                            .start()
+                            .is_some_and(|start| *day < start)
+                    }));
+                }
                 state.set_date(Date::Single(value.and_then(|v| v.parse().ok())), w, cx);
                 state
             });
@@ -413,7 +427,9 @@ impl ViewScreen {
                 s.form_answer_value(&target, value, w, cx);
             });
             self.forms.input_events.push(event);
-            self.forms.dates.insert(action.clone(), state.clone());
+            self.forms
+                .dates
+                .insert(action.clone(), (state.clone(), bound));
             state
         };
         div()
@@ -779,29 +795,39 @@ impl ViewScreen {
                         target("date"),
                         &q.title,
                         answer.date,
+                        None,
                         disabled,
                         w,
                         cx,
                     )),
-                    Some(ColumnKind::Timeline) => row
-                        .child(div().mb_2().child("Start date"))
-                        .child(self.form_date(
-                            target("start"),
-                            "Start date",
-                            answer.timeline_start,
-                            disabled,
-                            w,
-                            cx,
-                        ))
-                        .child(div().my_2().child("End date"))
-                        .child(self.form_date(
-                            target("end"),
-                            "End date",
-                            answer.timeline_end,
-                            disabled,
-                            w,
-                            cx,
-                        )),
+                    Some(ColumnKind::Timeline) => {
+                        let minimum = Date::Single(
+                            answer
+                                .timeline_start
+                                .as_deref()
+                                .and_then(|date| date.parse().ok()),
+                        );
+                        row.child(div().mb_2().child("Start date"))
+                            .child(self.form_date(
+                                target("start"),
+                                "Start date",
+                                answer.timeline_start,
+                                None,
+                                disabled,
+                                w,
+                                cx,
+                            ))
+                            .child(div().my_2().child("End date"))
+                            .child(self.form_date(
+                                target("end"),
+                                "End date",
+                                answer.timeline_end,
+                                Some(minimum),
+                                disabled,
+                                w,
+                                cx,
+                            ))
+                    }
                     Some(ColumnKind::Checkbox) => {
                         let column = id.clone();
                         row.child(
