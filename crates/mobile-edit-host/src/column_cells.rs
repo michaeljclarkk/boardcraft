@@ -10,7 +10,7 @@ use boardcraft_mobile_edit_client::{
     ProgressTrackingSettings, ProgressWeight, ReorderColumns, SaveDropdownOptions, SetColumnState,
     StatusCompletionLabel, TagsValue, TimeSessionAction, TimeTrackingValue, TimelineValue,
     TrackedHistory, TrackedSession, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
-    VoteValue,
+    UserWeekStart, VoteValue,
 };
 use boardcraft_mobile_edit_client::{
     ExtractionAvailability, ExtractionMode, ExtractionRequest, ExtractionResult,
@@ -755,6 +755,7 @@ pub(super) fn project_table(
         }
     }
     let presentation = store::read_user_presentation(tx, actor_id).map_err(error)?;
+    let calendar = crate::visual_context(tx, actor_id)?;
     let audit = AuditPresentation::load(tx, actor_id, &read.cells)?;
     Ok(ColumnTable {
         actor_id,
@@ -769,7 +770,11 @@ pub(super) fn project_table(
                 store::UserTimeFormat::TwentyFourHour => UserTimeFormat::TwentyFourHour,
             },
         )
-        .with_calendar_today(crate::visual_context(tx, actor_id)?.today),
+        .with_calendar_today(calendar.today)
+        .with_calendar_week_start(match calendar.week_start {
+            boardcraft_board::views::UserWeekStart::Monday => UserWeekStart::Monday,
+            boardcraft_board::views::UserWeekStart::Sunday => UserWeekStart::Sunday,
+        }),
         board_revision: read.board_revision,
         can_manage,
         columns: read

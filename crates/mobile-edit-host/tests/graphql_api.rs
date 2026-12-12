@@ -1632,6 +1632,10 @@ fn calendar_visual_reports_keep_raw_dates_colors_and_personal_calendar_context()
         early_columns.user_presentation.calendar_today(),
         Some(early_today.as_str())
     );
+    assert_eq!(
+        early_columns.user_presentation.calendar_week_start(),
+        Some(UserWeekStart::Sunday)
+    );
     let web = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
     let origin = format!("http://127.0.0.1:{}", web.port);
     let login = send(
@@ -1656,6 +1660,7 @@ fn calendar_visual_reports_keep_raw_dates_colors_and_personal_calendar_context()
     )
     .unwrap();
     assert!(columns_call.document.contains("calendarToday"));
+    assert!(columns_call.document.contains("calendarWeekStart"));
     let columns_request =
         json!({"query":columns_call.document,"variables":columns_call.variables}).to_string();
     let early_web_reply = send(
@@ -1673,6 +1678,10 @@ fn calendar_visual_reports_keep_raw_dates_colors_and_personal_calendar_context()
     let early_web = early_web.checked().unwrap();
     assert_eq!(early_web.actor_id, owner);
     assert_eq!(early_web.user_presentation, early_columns.user_presentation);
+    assert_eq!(
+        early_web.user_presentation.calendar_week_start(),
+        Some(UserWeekStart::Sunday)
+    );
     let (start, end, timeline) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     for (id, title, kind, position) in [
         (start, "Starts", "date", 1_i64),
@@ -1824,6 +1833,14 @@ fn calendar_visual_reports_keep_raw_dates_colors_and_personal_calendar_context()
     assert_eq!(
         early_web.user_presentation.calendar_today(),
         Some(report.today.as_str())
+    );
+    assert_eq!(
+        early_columns.user_presentation.calendar_week_start(),
+        Some(report.week_start)
+    );
+    assert_eq!(
+        early_web.user_presentation.calendar_week_start(),
+        Some(report.week_start)
     );
     let first = report.cards.iter().find(|card| card.id == FIRST).unwrap();
     assert_eq!(first.start_date.as_deref(), Some("2026-12-10"));
@@ -1986,6 +2003,14 @@ fn calendar_visual_reports_keep_raw_dates_colors_and_personal_calendar_context()
     assert_eq!(
         fallback_columns.user_presentation.calendar_today(),
         Some(fallback.today.as_str())
+    );
+    assert_eq!(
+        fallback_columns.user_presentation.calendar_week_start(),
+        Some(UserWeekStart::Monday)
+    );
+    assert_eq!(
+        fallback_columns.user_presentation.calendar_week_start(),
+        Some(fallback.week_start)
     );
     let fallback_web_reply = send(
         web.port,

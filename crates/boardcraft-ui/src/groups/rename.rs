@@ -85,7 +85,7 @@ fn reason(error: &EditError) -> &'static str {
         | EditError::SelectionMapColumnLimit
         | EditError::SelectionMapLabelLimit
         | EditError::ButtonAutomationRequired => "The server could not complete the request.",
-        EditError::Transport => {
+        EditError::Network | EditError::Transport => {
             "The server response could not be confirmed. Check your connection and try again."
         }
     }

@@ -1,5 +1,5 @@
 //! Typed column snapshots and scalar cell writes shared by native and browser clients.
-use crate::EditError;
+use crate::{EditError, UserWeekStart};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -348,6 +348,8 @@ pub struct UserPresentation {
     pub time_format: UserTimeFormat,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     calendar_today: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    calendar_week_start: Option<UserWeekStart>,
 }
 
 impl UserPresentation {
@@ -357,6 +359,7 @@ impl UserPresentation {
             date_format,
             time_format,
             calendar_today: None,
+            calendar_week_start: None,
         }
     }
 
@@ -367,6 +370,15 @@ impl UserPresentation {
 
     pub fn calendar_today(&self) -> Option<&str> {
         self.calendar_today.as_deref()
+    }
+
+    pub fn with_calendar_week_start(mut self, week_start: UserWeekStart) -> Self {
+        self.calendar_week_start = Some(week_start);
+        self
+    }
+
+    pub fn calendar_week_start(&self) -> Option<UserWeekStart> {
+        self.calendar_week_start
     }
 }
 
@@ -3773,6 +3785,29 @@ mod tests {
             table
         );
         assert_eq!(table.user_presentation.calendar_today(), None);
+        assert_eq!(table.user_presentation.calendar_week_start(), None);
+        for (week_start, encoded) in [
+            (UserWeekStart::Monday, "monday"),
+            (UserWeekStart::Sunday, "sunday"),
+        ] {
+            let expected = ColumnTable {
+                user_presentation: UserPresentation::default().with_calendar_week_start(week_start),
+                ..table.clone()
+            };
+            let dated = to_value(&expected).unwrap();
+            assert_eq!(dated["user_presentation"]["calendar_week_start"], encoded);
+            let accepted = from_value::<ColumnTable>(dated).unwrap().checked().unwrap();
+            assert_eq!(
+                accepted.user_presentation.calendar_week_start(),
+                Some(week_start)
+            );
+            assert_eq!(accepted, expected);
+        }
+        for week_start in [json!("Monday"), json!("tuesday"), json!(""), json!(1)] {
+            let mut invalid = wire.clone();
+            invalid["user_presentation"]["calendar_week_start"] = week_start;
+            assert!(from_value::<ColumnTable>(invalid).is_err());
+        }
         for today in ["0001-01-01", "2024-02-29", "9999-12-31"] {
             let expected = ColumnTable {
                 user_presentation: UserPresentation::default().with_calendar_today(today.into()),

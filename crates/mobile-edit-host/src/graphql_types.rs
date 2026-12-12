@@ -1104,6 +1104,8 @@ pub(crate) struct GqlUserPresentation {
     pub time_format: GqlUserTimeFormat,
     #[serde(default)]
     pub calendar_today: Option<String>,
+    #[serde(default)]
+    pub calendar_week_start: Option<GqlUserWeekStart>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
