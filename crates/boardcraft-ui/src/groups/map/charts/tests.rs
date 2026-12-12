@@ -41,6 +41,93 @@ fn mount(
 }
 
 #[gpui_kit::test]
+fn charts_stacked_single_series_legend_uses_shared_row_and_preserves_series_pages(
+    cx: &mut TestAppContext,
+) {
+    for presentation in [UiPresentation::Desktop, UiPresentation::Mobile] {
+        for kind in [Kind::StackedBar, Kind::Line, Kind::Area, Kind::Bar] {
+            let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+            let width = if presentation.is_touch() { 420. } else { 1500. };
+            cx.simulate_window_resize(window, gpui_kit::size(px(width), px(1000.)));
+            let d = definition("legend", kind);
+            cx.update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| table.set_presentation(presentation, cx));
+                let screen = mount(&table, vec![d.clone()], w, cx);
+                w.render_frame(cx);
+                let legend = key_id("dashboard:legend-series-legend");
+                if kind == Kind::StackedBar {
+                    assert!(
+                        w.find(legend).visible(),
+                        "{presentation:?}: Stacked keeps its single-series legend"
+                    );
+                    let row = w.find(key_id("dashboard:legend-series-legend-s")).bounds();
+                    let swatch = w
+                        .find(key_id("dashboard:legend-series-legend-s-swatch"))
+                        .bounds();
+                    let label = w.find(key_id("dashboard:legend-series-legend-s-label"));
+                    assert_eq!(label.label(), Some("Items"));
+                    let label = label.bounds();
+                    assert!((swatch.size.width - px(10.)).abs() < px(1.));
+                    assert!((swatch.size.height - px(10.)).abs() < px(1.));
+                    assert!((label.left() - swatch.right() - px(5.)).abs() < px(1.));
+                    assert!((label.center().y - swatch.center().y).abs() < px(1.));
+                    assert!(row.left() <= swatch.left() && row.right() >= label.right());
+                    if !presentation.is_touch() {
+                        screen.update(cx, |screen, cx| {
+                            let mut widget = result(&d, 1);
+                            let single = widget.series[0].clone();
+                            widget.series = (0..21)
+                                .map(|index| {
+                                    let mut series = single.clone();
+                                    series.id = format!("s{index}");
+                                    series.name = format!("Series {index}");
+                                    series
+                                })
+                                .collect();
+                            widget.total = 21.;
+                            widget.matched_items = 21;
+                            widget.plotted_items = 21;
+                            let report = report(screen, vec![widget]);
+                            screen.accept_charts(screen.generation, Ok(report), w, cx);
+                        });
+                        w.render_frame(cx);
+                        assert!(
+                            w.find(key_id("dashboard:legend-series-legend-s0"))
+                                .visible()
+                        );
+                        assert!(
+                            w.find(key_id("dashboard:legend-series-legend-s19"))
+                                .visible()
+                        );
+                        assert!(
+                            w.try_find(key_id("dashboard:legend-series-legend-s20"))
+                                .is_none()
+                        );
+                        w.click(key_id("dashboard:legend-series-Next"), cx);
+                        w.render_frame(cx);
+                        assert!(
+                            w.try_find(key_id("dashboard:legend-series-legend-s0"))
+                                .is_none()
+                        );
+                        assert_eq!(
+                            w.find(key_id("dashboard:legend-series-legend-s20-label"))
+                                .label(),
+                            Some("Series 20")
+                        );
+                    }
+                } else {
+                    assert!(
+                        w.try_find(legend).is_none(),
+                        "{kind:?}/{presentation:?}: a single series has no legend"
+                    );
+                }
+            })
+            .unwrap();
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn charts_marks_selection_data_paging_and_smaller_refresh_keep_requested_pages(
     cx: &mut TestAppContext,
 ) {
