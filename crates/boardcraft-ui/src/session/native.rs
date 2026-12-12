@@ -208,6 +208,7 @@ impl NativeSessionTransport {
             .or_else(|| key.strip_prefix("table-view:"))
             .or_else(|| key.strip_prefix("form-draft:"))
             .or_else(|| key.strip_prefix("form-response:"))
+            .or_else(|| key.strip_prefix("conversation:"))
         {
             (suffix, 3)
         } else if let Some(suffix) = key
@@ -809,6 +810,30 @@ impl BoardTransport for NativeSessionTransport {
     }
     fn save_board_form(&self, b: Uuid, i: SaveVisualView) -> super::FormSaveFuture {
         self.request(move |client| client.save_board_form(b, &i))
+    }
+    fn read_conversation(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        o: u32,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        self.request(move |c| c.read_conversation(b, i, o))
+    }
+    fn save_post(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        p: boardcraft_mobile_edit_client::SavePost,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        self.request(move |c| c.save_post(b, i, &p))
+    }
+    fn change_post(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        p: boardcraft_mobile_edit_client::ChangePost,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        self.request(move |c| c.change_post(b, i, &p))
     }
     fn read_item_files(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<FilePage> {
         self.request(move |client| client.read_item_files(b, i, o))
@@ -1457,6 +1482,54 @@ mod tests {
             );
             assert!(transport.draft_file(&format!("{kind}:../draft")).is_err());
         }
+
+        // Item conversations keep drafts isolated by signed-in actor, board and item.
+        let conversation_key = format!("conversation:{actor}:{board}:{item}");
+        let conversation_file = transport.draft_file(&conversation_key).unwrap();
+        let first_conversation =
+            serde_json::json!({"body":"Retained update", "revision":7}).to_string();
+        let changed_conversation =
+            serde_json::json!({"body":"Retained reply", "revision":8}).to_string();
+        assert!(update_draft(&conversation_file, None, Some(first_conversation.clone())).unwrap());
+        assert_eq!(
+            read_draft(&transport.draft_file(&conversation_key).unwrap()).unwrap(),
+            Some(first_conversation.clone())
+        );
+        assert!(
+            update_draft(
+                &conversation_file,
+                Some(first_conversation.clone()),
+                Some(changed_conversation.clone())
+            )
+            .unwrap()
+        );
+        assert!(!update_draft(&conversation_file, Some(first_conversation), None).unwrap());
+        assert_eq!(
+            read_draft(&conversation_file).unwrap(),
+            Some(changed_conversation.clone())
+        );
+        for other in [
+            format!("conversation:{}:{board}:{item}", Uuid::new_v4()),
+            format!("conversation:{actor}:{}:{item}", Uuid::new_v4()),
+            format!("conversation:{actor}:{board}:{}", Uuid::new_v4()),
+        ] {
+            let other_file = transport.draft_file(&other).unwrap();
+            assert_ne!(other_file, conversation_file);
+            assert_eq!(read_draft(&other_file).unwrap(), None);
+        }
+        assert!(
+            transport
+                .draft_file(&format!("conversation:{actor}:{board}"))
+                .is_err()
+        );
+        assert!(
+            transport
+                .draft_file(&format!("conversation:{actor}:{board}:{item}:extra"))
+                .is_err()
+        );
+        assert!(transport.draft_file("conversation:../draft").is_err());
+        assert!(update_draft(&conversation_file, Some(changed_conversation), None).unwrap());
+        assert_eq!(read_draft(&conversation_file).unwrap(), None);
 
         let form_draft_key = format!("form-draft:{actor}:{board}:{view}");
         let table_key = format!("table-view:{actor}:{board}:{view}");

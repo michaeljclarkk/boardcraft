@@ -13,6 +13,7 @@ pub use connections::{
     ConnectionCell, ConnectionConfig, ConnectionError, ConnectionLink, SaveBoardConnections,
     configure_connections, read_connection_cell, save_board_connections,
 };
+pub mod conversations;
 mod files;
 pub(crate) use columns::set_date_automatic;
 pub use columns::{
@@ -809,6 +810,13 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
     {
         tx.batch_execute(include_str!("../migrations/0079_view_catalog.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (79)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=80", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0080_item_conversations.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (80)", &[])?;
     }
     tx.commit()
 }

@@ -1373,6 +1373,16 @@ impl ViewScreen {
         }
         cx.notify();
     }
+    fn open_updates(&self, id: Uuid, title: String, cx: &mut Context<Self>) {
+        let board = self.board;
+        let _ = self.owner.update(cx, |_, cx| {
+            cx.emit(OpenUpdates {
+                board,
+                item: id,
+                title,
+            })
+        });
+    }
     fn open_item(&self, id: Uuid, title: String, cx: &mut Context<Self>) {
         let board = self.board;
         let touch = self.presentation.is_touch();

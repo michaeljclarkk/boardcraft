@@ -281,6 +281,30 @@ pub trait BoardTransport: AutomationTransport {
     ) -> BoardFuture<ConnectionCell> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn read_conversation(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: u32,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn save_post(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: boardcraft_mobile_edit_client::SavePost,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn change_post(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: boardcraft_mobile_edit_client::ChangePost,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn read_item_files(&self, _: Uuid, _: Uuid, _: u32) -> BoardFuture<FilePage> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -1612,6 +1636,36 @@ pub(crate) async fn read_columns(
 ) -> Result<ColumnTable, EditError> {
     binding.transport.read_columns(board).await
 }
+pub(crate) async fn read_conversation(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    offset: u32,
+    _: &BackgroundExecutor,
+) -> Result<boardcraft_mobile_edit_client::ConversationPage, EditError> {
+    binding
+        .transport
+        .read_conversation(board, item, offset)
+        .await
+}
+pub(crate) async fn save_post(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    input: boardcraft_mobile_edit_client::SavePost,
+    _: &BackgroundExecutor,
+) -> Result<boardcraft_mobile_edit_client::ConversationPage, EditError> {
+    binding.transport.save_post(board, item, input).await
+}
+pub(crate) async fn change_post(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    input: boardcraft_mobile_edit_client::ChangePost,
+    _: &BackgroundExecutor,
+) -> Result<boardcraft_mobile_edit_client::ConversationPage, EditError> {
+    binding.transport.change_post(board, item, input).await
+}
 pub(crate) async fn read_item_files(
     binding: &Session,
     board: Uuid,
@@ -1977,6 +2031,30 @@ impl AutomationTransport for FileFixtureTransport {
 impl BoardTransport for FileFixtureTransport {
     fn web_origin(&self) -> String {
         self.fallback.web_origin()
+    }
+    fn read_conversation(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        o: u32,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        self.fallback.read_conversation(b, i, o)
+    }
+    fn save_post(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        p: boardcraft_mobile_edit_client::SavePost,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        self.fallback.save_post(b, i, p)
+    }
+    fn change_post(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        p: boardcraft_mobile_edit_client::ChangePost,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        self.fallback.change_post(b, i, p)
     }
     fn read_item_files(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<FilePage> {
         self.fallback.read_item_files(b, i, o)

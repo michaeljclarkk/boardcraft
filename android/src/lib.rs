@@ -61,6 +61,7 @@ gpui_kit::assets::icon_assets!(
         ArrowUp,
         ArrowDown,
         Ellipsis,
+        ThumbsUp,
         SquarePen,
         Asterisk,
         User,

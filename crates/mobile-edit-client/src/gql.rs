@@ -479,6 +479,18 @@ fn build(
             &[("boardId", "UUID!"), ("viewId", "UUID!"), ("input", "String!")], &[],
             Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?})),
         ),
+        ("GET", ["navigation", "conversations", board, item]) => call(
+            "itemConversation", "query", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("offset", "Int!")], &[],
+            Some(json!({"boardId":board,"itemId":item,"offset":query.int("offset", 0)?})),
+        ),
+        ("POST", ["navigation", "conversations", board, item]) => call(
+            "saveItemPost", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("input", "String!")], &[],
+            Some(json!({"boardId":board,"itemId":item,"input":input_text.clone().ok_or(EditError::InvalidDraft)?})),
+        ),
+        ("POST", ["navigation", "conversations", board, item, "change"]) => call(
+            "changeItemPost", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("input", "String!")], &[],
+            Some(json!({"boardId":board,"itemId":item,"input":input_text.clone().ok_or(EditError::InvalidDraft)?})),
+        ),
         ("GET", ["navigation", "item-files", board, item]) => call(
             "itemFiles", "query", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("offset", "Int!")], &[],
             Some(json!({"boardId":board,"itemId":item,"offset":query.int("offset", 0)?})),
@@ -1376,6 +1388,9 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "saveStatusLabel" => Some(STATUS_CHOICE),
         "users" => Some("{id username email role active teams}"),
         "boardFileColumn" | "itemFiles" => Some(FILE_PAGE),
+        "itemConversation" | "saveItemPost" | "changeItemPost" => Some(
+            "{boardId itemId itemRevision totalCount offset hasMore canWrite posts{id parentId authorId authorName body createdAt edited pinned canEdit reactions{kind count selected}}}",
+        ),
         "submitBoardForm" => Some(
             "{submissionId boardId viewId itemId formRevision successTitle successMessage submitAgain}",
         ),

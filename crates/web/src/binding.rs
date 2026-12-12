@@ -149,6 +149,7 @@ fn draft_key(key: &str) -> Result<(), ()> {
         .or_else(|| key.strip_prefix("table-view:"))
         .or_else(|| key.strip_prefix("form-draft:"))
         .or_else(|| key.strip_prefix("form-response:"))
+        .or_else(|| key.strip_prefix("conversation:"))
     {
         (suffix, 3)
     } else if let Some(suffix) = key

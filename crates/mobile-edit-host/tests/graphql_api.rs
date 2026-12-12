@@ -80,6 +80,208 @@ fn payload(reply: &Value, field: &str) -> Value {
 }
 
 #[test]
+fn item_conversations_native_browser_replay_permissions_and_revision_recovery() {
+    use boardcraft_mobile_edit_client::{
+        ChangePost, ConversationPage, EditClient, EditError, PostAction, SavePost, gql,
+    };
+    let f = Fixture::with_titles(["Conversation", "Other"]);
+    let owner = f.seed_account("post-owner", "password", Role::Owner);
+    f.seed_account("post-viewer", "password", Role::Viewer);
+    f.set_creator(owner);
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Conversations',0,true,true)", &[&workspace,&owner]).unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Conversations',position=0,kind='main' WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    let native =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "post-owner", "password").unwrap();
+    let viewer_token = sign_in(&f.schema.config, "post-viewer", "password").unwrap();
+    let client = EditClient::with_bearer(native.port, token.encoded()).unwrap();
+    let viewer = EditClient::with_bearer(native.port, viewer_token.encoded()).unwrap();
+    let web = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let origin = format!("http://127.0.0.1:{}", web.port);
+    let login = send(
+        web.port,
+        "POST",
+        "/web/api/session",
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"post-owner","password":"password"}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let browser = |method: &str, path: &str, input: Option<Value>| {
+        let call = gql::translate(method, path, input.as_ref()).unwrap();
+        let reply = send(
+            web.port,
+            "POST",
+            "/web/api/graphql",
+            &[
+                ("Origin", origin.as_str()),
+                ("Cookie", cookie),
+                ("Boardcraft-Web", binding.as_str()),
+            ],
+            &json!({"query":call.document,"variables":call.variables}).to_string(),
+        );
+        gql::decode::<ConversationPage>(&call, &json_body(&reply)).map(|(page, _)| page)
+    };
+    let path = format!("/navigation/conversations/{}/{}", f.board, FIRST);
+    assert_eq!(
+        browser("GET", &format!("{path}?offset=0"), None)
+            .unwrap()
+            .total_count,
+        0
+    );
+    let input = SavePost {
+        id: Uuid::new_v4(),
+        parent_id: None,
+        item_revision: 1,
+        body: "First **update**".into(),
+    };
+    let accepted = client.save_post(f.board, FIRST, &input).unwrap();
+    assert_eq!((accepted.total_count, accepted.item_revision), (1, 2));
+    assert_eq!(accepted.posts[0].author_name, "post-owner");
+    assert_eq!(client.save_post(f.board, FIRST, &input).unwrap(), accepted);
+    assert_eq!(
+        browser("GET", &format!("{path}?offset=0"), None).unwrap(),
+        accepted
+    );
+    let readonly = viewer.read_conversation(f.board, FIRST, 0).unwrap();
+    assert!(!readonly.can_write && !readonly.posts[0].can_edit);
+    assert_eq!(
+        viewer.save_post(f.board, FIRST, &input),
+        Err(EditError::PermissionDenied)
+    );
+    let reply = SavePost {
+        id: Uuid::new_v4(),
+        parent_id: Some(input.id),
+        item_revision: 1,
+        body: "Browser reply".into(),
+    };
+    let after_reply = browser("POST", &path, Some(serde_json::to_value(&reply).unwrap())).unwrap();
+    assert_eq!(
+        (
+            after_reply.total_count,
+            after_reply.posts.len(),
+            after_reply.item_revision
+        ),
+        (1, 2, 3)
+    );
+    assert_eq!(
+        client.read_conversation(f.board, FIRST, 0).unwrap(),
+        after_reply
+    );
+    let mut edit = input.clone();
+    edit.item_revision = 2;
+    edit.body = "Stale draft".into();
+    assert_eq!(
+        client.save_post(f.board, FIRST, &edit),
+        Err(EditError::Conflict)
+    );
+    edit.item_revision = 3;
+    let saved = client.save_post(f.board, FIRST, &edit).unwrap();
+    assert!(saved.posts[0].edited);
+    let pin = ChangePost {
+        id: input.id,
+        item_revision: 4,
+        action: PostAction::Pin,
+        value: true,
+        reaction: None,
+    };
+    assert!(
+        browser(
+            "POST",
+            &format!("{path}/change"),
+            Some(serde_json::to_value(&pin).unwrap())
+        )
+        .unwrap()
+        .posts[0]
+            .pinned
+    );
+    let react = ChangePost {
+        id: input.id,
+        item_revision: 5,
+        action: PostAction::React,
+        value: true,
+        reaction: Some("like".into()),
+    };
+    let reacted = client.change_post(f.board, FIRST, &react).unwrap();
+    assert!(reacted.posts[0].reactions[0].selected);
+    assert_eq!(reacted.posts[0].reactions[0].count, 1);
+    let delete = ChangePost {
+        id: input.id,
+        item_revision: 6,
+        action: PostAction::Delete,
+        value: true,
+        reaction: None,
+    };
+    assert!(
+        client
+            .change_post(f.board, FIRST, &delete)
+            .unwrap()
+            .posts
+            .is_empty()
+    );
+    assert!(
+        browser("GET", &format!("{path}?offset=0"), None)
+            .unwrap()
+            .posts
+            .is_empty()
+    );
+    assert!(client.save_post(f.board, FIRST, &input).is_err());
+    assert!(
+        client
+            .read_conversation(f.board, SECOND, 0)
+            .unwrap()
+            .posts
+            .is_empty()
+    );
+    assert_eq!(
+        client.read_conversation(f.board, FIRST, 1),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        client.read_conversation(Uuid::new_v4(), FIRST, 0),
+        Err(EditError::PermissionDenied)
+    );
+    // The reference's policy uses 100 roots per page, independent of replies.
+    let mut tx = db.transaction().unwrap();
+    for n in 0..101 {
+        store::conversations::save(
+            &mut tx,
+            BoardId::new(f.board).unwrap(),
+            ItemId::new(FIRST).unwrap(),
+            owner,
+            true,
+            &store::conversations::SavePost {
+                id: Uuid::new_v4(),
+                parent_id: None,
+                item_revision: 1,
+                body: format!("Paged update {n}"),
+            },
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    let first = browser("GET", &format!("{path}?offset=0"), None).unwrap();
+    assert_eq!(
+        (first.total_count, first.posts.len(), first.has_more),
+        (101, 100, true)
+    );
+    assert_eq!(client.read_conversation(f.board, FIRST, 0).unwrap(), first);
+    let last = browser("GET", &format!("{path}?offset=100"), None).unwrap();
+    assert_eq!(
+        (last.total_count, last.posts.len(), last.has_more),
+        (101, 1, false)
+    );
+    assert_eq!(client.read_conversation(f.board, FIRST, 100).unwrap(), last);
+}
+
+#[test]
 fn view_catalogue_presets_drive_atomic_table_queries_and_personal_order() {
     use boardcraft_mobile_edit_client::{
         DeleteView, DuplicateView, EditClient, EditError, ReorderViews, SaveBoardView,

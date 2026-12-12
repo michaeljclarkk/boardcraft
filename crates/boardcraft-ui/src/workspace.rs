@@ -6,7 +6,7 @@ use crate::{
     global_search::{GlobalSearch, GlobalSearchEvent, MobileSearchCommand},
     groups::{
         AccessLost, OpenActivity, OpenBoard, OpenItem, OpenItemImport, OpenLinkedItem,
-        OpenLinkedItemExternally, OpenView, Table, TableHome,
+        OpenLinkedItemExternally, OpenUpdates, OpenView, Table, TableHome,
     },
     home::{self, HomeAction, HomeContent},
     item::{ItemScreen, ItemScreenEvent},
@@ -791,6 +791,18 @@ impl Workspace {
         self.events.push(
             cx.subscribe_in(table, w, |view, _, event: &OpenItem, w, cx| {
                 view.open_item(event.board, event.item, event.title.clone(), w, cx)
+            }),
+        );
+        self.events.push(
+            cx.subscribe_in(table, w, |view, _, event: &OpenUpdates, window, cx| {
+                if view.presentation.is_touch() {
+                    view.open_item(event.board, event.item, event.title.clone(), window, cx);
+                } else {
+                    view.open_linked_item(event.board, event.item, event.title.clone(), window, cx);
+                }
+                if let Some(screen) = &view.item_screen {
+                    screen.update(cx, |screen, cx| screen.show_updates(window, cx));
+                }
             }),
         );
         self.events.push(
@@ -2569,6 +2581,14 @@ impl Workspace {
             }
             return;
         }
+        if let Some(screen) = &self.item_screen {
+            let opened = screen.read(cx);
+            if opened.board() == event.board_id
+                && (event.item_id.is_nil() || opened.item() == event.item_id)
+            {
+                screen.update(cx, |screen, cx| screen.reload(window, cx));
+            }
+        }
         if self
             .destination
             .is_some_and(|destination| destination.board_id == event.board_id)
@@ -2624,7 +2644,9 @@ impl Workspace {
         }
         if matches!(self.page, Page::Item)
             && let Some(screen) = &self.item_screen
-            && screen.update(cx, |screen, cx| screen.dismiss_extraction_field(window, cx))
+            && screen.update(cx, |screen, cx| {
+                screen.dismiss_extraction_field(window, cx) || screen.dismiss_updates(window, cx)
+            })
         {
             return true;
         }

@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 mod extraction;
+mod updates;
 
 pub(crate) const UPDATES_EMPTY_TITLE: &str = "Write the first update on this item";
 pub(crate) const UPDATES_EMPTY_BODY: &str =
@@ -119,6 +120,8 @@ pub struct ItemScreen {
     generation: u64,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    updates: Entity<updates::Updates>,
+    _updates_subscription: Subscription,
 }
 
 impl ItemScreen {
@@ -131,6 +134,8 @@ impl ItemScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let updates = cx.new(|cx| updates::Updates::new(session.clone(), board, item, window, cx));
+        let updates_subscription = cx.observe(&updates, |_, _, cx| cx.notify());
         let mut screen = Self {
             session,
             board,
@@ -163,6 +168,8 @@ impl ItemScreen {
             generation: 0,
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
+            updates,
+            _updates_subscription: updates_subscription,
         };
         screen.focus.focus(window, cx);
         screen.reload(window, cx);
@@ -191,6 +198,8 @@ impl ItemScreen {
         self.desktop = true;
         self.presentation = UiPresentation::Desktop;
         self.tab = ItemTab::Updates;
+        self.updates
+            .update(cx, |updates, cx| updates.use_desktop(cx));
         cx.notify();
     }
 
@@ -198,8 +207,22 @@ impl ItemScreen {
         self.tab = tab;
         if tab == ItemTab::Files {
             self.load_files(window, cx);
+        } else if tab == ItemTab::Updates {
+            self.updates
+                .update(cx, |updates, cx| updates.activate(window, cx));
         }
         cx.notify();
+    }
+
+    pub(crate) fn show_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab(ItemTab::Updates, window, cx);
+    }
+
+    pub(crate) fn dismiss_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.tab == ItemTab::Updates
+            && self
+                .updates
+                .update(cx, |updates, cx| updates.dismiss(window, cx))
     }
 
     fn files_columns(&self) -> Vec<(Uuid, String)> {
@@ -415,6 +438,8 @@ impl ItemScreen {
                 screen.loading = false;
                 match result {
                     Ok(preview) => {
+                        let actor = preview.columns.actor_id;
+                        screen.updates.update(cx, |updates, cx| updates.set_actor(actor, window, cx));
                         if preview.columns.cells.iter().any(|cell| matches!(&cell.value, boardcraft_mobile_edit_client::CellValue::TimeTracking(value) if value.running_since.is_some())) {
                             screen.time_tick.get_or_insert_with(|| crate::groups::timer_tick(cx));
                         } else {
@@ -425,6 +450,8 @@ impl ItemScreen {
                         screen.failed = false;
                         if matches!(screen.tab, ItemTab::Files) {
                             screen.load_files(window, cx);
+                        } else if matches!(screen.tab, ItemTab::Updates) {
+                            screen.updates.update(cx, |updates, cx| updates.refresh(window, cx));
                         }
                     }
                     Err(error) => {
@@ -756,40 +783,6 @@ impl ItemScreen {
         list.into_any_element()
     }
 
-    fn updates_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("mobile-item-updates-empty")
-            .test_support()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(8.))
-            .py(px(40.))
-            .px(px(8.))
-            .child(
-                div()
-                    .id("mobile-item-updates-title")
-                    .test_support()
-                    .aria_label(UPDATES_EMPTY_TITLE)
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(cx.theme().foreground)
-                    .text_center()
-                    .child(UPDATES_EMPTY_TITLE),
-            )
-            .child(
-                div()
-                    .id("mobile-item-updates-body")
-                    .test_support()
-                    .aria_label(UPDATES_EMPTY_BODY)
-                    .max_w(px(320.))
-                    .text_size(px(14.))
-                    .text_color(cx.theme().muted_foreground)
-                    .text_center()
-                    .child(UPDATES_EMPTY_BODY),
-            )
-    }
-
     fn files_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(preview) = &self.preview else {
             return div().into_any_element();
@@ -1030,7 +1023,7 @@ impl ItemScreen {
     fn tab_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         match self.tab {
             ItemTab::Columns => self.columns_body(cx).into_any_element(),
-            ItemTab::Updates => self.updates_body(cx).into_any_element(),
+            ItemTab::Updates => self.updates.clone().into_any_element(),
             ItemTab::Files => self.files_body(cx).into_any_element(),
             ItemTab::ItemCard => self.item_card_body(cx).into_any_element(),
         }
@@ -1038,6 +1031,10 @@ impl ItemScreen {
 
     fn desktop_drawer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.current_title();
+        let updates_label = self.updates.read(cx).count().map_or_else(
+            || "Updates".to_owned(),
+            |count| format!("Updates / {count}"),
+        );
         let tab = |id, label, kind| {
             Button::new(id).ghost().label(label).on_click(cx.listener(
                 move |view, _, window, cx| {
@@ -1091,9 +1088,17 @@ impl ItemScreen {
                     .px_4()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(tab("desktop-item-updates", "Updates", ItemTab::Updates))
-                    .child(tab("desktop-item-files", "Files", ItemTab::Files))
-                    .child(tab("desktop-item-columns", "Columns", ItemTab::Columns))
+                    .child(tab("desktop-item-updates", updates_label, ItemTab::Updates))
+                    .child(tab(
+                        "desktop-item-files",
+                        "Files".to_owned(),
+                        ItemTab::Files,
+                    ))
+                    .child(tab(
+                        "desktop-item-columns",
+                        "Columns".to_owned(),
+                        ItemTab::Columns,
+                    ))
                     .child(
                         Button::new("desktop-item-activity")
                             .ghost()
@@ -1115,20 +1120,14 @@ impl ItemScreen {
                     .id("desktop-item-scroll")
                     .flex_1()
                     .min_h_0()
+                    .when(self.tab == ItemTab::Updates, |body| body.flex().flex_col())
                     .p_4()
                     .track_scroll(&self.scroll)
-                    .overflow_y_scroll()
+                    .when(self.tab != ItemTab::Updates, |body| {
+                        body.overflow_y_scroll()
+                    })
                     .child(if self.preview.is_none() {
                         self.state_layer(cx).into_any_element()
-                    } else if self.tab == ItemTab::Updates {
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .min_h(px(260.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("No updates yet")
-                            .into_any_element()
                     } else {
                         self.tab_body(cx)
                     }),
@@ -1287,8 +1286,10 @@ impl Render for ItemScreen {
                             .text_size(px(24.))
                             .text_color(cx.theme().foreground)
                             .child("←")
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(ItemScreenEvent::Close);
+                            .on_click(cx.listener(|screen, _, window, cx| {
+                                if !screen.dismiss_updates(window, cx) {
+                                    cx.emit(ItemScreenEvent::Close);
+                                }
                             })),
                     )
                     .child(div().flex_1())
@@ -1319,7 +1320,10 @@ impl Render for ItemScreen {
                     .id("mobile-item-body")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .when(self.tab == ItemTab::Updates, |body| body.flex().flex_col())
+                    .when(self.tab != ItemTab::Updates, |body| {
+                        body.overflow_y_scroll()
+                    })
                     .track_scroll(&self.scroll)
                     .px(px(16.))
                     .pt(px(8.))
@@ -1365,6 +1369,11 @@ mod tests {
         responses: Rc<RefCell<VecDeque<FixtureResult>>>,
         calls: Rc<Cell<usize>>,
         files: Rc<RefCell<Vec<FileEntry>>>,
+        conversation: Rc<RefCell<boardcraft_mobile_edit_client::ConversationPage>>,
+        fail_post: Rc<Cell<bool>>,
+        posted: Rc<RefCell<Vec<boardcraft_mobile_edit_client::SavePost>>>,
+        drafts: Rc<RefCell<HashMap<String, String>>>,
+        draft_gate: Rc<RefCell<Option<futures::channel::oneshot::Receiver<()>>>>,
     }
 
     impl Fixture {
@@ -1373,6 +1382,22 @@ mod tests {
                 responses: Rc::new(RefCell::new(responses.into_iter().collect())),
                 calls: Rc::new(Cell::new(0)),
                 files: Rc::new(RefCell::new(Vec::new())),
+                conversation: Rc::new(RefCell::new(
+                    boardcraft_mobile_edit_client::ConversationPage {
+                        board_id: Uuid::from_u128(BOARD),
+                        item_id: Uuid::from_u128(ITEM),
+                        item_revision: 1,
+                        total_count: 0,
+                        offset: 0,
+                        has_more: false,
+                        can_write: true,
+                        posts: Vec::new(),
+                    },
+                )),
+                fail_post: Rc::new(Cell::new(false)),
+                posted: Rc::new(RefCell::new(Vec::new())),
+                drafts: Rc::new(RefCell::new(HashMap::new())),
+                draft_gate: Rc::new(RefCell::new(None)),
             }
         }
     }
@@ -1416,6 +1441,56 @@ mod tests {
     }
 
     impl crate::session::BoardTransport for Fixture {
+        fn read_conversation(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: u32,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+            let page = self.conversation.borrow().clone();
+            Box::pin(async move { Ok(page) })
+        }
+        fn save_post(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            input: boardcraft_mobile_edit_client::SavePost,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+            self.posted.borrow_mut().push(input.clone());
+            if self.fail_post.get() {
+                return unavailable();
+            }
+            let mut page = self.conversation.borrow_mut();
+            if page.posts.iter().any(|post| post.id == input.id)
+                && input.item_revision != page.item_revision
+            {
+                return Box::pin(async { Err(boardcraft_mobile_edit_client::EditError::Conflict) });
+            }
+            if let Some(post) = page.posts.iter_mut().find(|post| post.id == input.id) {
+                post.body = input.body;
+                post.edited = true;
+            } else {
+                page.posts
+                    .push(boardcraft_mobile_edit_client::ConversationPost {
+                        id: input.id,
+                        parent_id: input.parent_id,
+                        author_id: Uuid::from_u128(900),
+                        author_name: "Review Team".into(),
+                        body: input.body,
+                        created_at: "2026-12-12T00:00:00Z".into(),
+                        edited: false,
+                        pinned: false,
+                        can_edit: true,
+                        reactions: Vec::new(),
+                    });
+                if input.parent_id.is_none() {
+                    page.total_count += 1;
+                }
+            }
+            page.item_revision += 1;
+            let page = page.clone();
+            Box::pin(async move { Ok(page) })
+        }
         fn connection_preview(&self, _: Uuid, _: Uuid) -> BoardFuture<ConnectionPreview> {
             self.calls.set(self.calls.get() + 1);
             let next = self
@@ -1462,16 +1537,33 @@ mod tests {
         ) -> BoardFuture<SavedStatusLabel> {
             unavailable()
         }
-        fn read_label_draft(&self, _: String) -> BoardFuture<Option<String>> {
-            Box::pin(async { Ok(None) })
+        fn read_label_draft(&self, key: String) -> BoardFuture<Option<String>> {
+            let value = self.drafts.borrow().get(&key).cloned();
+            Box::pin(async move { Ok(value) })
         }
         fn update_label_draft(
             &self,
-            _: String,
-            _: Option<String>,
-            _: Option<String>,
+            key: String,
+            expected: Option<String>,
+            wanted: Option<String>,
         ) -> BoardFuture<bool> {
-            Box::pin(async { Ok(true) })
+            let drafts = self.drafts.clone();
+            let gate = self.draft_gate.borrow_mut().take();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    let _ = gate.await;
+                }
+                let mut drafts = drafts.borrow_mut();
+                let equal = drafts.get(&key) == expected.as_ref();
+                if equal {
+                    if let Some(wanted) = wanted {
+                        drafts.insert(key, wanted);
+                    } else {
+                        drafts.remove(&key);
+                    }
+                }
+                Ok(equal)
+            })
         }
         fn read_columns(&self, _: Uuid) -> BoardFuture<ColumnTable> {
             unavailable()
@@ -2119,6 +2211,11 @@ mod tests {
             );
             assert_eq!(window.find(field_id(FILES)).label(), Some("2 files"));
             window.click("mobile-item-tab-updates", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
             assert_eq!(
                 window.find("mobile-item-updates-title").label(),
                 Some(UPDATES_EMPTY_TITLE)
@@ -2142,6 +2239,446 @@ mod tests {
         })
         .unwrap();
         assert_eq!(fixture.calls.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn item_updates_keep_failed_draft_across_tabs_and_retry_the_same_post(cx: &mut TestAppContext) {
+        let fixture = Fixture::new([Ok(snapshot())]);
+        fixture.fail_post.set(true);
+        let (window, _screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-updates", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("updates-write", cx);
+            window.click("input-state", cx);
+            window.input("Rust update **retained**", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.click("updates-submit", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let id = fixture.posted.borrow()[0].id;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("input-state").value(),
+                Some("Rust update **retained**")
+            );
+            assert!(window.find("updates-error").visible());
+            window.click("mobile-item-tab-columns", cx);
+            window.click("mobile-item-tab-updates", cx);
+            assert_eq!(
+                window.find("input-state").value(),
+                Some("Rust update **retained**")
+            );
+        })
+        .unwrap();
+        fixture.fail_post.set(false);
+        cx.update_window(window, |_, window, cx| window.click("updates-submit", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.posted.borrow().len(), 2);
+        assert_eq!(fixture.posted.borrow()[1].id, id);
+        assert_eq!(fixture.conversation.borrow().posts.len(), 1);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find(format!("update-{id}")).visible());
+            assert!(window.try_find("updates-error").is_none());
+            window.click("updates-write", cx);
+            assert_eq!(window.find("input-state").value(), Some(""));
+        })
+        .unwrap();
+        assert!(
+            fixture.drafts.borrow().is_empty(),
+            "accepted draft is removed from the existing device journal"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn item_updates_phone_reply_thread_edit_cancel_and_device_recovery(cx: &mut TestAppContext) {
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let root = Uuid::from_u128(880);
+        fixture.conversation.borrow_mut().posts.push(
+            boardcraft_mobile_edit_client::ConversationPost {
+                id: root,
+                parent_id: None,
+                author_id: Uuid::from_u128(900),
+                author_name: "Review Team".into(),
+                body: "Original update".into(),
+                created_at: "2026-12-12T00:00:00Z".into(),
+                edited: false,
+                pinned: false,
+                can_edit: true,
+                reactions: Vec::new(),
+            },
+        );
+        fixture.conversation.borrow_mut().total_count = 1;
+        let (window, _) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-updates", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click(format!("update-reply-{root}"), cx);
+            assert!(window.find("updates-thread-back").visible());
+            window.click("input-state", cx);
+            window.input("Reply from Rust", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.click("updates-submit", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let reply = fixture.posted.borrow()[0].clone();
+        assert_eq!(reply.parent_id, Some(root));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find(format!("update-{}", reply.id)).visible());
+            window.click("updates-thread-back", cx);
+            assert!(
+                window.try_find(format!("update-{}", reply.id)).is_none(),
+                "phone feed keeps replies in their thread"
+            );
+            window.click(format!("update-options-{root}"), cx);
+            let edit = window.find_by_label("Edit");
+            window.click(edit.path().last().unwrap().clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(window.find("input-state").value(), Some("Original update"));
+            window.click("input-state", cx);
+            window.press("secondary-a", cx);
+            window.input("Retained edit", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("updates-cancel", cx);
+            assert_eq!(
+                window.find(format!("update-body-{root}")).label(),
+                Some("Original update")
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            fixture.posted.borrow().len(),
+            1,
+            "Cancel does not write an edit"
+        );
+        assert!(
+            fixture
+                .drafts
+                .borrow()
+                .values()
+                .any(|value| value.contains("Retained edit"))
+        );
+        fixture.responses.borrow_mut().push_back(Ok(snapshot()));
+        let (reopened, _) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(reopened, |_, window, cx| {
+            window.click("mobile-item-tab-updates", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(reopened, |_, window, cx| {
+            window.click(format!("update-options-{root}"), cx);
+            let edit = window.find_by_label("Edit");
+            window.click(edit.path().last().unwrap().clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(reopened, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("input-state").value(), Some("Retained edit"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn item_updates_latest_journal_write_survives_closing_during_older_write(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-updates", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let (release, wait) = futures::channel::oneshot::channel();
+        *fixture.draft_gate.borrow_mut() = Some(wait);
+        cx.update_window(window, |_, window, cx| {
+            window.click("updates-write", cx);
+            window.click("input-state", cx);
+            window.input("First draft", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(
+            fixture.draft_gate.borrow().is_none(),
+            "older journal write is in flight"
+        );
+        assert!(fixture.drafts.borrow().is_empty());
+        cx.update_window(window, |_, window, cx| window.input(" and latest text", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let weak = screen.downgrade();
+        drop(screen);
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert!(
+            weak.upgrade().is_none(),
+            "the item screen really closed before persistence completed"
+        );
+        release.send(()).unwrap();
+        cx.run_until_parked();
+        let drafts = fixture.drafts.borrow();
+        assert_eq!(drafts.len(), 1);
+        let saved: serde_json::Value =
+            serde_json::from_str(drafts.values().next().unwrap()).unwrap();
+        assert_eq!(saved["new"]["body"], "First draft and latest text");
+    }
+
+    #[gpui_kit::test]
+    fn item_updates_stale_edit_requires_review_and_explicit_replace(cx: &mut TestAppContext) {
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let root = Uuid::from_u128(881);
+        fixture.conversation.borrow_mut().posts.push(
+            boardcraft_mobile_edit_client::ConversationPost {
+                id: root,
+                parent_id: None,
+                author_id: Uuid::from_u128(900),
+                author_name: "Review Team".into(),
+                body: "First accepted text".into(),
+                created_at: "2026-12-12T00:00:00Z".into(),
+                edited: false,
+                pinned: false,
+                can_edit: true,
+                reactions: Vec::new(),
+            },
+        );
+        fixture.conversation.borrow_mut().total_count = 1;
+        let (window, _) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-updates", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click(format!("update-options-{root}"), cx);
+            let edit = window.find_by_label("Edit");
+            window.click(edit.path().last().unwrap().clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("input-state", cx);
+            window.press("secondary-a", cx);
+            window.input("My retained change", cx);
+        })
+        .unwrap();
+        {
+            let mut page = fixture.conversation.borrow_mut();
+            page.item_revision = 2;
+            page.posts[0].body = "Peer accepted change".into();
+        }
+        cx.update_window(window, |_, window, cx| window.click("updates-submit", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.posted.borrow()[0].item_revision, 1);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("input-state").value(),
+                Some("My retained change")
+            );
+            assert_eq!(window.find("updates-submit").disabled(), Some(true));
+            window.click("updates-retry", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(
+                window.find("input-state").value(),
+                Some("My retained change")
+            );
+            assert_eq!(window.find("updates-submit").disabled(), Some(true));
+            window.click("updates-replace", cx);
+            window.click("updates-submit", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.posted.borrow()[1].item_revision, 2);
+        assert_eq!(
+            fixture.conversation.borrow().posts[0].body,
+            "My retained change"
+        );
+        assert!(fixture.conversation.borrow().posts[0].edited);
+    }
+
+    #[gpui_kit::test]
+    fn item_updates_mobile_back_cancels_composer_then_thread_then_item(cx: &mut TestAppContext) {
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let root = Uuid::from_u128(882);
+        fixture.conversation.borrow_mut().posts.push(
+            boardcraft_mobile_edit_client::ConversationPost {
+                id: root,
+                parent_id: None,
+                author_id: Uuid::from_u128(900),
+                author_name: "Review Team".into(),
+                body: "Open a reply".into(),
+                created_at: "2026-12-12T00:00:00Z".into(),
+                edited: false,
+                pinned: false,
+                can_edit: true,
+                reactions: Vec::new(),
+            },
+        );
+        fixture.conversation.borrow_mut().total_count = 1;
+        let (window, screen) = visit(cx, fixture.clone());
+        let closes = Rc::new(Cell::new(0));
+        let observed = closes.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&screen, move |_, event: &ItemScreenEvent, _| {
+                if matches!(event, ItemScreenEvent::Close) {
+                    observed.set(observed.get() + 1);
+                }
+            })
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-updates", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click(format!("update-reply-{root}"), cx);
+            window.click("input-state", cx);
+            window.input("Keep this reply draft", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-back", cx);
+            assert!(window.try_find("input-state").is_none());
+            assert!(window.find("updates-thread-back").visible());
+            assert_eq!(closes.get(), 0);
+            window.click("mobile-item-back", cx);
+            assert!(window.try_find("updates-thread-back").is_none());
+            assert_eq!(closes.get(), 0);
+            window.click("mobile-item-back", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(closes.get(), 1);
+        let key = format!(
+            "conversation:{}:{}:{}",
+            Uuid::from_u128(900),
+            Uuid::from_u128(BOARD),
+            Uuid::from_u128(ITEM)
+        );
+        let saved = fixture
+            .drafts
+            .borrow()
+            .get(&key)
+            .cloned()
+            .expect("actor-scoped reply draft");
+        assert!(saved.contains("Keep this reply draft"));
+        assert!(fixture.posted.borrow().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn item_updates_sequential_escape_restores_focus_and_leaves_thread(cx: &mut TestAppContext) {
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let root = Uuid::from_u128(883);
+        fixture.conversation.borrow_mut().posts.push(
+            boardcraft_mobile_edit_client::ConversationPost {
+                id: root,
+                parent_id: None,
+                author_id: Uuid::from_u128(900),
+                author_name: "Review Team".into(),
+                body: "Keyboard reply thread".into(),
+                created_at: "2026-12-12T00:00:00Z".into(),
+                edited: false,
+                pinned: false,
+                can_edit: true,
+                reactions: Vec::new(),
+            },
+        );
+        fixture.conversation.borrow_mut().total_count = 1;
+        let (window, _) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-updates", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click(format!("update-reply-{root}"), cx);
+            window.click("input-state", cx);
+            window.input("Retain keyboard reply", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.press("escape", cx);
+            assert!(window.try_find("input-state").is_none());
+            assert!(window.find("updates-thread-back").visible());
+            assert_eq!(window.find("item-updates").focused(), Some(true));
+            window.press("escape", cx);
+            assert!(window.try_find("updates-thread-back").is_none());
+            assert!(window.find(format!("update-{root}")).visible());
+            assert_eq!(window.find("item-updates").focused(), Some(true));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let key = format!(
+            "conversation:{}:{}:{}",
+            Uuid::from_u128(900),
+            Uuid::from_u128(BOARD),
+            Uuid::from_u128(ITEM)
+        );
+        let saved = fixture
+            .drafts
+            .borrow()
+            .get(&key)
+            .cloned()
+            .expect("retained reply after keyboard dismissal");
+        assert!(saved.contains("Retain keyboard reply"));
+        assert!(fixture.posted.borrow().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn item_updates_readonly_shows_threads_without_write_commands(cx: &mut TestAppContext) {
+        let fixture = Fixture::new([Ok(snapshot())]);
+        fixture.conversation.borrow_mut().can_write = false;
+        let (window, _) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-updates", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("mobile-item-updates-title").visible());
+            assert!(window.try_find("updates-write").is_none());
+            assert!(window.try_find("updates-submit").is_none());
+        })
+        .unwrap();
+        assert!(fixture.posted.borrow().is_empty());
     }
 
     #[gpui_kit::test]
