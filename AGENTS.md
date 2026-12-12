@@ -64,7 +64,7 @@ Do not build, restore or keep any of these, even "temporarily":
 - an orchestrator, queue, packet, runner, handoff or second agent dispatcher;
 - auth, sessions, accounts, deployment or server infrastructure the ported screen does not use;
 - a new crate, dependency, abstraction, layer or document the screen cannot be built without;
-- a refactor, test suite, tooling detour or "cleanup" that is not the current screen;
+- a refactor, test suite, tooling detour or "cleanup" that is not the current screen. Deleting your own build output is not a detour and is required (see [Verification](#verification));
 - a Dockerfile, Compose file or packaging pipeline before the owner asks. The target is documented in [docs/deployment.md](docs/deployment.md).
 
 If you are unsure whether something is part of the port: **it isn't.** Do not add it. Ask the owner and continue on the screen.
@@ -96,6 +96,7 @@ If `main` moved, `git pull --rebase` and push again. Never force-push.
 - Rust tests: only the focused checks for the rule you touched. Do not build test infrastructure.
 - If a visual check cannot run, say what you could not see. Do not invent an alternative.
 - Update the affected area port percentages only after verified user-visible work. Consolidating code alone does not earn parity credit; reassess overclaimed percentages when the audit finds missing or unverified UI.
+- **Build output is disposable, never an archive.** `target*` directories, packaged APKs/executables, screenshots, evidence trees and scratch AVDs exist for the current check only; nothing is retained for rollback. Delete superseded APKs as you build, set no `CARGO_TARGET_DIR` variant without deleting it afterwards, and remove any `target-*`, `*-evidence`, `*-build` or scratch AVD directory in the same session that created it. Keep only the newest APK per ABI and the one dedicated boardcraft AVD.
 
 ## Commands
 
