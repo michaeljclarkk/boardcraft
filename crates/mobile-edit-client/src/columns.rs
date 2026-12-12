@@ -339,13 +339,15 @@ pub enum UserTimeFormat {
     TwentyFourHour,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct UserPresentation {
     pub revision: i64,
     pub date_format: UserDateFormat,
     pub time_format: UserTimeFormat,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    calendar_today: Option<String>,
 }
 
 impl UserPresentation {
@@ -354,7 +356,17 @@ impl UserPresentation {
             revision,
             date_format,
             time_format,
+            calendar_today: None,
         }
+    }
+
+    pub fn with_calendar_today(mut self, today: String) -> Self {
+        self.calendar_today = Some(today);
+        self
+    }
+
+    pub fn calendar_today(&self) -> Option<&str> {
+        self.calendar_today.as_deref()
     }
 }
 
@@ -1509,6 +1521,10 @@ impl ColumnTable {
         };
         if self.actor_id.is_nil()
             || !(0..=i64::from(i32::MAX)).contains(&self.user_presentation.revision)
+            || self
+                .user_presentation
+                .calendar_today()
+                .is_some_and(|today| !valid_date_value(&DateValue::new(today.to_owned(), None)))
             || self.board_revision < 1
             || self.columns.iter().any(|column| {
                 column.id.is_nil()
@@ -3756,6 +3772,34 @@ mod tests {
                 .unwrap(),
             table
         );
+        assert_eq!(table.user_presentation.calendar_today(), None);
+        for today in ["0001-01-01", "2024-02-29", "9999-12-31"] {
+            let expected = ColumnTable {
+                user_presentation: UserPresentation::default().with_calendar_today(today.into()),
+                ..table.clone()
+            };
+            let dated = to_value(&expected).unwrap();
+            assert_eq!(dated["user_presentation"]["calendar_today"], today);
+            let accepted = from_value::<ColumnTable>(dated).unwrap().checked().unwrap();
+            assert_eq!(accepted.user_presentation.calendar_today(), Some(today));
+            assert_eq!(accepted, expected);
+        }
+        for today in [
+            "",
+            "0000-01-01",
+            "2023-02-29",
+            "2024-04-31",
+            "2024-13-01",
+            "2024-2-01",
+            "2024-02-29T00:00:00Z",
+        ] {
+            let mut invalid = wire.clone();
+            invalid["user_presentation"]["calendar_today"] = json!(today);
+            assert_eq!(
+                from_value::<ColumnTable>(invalid).unwrap().checked(),
+                Err(EditError::Transport)
+            );
+        }
         let mut missing = wire.clone();
         missing.as_object_mut().unwrap().remove("user_presentation");
         assert!(from_value::<ColumnTable>(missing).is_err());

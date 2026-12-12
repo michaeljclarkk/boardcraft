@@ -5969,7 +5969,18 @@ fn typed_date_columns_preserve_optional_seconds_history_effects_and_recovery() {
     let s = Selection::new(&f);
     let c = EditClient::with_bearer(s.host.port, s.token.encoded()).unwrap();
     let initial = c.read_columns(SELECTED).unwrap();
-    assert_eq!(initial.user_presentation, UserPresentation::default());
+    let today: String = f
+        .connect()
+        .query_one(
+            "SELECT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Brisbane','YYYY-MM-DD')",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        initial.user_presentation,
+        UserPresentation::default().with_calendar_today(today.clone())
+    );
     assert_eq!(
         f.connect()
             .query_one(
@@ -5995,7 +6006,8 @@ fn typed_date_columns_preserve_optional_seconds_history_effects_and_recovery() {
     db.execute("INSERT INTO workspace_members(workspace_id,account_id) SELECT workspace_id,$2 FROM board_policies WHERE board_id=$1", &[&SELECTED,&peer]).unwrap();
     db.execute("INSERT INTO personal_users(id,revision,date_format,time_format) VALUES($1,9,'month_first','twelve_hour'),($2,3,'day_first','twenty_four_hour')", &[&initial.actor_id,&peer]).unwrap();
     let presentation =
-        UserPresentation::new(9, UserDateFormat::MonthFirst, UserTimeFormat::TwelveHour);
+        UserPresentation::new(9, UserDateFormat::MonthFirst, UserTimeFormat::TwelveHour)
+            .with_calendar_today(today.clone());
     assert_eq!(
         c.read_columns(SELECTED).unwrap().user_presentation,
         presentation
@@ -6012,6 +6024,7 @@ fn typed_date_columns_preserve_optional_seconds_history_effects_and_recovery() {
     assert_eq!(
         peer_read.user_presentation,
         UserPresentation::new(3, UserDateFormat::DayFirst, UserTimeFormat::TwentyFourHour)
+            .with_calendar_today(today.clone())
     );
     assert_eq!(peer_read.cells, initial.cells);
     let column = uuid::Uuid::new_v4();
