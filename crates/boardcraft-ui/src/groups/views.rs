@@ -90,8 +90,21 @@ impl Table {
                 .accepted
                 .as_ref()
                 .map(|columns| columns.actor_id);
+            let initial_today = self
+                .columns
+                .accepted
+                .as_ref()
+                .and_then(|columns| columns.user_presentation.calendar_today())
+                .map(str::to_owned);
+            let loading_total = Some(
+                self.read
+                    .groups()
+                    .iter()
+                    .map(|group| group.root_count())
+                    .sum(),
+            );
             let map = cx.new(|cx| {
-                super::map::ViewScreen::new(
+                let mut screen = super::map::ViewScreen::new(
                     owner,
                     binding,
                     board,
@@ -100,7 +113,9 @@ impl Table {
                     actor,
                     presentation,
                     cx,
-                )
+                );
+                screen.initialize_date_month(initial_today.as_deref(), loading_total);
+                screen
             });
             cx.observe(&map, |_, _, cx| cx.notify()).detach();
             map.update(cx, |map, cx| map.restore_draft(w, cx));

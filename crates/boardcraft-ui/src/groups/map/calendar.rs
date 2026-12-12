@@ -60,6 +60,8 @@ pub(super) struct CalendarState {
     pub(super) report: Option<VisualReport>,
     scope: Option<ViewSettings>,
     month: Option<(i64, i64)>,
+    initial_today: Option<i64>,
+    loading_total: Option<usize>,
     selected: Option<i64>,
     date_page: usize,
     interval_page: usize,
@@ -1359,6 +1361,164 @@ mod tests {
 
     #[gpui_kit::test]
     fn calendar_today_refresh_uses_the_new_accepted_zone_date(cx: &mut TestAppContext) {
+        for kind in [ViewKind::Calendar, ViewKind::Timeline, ViewKind::Gantt] {
+            for presentation in [UiPresentation::Desktop, UiPresentation::Mobile] {
+                let (window, table) =
+                    crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+                cx.simulate_window_resize(
+                    window,
+                    gpui_kit::size(
+                        px(if presentation.is_touch() { 360. } else { 1100. }),
+                        px(900.),
+                    ),
+                );
+                let (screen, saved) = cx.update_window(window, |_, w, cx| {
+                    let saved: SavedView = serde_json::from_value(json!({"id":Uuid::from_u128(905),"name":format!("{kind:?}"),"filter":"","shared":false,"owner":Uuid::from_u128(1),"filters":{},"kind":kind,"settings":{"date_column_id":Uuid::from_u128(502)},"revision":1})).unwrap();
+                    let columns = serde_json::from_value::<boardcraft_mobile_edit_client::ColumnTable>(json!({
+                        "actor_id":Uuid::from_u128(1),"user_presentation":boardcraft_mobile_edit_client::UserPresentation::default().with_calendar_today("2024-02-15".into()),
+                        "board_revision":1,"can_manage":true,"columns":[{"id":Uuid::from_u128(502),"title":"Date","kind":"date","position":0,"width":150,"revision":1}],"hidden_columns":[],"cells":[]
+                    })).unwrap().checked_structure().unwrap();
+                    table.update(cx, |table, cx| {
+                        table.set_presentation(presentation, cx);
+                        table.mount_saved_view(&saved, Some(columns), None, w, cx);
+                    });
+                    let screen = table.read(cx).map_view.clone().unwrap();
+                    screen.update(cx, |screen, _| {
+                        screen.request=None; screen.draft_request=None; screen.draft_loading=false; screen.loading=true;
+                    });
+                    (screen, saved)
+                }).unwrap();
+                cx.update_window(window, |_, w, cx| {
+                    w.render_frame(cx);
+                    assert_eq!(
+                        screen.read(cx).calendar.month,
+                        Some((2024, 2)),
+                        "{kind:?}/{presentation:?}: accepted board presentation seeds first paint"
+                    );
+                    let heading = w.find("calendar-month-heading");
+                    assert_eq!(heading.role(), Some(Role::Heading));
+                    assert_eq!(heading.label(), Some("February 2024"));
+                    assert!(heading.visible());
+                    if !presentation.is_touch() {
+                        assert_eq!(w.find("calendar-go-month").value(), Some("February 2024"));
+                        assert!(w.find("calendar-go-month").visible());
+                    }
+                    assert!(screen.read(cx).calendar.report.is_none());
+                    assert!(w.try_find("calendar-grid").is_none());
+                    assert!(w.try_find("interval-grid").is_none());
+                    assert_eq!(w.find("calendar-match-count").role(), Some(Role::Status));
+                    assert_eq!(
+                        w.find("calendar-match-count").label(),
+                        Some("Loading all matching items… 0 / 2")
+                    );
+                    w.click("calendar-previous-month", cx);
+                    assert_eq!(screen.read(cx).calendar.month, Some((2024, 1)));
+                    w.click("calendar-next-month", cx);
+                    w.click("calendar-next-month", cx);
+                    assert_eq!(screen.read(cx).calendar.month, Some((2024, 3)));
+                    w.click("calendar-today", cx);
+                    assert_eq!(
+                        screen.read(cx).calendar.month,
+                        Some((2024, 2)),
+                        "Today is immediate before the first report"
+                    );
+                    assert!(screen.read(cx).calendar.jump_today);
+                    w.click("calendar-next-month", cx);
+                    assert!(!screen.read(cx).calendar.jump_today);
+                    screen.update(cx, |screen, _| screen.request = None);
+                    assert!(screen.read(cx).loading);
+                    assert!(screen.read(cx).error.is_none());
+                    w.render_frame(cx);
+                    if presentation.is_touch() {
+                        let field = w.find("calendar-go-month").bounds();
+                        let pan = (field.right() - w.viewport_size().width + px(16.)).max(px(0.));
+                        screen
+                            .read(cx)
+                            .calendar
+                            .scroll
+                            .set_offset(gpui_kit::point(-pan, px(0.)));
+                        w.render_frame(cx);
+                        w.click("calendar-go-month", cx);
+                    } else {
+                        let input = screen.read(cx).calendar.month_input.clone().unwrap();
+                        let month = input.read(cx).range_to_bounds(&(0..5)).unwrap();
+                        w.pointer_down(month.center(), MouseButton::Left, cx);
+                        w.pointer_up(month.center(), MouseButton::Left, cx);
+                        w.press("up", cx);
+                    }
+                })
+                .unwrap();
+                cx.run_until_parked();
+                if presentation.is_touch() {
+                    cx.update_window(window, |_, w, cx| {
+                        w.render_frame(cx);
+                        assert!(w.find("calendar-native-month-dialog").visible());
+                        w.click("calendar-month-row-24279", cx);
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                    cx.update_window(window, |_, w, cx| {
+                        w.render_frame(cx);
+                        assert!(screen.read(cx).loading);
+                        assert!(screen.read(cx).error.is_none());
+                        assert!(screen.read(cx).calendar.report.is_none());
+                        w.click("calendar-month-set", cx);
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                }
+                cx.update_window(window, |_, w, cx| {
+                    assert_eq!(screen.read(cx).calendar.month,Some((2024,4)),"manual month control works while loading");
+                    assert!(screen.read(cx).loading);
+                    assert!(screen.read(cx).error.is_none());
+                    assert!(screen.read(cx).calendar.report.is_none());
+                    screen.update(cx,|screen,cx| {
+                        screen.request=None;
+                        screen.accept_calendar_report(screen.generation,Err(EditError::Transport),w,cx);
+                        screen.calendar.scroll.set_offset(gpui_kit::point(px(0.),px(0.)));
+                    });
+                    w.render_frame(cx);
+                    assert!(screen.read(cx).calendar.report.is_none());
+                    assert_eq!(screen.read(cx).calendar.month,Some((2024,4)));
+                    assert!(w.find("calendar-error").visible());
+                    assert_eq!(w.find("calendar-error").role(),Some(Role::Alert));
+                    assert_eq!(w.find("calendar-error").label(),screen.read(cx).error.as_deref());
+                    assert_eq!(w.find("calendar-month-heading").label(),Some("April 2024"));
+                    assert!(w.find("calendar-month-heading").visible());
+                    assert!(w.find("calendar-retry").visible());
+                    w.click("calendar-retry",cx);
+                    screen.update(cx,|screen,_|screen.request=None);
+                    assert_eq!(screen.read(cx).calendar.month,Some((2024,4)),"initial failure and Retry retain the chosen month");
+                    screen.update(cx,|screen,cx| {
+                        screen.request=None;
+                        let report:VisualReport=serde_json::from_value(json!({"board_id":screen.board,"view_id":screen.view.id,"view_revision":1,"saved_view":screen.view.clone(),"board_revision":1,"matched_items":1,"cards":[item(1,Some("2024-02-15"),None)],"lanes":[],"issues":[],"people_column_id":null,"people_column_name":null,"today":"2024-02-15","time_zone":"Australia/Brisbane","week_start":"monday"})).unwrap();
+                        screen.accept_calendar_report(screen.generation,Ok(report),w,cx);
+                    });
+                    assert_eq!(screen.read(cx).calendar.month,Some((2024,4)),"ordinary first acceptance preserves the user's choice");
+                    screen.update(cx,|screen,cx| {
+                        screen.accept_calendar_report(screen.generation,Err(EditError::Transport),w,cx);
+                        let mut stale=screen.calendar.report.clone().unwrap();stale.today="2024-08-01".into();
+                        screen.accept_calendar_report(screen.generation.wrapping_sub(1),Ok(stale),w,cx);
+                    });
+                    assert_eq!(screen.read(cx).calendar.month,Some((2024,4)),"failure and stale replies preserve the visit month");
+                    screen.update(cx,|screen,cx| {
+                        screen.calendar_today(w,cx);
+                        assert_eq!(screen.calendar.month,Some((2024,2)));
+                        screen.request=None;
+                        let mut fresh=screen.calendar.report.clone().unwrap();fresh.today="2024-06-12".into();
+                        screen.accept_calendar_report(screen.generation,Ok(fresh),w,cx);
+                    });
+                    assert_eq!(screen.read(cx).calendar.month,Some((2024,6)),"explicit Today follows the fresh accepted date");
+                    if kind==ViewKind::Calendar && !presentation.is_touch() {
+                        let legacy:boardcraft_mobile_edit_client::ColumnTable=serde_json::from_value(json!({"actor_id":Uuid::from_u128(1),"user_presentation":boardcraft_mobile_edit_client::UserPresentation::default(),"board_revision":1,"can_manage":true,"columns":[],"cells":[]})).unwrap();
+                        table.update(cx,|table,cx|table.mount_saved_view(&saved,Some(legacy),None,w,cx));
+                        let screen=table.read(cx).map_view.clone().unwrap();
+                        screen.update(cx,|screen,_|screen.initialize_date_month(Some("not-a-date"),Some(2)));
+                        assert!(screen.read(cx).calendar.month.is_none(),"missing/invalid legacy context never invents a device date");
+                    }
+                }).unwrap();
+            }
+        }
         let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
         cx.update_window(window, |_, w, cx| {
             let screen = mount(
@@ -1961,6 +2121,28 @@ pub(super) fn grouped_number(value: usize) -> String {
 }
 
 impl ViewScreen {
+    pub(in crate::groups) fn initialize_date_month(
+        &mut self,
+        today: Option<&str>,
+        loading_total: Option<usize>,
+    ) {
+        if !self.is_date_view() {
+            return;
+        }
+        let today = today.and_then(day_key);
+        if self.calendar.initial_today.is_none() {
+            self.calendar.initial_today = today;
+        }
+        if self.calendar.month.is_none()
+            && let Some(today) = today
+        {
+            let (year, month, _) = civil_date(today);
+            self.calendar.month = Some((year, month));
+        }
+        if self.calendar.loading_total.is_none() {
+            self.calendar.loading_total = loading_total;
+        }
+    }
     pub(super) fn read_calendar(
         &mut self,
         delay: Duration,
@@ -2408,6 +2590,7 @@ impl ViewScreen {
             .report
             .as_ref()
             .and_then(|report| day_key(&report.today))
+            .or(self.calendar.initial_today)
         {
             let (year, month, _) = civil_date(today);
             self.calendar.month = Some((year, month));
@@ -3256,6 +3439,21 @@ impl ViewScreen {
     fn render_date_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let month = self.calendar.month;
         let month_text = month.map_or(String::new(), month_name);
+        let status_text = if self.loading {
+            self.calendar.loading_total.map_or_else(
+                || "Loading all matching items…".to_owned(),
+                |total| format!("Loading all matching items… 0 / {}", grouped_number(total)),
+            )
+        } else if self.error.is_some() {
+            String::new()
+        } else {
+            self.calendar
+                .report
+                .as_ref()
+                .map_or(String::new(), |report| {
+                    format!("{} matching items", grouped_number(report.matched_items))
+                })
+        };
         let month_field = if self.presentation.is_touch() {
             Button::new("calendar-go-month")
                 .accessibility_label("Go to month")
@@ -3345,6 +3543,10 @@ impl ViewScreen {
             )
             .child(
                 div()
+                    .id("calendar-month-heading")
+                    .test_support()
+                    .role(Role::Heading)
+                    .aria_label(month_text.clone())
                     .mx_3()
                     .font_medium()
                     .text_size(rems(1.125))
@@ -3380,21 +3582,11 @@ impl ViewScreen {
                     .id("calendar-match-count")
                     .test_support()
                     .role(Role::Status)
+                    .aria_label(status_text.clone())
                     .ml_auto()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(if self.loading {
-                        "Loading all matching items…".into()
-                    } else if self.error.is_some() {
-                        String::new()
-                    } else {
-                        self.calendar
-                            .report
-                            .as_ref()
-                            .map_or(String::new(), |report| {
-                                format!("{} matching items", grouped_number(report.matched_items))
-                            })
-                    }),
+                    .child(status_text),
             ))
         .into_any_element()
     }
@@ -3819,6 +4011,7 @@ impl ViewScreen {
                 div()
                     .id("calendar-error")
                     .role(Role::Alert)
+                    .aria_label(error.clone())
                     .test_support()
                     .text_color(cx.theme().danger)
                     .child(error.clone())

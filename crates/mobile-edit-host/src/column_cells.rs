@@ -768,7 +768,8 @@ pub(super) fn project_table(
                 store::UserTimeFormat::TwelveHour => UserTimeFormat::TwelveHour,
                 store::UserTimeFormat::TwentyFourHour => UserTimeFormat::TwentyFourHour,
             },
-        ),
+        )
+        .with_calendar_today(crate::visual_context(tx, actor_id)?.today),
         board_revision: read.board_revision,
         can_manage,
         columns: read

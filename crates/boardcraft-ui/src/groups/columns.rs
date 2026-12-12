@@ -461,7 +461,7 @@ impl Table {
             }
         }
         self.binding
-            .accept_user_presentation(read.actor_id, read.user_presentation);
+            .accept_user_presentation(read.actor_id, read.user_presentation.clone());
         if self
             .columns
             .accepted

@@ -1620,6 +1620,59 @@ fn calendar_visual_reports_keep_raw_dates_colors_and_personal_calendar_context()
     )
     .unwrap();
     db.execute("INSERT INTO personal_profiles(account_id,time_zone,week_start) VALUES($1,'America/Los_Angeles','sunday')",&[&owner]).unwrap();
+    let early_today: String = db
+        .query_one(
+            "SELECT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'America/Los_Angeles','YYYY-MM-DD')",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    let early_columns = client.read_columns(f.board).unwrap();
+    assert_eq!(
+        early_columns.user_presentation.calendar_today(),
+        Some(early_today.as_str())
+    );
+    let web = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let origin = format!("http://127.0.0.1:{}", web.port);
+    let login = send(
+        web.port,
+        "POST",
+        "/web/api/session",
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"calendar-owner","password":"password"}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let web_headers = [
+        ("Origin", origin.as_str()),
+        ("Cookie", cookie),
+        ("Boardcraft-Web", binding.as_str()),
+    ];
+    let columns_call = boardcraft_mobile_edit_client::gql::translate(
+        "GET",
+        &format!("/navigation/columns/{}", f.board),
+        None,
+    )
+    .unwrap();
+    assert!(columns_call.document.contains("calendarToday"));
+    let columns_request =
+        json!({"query":columns_call.document,"variables":columns_call.variables}).to_string();
+    let early_web_reply = send(
+        web.port,
+        "POST",
+        "/web/api/graphql",
+        &web_headers,
+        &columns_request,
+    );
+    assert_eq!(early_web_reply.status, 200);
+    let (early_web, _) = boardcraft_mobile_edit_client::gql::decode::<
+        boardcraft_mobile_edit_client::ColumnTable,
+    >(&columns_call, &json_body(&early_web_reply))
+    .unwrap();
+    let early_web = early_web.checked().unwrap();
+    assert_eq!(early_web.actor_id, owner);
+    assert_eq!(early_web.user_presentation, early_columns.user_presentation);
     let (start, end, timeline) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     for (id, title, kind, position) in [
         (start, "Starts", "date", 1_i64),
@@ -1764,6 +1817,14 @@ fn calendar_visual_reports_keep_raw_dates_colors_and_personal_calendar_context()
         .unwrap()
         .get(0);
     assert_eq!(report.today, today);
+    assert_eq!(
+        early_columns.user_presentation.calendar_today(),
+        Some(report.today.as_str())
+    );
+    assert_eq!(
+        early_web.user_presentation.calendar_today(),
+        Some(report.today.as_str())
+    );
     let first = report.cards.iter().find(|card| card.id == FIRST).unwrap();
     assert_eq!(first.start_date.as_deref(), Some("2026-12-10"));
     assert_eq!(first.end_date.as_deref(), Some("2026-12-12"));
@@ -1913,6 +1974,35 @@ fn calendar_visual_reports_keep_raw_dates_colors_and_personal_calendar_context()
         .unwrap();
     assert_eq!(fallback.time_zone, "Australia/Brisbane");
     assert_eq!(fallback.week_start, UserWeekStart::Monday);
+    let fallback_today: String = db
+        .query_one(
+            "SELECT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Brisbane','YYYY-MM-DD')",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(fallback.today, fallback_today);
+    let fallback_columns = client.read_columns(f.board).unwrap();
+    assert_eq!(
+        fallback_columns.user_presentation.calendar_today(),
+        Some(fallback.today.as_str())
+    );
+    let fallback_web_reply = send(
+        web.port,
+        "POST",
+        "/web/api/graphql",
+        &web_headers,
+        &columns_request,
+    );
+    assert_eq!(fallback_web_reply.status, 200);
+    let (fallback_web, _) = boardcraft_mobile_edit_client::gql::decode::<
+        boardcraft_mobile_edit_client::ColumnTable,
+    >(&columns_call, &json_body(&fallback_web_reply))
+    .unwrap();
+    assert_eq!(
+        fallback_web.checked().unwrap().user_presentation,
+        fallback_columns.user_presentation
+    );
     assert_eq!(
         fallback
             .cards

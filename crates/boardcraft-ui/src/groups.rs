@@ -483,7 +483,7 @@ impl Table {
     ) {
         self.load_entry_drafts(columns.actor_id, w, cx);
         self.binding
-            .accept_user_presentation(columns.actor_id, columns.user_presentation);
+            .accept_user_presentation(columns.actor_id, columns.user_presentation.clone());
         self.columns.accepted = Some(columns);
         self.begin_row_windows(first_window, None, w, cx);
     }

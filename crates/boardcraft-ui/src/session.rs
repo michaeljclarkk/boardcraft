@@ -830,7 +830,7 @@ impl Session {
             let preview = request.await?;
             session.accept_user_presentation(
                 preview.columns.actor_id,
-                preview.columns.user_presentation,
+                preview.columns.user_presentation.clone(),
             );
             Ok(preview)
         })
@@ -1152,7 +1152,7 @@ impl Session {
         self.user_presentation
             .borrow()
             .as_ref()
-            .map_or_else(UserPresentation::default, |(_, value)| *value)
+            .map_or_else(UserPresentation::default, |(_, value)| value.clone())
     }
 
     /// Scalar user intent stays ordered per item, with four items in flight per board.
@@ -2304,7 +2304,7 @@ mod write_tests {
         let changed =
             UserPresentation::new(3, UserDateFormat::MonthFirst, UserTimeFormat::TwelveHour);
         assert_eq!(session.user_presentation(), UserPresentation::default());
-        session.accept_user_presentation(first, changed);
+        session.accept_user_presentation(first, changed.clone());
         same_session.accept_user_presentation(first, UserPresentation::default());
         assert_eq!(same_session.user_presentation(), changed);
         for revision in [-1, i64::from(i32::MAX) + 1] {

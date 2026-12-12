@@ -3189,7 +3189,18 @@ fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
     let path = format!("/web/api/navigation/columns/{SELECTED}");
     let initial: ColumnTable =
         serde_json::from_str(&send(host.port, "GET", &path, &authority, &pair, "").body).unwrap();
-    assert_eq!(initial.user_presentation, UserPresentation::default());
+    let today: String = f
+        .connect()
+        .query_one(
+            "SELECT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Brisbane','YYYY-MM-DD')",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        initial.user_presentation,
+        UserPresentation::default().with_calendar_today(today.clone())
+    );
     assert_eq!(
         f.connect()
             .query_one("SELECT count(*) FROM personal_users WHERE id=$1", &[&owner])
@@ -3199,7 +3210,8 @@ fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
     );
     f.connect().execute("INSERT INTO personal_users(id,revision,date_format,time_format) VALUES($1,5,'month_first','twelve_hour')",&[&owner]).unwrap();
     let presentation =
-        UserPresentation::new(5, UserDateFormat::MonthFirst, UserTimeFormat::TwelveHour);
+        UserPresentation::new(5, UserDateFormat::MonthFirst, UserTimeFormat::TwelveHour)
+            .with_calendar_today(today.clone());
     let peer_password = Uuid::new_v4().to_string();
     let peer = f.seed_account("date-peer", &peer_password, Role::Member);
     f.connect()
@@ -3234,7 +3246,10 @@ fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
     assert_eq!(peer_response.status, 200);
     let peer_read: ColumnTable = serde_json::from_str(&peer_response.body).unwrap();
     assert_eq!(peer_read.actor_id, peer);
-    assert_eq!(peer_read.user_presentation, UserPresentation::default());
+    assert_eq!(
+        peer_read.user_presentation,
+        UserPresentation::default().with_calendar_today(today.clone())
+    );
     assert_eq!(peer_read.cells, initial.cells);
     assert_eq!(
         f.connect()
@@ -3250,6 +3265,7 @@ fn browser_typed_date_columns_require_complete_civil_pairs_and_bound_writes() {
     assert_eq!(
         peer_read.user_presentation,
         UserPresentation::new(6, UserDateFormat::DayFirst, UserTimeFormat::TwentyFourHour)
+            .with_calendar_today(today.clone())
     );
     let own_read: ColumnTable =
         serde_json::from_str(&send(host.port, "GET", &path, &authority, &pair, "").body).unwrap();
