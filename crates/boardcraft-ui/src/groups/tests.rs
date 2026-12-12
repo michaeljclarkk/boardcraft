@@ -1647,7 +1647,7 @@ fn advance_search(cx: &mut TestAppContext, millis: u64) {
 }
 
 #[gpui_kit::test]
-fn touch_group_and_row_menus_keep_visible_glyphs_and_existing_commands(cx: &mut TestAppContext) {
+fn touch_updates_action_and_row_context_menu_keep_existing_commands(cx: &mut TestAppContext) {
     let (window, table) = visit(cx, true);
     cx.update(|cx| cx.set_reduce_motion(true));
     let item = Uuid::from_u128(59);
@@ -1658,9 +1658,10 @@ fn touch_group_and_row_menus_keep_visible_glyphs_and_existing_commands(cx: &mut 
         window.render_frame(cx);
         assert_eq!(window.find("fold-glyph-g-a").value(), Some("v"));
         assert_eq!(window.find("group-menu-glyph-g-a").value(), Some("…"));
+        assert!(window.try_find(format!("item-menu-{item}")).is_none());
         assert_eq!(
-            window.find(format!("item-menu-glyph-{item}")).value(),
-            Some("…")
+            window.find(format!("item-updates-{item}")).label(),
+            Some("Open updates for Ink")
         );
         assert_eq!(
             window.find(format!("grip-glyph-{item}")).value(),
@@ -1668,27 +1669,38 @@ fn touch_group_and_row_menus_keep_visible_glyphs_and_existing_commands(cx: &mut 
         );
         assert!(
             window
-                .find(format!("item-menu-{item}"))
+                .find(format!("item-updates-{item}"))
                 .bounds()
                 .size
                 .height
                 >= px(40.)
         );
-        window.click(format!("item-menu-{item}"), cx);
+        window.right_click(format!("name-cell-{item}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
         assert!(window.find_by_label("Open updates").visible());
         window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
         window.click("group-menu-g-a", cx);
-        let rename = window.find_by_label("Rename group");
-        let menu = rename
-            .path()
-            .iter()
-            .rev()
-            .find(|id| matches!(id, ElementId::View(_)))
-            .unwrap()
-            .clone();
-        window
-            .within(menu)
-            .click(rename.path().last().unwrap().clone(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let rename = window.find_by_label("Rename group").bounds().center();
+        window.pointer_down(rename, MouseButton::Left, cx);
+        window.pointer_up(rename, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("group-name").visible());
         assert!(window.find("cancel").bounds().size.height >= px(40.));
@@ -2049,7 +2061,7 @@ fn scoped_name_only_snapshot_uses_shared_editor_without_unsupported_controls(
         }
         assert!(w.try_find(format!("status-{ink}")).is_none());
         assert!(w.try_find(format!("check-{ink}")).is_none());
-        assert!(w.try_find(format!("item-menu-{ink}")).is_none());
+        assert!(w.try_find(format!("item-updates-{ink}")).is_none());
         w.double_click(format!("item-{ink}"), cx);
         assert_eq!(w.find(format!("edit-name-{ink}")).value(), Some("Ink"));
         w.press("escape", cx);
@@ -3404,7 +3416,12 @@ fn parent_rows_expand_their_subitems_with_indent_and_an_add_row(cx: &mut TestApp
         assert_eq!(add_connector.left(), connector.left());
         assert_eq!(add_connector.size, connector.size);
 
-        window.click(format!("item-menu-{first}"), cx);
+        window.right_click(format!("name-cell-{first}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
         assert!(window.find_by_label("Add subitem").visible());
         assert!(window.find_by_label("Convert to item").visible());
         click_menu_label(window, "Add subitem", cx);
@@ -3591,7 +3608,12 @@ fn item_menu_matches_reference_order_and_owner_only_archive(cx: &mut TestAppCont
     cx.update(|cx| cx.set_reduce_motion(true));
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
-        w.click(format!("item-menu-{item}"), cx);
+        w.right_click(format!("name-cell-{item}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
         let mut previous = None;
         for label in [
             "Open updates",
@@ -3650,8 +3672,15 @@ fn open_updates_routes_to_the_shared_item_screen_for_each_presentation(cx: &mut 
         cx.update_window(window, |_, window, cx| {
             table.update(cx, |table, cx| table.set_presentation(presentation, cx));
             window.render_frame(cx);
-            window.click(format!("item-menu-{}", Uuid::from_u128(59)), cx);
-            click_menu_label(window, "Open updates", cx);
+            let item = Uuid::from_u128(59);
+            assert!(window.try_find(format!("item-menu-{item}")).is_none());
+            window.click(format!("item-updates-{item}"), cx);
+            table.update(cx, |table, cx| {
+                table.pending = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click(format!("item-updates-{item}"), cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -3669,7 +3698,12 @@ fn owner_item_delete_opens_the_batch_dialog_with_only_that_item_selected(cx: &mu
     cx.update(|cx| cx.set_reduce_motion(true));
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
-        w.click(format!("item-menu-{item}"), cx);
+        w.right_click(format!("name-cell-{item}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
         click_menu_label(w, "Delete", cx);
         w.render_frame(cx);
         assert!(table.read(cx).editor.is_some());

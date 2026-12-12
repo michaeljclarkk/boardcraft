@@ -242,7 +242,12 @@ fn item_route(
     Ok((body, None))
 }
 
-fn entry(file: store::FileEntry, actor: Uuid, is_owner: bool, can_write: bool) -> FileEntry {
+pub(super) fn entry(
+    file: store::FileEntry,
+    actor: Uuid,
+    is_owner: bool,
+    can_write: bool,
+) -> FileEntry {
     let can_remove = can_write && (is_owner || file.owner_id == actor);
     FileEntry::new(
         file.id,

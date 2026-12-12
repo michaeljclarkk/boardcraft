@@ -677,8 +677,11 @@ impl Workspace {
             table.update(cx, |table, cx| table.set_safe_bottom(self.safe_bottom, cx));
         }
         let safe_top = self.safe_top;
+        let safe_bottom = self.safe_bottom;
         if let Some(screen) = &self.item_screen {
-            screen.update(cx, |screen, cx| screen.set_safe_area(safe_top, cx));
+            screen.update(cx, |screen, cx| {
+                screen.set_safe_area(safe_top, safe_bottom, cx)
+            });
         }
         if let Some(search) = &self.quick_search {
             search.update(cx, |search, cx| {
@@ -970,9 +973,11 @@ impl Workspace {
         let workspace = self.workspace_name(board);
         let session = self.session.clone();
         let safe_top = self.safe_top;
+        let safe_bottom = self.safe_bottom;
         let desktop = !self.presentation.is_touch();
         let screen = cx.new(|cx| {
             let mut screen = ItemScreen::new(session, board, item, title, safe_top, window, cx);
+            screen.set_safe_area(safe_top, safe_bottom, cx);
             screen.set_workspace(workspace, cx);
             if desktop {
                 screen.use_desktop_drawer(cx);

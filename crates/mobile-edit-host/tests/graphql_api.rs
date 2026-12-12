@@ -82,11 +82,12 @@ fn payload(reply: &Value, field: &str) -> Value {
 #[test]
 fn item_conversations_native_browser_replay_permissions_and_revision_recovery() {
     use boardcraft_mobile_edit_client::{
-        ChangePost, ConversationPage, EditClient, EditError, PostAction, SavePost, gql,
+        ChangePost, ConversationPage, EditClient, EditError, PostAction, PostAttachment, SavePost,
+        gql,
     };
     let f = Fixture::with_titles(["Conversation", "Other"]);
     let owner = f.seed_account("post-owner", "password", Role::Owner);
-    f.seed_account("post-viewer", "password", Role::Viewer);
+    let mentioned = f.seed_account("post-viewer", "password", Role::Viewer);
     f.set_creator(owner);
     let mut db = f.connect();
     let workspace = Uuid::new_v4();
@@ -141,11 +142,76 @@ fn item_conversations_native_browser_replay_permissions_and_revision_recovery() 
         parent_id: None,
         item_revision: 1,
         body: "First **update**".into(),
+        body_format: "markdown".into(),
+        mention_ids: vec![mentioned],
+        attachments: vec![PostAttachment {
+            id: Uuid::new_v4(),
+            name: "review.bin".into(),
+            content: vec![255; 300_000],
+        }],
     };
     let accepted = client.save_post(f.board, FIRST, &input).unwrap();
     assert_eq!((accepted.total_count, accepted.item_revision), (1, 2));
     assert_eq!(accepted.posts[0].author_name, "post-owner");
+    assert_eq!(accepted.posts[0].mention_ids, [mentioned]);
+    assert_eq!(accepted.posts[0].files.len(), 1);
+    assert_eq!(accepted.posts[0].files[0].post_id, Some(input.id));
+    assert_eq!(
+        client
+            .read_item_file(f.board, FIRST, input.attachments[0].id)
+            .unwrap(),
+        input.attachments[0].content
+    );
     assert_eq!(client.save_post(f.board, FIRST, &input).unwrap(), accepted);
+    let notices: i64 = db
+        .query_one(
+            "SELECT count(*) FROM notification_deliveries WHERE recipient_id=$1 AND kind='mention'",
+            &[&mentioned],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(notices, 1, "accepted upload replay must not notify twice");
+    let mut lost_file = input.clone();
+    lost_file.attachments.clear();
+    assert_eq!(
+        client.save_post(f.board, FIRST, &lost_file).unwrap(),
+        accepted
+    );
+    let mut changed_file = input.clone();
+    changed_file.attachments[0].content.push(b'!');
+    assert_eq!(
+        client.save_post(f.board, FIRST, &changed_file),
+        Err(EditError::Conflict)
+    );
+    let mut invalid = input.clone();
+    invalid.id = Uuid::new_v4();
+    invalid.mention_ids = vec![Uuid::new_v4()];
+    invalid.attachments[0].id = Uuid::new_v4();
+    assert_eq!(
+        client.save_post(f.board, FIRST, &invalid),
+        Err(EditError::InvalidDraft)
+    );
+    let absent: bool = db.query_one("SELECT NOT EXISTS(SELECT 1 FROM item_updates WHERE id=$1) AND NOT EXISTS(SELECT 1 FROM column_files WHERE id=$2)", &[&invalid.id,&invalid.attachments[0].id]).unwrap().get(0);
+    assert!(
+        absent,
+        "rejected mention and its binary attachment commit together"
+    );
+    let mut collision = input.clone();
+    collision.id = Uuid::new_v4();
+    collision.attachments.push(PostAttachment {
+        id: Uuid::new_v4(),
+        name: "must-not-commit.txt".into(),
+        content: b"Atomic".to_vec(),
+    });
+    assert_eq!(
+        client.save_post(f.board, FIRST, &collision),
+        Err(EditError::Conflict)
+    );
+    let absent: bool = db.query_one("SELECT NOT EXISTS(SELECT 1 FROM item_updates WHERE id=$1) AND NOT EXISTS(SELECT 1 FROM column_files WHERE id=$2)", &[&collision.id,&collision.attachments[1].id]).unwrap().get(0);
+    assert!(
+        absent,
+        "one conflicting asset rejects the whole update and remaining files"
+    );
     assert_eq!(
         browser("GET", &format!("{path}?offset=0"), None).unwrap(),
         accepted
@@ -161,6 +227,9 @@ fn item_conversations_native_browser_replay_permissions_and_revision_recovery() 
         parent_id: Some(input.id),
         item_revision: 1,
         body: "Browser reply".into(),
+        body_format: "markdown".into(),
+        mention_ids: Vec::new(),
+        attachments: Vec::new(),
     };
     let after_reply = browser("POST", &path, Some(serde_json::to_value(&reply).unwrap())).unwrap();
     assert_eq!(
@@ -183,8 +252,26 @@ fn item_conversations_native_browser_replay_permissions_and_revision_recovery() 
         Err(EditError::Conflict)
     );
     edit.item_revision = 3;
+    edit.attachments.clear();
     let saved = client.save_post(f.board, FIRST, &edit).unwrap();
     assert!(saved.posts[0].edited);
+    assert_eq!(saved.posts[0].files, accepted.posts[0].files);
+    assert_eq!(
+        client.save_post(f.board, FIRST, &edit).unwrap(),
+        saved,
+        "replay an edit which preserves existing attachments"
+    );
+    let notices: i64 = db
+        .query_one(
+            "SELECT count(*) FROM notification_deliveries WHERE recipient_id=$1 AND kind='mention'",
+            &[&mentioned],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        notices, 1,
+        "editing retained mentions does not notify again"
+    );
     let pin = ChangePost {
         id: input.id,
         item_revision: 4,
@@ -262,6 +349,9 @@ fn item_conversations_native_browser_replay_permissions_and_revision_recovery() 
                 parent_id: None,
                 item_revision: 1,
                 body: format!("Paged update {n}"),
+                body_format: "markdown".into(),
+                mention_ids: Vec::new(),
+                attachments: Vec::new(),
             },
         )
         .unwrap();

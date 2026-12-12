@@ -1389,7 +1389,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "users" => Some("{id username email role active teams}"),
         "boardFileColumn" | "itemFiles" => Some(FILE_PAGE),
         "itemConversation" | "saveItemPost" | "changeItemPost" => Some(
-            "{boardId itemId itemRevision totalCount offset hasMore canWrite posts{id parentId authorId authorName body createdAt edited pinned canEdit reactions{kind count selected}}}",
+            "{boardId itemId itemRevision totalCount offset hasMore canWrite posts{id parentId authorId authorName body bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned canEdit reactions{kind count selected}}}",
         ),
         "submitBoardForm" => Some(
             "{submissionId boardId viewId itemId formRevision successTitle successMessage submitAgain}",

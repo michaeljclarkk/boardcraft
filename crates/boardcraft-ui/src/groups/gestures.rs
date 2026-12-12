@@ -4,6 +4,7 @@ use super::*;
 use crate::BoardRow;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt;
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::{Sizable, WindowExt, button::ButtonVariants, label::Label};
 use gpui_kit::{
     AnyElement, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId,
@@ -1832,7 +1833,8 @@ impl Table {
         let weak = cx.weak_entity();
         let editable = self.read.is_editable();
         let manageable = self.read.is_manageable();
-        let activity_title = title.clone();
+        let options_title = title.clone();
+        let updates_title = title.clone();
         let geometry = drag.clone();
         let rid = item_id.to_string();
         row.child(
@@ -1909,17 +1911,60 @@ impl Table {
                             .child(name_row.clone()),
                     )
                     .children((!name_only).then(|| {
-                        Button::new(key(format!("item-menu-{item_id}")))
-                            .map(|button| {
-                                if text_icons {
-                                    button.child(
-                                        Label::new("…")
-                                            .id(key(format!("item-menu-glyph-{item_id}"))),
-                                    )
-                                } else {
-                                    button.icon(IconName::Ellipsis)
-                                }
-                            })
+                        Button::new(key(format!("item-updates-{item_id}")))
+                            .child(
+                                canvas(
+                                    |_, _, _| (),
+                                    |bounds, _, window, _| {
+                                        // Paint the Updates glyph through GPUI on every host;
+                                        // Android's SVG adapter does not paint these row icons.
+                                        let unit = bounds.size.width / 20.;
+                                        let at = |x, y| bounds.origin + point(unit * x, unit * y);
+                                        let mut bubble = gpui_kit::PathBuilder::stroke(unit * 1.5);
+                                        bubble.move_to(at(14.8, 8.2));
+                                        bubble.cubic_bezier_to(
+                                            at(8.2, 1.6),
+                                            at(14.8, 4.55),
+                                            at(11.85, 1.6),
+                                        );
+                                        bubble.cubic_bezier_to(
+                                            at(1.6, 8.2),
+                                            at(4.55, 1.6),
+                                            at(1.6, 4.55),
+                                        );
+                                        bubble.cubic_bezier_to(
+                                            at(3.1, 12.4),
+                                            at(1.6, 9.8),
+                                            at(2.15, 11.25),
+                                        );
+                                        bubble.line_to(at(1.9, 16.4));
+                                        bubble.line_to(at(5.9, 14.45));
+                                        bubble.cubic_bezier_to(
+                                            at(14.8, 8.2),
+                                            at(10.2, 15.8),
+                                            at(14.8, 12.5),
+                                        );
+                                        bubble.close();
+                                        bubble.move_to(at(16.7, 7.9));
+                                        bubble.cubic_bezier_to(
+                                            at(17.0, 15.1),
+                                            at(19.7, 9.6),
+                                            at(19.3, 13.0),
+                                        );
+                                        bubble.line_to(at(18.1, 18.2));
+                                        bubble.line_to(at(14.9, 16.9));
+                                        bubble.cubic_bezier_to(
+                                            at(10.7, 17.1),
+                                            at(13.5, 17.6),
+                                            at(12.1, 17.6),
+                                        );
+                                        if let Ok(path) = bubble.build() {
+                                            window.paint_path(path, window.text_style().color);
+                                        }
+                                    },
+                                )
+                                .size(px(20.)),
+                            )
                             .small()
                             .ghost()
                             .when(touch, |button| {
@@ -1928,25 +1973,17 @@ impl Table {
                                     .min_h(gpui_kit::rems(2.75))
                                     .min_w(gpui_kit::rems(2.75))
                             })
-                            .accessibility_label(format!("More options for {title}"))
-                            .accessibility_id(format!("menu-{item_id}"))
+                            .accessibility_label(format!("Open updates for {title}"))
+                            .accessibility_id(format!("updates-{item_id}"))
+                            .tooltip("Open updates")
                             .disabled(self.exact_commands_blocked(cx))
-                            .dropdown_menu(move |menu, _, cx| {
-                                if let Some(owner) = weak.upgrade() {
-                                    owner.read(cx).item_options(
-                                        menu,
-                                        weak.clone(),
-                                        item_id,
-                                        activity_title.clone(),
-                                        subitem,
-                                        editable,
-                                        manageable,
-                                        None,
-                                    )
-                                } else {
-                                    menu
-                                }
-                            })
+                            .on_click(cx.listener(move |table, _, _, cx| {
+                                cx.emit(OpenUpdates {
+                                    board: table.board,
+                                    item: item_id,
+                                    title: updates_title.clone(),
+                                });
+                            }))
                     })),
             )
             .presentation(self.presentation)
@@ -1957,6 +1994,27 @@ impl Table {
                 self.column_cells(row.leading(leading), tracks, item_id, &title, editing, cx)
             }),
         )
+        .context_menu(move |menu, _, cx| {
+            if name_only {
+                return menu;
+            }
+            if let Some(owner) = weak.upgrade() {
+                let table = owner.read(cx);
+                if !table.exact_commands_blocked(cx) {
+                    return table.item_options(
+                        menu,
+                        weak.clone(),
+                        item_id,
+                        options_title.clone(),
+                        subitem,
+                        editable,
+                        manageable,
+                        None,
+                    );
+                }
+            }
+            menu
+        })
         .into_any_element()
     }
 

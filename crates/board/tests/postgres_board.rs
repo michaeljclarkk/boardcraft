@@ -16,7 +16,9 @@ fn test_config() -> Config {
 
 #[test]
 fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownership() {
-    use store::conversations::{self as posts, Change, ConversationError, SavePost};
+    use store::conversations::{
+        self as posts, Change, ConversationError, PostAttachment, SavePost,
+    };
     let config = test_config();
     let schema = format!("conversation_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
@@ -39,9 +41,26 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
         parent_id: None,
         item_revision: 1,
         body: "First **update**".into(),
+        body_format: "markdown".into(),
+        mention_ids: Vec::new(),
+        attachments: vec![PostAttachment {
+            id: Uuid::new_v4(),
+            name: "atomic.txt".into(),
+            content: b"Accepted with the update".to_vec(),
+        }],
     };
     posts::save(&mut tx, board, item, author, false, &input).unwrap();
     posts::save(&mut tx, board, item, author, false, &input).unwrap();
+    let accepted = posts::read(&mut tx, board, item, author, 0).unwrap();
+    assert_eq!(accepted.posts[0].files.len(), 1);
+    assert_eq!(accepted.posts[0].files[0].post_id, Some(input.id));
+    let original_bytes = input.attachments[0].content.clone();
+    input.attachments[0].content.push(b'!');
+    assert!(matches!(
+        posts::save(&mut tx, board, item, author, false, &input),
+        Err(ConversationError::Conflict)
+    ));
+    input.attachments[0].content = original_bytes;
     assert_eq!(
         posts::read(&mut tx, board, item, author, 0)
             .unwrap()
@@ -63,9 +82,24 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
         id: Uuid::new_v4(),
         parent_id: Some(input.id),
         item_revision: 1,
-        body: "Reply survives an unrelated edit".into(),
+        body: String::new(),
+        body_format: "markdown".into(),
+        mention_ids: Vec::new(),
+        attachments: vec![PostAttachment {
+            id: Uuid::new_v4(),
+            name: "reply-only.txt".into(),
+            content: b"Attachment-only reply".to_vec(),
+        }],
     };
     posts::save(&mut tx, board, item, peer, false, &reply).unwrap();
+    let accepted = posts::read(&mut tx, board, item, peer, 0).unwrap();
+    let attached_reply = accepted
+        .posts
+        .iter()
+        .find(|post| post.id == reply.id)
+        .unwrap();
+    assert!(attached_reply.body.is_empty());
+    assert_eq!(attached_reply.files.len(), 1);
     assert!(matches!(
         posts::save(
             &mut tx,
@@ -77,7 +111,10 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
                 id: Uuid::new_v4(),
                 parent_id: Some(reply.id),
                 item_revision: 4,
-                body: "nested".into()
+                body: "nested".into(),
+                body_format: "markdown".into(),
+                mention_ids: Vec::new(),
+                attachments: Vec::new(),
             }
         ),
         Err(ConversationError::Invalid)
@@ -203,6 +240,9 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
                 parent_id: None,
                 item_revision: 1,
                 body: format!("Update {n}"),
+                body_format: "markdown".into(),
+                mention_ids: Vec::new(),
+                attachments: Vec::new(),
             },
         )
         .unwrap();
@@ -229,6 +269,9 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
             parent_id: Some(first_root),
             item_revision: 1,
             body: "Paged reply".into(),
+            body_format: "markdown".into(),
+            mention_ids: Vec::new(),
+            attachments: Vec::new(),
         },
     )
     .unwrap();
