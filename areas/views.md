@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 99
+percent: 100
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -16,9 +16,11 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [x] Chart settings and drill-down
 - [x] Form configuration and submission
 - [x] Share a view without granting access
-- [ ] All supported views.
+- [x] All supported views.
 
 ## Notes
+
+2026-12-12: Michael confirmed the final held-tab feedback, held Kanban card/outline and Escape cancellation work correctly. Views **99 →100%** within the agreed English scope, with the SDK-blocked chart label rotation explicitly excluded. This closes the pending visual acceptance from the completion pass; prior builds, focused checks and fixture restoration remain unchanged. Rare first-failure/incomplete-transport variants retain focused GPUI coverage without a new live fault fixture. No further Views work is queued; the owner chooses the next area. [Completion evidence](../docs/workflows.md#2026-12-12--views-completion-pass). Notes below are historical.
 
 2026-12-12: Views **97 →99%** after the final English Forms, native Signature, saved-tab, avatar and date-view checks. Windows, Chrome and dedicated 5556 run the same shared Rust UI. English date segments/retained drafts, native staged date actions, independent preview, PNG/JPEG picking, active-view deletion recovery, actual tab-order round trips, image avatars, Sunday context, native initial Calendar loading, historical interval axes and phone rotation are verified as recorded below. Michael explicitly stopped further date-selector locale work and excluded the SDK-blocked chart rotation from completion. Held tab/card feedback and actual held Escape still await Michael's visual check; rare first-failure/incomplete-transport variants have focused GPUI coverage but no new live fault fixture. Do not claim 100% before resolving that acceptance. Both original profile/avatar and Monday preferences are restored, both Forms have eight questions, the empty Timeline column is recoverably deleted, original five venues remain, and only the installed APK is retained. Concurrent sessions `/root/views_ui` and `/root/views_platform`; parent integration/CU/docs. Michael approved the required eight-line Android packager exception. [Completion evidence](../docs/workflows.md#2026-12-12--views-completion-pass).
 
