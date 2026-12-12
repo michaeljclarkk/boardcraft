@@ -82,12 +82,13 @@ fn payload(reply: &Value, field: &str) -> Value {
 #[test]
 fn view_catalogue_presets_drive_atomic_table_queries_and_personal_order() {
     use boardcraft_mobile_edit_client::{
-        DeleteView, DuplicateView, EditClient, ReorderViews, SaveBoardView, TableViewQuery,
-        ViewKind, ViewSettings,
+        DeleteView, DuplicateView, EditClient, EditError, ReorderViews, SaveBoardView,
+        TableViewQuery, ViewKind, ViewSettings, gql,
     };
     let f = Fixture::with_titles(["Alpha", "Beta"]);
     let owner = f.seed_account("catalogue-owner", "password", Role::Owner);
     let peer = f.seed_account("catalogue-peer", "password", Role::Member);
+    let viewer = f.seed_account("catalogue-viewer", "password", Role::Viewer);
     f.set_creator(owner);
     let mut db = f.connect();
     let workspace = Uuid::new_v4();
@@ -99,16 +100,18 @@ fn view_catalogue_presets_drive_atomic_table_queries_and_personal_order() {
     .unwrap();
     db.execute("UPDATE board_groups SET name='Approved Bug Fix Development' WHERE board_id=$1 AND id='main'",&[&f.board]).unwrap();
     db.execute("INSERT INTO board_groups(board_id,id,name,colour,position,active) VALUES($1,'feature','Approved New Feature Development','#579bfc',1,true)",&[&f.board]).unwrap();
-    db.execute(
-        "INSERT INTO workspace_members(workspace_id,account_id) VALUES($1,$2)",
-        &[&workspace, &peer],
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
-        &[&f.board, &peer],
-    )
-    .unwrap();
+    for account in [peer, viewer] {
+        db.execute(
+            "INSERT INTO workspace_members(workspace_id,account_id) VALUES($1,$2)",
+            &[&workspace, &account],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+            &[&f.board, &account],
+        )
+        .unwrap();
+    }
     let status: Uuid = db
         .query_one(
             "SELECT id FROM board_columns WHERE board_id=$1 AND kind='status'",
@@ -175,6 +178,35 @@ fn view_catalogue_presets_drive_atomic_table_queries_and_personal_order() {
     let peer_token = sign_in(&f.schema.config, "catalogue-peer", "password").unwrap();
     let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
     let other = EditClient::with_bearer(host.port, peer_token.encoded()).unwrap();
+    let viewer_token = sign_in(&f.schema.config, "catalogue-viewer", "password").unwrap();
+    let reader = EditClient::with_bearer(host.port, viewer_token.encoded()).unwrap();
+    let web = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let origin = format!("http://127.0.0.1:{}", web.port);
+    let browser = |identity: &str, method: &str, path: &str, input: Option<Value>| {
+        let login = send(
+            web.port,
+            "POST",
+            "/web/api/session",
+            &[("Origin", &origin), ("Boardcraft-Web", "login")],
+            &json!({"identifier":identity,"password":"password"}).to_string(),
+        );
+        assert_eq!(login.status, 200);
+        let binding: String = serde_json::from_str(&login.body).unwrap();
+        let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+        let call = gql::translate(method, path, input.as_ref()).unwrap();
+        let reply = send(
+            web.port,
+            "POST",
+            "/web/api/graphql",
+            &[
+                ("Origin", &origin),
+                ("Cookie", cookie),
+                ("Boardcraft-Web", &binding),
+            ],
+            &json!({"query":call.document,"variables":call.variables}).to_string(),
+        );
+        gql::decode::<Value>(&call, &json_body(&reply)).map(|(value, _)| value)
+    };
     let catalog = client.read_view_catalog(f.board).unwrap();
     assert_eq!(
         catalog
@@ -351,6 +383,116 @@ fn view_catalogue_presets_drive_atomic_table_queries_and_personal_order() {
             )
             .is_err()
     );
+    // A Viewer can read the shared catalogue, but neither native nor browser mutations change it.
+    let before_owner = client.read_view_catalog(f.board).unwrap();
+    let before_viewer = reader.read_view_catalog(f.board).unwrap();
+    assert!(before_viewer.views.iter().any(|view| view.id == id));
+    let denied_save = SaveBoardView::new(
+        id,
+        "Viewer must not rename".into(),
+        saved.revision,
+        ViewKind::Table,
+        settings.clone(),
+    );
+    assert_eq!(
+        reader.save_board_view(f.board, &denied_save),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        reader.delete_board_view(f.board, id, &DeleteView::new(saved.revision)),
+        Err(EditError::PermissionDenied)
+    );
+    for (method, path, input) in [
+        (
+            "PUT",
+            format!("/navigation/boards/{}/views", f.board),
+            serde_json::to_value(&denied_save).unwrap(),
+        ),
+        (
+            "DELETE",
+            format!("/navigation/boards/{}/views/{id}", f.board),
+            serde_json::to_value(DeleteView::new(saved.revision)).unwrap(),
+        ),
+    ] {
+        assert_eq!(
+            browser("catalogue-viewer", method, &path, Some(input)),
+            Err(EditError::PermissionDenied)
+        );
+    }
+    assert_eq!(client.read_view_catalog(f.board).unwrap(), before_owner);
+    assert_eq!(reader.read_view_catalog(f.board).unwrap(), before_viewer);
+
+    // An Owner may delete another writer's ordinary view through either transport.
+    for use_browser in [false, true] {
+        let peer_view = other
+            .save_board_view(
+                f.board,
+                &SaveBoardView::new(
+                    Uuid::new_v4(),
+                    "Peer ordinary view".into(),
+                    0,
+                    ViewKind::Table,
+                    ViewSettings::default(),
+                ),
+            )
+            .unwrap();
+        assert_eq!(peer_view.owner, peer);
+        client.select_board_view(f.board, peer_view.id).unwrap();
+        other.select_board_view(f.board, peer_view.id).unwrap();
+        if use_browser {
+            assert_eq!(
+                browser(
+                    "catalogue-owner",
+                    "DELETE",
+                    &format!("/navigation/boards/{}/views/{}", f.board, peer_view.id),
+                    Some(serde_json::to_value(DeleteView::new(peer_view.revision)).unwrap()),
+                ),
+                Ok(json!(true))
+            );
+        } else {
+            assert!(
+                client
+                    .delete_board_view(f.board, peer_view.id, &DeleteView::new(peer_view.revision))
+                    .unwrap()
+            );
+        }
+        for account in [&client, &other] {
+            let recovered = account.read_view_catalog(f.board).unwrap();
+            assert_eq!(recovered.selected_view_id, main);
+            assert!(!recovered.views.iter().any(|view| view.id == peer_view.id));
+        }
+    }
+
+    // Presets are writer-maintained: a Member can delete one and recover every selected user.
+    for (preset, use_browser) in [
+        (catalog.views[3].clone(), false),
+        (catalog.views[4].clone(), true),
+    ] {
+        client.select_board_view(f.board, preset.id).unwrap();
+        other.select_board_view(f.board, preset.id).unwrap();
+        if use_browser {
+            assert_eq!(
+                browser(
+                    "catalogue-peer",
+                    "DELETE",
+                    &format!("/navigation/boards/{}/views/{}", f.board, preset.id),
+                    Some(serde_json::to_value(DeleteView::new(preset.revision)).unwrap()),
+                ),
+                Ok(json!(true))
+            );
+        } else {
+            assert!(
+                other
+                    .delete_board_view(f.board, preset.id, &DeleteView::new(preset.revision))
+                    .unwrap()
+            );
+        }
+        for account in [&client, &other] {
+            let recovered = account.read_view_catalog(f.board).unwrap();
+            assert_eq!(recovered.selected_view_id, main);
+            assert!(!recovered.views.iter().any(|view| view.id == preset.id));
+        }
+    }
     let grouped = TableViewQuery::saved(Some(id));
     let structure = client.read_table_structure(f.board, &grouped).unwrap();
     assert_eq!(structure.view_groups().len(), 3);
@@ -430,11 +572,56 @@ fn view_catalogue_presets_drive_atomic_table_queries_and_personal_order() {
         duplicate
     );
     client.select_board_view(f.board, copy_id).unwrap();
-    client
-        .delete_board_view(f.board, copy_id, &DeleteView::new(1))
+    other.select_board_view(f.board, copy_id).unwrap();
+    let updated_copy = client
+        .save_board_view(
+            f.board,
+            &SaveBoardView::new(
+                copy_id,
+                "Copy updated".into(),
+                1,
+                ViewKind::Table,
+                settings.clone(),
+            ),
+        )
         .unwrap();
+    assert_eq!(updated_copy.revision, 2);
+    let before_delete = client.read_view_catalog(f.board).unwrap();
+    let peer_before_delete = other.read_view_catalog(f.board).unwrap();
+    assert_eq!(
+        client.delete_board_view(f.board, copy_id, &DeleteView::new(1)),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(
+        browser(
+            "catalogue-owner",
+            "DELETE",
+            &format!("/navigation/boards/{}/views/{copy_id}", f.board),
+            Some(serde_json::to_value(DeleteView::new(1)).unwrap()),
+        ),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(client.read_view_catalog(f.board).unwrap(), before_delete);
+    assert_eq!(
+        other.read_view_catalog(f.board).unwrap(),
+        peer_before_delete
+    );
+    assert_eq!(before_delete.selected_view_id, copy_id);
+    assert_eq!(
+        browser(
+            "catalogue-owner",
+            "DELETE",
+            &format!("/navigation/boards/{}/views/{copy_id}", f.board),
+            Some(serde_json::to_value(DeleteView::new(updated_copy.revision)).unwrap()),
+        ),
+        Ok(json!(true))
+    );
     assert_eq!(
         client.read_view_catalog(f.board).unwrap().selected_view_id,
+        main
+    );
+    assert_eq!(
+        other.read_view_catalog(f.board).unwrap().selected_view_id,
         main
     );
     assert!(
@@ -2298,6 +2485,113 @@ fn kanban_views_keep_real_groups_and_recover_accepted_lane_creation() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn view_principal_avatars_keep_authorized_native_and_browser_projection() {
+    use boardcraft_mobile_edit_client::{EditClient, EditError, ViewPrincipal, gql};
+    let f = Fixture::with_titles(["Venue A", "Venue B"]);
+    let owner = f.seed_account("avatar-owner", "password", Role::Owner);
+    let reader = f.seed_account("avatar-reader", "password", Role::Viewer);
+    f.seed_account("avatar-outsider", "password", Role::Member);
+    f.set_creator(owner);
+    let workspace = Uuid::new_v4();
+    let team = Uuid::new_v4();
+    let avatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
+    let mut db = f.connect();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Avatar workspace',0,true,false)", &[&workspace,&owner]).unwrap();
+    db.execute("UPDATE board_policies SET workspace_id=$2,name='Avatar board',position=0 WHERE board_id=$1", &[&f.board,&workspace]).unwrap();
+    db.execute(
+        "INSERT INTO workspace_members(workspace_id,account_id) VALUES($1,$2)",
+        &[&workspace, &reader],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+        &[&f.board, &reader],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO personal_profiles(account_id,avatar_data_url) VALUES($1,$2)",
+        &[&owner, &avatar],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO teams(id,name) VALUES($1,'Avatar team')",
+        &[&team],
+    )
+    .unwrap();
+    let native =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "avatar-reader", "password").unwrap();
+    let client = EditClient::with_bearer(native.port, token.encoded()).unwrap();
+    let assert_principals = |principals: &[ViewPrincipal]| {
+        assert!(
+            principals
+                .iter()
+                .any(|principal| principal.id == owner.to_string()
+                    && principal.avatar_data_url.as_deref() == Some(avatar))
+        );
+        assert!(
+            principals
+                .iter()
+                .any(|principal| principal.id == reader.to_string()
+                    && principal.avatar_data_url.is_none())
+        );
+        assert!(
+            principals
+                .iter()
+                .any(|principal| principal.id == format!("team:{team}")
+                    && principal.avatar_data_url.is_none())
+        );
+    };
+    assert_principals(&client.read_view_principals(f.board, &[]).unwrap());
+    let token = sign_in(&f.schema.config, "avatar-outsider", "password").unwrap();
+    let outsider = EditClient::with_bearer(native.port, token.encoded()).unwrap();
+    assert_eq!(
+        outsider.read_view_principals(f.board, &[]),
+        Err(EditError::PermissionDenied)
+    );
+
+    let web = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let origin = format!("http://127.0.0.1:{}", web.port);
+    let call = gql::translate(
+        "POST",
+        &format!("/navigation/boards/{}/view-principals", f.board),
+        Some(&json!({"retained_ids":[]})),
+    )
+    .unwrap();
+    for (identity, allowed) in [("avatar-reader", true), ("avatar-outsider", false)] {
+        let login = send(
+            web.port,
+            "POST",
+            "/web/api/session",
+            &[("Origin", &origin), ("Boardcraft-Web", "login")],
+            &json!({"identifier":identity,"password":"password"}).to_string(),
+        );
+        assert_eq!(login.status, 200);
+        let binding: String = serde_json::from_str(&login.body).unwrap();
+        let cookie = login.cookie.unwrap();
+        let cookie = cookie.split(';').next().unwrap();
+        let reply = send(
+            web.port,
+            "POST",
+            "/web/api/graphql",
+            &[
+                ("Origin", &origin),
+                ("Cookie", cookie),
+                ("Boardcraft-Web", &binding),
+            ],
+            &json!({"query":call.document,"variables":call.variables}).to_string(),
+        );
+        let decoded = gql::decode::<Vec<ViewPrincipal>>(&call, &json_body(&reply));
+        if allowed {
+            assert_principals(&decoded.unwrap().0);
+        } else {
+            assert_eq!(decoded, Err(EditError::PermissionDenied));
+            assert!(!reply.body.contains(avatar));
+        }
+    }
 }
 
 #[test]

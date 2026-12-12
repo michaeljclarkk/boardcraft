@@ -2,7 +2,7 @@
 id: views
 name: Views and charts
 order: 6
-percent: 97
+percent: 99
 code: crates/board/src/views.rs, crates/boardcraft-ui/src/groups/views.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/session.rs
 ---
 # Views and charts
@@ -19,6 +19,8 @@ Saved views, filters, sorting, grouping, chart settings and forms. Shared and pe
 - [ ] All supported views.
 
 ## Notes
+
+2026-12-12: Views **97 →99%** after the final English Forms, native Signature, saved-tab, avatar and date-view checks. Windows, Chrome and dedicated 5556 run the same shared Rust UI. English date segments/retained drafts, native staged date actions, independent preview, PNG/JPEG picking, active-view deletion recovery, actual tab-order round trips, image avatars, Sunday context, native initial Calendar loading, historical interval axes and phone rotation are verified as recorded below. Michael explicitly stopped further date-selector locale work and excluded the SDK-blocked chart rotation from completion. Held tab/card feedback and actual held Escape still await Michael's visual check; rare first-failure/incomplete-transport variants have focused GPUI coverage but no new live fault fixture. Do not claim 100% before resolving that acceptance. Both original profile/avatar and Monday preferences are restored, both Forms have eight questions, the empty Timeline column is recoverably deleted, original five venues remain, and only the installed APK is retained. Concurrent sessions `/root/views_ui` and `/root/views_platform`; parent integration/CU/docs. Michael approved the required eight-line Android packager exception. [Completion evidence](../docs/workflows.md#2026-12-12--views-completion-pass).
 
 2026-12-12: True Forms Timeline End now follows its own current Start through the existing retained shared date picker/Matcher. Earlier days reject clicks, same day is accepted, clearing Start lifts the bound, and existing End values survive Start changes. Final Windows, Chrome and dedicated 5556 normal response and preview visibly verify the action; temporary matching Timeline fixtures and probe drafts were restored through normal UI, preserving all five venues. All three builds pass; all 6 focused Forms checks pass in 1.30s (2621), and root/Android formatting and whitespace pass. Views remains **97%** because native date presentation, Signature picking and prior gaps remain. Concurrent /root/kanban_ui and /root/kanban_platform, plus read-only /root/views_rules, all GPT-6.1 Sol high; no failed agent calls. [Timeline evidence](../docs/workflows.md#2026-12-12--forms-timeline-end-lower-bound).
 

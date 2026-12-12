@@ -4,6 +4,8 @@ use std::net::Ipv4Addr;
 use uuid::Uuid;
 
 mod connected;
+#[cfg(windows)]
+mod file_picker;
 
 assets::icon_assets!(
     MainTableIcons,

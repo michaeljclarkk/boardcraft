@@ -385,4 +385,6 @@ pub struct ViewPrincipal {
     pub label: String,
     pub kind: String,
     pub eligible: bool,
+    #[serde(default)]
+    pub avatar_data_url: Option<String>,
 }

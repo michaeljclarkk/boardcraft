@@ -42,9 +42,9 @@ use uuid::Uuid;
 #[cfg(not(target_family = "wasm"))]
 mod native;
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use native::native_selected_files;
-#[cfg(not(target_family = "wasm"))]
-pub use native::{NativeSessionTransport, native_file_picker, native_file_saver};
+pub use native::{
+    NativeSessionTransport, native_file_picker, native_file_saver, native_selected_files,
+};
 
 pub type BoardFuture<T> = AutomationFuture<T>;
 pub type ColumnSaveFuture = LocalBoxFuture<'static, Result<ColumnTable, ColumnSaveError>>;
@@ -553,6 +553,7 @@ pub struct Session {
     edits: Rc<RefCell<HashMap<Uuid, BoardEdits>>>,
     user_presentation: Rc<RefCell<Option<(Uuid, UserPresentation)>>>,
     local_clock: Option<Rc<LocalClock>>,
+    date_field_order: Option<Rc<dyn Fn() -> Option<DateFieldOrder>>>,
     local_offset: Option<Rc<LocalOffset>>,
     local_offset_at: Option<Rc<LocalOffsetAt>>,
     platform_appearance: Option<Rc<PlatformAppearance>>,
@@ -567,6 +568,16 @@ pub struct Session {
 }
 
 type LocalClock = dyn Fn() -> Option<(u8, u8, UserTimeFormat)>;
+
+/// The field order reported by the host's native short-date control.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DateFieldOrder {
+    #[default]
+    MonthDayYear,
+    DayMonthYear,
+    YearMonthDay,
+}
+
 /// Minutes east of UTC for the device's current zone.
 type LocalOffset = dyn Fn() -> Option<i32>;
 type LocalOffsetAt = dyn Fn(i64) -> Option<i32>;
@@ -879,6 +890,7 @@ impl Session {
             edits: Rc::new(RefCell::new(HashMap::new())),
             user_presentation: Rc::new(RefCell::new(None)),
             local_clock: None,
+            date_field_order: None,
             local_offset: None,
             local_offset_at: None,
             platform_appearance: None,
@@ -901,6 +913,23 @@ impl Session {
     ) -> Self {
         self.local_clock = Some(Rc::new(read));
         self
+    }
+
+    /// Supplies the OS/browser short-date field order. The shared date field
+    /// owns its segments and value; the shell reports only locale information.
+    pub fn with_date_field_order(
+        mut self,
+        read: impl Fn() -> Option<DateFieldOrder> + 'static,
+    ) -> Self {
+        self.date_field_order = Some(Rc::new(read));
+        self
+    }
+
+    pub(crate) fn date_field_order(&self) -> DateFieldOrder {
+        self.date_field_order
+            .as_ref()
+            .and_then(|read| read())
+            .unwrap_or_default()
     }
 
     /// Supplies the device zone's offset from UTC. The native reference reads
@@ -2273,6 +2302,32 @@ mod write_tests {
             assert_eq!(same_session.local_clock(), None);
         }
         assert!(same_session.has_local_clock());
+    }
+
+    #[test]
+    fn date_field_order_reads_current_host_order_across_clones_and_defaults_when_absent() {
+        let session = Session::unavailable();
+        assert_eq!(session.date_field_order(), DateFieldOrder::MonthDayYear);
+        let reading = Rc::new(Cell::new(Some(DateFieldOrder::DayMonthYear)));
+        let order = reading.clone();
+        let session = session.with_date_field_order(move || order.get());
+        let same_session = session.clone();
+        assert_eq!(
+            same_session.date_field_order(),
+            DateFieldOrder::DayMonthYear
+        );
+        reading.set(Some(DateFieldOrder::YearMonthDay));
+        assert_eq!(
+            same_session.date_field_order(),
+            DateFieldOrder::YearMonthDay
+        );
+        reading.set(Some(DateFieldOrder::MonthDayYear));
+        assert_eq!(session.date_field_order(), DateFieldOrder::MonthDayYear);
+        reading.set(None);
+        assert_eq!(
+            same_session.date_field_order(),
+            DateFieldOrder::MonthDayYear
+        );
     }
 
     #[test]

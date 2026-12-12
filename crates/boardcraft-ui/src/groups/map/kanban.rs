@@ -3,6 +3,7 @@ use super::*;
 use boardcraft_mobile_edit_client::{
     CreateKanbanItem, KanbanLane, VisualItem, VisualQuery, VisualReport,
 };
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct KanbanState {
@@ -11,6 +12,7 @@ pub(super) struct KanbanState {
     pages: HashMap<String, usize>,
     entries: HashMap<String, LaneEntry>,
     people: HashMap<String, boardcraft_mobile_edit_client::ViewPrincipal>,
+    avatars: HashMap<String, Arc<gpui_kit::Image>>,
     focuses: HashMap<Uuid, FocusHandle>,
     scroll: gpui_kit::ScrollHandle,
     drafts: Option<ItemEntryDrafts>,
@@ -44,6 +46,38 @@ mod tests {
     };
     use serde_json::json;
     use std::{cell::Cell, rc::Rc};
+
+    #[gpui_kit::test]
+    fn kanban_profile_png_uses_the_existing_raster_loader_and_rejects_non_images(
+        cx: &mut TestAppContext,
+    ) {
+        let image = kanban_avatar_image(Some("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")).unwrap();
+        let raster = cx
+            .read(|cx| image.to_image_data(cx.svg_renderer()))
+            .unwrap();
+        assert_eq!(
+            raster.size(0),
+            // The SDK rasterizes SVGs at twice their logical size for smoothing.
+            gpui_kit::size(gpui_kit::DevicePixels(50), gpui_kit::DevicePixels(50))
+        );
+        assert!(
+            raster
+                .as_bytes(0)
+                .unwrap()
+                .chunks_exact(4)
+                .any(|pixel| pixel[3] > 0)
+        );
+        for value in [
+            None,
+            Some(""),
+            Some("https://example.com/photo.png"),
+            Some("data:image/svg+xml;base64,PHN2Zy8+"),
+            Some("data:image/png;base64,AAAA\"/>"),
+            Some("data:image/png;base64,A==="),
+        ] {
+            assert!(kanban_avatar_image(value).is_none());
+        }
+    }
 
     fn mount(table: &Entity<Table>, w: &mut Window, cx: &mut App) -> Entity<ViewScreen> {
         mount_ids(table, 901, 502, w, cx)
@@ -791,6 +825,7 @@ struct DragCard {
     lane: KanbanLane,
     people_column: Option<String>,
     people: HashMap<String, boardcraft_mobile_edit_client::ViewPrincipal>,
+    avatars: HashMap<String, Arc<gpui_kit::Image>>,
     width: Rc<RefCell<Pixels>>,
 }
 struct KanbanDragImage {
@@ -819,6 +854,7 @@ impl Render for KanbanDragImage {
             &self.drag.lane.name,
             self.drag.people_column.as_deref(),
             &self.drag.people,
+            &self.drag.avatars,
             div()
                 .w_full()
                 .min_w_0()
@@ -837,12 +873,36 @@ impl Render for KanbanDragImage {
     }
 }
 
+// Tuesday's profile contract accepts bounded PNG data URLs. Let the existing
+// Rust SVG image loader decode that inert raster; no remote image request or
+// separate Base64/image stack is needed on any host.
+fn kanban_avatar_image(value: Option<&str>) -> Option<Arc<gpui_kit::Image>> {
+    let value = value?;
+    let encoded = value.strip_prefix("data:image/png;base64,")?;
+    if encoded.is_empty()
+        || encoded.len() > (128 * 1024 + 2) / 3 * 4
+        || encoded.len() % 4 != 0
+        || !encoded
+            .trim_end_matches('=')
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'+' || ch == b'/')
+        || encoded.len() - encoded.trim_end_matches('=').len() > 2
+    {
+        return None;
+    }
+    Some(Arc::new(gpui_kit::Image::from_bytes(
+        gpui_kit::ImageFormat::Svg,
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="25" height="25"><image width="25" height="25" preserveAspectRatio="xMidYMid slice" xlink:href="{value}"/></svg>"#).into_bytes(),
+    )))
+}
+
 fn kanban_card_content(
     prefix: &str,
     card: &VisualItem,
     lane: &str,
     people_column: Option<&str>,
     principals: &HashMap<String, boardcraft_mobile_edit_client::ViewPrincipal>,
+    avatars: &HashMap<String, Arc<gpui_kit::Image>>,
     title: AnyElement,
     updates: AnyElement,
     options: AnyElement,
@@ -910,6 +970,7 @@ fn kanban_card_content(
                         .size(rems(1.5625))
                         .flex_shrink_0()
                         .rounded_full()
+                        .overflow_hidden()
                         .border_1()
                         .border_color(cx.theme().border)
                         .bg(crate::theme::view_person_tint(id))
@@ -920,6 +981,10 @@ fn kanban_card_content(
                         })
                         .text_xs()
                         .font_bold()
+                        .when_some(avatars.get(id), |avatar, image| {
+                            avatar
+                                .image(gpui_kit::base::AvatarImage::new(image.clone()).size_full())
+                        })
                         .fallback(
                             gpui_kit::base::AvatarFallback::new()
                                 .size_full()
@@ -1222,6 +1287,13 @@ impl ViewScreen {
                 if owner.accept_kanban_report(generation, report, w, cx)
                     && let Ok(people) = people
                 {
+                    owner.kanban.avatars = people
+                        .iter()
+                        .filter_map(|person| {
+                            kanban_avatar_image(person.avatar_data_url.as_deref())
+                                .map(|image| (person.id.clone(), image))
+                        })
+                        .collect();
                     owner.kanban.people = people
                         .into_iter()
                         .map(|person| (person.id.clone(), person))
@@ -1579,6 +1651,16 @@ impl ViewScreen {
                         .map(|person| (id.clone(), person.clone()))
                 })
                 .collect(),
+            avatars: card
+                .people
+                .iter()
+                .filter_map(|id| {
+                    self.kanban
+                        .avatars
+                        .get(id)
+                        .map(|image| (id.clone(), image.clone()))
+                })
+                .collect(),
             width,
         };
         kanban_card_content(
@@ -1587,6 +1669,7 @@ impl ViewScreen {
             &lane.name,
             people_column,
             &self.kanban.people,
+            &self.kanban.avatars,
             title,
             updates,
             options,

@@ -3058,6 +3058,277 @@ fn catalogue_mobile_selection_keeps_identity_search_and_native_close(cx: &mut Te
 }
 
 #[gpui_kit::test]
+async fn catalogue_tab_drag_keeps_the_source_and_tracks_only_the_hovered_insertion_edge(
+    cx: &mut TestAppContext,
+) {
+    let board = Uuid::from_u128(201);
+    let views = (0..3)
+        .map(|index| {
+            serde_json::from_value(serde_json::json!({
+        "id":Uuid::from_u128(700+index),"board_id":board,"name":format!("Table {index}"),
+        "filter":"","shared":true,"owner":Uuid::from_u128(1),"filters":{},
+        "kind":"table","settings":{},"revision":1,"issues":[],"position":index,"is_main":index==0
+    })).unwrap()
+        })
+        .collect();
+    let binding = Session::with_snapshot_and_views_for_tests(read_open(), views);
+    let executor = cx.background_executor.clone();
+    let before = session::read_view_catalog(&binding, board, &executor)
+        .await
+        .unwrap();
+    let (window, _) = visit_with(cx, binding.clone(), Some(BoardDestination::board(board)));
+    cx.simulate_window_resize(window, size(px(1200.), px(860.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let source_id = Uuid::from_u128(700);
+        let target_id = Uuid::from_u128(701);
+        let source = w.find(format!("view-tab-{source_id}")).bounds();
+        let target = w.find(format!("view-tab-{target_id}")).bounds();
+        let start = source.center();
+        w.pointer_move(start, None, cx);
+        w.pointer_down(start, MouseButton::Left, cx);
+        w.pointer_move(start + point(px(3.), px(4.)), Some(MouseButton::Left), cx);
+        w.render_frame(cx);
+        assert!(
+            w.try_find(format!("view-tab-insertion-{source_id}"))
+                .is_none(),
+            "five pixels does not activate tab dragging"
+        );
+        w.press("escape", cx);
+        w.pointer_move(target.center(), Some(MouseButton::Left), cx);
+        w.render_frame(cx);
+        assert!(
+            w.try_find(format!("view-tab-insertion-{target_id}"))
+                .is_none(),
+            "Escape cancels the candidate before activation too"
+        );
+        w.pointer_up(target.center(), MouseButton::Left, cx);
+        w.pointer_move(start, None, cx);
+        w.pointer_down(start, MouseButton::Left, cx);
+        w.pointer_move(start + point(px(6.), px(0.)), Some(MouseButton::Left), cx);
+        w.render_frame(cx);
+        assert!(
+            w.find(format!("view-tab-insertion-{source_id}")).visible(),
+            "six pixels activates tab dragging"
+        );
+        assert!(
+            !cx.has_active_drag(),
+            "saved tabs never install an SDK drag image"
+        );
+        assert!(w.try_find("view-tab-drag").is_none());
+        assert_eq!(w.find(format!("view-tab-{source_id}")).bounds(), source);
+        for after in [false, true] {
+            let position = point(
+                if after {
+                    target.right() - px(4.)
+                } else {
+                    target.left() + px(4.)
+                },
+                target.center().y,
+            );
+            w.pointer_move(position, Some(MouseButton::Left), cx);
+            w.render_frame(cx);
+            let marker = w.find(format!("view-tab-insertion-{target_id}")).bounds();
+            assert_eq!(marker.size.width, px(3.));
+            assert!(if after {
+                (marker.right() - target.right()).abs() < px(1.)
+            } else {
+                (marker.left() - target.left()).abs() < px(1.)
+            });
+            assert!(
+                w.try_find(format!("view-tab-insertion-{source_id}"))
+                    .is_none()
+            );
+        }
+        w.pointer_move(
+            point(target.center().x, target.bottom() + px(50.)),
+            Some(MouseButton::Left),
+            cx,
+        );
+        w.render_frame(cx);
+        assert!(
+            w.try_find(format!("view-tab-insertion-{target_id}"))
+                .is_none()
+        );
+        w.pointer_move(target.center(), Some(MouseButton::Left), cx);
+        w.render_frame(cx);
+        assert!(w.find(format!("view-tab-insertion-{target_id}")).visible());
+        w.press("escape", cx);
+        assert!(!cx.has_active_drag());
+        w.pointer_up(target.center(), MouseButton::Left, cx);
+        w.render_frame(cx);
+        assert!(w.try_find("view-tab-drag").is_none());
+        assert!(
+            w.try_find(format!("view-tab-insertion-{target_id}"))
+                .is_none()
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let after = session::read_view_catalog(&binding, board, &executor)
+        .await
+        .unwrap();
+    assert_eq!(
+        after.board_revision, before.board_revision,
+        "Escape does not submit a reorder"
+    );
+    assert_eq!(
+        after.views.iter().map(|view| view.id).collect::<Vec<_>>(),
+        before.views.iter().map(|view| view.id).collect::<Vec<_>>()
+    );
+}
+
+#[gpui_kit::test]
+async fn catalogue_tab_pointer_drop_failure_and_outside_cancel_preserve_selection(
+    cx: &mut TestAppContext,
+) {
+    let board = Uuid::from_u128(201);
+    let views = (0..3)
+        .map(|index| {
+            serde_json::from_value(serde_json::json!({
+        "id":Uuid::from_u128(700+index),"board_id":board,"name":format!("Table {index}"),
+        "filter":"","shared":true,"owner":Uuid::from_u128(1),"filters":{},
+        "kind":"table","settings":{},"revision":1,"issues":[],"position":index,"is_main":index==0
+    })).unwrap()
+        })
+        .collect();
+    let binding = Session::with_snapshot_and_views_for_tests(read_open(), views);
+    let executor = cx.background_executor.clone();
+    let before = session::read_view_catalog(&binding, board, &executor)
+        .await
+        .unwrap();
+    let (window, _) = visit_with(cx, binding.clone(), Some(BoardDestination::board(board)));
+    cx.simulate_window_resize(window, size(px(1200.), px(860.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let source = w
+            .find(format!("view-tab-{}", Uuid::from_u128(701)))
+            .bounds();
+        let outside = source.center() + point(px(20.), px(80.));
+        w.pointer_move(source.center(), None, cx);
+        w.pointer_down(source.center(), MouseButton::Left, cx);
+        w.pointer_move(outside, Some(MouseButton::Left), cx);
+        w.pointer_up(outside, MouseButton::Left, cx);
+        w.render_frame(cx);
+        assert!(
+            w.try_find(format!("view-tab-insertion-{}", Uuid::from_u128(701)))
+                .is_none()
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let canceled = session::read_view_catalog(&binding, board, &executor)
+        .await
+        .unwrap();
+    assert_eq!(canceled.board_revision, before.board_revision);
+    assert_eq!(canceled.selection_revision, before.selection_revision);
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let source = w
+            .find(format!("view-tab-{}", Uuid::from_u128(702)))
+            .bounds();
+        let target = w
+            .find(format!("view-tab-{}", Uuid::from_u128(700)))
+            .bounds();
+        w.pointer_move(source.center(), None, cx);
+        w.pointer_down(source.center(), MouseButton::Left, cx);
+        // Release on the source after an actual drag: the generated click must not select it.
+        let held = source.center() + point(px(8.), px(0.));
+        w.pointer_move(held, Some(MouseButton::Left), cx);
+        w.pointer_up(held, MouseButton::Left, cx);
+        w.render_frame(cx);
+        w.pointer_down(source.center(), MouseButton::Left, cx);
+        let drop = point(target.left() + px(4.), target.center().y);
+        w.pointer_move(drop, Some(MouseButton::Left), cx);
+        w.pointer_up(drop, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let after = session::read_view_catalog(&binding, board, &executor)
+        .await
+        .unwrap();
+    // This existing fixture rejects reorder writes. The real pointer drop must
+    // reach that API error and retain its canonical catalogue and selection.
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("view-operation-error").visible());
+        assert_eq!(
+            w.find("view-operation-error").label(),
+            Some("The request could not be confirmed. Retry uses the same view identity.")
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        after.views.iter().map(|view| view.id).collect::<Vec<_>>(),
+        before.views.iter().map(|view| view.id).collect::<Vec<_>>()
+    );
+    assert_eq!(after.selected_view_id, before.selected_view_id);
+    assert_eq!(
+        after.selection_revision, before.selection_revision,
+        "drag release does not navigate"
+    );
+}
+
+#[gpui_kit::test]
+async fn catalogue_tab_pointer_edge_scrolls_only_the_clipped_strip(cx: &mut TestAppContext) {
+    let board = Uuid::from_u128(201);
+    let views = (0..3).map(|index| serde_json::from_value(serde_json::json!({
+        "id":Uuid::from_u128(700+index),"board_id":board,"name":if index == 0 {"W".repeat(90)} else {format!("Table {index}")},
+        "filter":"","shared":true,"owner":Uuid::from_u128(1),"filters":{},
+        "kind":"table","settings":{},"revision":1,"issues":[],"position":index,"is_main":index==0
+    })).unwrap()).collect();
+    let binding = Session::with_snapshot_and_views_for_tests(read_open(), views);
+    let (window, _) = visit_with(cx, binding, Some(BoardDestination::board(board)));
+    cx.simulate_window_resize(window, size(px(560.), px(860.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let id = Uuid::from_u128(700);
+        let source = w.find(format!("view-tab-{id}")).bounds();
+        let strip = w.find("board-view-catalogue").bounds();
+        assert!(source.size.width > strip.size.width);
+        let start = point(strip.left() + px(20.), source.center().y);
+        w.pointer_move(start, None, cx);
+        w.pointer_down(start, MouseButton::Left, cx);
+        let edge = point(strip.right() - px(4.), source.center().y);
+        w.pointer_move(edge, Some(MouseButton::Left), cx);
+        w.render_frame(cx);
+        let activated = w.find(format!("view-tab-{id}")).bounds();
+        assert!(w.simulate_next_frame(cx) > 0);
+        w.render_frame(cx);
+        let moved = w.find(format!("view-tab-{id}")).bounds();
+        assert_eq!(
+            moved.left(),
+            activated.left() - px(8.),
+            "ceil((44-4)/5) pixels per frame"
+        );
+        assert_eq!(
+            moved.top(),
+            source.top(),
+            "drag autoscroll is horizontal only"
+        );
+        assert!(w.simulate_next_frame(cx) > 0);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find(format!("view-tab-{id}")).bounds().left(),
+            moved.left() - px(8.)
+        );
+        w.press("escape", cx);
+        w.render_frame(cx);
+        let stopped = w.find(format!("view-tab-{id}")).bounds();
+        w.simulate_next_frame(cx);
+        w.render_frame(cx);
+        assert_eq!(w.find(format!("view-tab-{id}")).bounds(), stopped);
+        assert!(w.try_find(format!("view-tab-insertion-{id}")).is_none());
+        w.pointer_up(edge, MouseButton::Left, cx);
+        assert!(w.try_find("all-board-views").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 async fn canonical_catalogue_tabs_keep_overflow_active_and_keyboard_selection(
     cx: &mut TestAppContext,
 ) {
@@ -3435,6 +3706,239 @@ fn deep_linked_view_applies_its_saved_filters(cx: &mut TestAppContext) {
             table.read(cx).filters().include_empty_status,
             "the deep-linked view's saved filters must reach the shared table"
         );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn saved_view_deletion_stale_missing_cannot_fail_the_next_destination(cx: &mut TestAppContext) {
+    let board = Uuid::from_u128(201);
+    let main = Uuid::from_u128(700);
+    let removed = Uuid::from_u128(701);
+    let binding =
+        Session::with_snapshot_and_views_for_tests(read_open(), saved_view_deletion_views());
+    let (window, visit) = visit_with(
+        cx,
+        binding,
+        Some(BoardDestination::view(board, Some(removed))),
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    for late_catalog in [false, true] {
+        cx.update_window(window, |_, w, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.navigate(Some(BoardDestination::view(board, Some(removed))), w, cx)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            workspace.update(cx, |workspace, cx| {
+                if late_catalog {
+                    workspace.table_access_lost(EditError::Missing, w, cx);
+                }
+                workspace.navigate(Some(BoardDestination::view(board, Some(main))), w, cx);
+                assert!(workspace.pending && matches!(workspace.page, Page::Loading));
+                workspace.table_access_lost(EditError::Missing, w, cx);
+                assert!(workspace.pending && matches!(workspace.page, Page::Loading));
+                assert!(workspace.message.is_empty());
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let state = workspace.read(cx);
+            assert!(matches!(state.page, Page::Board));
+            assert_eq!(
+                state.destination,
+                Some(BoardDestination::view(board, Some(main)))
+            );
+            assert!(
+                state.message.is_empty(),
+                "neither a replaced report nor an obsolete catalog read leaves a failure footer"
+            );
+            assert_eq!(w.find(format!("view-tab-{main}")).selected(), Some(true));
+        })
+        .unwrap();
+    }
+}
+
+fn saved_view_deletion_views() -> Vec<SavedView> {
+    (0..2)
+        .map(|index| {
+            serde_json::from_value(serde_json::json!({
+        "id":Uuid::from_u128(700+index),"board_id":Uuid::from_u128(201),
+        "name":if index==0 { "Main table" } else { "Release table" },
+        "filter":"","shared":true,"owner":Uuid::from_u128(1),"filters":{},
+        "kind":"table","settings":{},"revision":1,"issues":[],"position":index,"is_main":index==0
+    })).unwrap()
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn saved_view_deletion_peer_removal_recovers_only_after_an_authorized_absence(
+    cx: &mut TestAppContext,
+) {
+    for presentation in [UiPresentation::Desktop, UiPresentation::Mobile] {
+        let board = Uuid::from_u128(201);
+        let main = Uuid::from_u128(700);
+        let removed = Uuid::from_u128(701);
+        let binding =
+            Session::with_snapshot_and_views_for_tests(read_open(), saved_view_deletion_views());
+        let (window, visit) = visit_with_presentation(
+            cx,
+            binding,
+            Some(BoardDestination::view(board, Some(removed))),
+            Rc::new(Services),
+            presentation,
+        );
+        let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+        cx.update_window(window, |_, _, cx| {
+            workspace.update(cx, |workspace, _| {
+                workspace.session = Session::with_snapshot_and_views_for_tests(
+                    read_open(),
+                    saved_view_deletion_views()
+                        .into_iter()
+                        .filter(|view| view.is_main)
+                        .collect(),
+                );
+            });
+            let table = workspace.read(cx).table.clone().unwrap();
+            table.update(cx, |_, cx| cx.emit(AccessLost(EditError::Missing)));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let state = workspace.read(cx);
+            assert!(matches!(state.page, Page::Board));
+            assert_eq!(
+                state.destination,
+                Some(BoardDestination::view(board, Some(main)))
+            );
+            assert!(state.message.is_empty());
+            assert_eq!(
+                state.table.as_ref().unwrap().read(cx).view_label(),
+                "Main table"
+            );
+            assert_eq!(visit.read(cx).rejected, 0);
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn saved_view_deletion_read_errors_and_surviving_views_never_fall_back(cx: &mut TestAppContext) {
+    for mode in [
+        "present",
+        "denied",
+        "session",
+        "board",
+        "catalog_unavailable",
+    ] {
+        let board = Uuid::from_u128(201);
+        let removed = Uuid::from_u128(701);
+        let destination = BoardDestination::view(board, Some(removed));
+        let binding =
+            Session::with_snapshot_and_views_for_tests(read_open(), saved_view_deletion_views());
+        let (window, visit) = visit_with(cx, binding, Some(destination));
+        let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+        cx.update_window(window, |_, w, cx| {
+            if mode == "board" {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.show_snapshot(board, "Review".into(), read_open(), w, cx)
+                });
+            } else if mode == "catalog_unavailable" {
+                workspace.update(cx, |workspace, _| {
+                    workspace.session = Session::unavailable()
+                });
+            }
+            let error = match mode {
+                "denied" => EditError::PermissionDenied,
+                "session" => EditError::SessionRejected,
+                _ => EditError::Missing,
+            };
+            let table = workspace.read(cx).table.clone().unwrap();
+            table.update(cx, |_, cx| cx.emit(AccessLost(error)));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let state = workspace.read(cx);
+            assert!(
+                matches!(state.page, Page::Failed),
+                "{mode}: access failures retain their failure screen"
+            );
+            assert_eq!(
+                state.destination,
+                Some(if mode == "board" {
+                    BoardDestination::board(board)
+                } else {
+                    destination
+                })
+            );
+            assert!(!state.message.is_empty());
+            assert_eq!(visit.read(cx).rejected, usize::from(mode == "session"));
+            assert!(w.try_find("content-scroll").is_none());
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn saved_view_deletion_own_pending_delete_suppresses_the_obsolete_report(cx: &mut TestAppContext) {
+    let board = Uuid::from_u128(201);
+    let removed = Uuid::from_u128(701);
+    let destination = BoardDestination::view(board, Some(removed));
+    let binding =
+        Session::with_snapshot_and_views_for_tests(read_open(), saved_view_deletion_views());
+    let (window, visit) = visit_with(cx, binding, Some(destination));
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(format!("view-menu-{removed}"), cx);
+        w.render_frame(cx);
+        let delete = w
+            .within("popup-menu")
+            .find_by_label("Delete view")
+            .bounds()
+            .center();
+        w.pointer_down(delete, MouseButton::Left, cx);
+        w.pointer_up(delete, MouseButton::Left, cx);
+        let table = workspace.read(cx).table.clone().unwrap();
+        assert!(
+            table.read(cx).deleting_active_view(cx),
+            "the actual Delete command is pending"
+        );
+        workspace.update(cx, |workspace, cx| {
+            workspace.table_access_lost(EditError::Missing, w, cx)
+        });
+        assert!(matches!(workspace.read(cx).page, Page::Board));
+        assert!(workspace.read(cx).message.is_empty());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let state = workspace.read(cx);
+        assert!(matches!(state.page, Page::Board));
+        assert_eq!(
+            state.destination,
+            Some(destination),
+            "the fixture's rejected Delete keeps the current view"
+        );
+        assert!(state.message.is_empty());
+        assert!(
+            !state
+                .table
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .deleting_active_view(cx)
+        );
+        assert!(w.find("view-operation-error").visible());
     })
     .unwrap();
 }

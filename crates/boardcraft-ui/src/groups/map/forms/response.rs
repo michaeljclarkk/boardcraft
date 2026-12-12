@@ -1,5 +1,73 @@
 use super::*;
 use gpui_kit::base::TestTextExt;
+use gpui_kit::base::{CalendarItemKind, CalendarView};
+use gpui_kit::component::input::InputEditsEvent;
+
+fn date_parts(value: Option<&str>) -> [Option<u32>; 3] {
+    let parts = value.unwrap_or_default().split('-').collect::<Vec<_>>();
+    if parts.len() == 3 {
+        [
+            parts[0].parse().ok(),
+            parts[1].parse().ok(),
+            parts[2].parse().ok(),
+        ]
+    } else {
+        [None; 3]
+    }
+}
+fn complete_date(parts: [Option<u32>; 3]) -> Option<String> {
+    let [Some(year), Some(month), Some(day)] = parts else {
+        return None;
+    };
+    if !(1..=275760).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    if (year, month, day) > (275760, 9, 13) {
+        return None;
+    }
+    let civil = (i64::from(year), i64::from(month), i64::from(day));
+    if crate::groups::text_cell::civil_date(crate::groups::text_cell::civil_days(
+        civil.0, civil.1, civil.2,
+    )) != civil
+    {
+        return None;
+    }
+    Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+fn date_order(order: session::DateFieldOrder) -> [usize; 3] {
+    match order {
+        session::DateFieldOrder::MonthDayYear => [1, 2, 0],
+        session::DateFieldOrder::DayMonthYear => [2, 1, 0],
+        session::DateFieldOrder::YearMonthDay => [0, 1, 2],
+    }
+}
+fn date_caption(parts: [Option<u32>; 3], order: session::DateFieldOrder) -> String {
+    date_order(order)
+        .into_iter()
+        .map(|part| match (part, parts[part]) {
+            (0, Some(year)) => format!("{year:04}"),
+            (_, Some(number)) => format!("{number:02}"),
+            (0, None) => "yyyy".into(),
+            (1, None) => "mm".into(),
+            _ => "dd".into(),
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+fn date_segment_range(
+    parts: [Option<u32>; 3],
+    order: session::DateFieldOrder,
+    selected: usize,
+) -> std::ops::Range<usize> {
+    let caption = date_caption(parts, order);
+    let components = caption.split('/').collect::<Vec<_>>();
+    let start = components
+        .iter()
+        .take(selected)
+        .map(|part| part.len() + 1)
+        .sum();
+    start..start + components[selected].len()
+}
 
 impl ViewScreen {
     pub(super) fn response_disabled(&self, cx: &App) -> bool {
@@ -132,7 +200,7 @@ impl ViewScreen {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !preview && self.response_disabled(cx) {
+        if (preview && self.forms.editor.is_none()) || (!preview && self.response_disabled(cx)) {
             return;
         }
         let previous = self
@@ -215,14 +283,23 @@ impl ViewScreen {
                     _ => false,
                 }
             };
+            if ["date", "start", "end"].into_iter().any(|part| {
+                self.forms
+                    .desktop_dates
+                    .get(&format!("a|0|{}|{part}", q.column_id))
+                    .is_some_and(|date| {
+                        date.accepted.is_none() && date.parts.iter().any(Option::is_some)
+                    })
+            }) {
+                return Some((q.column_id, "Enter a valid date.".into()));
+            }
             if q.required && empty {
                 return Some((q.column_id, "Please fill in this field.".into()));
             }
             if kind == Some(ColumnKind::Date)
-                && answer
-                    .date
-                    .as_ref()
-                    .is_some_and(|d| crate::groups::text_cell::week_parts(d).is_none())
+                && answer.date.as_ref().is_some_and(|date| {
+                    complete_date(date_parts(Some(date))).as_deref() != Some(date.as_str())
+                })
             {
                 return Some((q.column_id, "Enter a valid date.".into()));
             }
@@ -292,6 +369,10 @@ impl ViewScreen {
             return;
         }
         for part in ["date", "start", "end"] {
+            if let Some(date) = self.forms.desktop_dates.get(&format!("a|0|{id}|{part}")) {
+                date.input.read(cx).focus_handle(cx).focus(w, cx);
+                return;
+            }
             if let Some((date, _)) = self.forms.dates.get(&format!("a|0|{id}|{part}")) {
                 date.read(cx).focus_handle(cx).focus(w, cx);
                 return;
@@ -386,6 +467,805 @@ impl ViewScreen {
             });
         }));
     }
+    fn open_form_date_picker(
+        &mut self,
+        action: String,
+        label: String,
+        value: Option<String>,
+        return_focus: FocusHandle,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if action.starts_with("a|0|") && self.response_disabled(cx) {
+            return;
+        }
+        let bound = self
+            .forms
+            .dates
+            .get(&action)
+            .and_then(|(_, bound)| bound.clone());
+        let calendar = cx.new(|cx| {
+            let mut calendar = FormCalendarState::new(w, cx);
+            let mut selected = value
+                .and_then(|value| value.parse().ok())
+                .unwrap_or_else(|| calendar.today());
+            if let Some(minimum) = bound
+                .as_ref()
+                .and_then(|bound| bound.lock().unwrap().start())
+            {
+                selected = selected.max(minimum);
+            }
+            calendar.set_date(Date::Single(Some(selected)), w, cx);
+            if let Some(bound) = bound {
+                calendar = calendar.disabled_matcher(Matcher::custom(move |day| {
+                    bound
+                        .lock()
+                        .unwrap()
+                        .start()
+                        .is_some_and(|minimum| *day < minimum)
+                }));
+            }
+            calendar
+        });
+        let event = cx.observe(&calendar, |_, _, cx| cx.notify());
+        self.forms.native_date = Some(NativeDateDraft {
+            action,
+            label,
+            calendar,
+            return_focus,
+            year_scroll: gpui_kit::UniformListScrollHandle::new(),
+            _event: event,
+        });
+        self.fullscreen_focus.focus(w, cx);
+        cx.notify();
+    }
+    pub(in crate::groups::map) fn dismiss_form_date_picker(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(draft) = self.forms.native_date.take() else {
+            return false;
+        };
+        draft.return_focus.focus(w, cx);
+        cx.notify();
+        true
+    }
+    fn commit_form_date_picker(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = &self.forms.native_date else {
+            return;
+        };
+        let date = draft.calendar.read(cx).date();
+        if !clear
+            && draft
+                .calendar
+                .read(cx)
+                .disabled_matcher_ref()
+                .is_some_and(|matcher| matcher.is_match(&date))
+        {
+            return;
+        }
+        let action = draft.action.clone();
+        let value = if clear {
+            String::new()
+        } else {
+            date.start()
+                .map(|date| date.to_string())
+                .unwrap_or_default()
+        };
+        self.dismiss_form_date_picker(w, cx);
+        self.form_answer_value(&action, value, w, cx);
+    }
+    fn show_form_date_years(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = &self.forms.native_date else {
+            return;
+        };
+        let year = draft.calendar.read(cx).date().start().unwrap().year();
+        draft
+            .year_scroll
+            .scroll_to_item(year as usize - 1, gpui_kit::ScrollStrategy::Center);
+        draft.calendar.update(cx, |calendar, cx| {
+            calendar.set_view(CalendarView::Year);
+            cx.notify();
+        });
+        cx.notify();
+    }
+    fn choose_form_date_year(&mut self, year: i32, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = &self.forms.native_date else {
+            return;
+        };
+        let selected = draft.calendar.read(cx).date().start().unwrap();
+        let mut day = selected.day();
+        let mut date = loop {
+            if let Some(date) = Date::Single(
+                format!("{year:04}-{:02}-{day:02}", selected.month())
+                    .parse()
+                    .ok(),
+            )
+            .start()
+            {
+                break date;
+            }
+            day -= 1;
+        };
+        if let Some(minimum) = self
+            .forms
+            .dates
+            .get(&draft.action)
+            .and_then(|(_, bound)| bound.as_ref())
+            .and_then(|bound| bound.lock().unwrap().start())
+        {
+            date = date.max(minimum);
+        }
+        draft.calendar.update(cx, |calendar, cx| {
+            calendar.set_date(Date::Single(Some(date)), w, cx);
+            calendar.set_view(CalendarView::Day);
+            cx.notify();
+        });
+        cx.notify();
+    }
+    pub(super) fn render_form_date_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.presentation.is_touch() {
+            return None;
+        }
+        let draft = self.forms.native_date.as_ref()?;
+        let selected = draft.calendar.read(cx).date().start()?;
+        let year_view = draft.calendar.read(cx).view().is_year();
+        let accent = crate::groups::text_cell::mobile_date_accent();
+        let mut panel = div()
+            .id("form-native-date-dialog")
+            .test_support()
+            .occlude()
+            .overflow_hidden()
+            .w(rems(18.))
+            .h(rems(30.375))
+            .flex()
+            .flex_col()
+            .rounded(px(2.))
+            .shadow_lg()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .font_family(cx.theme().font_family.clone())
+            .child(
+                div()
+                    .h(rems(5.875))
+                    .flex_shrink_0()
+                    .px_6()
+                    .py(rems(0.8125))
+                    .bg(accent)
+                    .child(
+                        Button::new("form-native-date-year")
+                            .custom(ButtonCustomVariant::new(cx))
+                            .w_full()
+                            .h(rems(1.3125))
+                            .py_0()
+                            .px_0()
+                            .accessibility_label(selected.year().to_string())
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_left()
+                                    .text_size(rems(1.))
+                                    .text_color(
+                                        cx.theme().danger_foreground.opacity(if year_view {
+                                            1.
+                                        } else {
+                                            0.7
+                                        }),
+                                    )
+                                    .child(selected.year().to_string()),
+                            )
+                            .on_click(cx.listener(|s, _, _, cx| s.show_form_date_years(cx))),
+                    )
+                    .child(
+                        Button::new("form-native-date-day-header")
+                            .custom(ButtonCustomVariant::new(cx))
+                            .w_full()
+                            .h(rems(2.5))
+                            .py_0()
+                            .px_0()
+                            .accessibility_label(selected.strftime("%a, %b %-d").to_string())
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_left()
+                                    .text_size(rems(2.125))
+                                    .font_medium()
+                                    .text_color(
+                                        cx.theme().danger_foreground.opacity(if year_view {
+                                            0.7
+                                        } else {
+                                            1.
+                                        }),
+                                    )
+                                    .child(selected.strftime("%a, %b %-d").to_string()),
+                            )
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                if let Some(draft) = &s.forms.native_date {
+                                    draft.calendar.update(cx, |calendar, cx| {
+                                        calendar.set_view(CalendarView::Day);
+                                        cx.notify();
+                                    });
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
+        if year_view {
+            let owner = cx.weak_entity();
+            panel = panel.child(
+                gpui_kit::uniform_list("form-native-date-years", 9999, move |range, _, cx| {
+                    range
+                        .map(|index| {
+                            let year = index as i32 + 1;
+                            let owner = owner.clone();
+                            Button::new(format!("form-native-date-year-{year}"))
+                                .custom(ButtonCustomVariant::new(cx))
+                                .w_full()
+                                .h(rems(3.))
+                                .py_0()
+                                .tab_stop(false)
+                                .accessibility_label(year.to_string())
+                                .child(
+                                    div()
+                                        .font_normal()
+                                        .text_size(rems(if year == selected.year() as i32 {
+                                            1.625
+                                        } else {
+                                            1.
+                                        }))
+                                        .text_color(if year == selected.year() as i32 {
+                                            accent
+                                        } else {
+                                            cx.theme().foreground
+                                        })
+                                        .child(year.to_string()),
+                                )
+                                .on_click(move |_, w, cx| {
+                                    let _ = owner
+                                        .update(cx, |s, cx| s.choose_form_date_year(year, w, cx));
+                                })
+                                .into_any_element()
+                        })
+                        .collect()
+                })
+                .track_scroll(&draft.year_scroll)
+                .flex_1()
+                .min_h_0()
+                .w_full(),
+            );
+        } else {
+            let calendar = draft.calendar.clone();
+            let viewed_month = calendar.read(cx).current_month();
+            let viewed_year = calendar.read(cx).current_year();
+            let minimum_month = self
+                .forms
+                .dates
+                .get(&draft.action)
+                .and_then(|(_, bound)| bound.as_ref())
+                .and_then(|bound| bound.lock().unwrap().start())
+                .map(|date| (date.year() as i32, date.month() as u8))
+                .unwrap_or((1, 1));
+            let days = calendar
+                .read(cx)
+                .days()
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            let day_index = std::cell::Cell::new(0usize);
+            let month_name = [
+                "January",
+                "February",
+                "March",
+                "April",
+                "May",
+                "June",
+                "July",
+                "August",
+                "September",
+                "October",
+                "November",
+                "December",
+            ][viewed_month as usize - 1];
+            panel = panel.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px(rems(1.25))
+                    .pt(rems(0.375))
+                    .child(
+                        gpui_kit::base::Calendar::new("form-native-date-calendar", &calendar)
+                            .label(move |kind, value| match kind {
+                                CalendarItemKind::MonthToggle => {
+                                    format!("{month_name} {viewed_year}").into()
+                                }
+                                CalendarItemKind::Weekday => {
+                                    ["S", "M", "T", "W", "T", "F", "S"][value as usize].into()
+                                }
+                                _ => value.to_string().into(),
+                            })
+                            .item(move |item, state, _, cx| match state.kind() {
+                                CalendarItemKind::Previous | CalendarItemKind::Next => {
+                                    let previous = state.kind() == CalendarItemKind::Previous;
+                                    if previous && (viewed_year, viewed_month) <= minimum_month {
+                                        return div()
+                                            .w(rems(2.75))
+                                            .h(rems(3.375))
+                                            .into_any_element();
+                                    }
+                                    let calendar = calendar.clone();
+                                    Button::new(if previous {
+                                        "form-native-date-previous"
+                                    } else {
+                                        "form-native-date-next"
+                                    })
+                                    .custom(ButtonCustomVariant::new(cx))
+                                    .icon(if previous {
+                                        IconName::ChevronLeft
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .accessibility_label(if previous {
+                                        "Previous month"
+                                    } else {
+                                        "Next month"
+                                    })
+                                    .w(rems(2.75))
+                                    .h(rems(3.375))
+                                    .p_0()
+                                    .disabled(if previous {
+                                        viewed_year == 1 && viewed_month == 1
+                                    } else {
+                                        viewed_year == 9999 && viewed_month == 12
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        calendar.update(cx, |calendar, cx| {
+                                            if previous {
+                                                calendar.prev_month();
+                                            } else {
+                                                calendar.next_month();
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .into_any_element()
+                                }
+                                CalendarItemKind::YearToggle => div().size_0().into_any_element(),
+                                CalendarItemKind::MonthToggle => div()
+                                    .text_size(rems(0.875))
+                                    .child(format!("{month_name} {viewed_year}"))
+                                    .into_any_element(),
+                                CalendarItemKind::Day => {
+                                    let index = day_index.get();
+                                    day_index.set(index + 1);
+                                    let Some(day) = days.get(index) else {
+                                        return div()
+                                            .w(rems(15.5 / 7.))
+                                            .h(rems(2.5))
+                                            .into_any_element();
+                                    };
+                                    if day.month() as u8 != viewed_month {
+                                        return div()
+                                            .w(rems(15.5 / 7.))
+                                            .h(rems(2.5))
+                                            .into_any_element();
+                                    }
+                                    div()
+                                        .id(key(format!("form-native-date-day-{day}")))
+                                        .test_support()
+                                        .w(rems(15.5 / 7.))
+                                        .h(rems(2.5))
+                                        .child(
+                                            item.clear_children()
+                                                .size_full()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(
+                                                    div()
+                                                        .size(rems(2.5))
+                                                        .flex_shrink_0()
+                                                        .rounded_full()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .text_size(rems(0.75))
+                                                        .when(state.is_active(), |day| {
+                                                            day.bg(accent).text_color(
+                                                                cx.theme().danger_foreground,
+                                                            )
+                                                        })
+                                                        .when(state.is_disabled(), |day| {
+                                                            day.text_color(
+                                                                cx.theme()
+                                                                    .muted_foreground
+                                                                    .opacity(0.5),
+                                                            )
+                                                        })
+                                                        .when(
+                                                            state.is_today() && !state.is_active(),
+                                                            |day| day.text_color(accent),
+                                                        )
+                                                        .child(day.day().to_string()),
+                                                ),
+                                        )
+                                        .into_any_element()
+                                }
+                                _ => item
+                                    .w(rems(15.5 / 7.))
+                                    .h(rems(2.25))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(rems(0.75))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .into_any_element(),
+                            })
+                            .w_full(),
+                    ),
+            );
+        }
+        panel = panel.child(
+            div()
+                .h(rems(3.5))
+                .flex_shrink_0()
+                .px_3()
+                .flex()
+                .items_center()
+                .child(
+                    Button::new("form-native-date-clear")
+                        .custom(ButtonCustomVariant::new(cx))
+                        .w(rems(5.5))
+                        .h(rems(3.))
+                        .text_color(accent)
+                        .label("Clear")
+                        .on_click(
+                            cx.listener(|s, _, w, cx| s.commit_form_date_picker(true, w, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("form-native-date-cancel")
+                        .custom(ButtonCustomVariant::new(cx))
+                        .w(rems(5.5))
+                        .h(rems(3.))
+                        .text_color(accent)
+                        .label("Cancel")
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.dismiss_form_date_picker(w, cx);
+                        })),
+                )
+                .child(
+                    Button::new("form-native-date-set")
+                        .custom(ButtonCustomVariant::new(cx))
+                        .w(rems(5.5))
+                        .h(rems(3.))
+                        .text_color(accent)
+                        .label("Set")
+                        .on_click(
+                            cx.listener(|s, _, w, cx| s.commit_form_date_picker(false, w, cx)),
+                        ),
+                ),
+        );
+        let owner = cx.weak_entity();
+        Some(
+            gpui_kit::base::Dialog::new(cx)
+                .layer(gpui_kit::base::POPUP_PRIORITY, true)
+                .focus_handle(self.fullscreen_focus.clone())
+                .accessibility_label(draft.label.clone())
+                .open(true)
+                .on_ok(|_, _, _| false)
+                .on_open_change(move |open, _, w, cx| {
+                    if !open {
+                        let _ = owner.update(cx, |s, cx| {
+                            s.dismiss_form_date_picker(w, cx);
+                        });
+                    }
+                })
+                .backdrop(div().size_full().bg(cx.theme().overlay.alpha(0.8)))
+                .popup(panel)
+                .into_any_element(),
+        )
+    }
+    fn select_form_date_segment(&self, action: &str, cx: &mut Context<Self>) {
+        let Some(date) = self.forms.desktop_dates.get(action) else {
+            return;
+        };
+        let range = date_segment_range(date.parts, self.binding.date_field_order(), date.selected);
+        date.input
+            .update(cx, |input, cx| input.set_selected_range(range, cx));
+    }
+    fn sync_form_date_input(&self, action: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(date) = self.forms.desktop_dates.get(action) else {
+            return;
+        };
+        let caption = date_caption(date.parts, self.binding.date_field_order());
+        date.input.update(cx, |input, cx| {
+            if input.value().as_str() != caption {
+                input.set_value(caption, w, cx);
+            }
+        });
+        self.select_form_date_segment(action, cx);
+    }
+    fn commit_form_date_segments(&mut self, action: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(date) = self.forms.desktop_dates.get_mut(action) else {
+            return;
+        };
+        let value = complete_date(date.parts);
+        date.accepted = value.clone();
+        if let Some((picker, _)) = self.forms.dates.get(action) {
+            let selected = Date::Single(value.as_deref().and_then(|value| value.parse().ok()));
+            picker.update(cx, |picker, cx| picker.set_date(selected, w, cx));
+        }
+        self.form_answer_value(action, value.unwrap_or_default(), w, cx);
+        self.sync_form_date_input(action, w, cx);
+    }
+    fn edit_form_date_segment(
+        &mut self,
+        action: &str,
+        selected: usize,
+        replacement: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if action.starts_with("a|0|") && self.response_disabled(cx) {
+            return;
+        }
+        if !replacement.is_empty()
+            && !replacement
+                .chars()
+                .any(|character| character.is_ascii_digit())
+        {
+            self.sync_form_date_input(action, w, cx);
+            return;
+        }
+        let part = date_order(self.binding.date_field_order())[selected];
+        let Some(date) = self.forms.desktop_dates.get_mut(action) else {
+            return;
+        };
+        let now = cx.background_executor().now();
+        if date.selected != selected
+            || date
+                .typed_at
+                .is_none_or(|last| now.duration_since(last) > Duration::from_secs(1))
+        {
+            date.typed.clear();
+        }
+        date.selected = selected;
+        date.typed_at = Some(now);
+        if replacement.is_empty() {
+            date.parts[part] = None;
+            date.typed.clear();
+        }
+        for character in replacement.chars().filter(char::is_ascii_digit) {
+            let max_digits = if part == 0 { 6 } else { 2 };
+            if date.typed.len() == max_digits {
+                date.typed.clear();
+            }
+            date.typed.push(character);
+            let maximum = match part {
+                0 => 275760,
+                1 => 12,
+                _ => 31,
+            };
+            let mut number = date.typed.parse::<u32>().unwrap_or_default();
+            if number > maximum {
+                date.typed = character.to_string();
+                number = character.to_digit(10).unwrap();
+            }
+            date.parts[part] = (number > 0).then_some(number);
+        }
+        let advance = part != 0
+            && date.parts[part].is_some_and(|number| {
+                date.typed.len() >= 2 || number > if part == 1 { 1 } else { 3 }
+            });
+        if advance && selected < 2 {
+            date.selected += 1;
+            date.typed.clear();
+            date.typed_at = None;
+        }
+        self.commit_form_date_segments(action, w, cx);
+        cx.notify();
+    }
+    fn form_date_pointer_up(
+        &mut self,
+        action: &str,
+        event: &gpui_kit::MouseUpEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(date) = self.forms.desktop_dates.get(action) else {
+            return;
+        };
+        let input = date.input.read(cx);
+        if !input.focus_handle(cx).is_focused(w) || !input.input_bounds().contains(&event.position)
+        {
+            return;
+        }
+        let mut selected = 0;
+        for index in 1..3 {
+            let range = date_segment_range(date.parts, self.binding.date_field_order(), index);
+            if input
+                .range_to_bounds(&range)
+                .is_some_and(|bounds| event.position.x >= bounds.left())
+            {
+                selected = index;
+            }
+        }
+        let date = self.forms.desktop_dates.get_mut(action).unwrap();
+        date.selected = selected;
+        date.typed.clear();
+        date.typed_at = None;
+        self.select_form_date_segment(action, cx);
+    }
+    fn form_date_key(
+        &mut self,
+        action: &str,
+        key: &gpui_kit::Keystroke,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.presentation.is_touch()
+            || (action.starts_with("a|0|") && self.response_disabled(cx))
+        {
+            return;
+        }
+        let Some(date) = self.forms.desktop_dates.get(action) else {
+            return;
+        };
+        if !date.input.read(cx).focus_handle(cx).is_focused(w) {
+            return;
+        }
+        if key.modifiers.control || key.modifiers.platform || key.modifiers.alt {
+            return;
+        }
+        let selected = date.selected;
+        let part = date_order(self.binding.date_field_order())[selected];
+        if key.key.len() == 1 && key.key.chars().all(|character| character.is_ascii_digit()) {
+            self.edit_form_date_segment(action, selected, &key.key, w, cx);
+        } else {
+            let date = self.forms.desktop_dates.get_mut(action).unwrap();
+            match key.key.as_str() {
+                "left" => date.selected = selected.saturating_sub(1),
+                "right" | "/" => date.selected = (selected + 1).min(2),
+                "tab" => match (selected, key.modifiers.shift) {
+                    (0, true) => w.focus_prev(cx),
+                    (2, false) => w.focus_next(cx),
+                    (_, true) => date.selected -= 1,
+                    (_, false) => date.selected += 1,
+                },
+                "home" | "end" => {}
+                "backspace" | "delete" => {
+                    date.parts[part] = None;
+                }
+                "up" | "down" => {
+                    let maximum = match part {
+                        0 => 275760,
+                        1 => 12,
+                        _ => date.parts[0]
+                            .zip(date.parts[1])
+                            .and_then(|(year, month)| {
+                                (28..=31).rev().find(|day| {
+                                    complete_date([Some(year), Some(month), Some(*day)]).is_some()
+                                })
+                            })
+                            .unwrap_or(31),
+                    };
+                    let missing = date.parts[part].is_none();
+                    let current = date.parts[part].unwrap_or(1);
+                    if current <= maximum {
+                        date.parts[part] = Some(if missing {
+                            if part == 0 {
+                                date.today_year
+                            } else if key.key == "up" {
+                                1
+                            } else {
+                                maximum
+                            }
+                        } else if part == 0 {
+                            if key.key == "up" {
+                                (current + 1).min(maximum)
+                            } else {
+                                current.saturating_sub(1).max(1)
+                            }
+                        } else if key.key == "up" {
+                            if current == maximum { 1 } else { current + 1 }
+                        } else if current <= 1 {
+                            maximum
+                        } else {
+                            current - 1
+                        });
+                    }
+                }
+                _ => return,
+            }
+            date.typed.clear();
+            date.typed_at = None;
+            if matches!(key.key.as_str(), "up" | "down" | "backspace" | "delete") {
+                self.commit_form_date_segments(action, w, cx);
+            } else {
+                self.select_form_date_segment(action, cx);
+            }
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+    }
+    fn ensure_form_date_input(
+        &mut self,
+        action: &str,
+        value: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some(date) = self.forms.desktop_dates.get_mut(action) {
+            let order_changed = date.order != self.binding.date_field_order();
+            date.order = self.binding.date_field_order();
+            if date.accepted != value {
+                date.parts = date_parts(value.as_deref());
+                date.accepted = value;
+                self.sync_form_date_input(action, w, cx);
+            } else if order_changed {
+                self.sync_form_date_input(action, w, cx);
+            }
+            return self.forms.desktop_dates[action].input.clone();
+        }
+        let parts = date_parts(value.as_deref());
+        let caption = date_caption(parts, self.binding.date_field_order());
+        let input = cx.new(|cx| InputState::new(w, cx).default_value(caption));
+        let today = cx.new(|cx| FormCalendarState::new(w, cx));
+        let today_year = today.read(cx).today().year() as u32;
+        self.forms.desktop_dates.insert(
+            action.into(),
+            DesktopDate {
+                input: input.clone(),
+                order: self.binding.date_field_order(),
+                today_year,
+                parts,
+                accepted: value,
+                selected: 0,
+                typed: String::new(),
+                typed_at: None,
+            },
+        );
+        let target = action.to_owned();
+        let focus = cx.subscribe_in(&input, w, move |s, _, event, w, cx| {
+            if matches!(event, InputEvent::Focus) {
+                let date = s.forms.desktop_dates.get_mut(&target).unwrap();
+                if w.last_input_was_keyboard() {
+                    date.selected = if w.modifiers().shift { 2 } else { 0 };
+                }
+                date.typed.clear();
+                date.typed_at = None;
+                s.select_form_date_segment(&target, cx);
+            }
+        });
+        let target = action.to_owned();
+        let edits = cx.subscribe_in(&input, w, move |s, _, event: &InputEditsEvent, w, cx| {
+            for (edit, after) in event.edits() {
+                let Some(date) = s.forms.desktop_dates.get(&target) else {
+                    return;
+                };
+                let selected = (0..3)
+                    .rev()
+                    .find(|part| {
+                        edit.start_byte
+                            >= date_segment_range(date.parts, s.binding.date_field_order(), *part)
+                                .start
+                    })
+                    .unwrap_or(0);
+                let replacement = after.slice(edit.start_byte..edit.new_end_byte).to_string();
+                s.edit_form_date_segment(&target, selected, &replacement, w, cx);
+            }
+        });
+        let target = action.to_owned();
+        let owner = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, w, cx| {
+            let _ = owner.update(cx, |s, cx| {
+                s.form_date_key(&target, &event.keystroke, w, cx)
+            });
+        });
+        self.forms.input_events.extend([focus, edits, keys]);
+        input
+    }
     pub(super) fn form_date(
         &mut self,
         action: String,
@@ -414,24 +1294,109 @@ impl ViewScreen {
                             .is_some_and(|start| *day < start)
                     }));
                 }
-                state.set_date(Date::Single(value.and_then(|v| v.parse().ok())), w, cx);
+                state.set_date(
+                    Date::Single(value.clone().and_then(|v| v.parse().ok())),
+                    w,
+                    cx,
+                );
                 state
             });
             let target = action.clone();
-            let event = cx.subscribe_in(&state, w, move |s, _, event, w, cx| {
-                let DatePickerEvent::Change(date) = event;
-                let value = date
-                    .start()
-                    .map(|d| d.date().to_string())
-                    .unwrap_or_default();
-                s.form_answer_value(&target, value, w, cx);
-            });
+            let event =
+                cx.subscribe_in(&state, w, move |s, picker, event, w, cx| {
+                    if target.starts_with("a|0|") && s.response_disabled(cx) {
+                        let parts = target.split('|').collect::<Vec<_>>();
+                        let value = s.forms.response.answers.get(parts[2]).and_then(|answer| {
+                            match parts[3] {
+                                "date" => answer.date.as_deref(),
+                                "start" => answer.timeline_start.as_deref(),
+                                "end" => answer.timeline_end.as_deref(),
+                                _ => None,
+                            }
+                        });
+                        let accepted = Date::Single(value.and_then(|value| value.parse().ok()));
+                        picker.update(cx, |picker, cx| picker.set_date(accepted, w, cx));
+                        return;
+                    }
+                    let DatePickerEvent::Change(date) = event;
+                    let value = date
+                        .start()
+                        .map(|d| d.date().to_string())
+                        .unwrap_or_default();
+                    if let Some(field) = s.forms.desktop_dates.get_mut(&target) {
+                        field.parts = date_parts(Some(&value));
+                        field.accepted = (!value.is_empty()).then_some(value.clone());
+                        field.typed.clear();
+                        field.typed_at = None;
+                    }
+                    s.sync_form_date_input(&target, w, cx);
+                    s.form_answer_value(&target, value, w, cx);
+                });
             self.forms.input_events.push(event);
             self.forms
                 .dates
                 .insert(action.clone(), (state.clone(), bound));
             state
         };
+        if self.presentation.is_touch() {
+            let focus = state.read(cx).focus_handle(cx);
+            let title = label.to_owned();
+            let caption = date_caption(
+                date_parts(value.as_deref()),
+                self.binding.date_field_order(),
+            );
+            return div()
+                .id(key(format!("form-date-{action}")))
+                .test_support()
+                .role(Role::Group)
+                .aria_label(label.to_owned())
+                .w_full()
+                .min_h(px(44.))
+                .child(
+                    Button::new(key(format!("form-date-trigger-{action}")))
+                        .track_focus(&focus)
+                        .custom(ButtonCustomVariant::new(cx))
+                        .accessibility_label(format!("{label}: {caption}"))
+                        .w_full()
+                        .h(px(44.))
+                        .min_h(px(44.))
+                        .max_h(px(44.))
+                        .px(px(12.))
+                        .py_0()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .rounded(px(5.))
+                        .disabled(disabled)
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .font_normal()
+                                .text_size(px(14.))
+                                .child(div().flex_1().min_w_0().text_left().child(caption))
+                                .child(
+                                    gpui_kit::component::Icon::new(IconName::Calendar)
+                                        .size(rems(0.875)),
+                                ),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.open_form_date_picker(
+                                action.clone(),
+                                title.clone(),
+                                value.clone(),
+                                focus.clone(),
+                                w,
+                                cx,
+                            )
+                        })),
+                )
+                .into_any_element();
+        }
+        let input = self.ensure_form_date_input(&action, value, w, cx);
+        let pointer_action = action.clone();
         div()
             .id(key(format!("form-date-{action}")))
             .test_support()
@@ -439,15 +1404,34 @@ impl ViewScreen {
             .aria_label(label.to_owned())
             .w_full()
             .min_h(px(44.))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |s, event, w, cx| {
+                    s.form_date_pointer_up(&pointer_action, event, w, cx)
+                }),
+            )
             .child(
-                DatePicker::new(&state)
+                Input::new(&input)
+                    .id(key(format!("form-date-input-{action}")))
+                    .aria_label(label.to_owned())
                     .large()
                     .w_full()
                     .h(px(44.))
                     .min_h(px(44.))
                     .max_h(px(44.))
-                    .cleanable(true)
-                    .disabled(disabled),
+                    .disabled(disabled)
+                    .suffix(
+                        div().w(px(24.)).h(px(44.)).overflow_hidden().child(
+                            DatePicker::new(&state)
+                                .large()
+                                .appearance(false)
+                                .cleanable(false)
+                                .w(px(44.))
+                                .ml(px(-20.))
+                                .h(px(44.))
+                                .disabled(disabled),
+                        ),
+                    ),
             )
             .into_any_element()
     }
@@ -512,7 +1496,7 @@ impl ViewScreen {
             } else {
                 40.
             }))
-            .pb(px(12.))
+            .pb(px(if medium { 8. } else { 12. }))
             .child(header);
         for q in visible(form, &answers) {
             let id = q.column_id.clone();
@@ -667,9 +1651,9 @@ impl ViewScreen {
                                                 .text_size(px(14.))
                                                 .line_height(gpui_kit::relative(1.2))
                                                 .child(if signature {
-                                                    "Choose file"
+                                                    "Choose File"
                                                 } else {
-                                                    "Choose files"
+                                                    "Choose Files"
                                                 }),
                                         )
                                         .child(

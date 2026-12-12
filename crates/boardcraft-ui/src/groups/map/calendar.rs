@@ -1951,6 +1951,131 @@ mod tests {
         }
     }
 
+    #[test]
+    fn historical_intervals_keep_the_chosen_start_and_date_utc_next_month() {
+        for (month, next, days) in [
+            ((1, 1), (1901, 2, 1), 693991),
+            ((2, 11), (1902, 12, 1), 693990),
+            ((99, 12), (2000, 1, 1), 693991),
+            ((100, 1), (100, 2, 1), 31),
+        ] {
+            let (first, end) = interval_bounds(month);
+            assert_eq!(civil_date(first), (month.0, month.1, 1));
+            assert_eq!(civil_date(end), next);
+            assert_eq!(end - first, days);
+            assert_eq!(
+                clipped_interval(first - 1, end, month),
+                Some((0, days as usize, days as usize))
+            );
+            assert_eq!(
+                clipped_interval(end - 1, end, month),
+                Some((days as usize - 1, 1, days as usize))
+            );
+            assert!(clipped_interval(end, end, month).is_none());
+            assert!(clipped_interval(first - 1, first - 1, month).is_none());
+        }
+    }
+
+    #[gpui_kit::test]
+    fn historical_intervals_keep_full_axis_extent_and_render_visible_days_after_panning(
+        cx: &mut TestAppContext,
+    ) {
+        for kind in [ViewKind::Timeline, ViewKind::Gantt] {
+            for presentation in [UiPresentation::Desktop, UiPresentation::Mobile] {
+                let (window, table) =
+                    crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+                cx.simulate_window_resize(
+                    window,
+                    gpui_kit::size(
+                        px(if presentation.is_touch() { 420. } else { 1100. }),
+                        px(1200.),
+                    ),
+                );
+                let screen = cx
+                    .update_window(window, |_, w, cx| {
+                        table.update(cx, |table, cx| table.set_presentation(presentation, cx));
+                        let screen = mount_kind(
+                            &table,
+                            vec![
+                                item(1, Some("0099-12-01"), None),
+                                item(2, Some("1999-12-31"), Some("2000-01-01")),
+                                item(3, Some("2000-01-01"), None),
+                                item(4, Some("0099-11-30"), None),
+                                item(5, Some("0099-11-30"), Some("2000-01-01")),
+                            ],
+                            UserWeekStart::Monday,
+                            kind,
+                            w,
+                            cx,
+                        );
+                        screen.update(cx, |screen, cx| {
+                            screen.commit_desktop_month((99, 12), w, cx)
+                        });
+                        w.render_frame(cx);
+                        let axis = w.find("interval-axis-day-1").bounds();
+                        assert!((axis.size.width - px(23.)).abs() < px(1.));
+                        assert!(w.try_find("interval-axis-day-100001").is_none());
+                        assert!(w.try_find("interval-axis-day-693991").is_none());
+                        for id in [1, 2, 5] {
+                            assert!(
+                                w.try_find(format!("interval-row-{}", Uuid::from_u128(id)))
+                                    .is_some()
+                            );
+                        }
+                        for id in [3, 4] {
+                            assert!(
+                                w.try_find(format!("interval-row-{}", Uuid::from_u128(id)))
+                                    .is_none()
+                            );
+                        }
+                        let track = w
+                            .find(format!("interval-track-{}", Uuid::from_u128(1)))
+                            .bounds();
+                        assert!(
+                            (track.size.width - px(693991. * 23.)).abs() < px(3.),
+                            "{track:?}"
+                        );
+                        let bar = w
+                            .find(format!("interval-bar-{}", Uuid::from_u128(1)))
+                            .bounds();
+                        assert!((bar.size.width - px(23.)).abs() < px(1.));
+                        assert!(screen.read(cx).calendar.scroll.max_offset().x > px(15_000_000.));
+                        screen
+                    })
+                    .unwrap();
+                for offset in [
+                    px(2_300_000.),
+                    screen.read_with(cx, |screen, _| screen.calendar.scroll.max_offset().x),
+                ] {
+                    cx.update_window(window, |_, w, cx| {
+                        let pinned = w.find("interval-pinned-header").bounds();
+                        screen.update(cx, |screen, cx| {
+                            screen
+                                .calendar
+                                .scroll
+                                .set_offset(gpui_kit::point(-offset, px(0.)));
+                            cx.notify();
+                        });
+                        w.render_frame(cx);
+                        let day = if offset == px(2_300_000.) {
+                            100001
+                        } else {
+                            693991
+                        };
+                        assert!(
+                            w.find(format!("interval-axis-day-{day}")).visible(),
+                            "{kind:?}/{presentation:?}/{day}"
+                        );
+                        assert!(w.try_find("interval-axis-day-1").is_none());
+                        let after = w.find("interval-pinned-header").bounds();
+                        assert!((after.left() - pinned.left()).abs() < px(2.));
+                    })
+                    .unwrap();
+                }
+            }
+        }
+    }
+
     #[gpui_kit::test]
     fn intervals_native_pan_pins_item_hit_targets_and_retains_month_and_scroll_on_item_open(
         cx: &mut TestAppContext,
@@ -2189,12 +2314,7 @@ fn item_range(item: &VisualItem) -> Option<(i64, i64, bool)> {
     Some((start, end.max(start), end < start))
 }
 fn clipped_interval(start: i64, end: i64, month: (i64, i64)) -> Option<(usize, usize, usize)> {
-    let first = civil_days(month.0, month.1, 1);
-    let next = if month.1 == 12 {
-        civil_days(month.0 + 1, 1, 1)
-    } else {
-        civil_days(month.0, month.1 + 1, 1)
-    };
+    let (first, next) = interval_bounds(month);
     if start >= next || end < first {
         return None;
     }
@@ -2203,6 +2323,11 @@ fn clipped_interval(start: i64, end: i64, month: (i64, i64)) -> Option<(usize, u
         (end.min(next - 1) - start.max(first) + 1) as usize,
         (next - first) as usize,
     ))
+}
+fn interval_bounds((year, month): (i64, i64)) -> (i64, i64) {
+    // An input's selected month keeps its civil year. Source shiftMonth uses
+    // Date.UTC, which remaps years 0..99 before normalizing the next month.
+    (civil_days(year, month, 1), calendar_utc_day(year, month, 1))
 }
 fn interval_radius(gantt: bool) -> gpui_kit::Rems {
     rems(if gantt { 0.1875 } else { 0.75 })
@@ -3797,6 +3922,7 @@ impl ViewScreen {
         &self,
         report: &VisualReport,
         month: (i64, i64),
+        w: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let items: Vec<_> = report
@@ -3812,14 +3938,60 @@ impl ViewScreen {
             .calendar
             .interval_page
             .min(items.len().saturating_sub(1) / 100);
-        let first = civil_days(month.0, month.1, 1);
-        let next = if month.1 == 12 {
-            civil_days(month.0 + 1, 1, 1)
-        } else {
-            civil_days(month.0, month.1 + 1, 1)
-        };
+        let (first, next) = interval_bounds(month);
         let days = (next - first) as usize;
         let pinned = (-self.calendar.scroll.offset().x).max(px(0.));
+        let historical = days > 31;
+        let day_width = w.rem_size() * (23. / 16.);
+        // Low-year source axes contain roughly 694,000 day tracks. Keep that
+        // scroll extent while laying out only cells intersecting this viewport.
+        let visible_days = ((f32::from(pinned) / f32::from(day_width)).floor() as usize)
+            .saturating_sub(2)
+            ..(((f32::from(pinned + w.viewport_size().width) / f32::from(day_width)).ceil()
+                as usize)
+                + 2)
+            .min(days);
+        let mut axis = div().ml(rems(16.25)).flex_1().min_w_0();
+        if historical {
+            axis = axis
+                .relative()
+                .h(rems(2.25))
+                .children(visible_days.clone().map(|index| {
+                    div()
+                        .id(key(format!("interval-axis-day-{}", index + 1)))
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(day_width * index as f32)
+                        .w(day_width)
+                        .text_size(rems(0.6875))
+                        .line_height(gpui_kit::relative(1.2))
+                        .text_center()
+                        .py(rems(0.625))
+                        .border_r_1()
+                        .border_color(cx.theme().border)
+                        .text_color(cx.theme().muted_foreground)
+                        .child((index + 1).to_string())
+                }));
+        } else {
+            axis = axis
+                .grid()
+                .grid_cols(days as u16)
+                .children((1..=days).map(|day| {
+                    div()
+                        .id(key(format!("interval-axis-day-{day}")))
+                        .test_support()
+                        .text_size(rems(0.6875))
+                        .line_height(gpui_kit::relative(1.2))
+                        .text_center()
+                        .py(rems(0.625))
+                        .border_r_1()
+                        .border_color(cx.theme().border)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(day.to_string())
+                }));
+        }
         let mut grid = div()
             .id("interval-grid")
             .test_support()
@@ -3838,6 +4010,9 @@ impl ViewScreen {
             )
             .w_full()
             .min_w(rems(66.25))
+            .when(historical, |grid| {
+                grid.min_w(w.rem_size() * 16.25 + day_width * days as f32 + px(2.))
+            })
             .border_1()
             .border_b_0()
             .border_color(cx.theme().border);
@@ -3850,27 +4025,7 @@ impl ViewScreen {
             .min_h(rems(2.3125))
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(
-                div()
-                    .ml(rems(16.25))
-                    .flex_1()
-                    .min_w_0()
-                    .grid()
-                    .grid_cols(days as u16)
-                    .children((1..=days).map(|day| {
-                        div()
-                            .id(key(format!("interval-axis-day-{day}")))
-                            .test_support()
-                            .text_size(rems(0.6875))
-                            .line_height(gpui_kit::relative(1.2))
-                            .text_center()
-                            .py(rems(0.625))
-                            .border_r_1()
-                            .border_color(cx.theme().border)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(day.to_string())
-                    })),
-            )
+            .child(axis)
             .child(
                 div()
                     .id("interval-pinned-header")
@@ -3915,6 +4070,22 @@ impl ViewScreen {
                     gpui_kit::component::tooltip::Tooltip::new(caption.clone()).build(w, cx)
                 })
                 .child(self.calendar_item_link(item, "interval-bar", cx));
+            let mut lines = div().absolute().inset_0();
+            if historical {
+                lines = lines.children(visible_days.clone().map(|index| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(day_width * (index + 1) as f32 - px(1.))
+                        .w(px(1.))
+                        .bg(cx.theme().border)
+                }));
+            } else {
+                lines = lines.grid().grid_cols(days as u16).children(
+                    (0..days).map(|_| div().border_r_1().border_color(cx.theme().border)),
+                );
+            }
             let track = div()
                 .id(key(format!("interval-track-{}", item.id)))
                 .test_support()
@@ -3923,16 +4094,7 @@ impl ViewScreen {
                 .flex_1()
                 .min_w_0()
                 .min_h(rems(2.4375))
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .grid()
-                        .grid_cols(days as u16)
-                        .children(
-                            (0..days).map(|_| div().border_r_1().border_color(cx.theme().border)),
-                        ),
-                )
+                .child(lines)
                 .child(bar);
             let mut title = div()
                 .id(key(format!("interval-title-{}", item.id)))
@@ -4024,6 +4186,10 @@ impl ViewScreen {
             .into_any_element()
     }
     fn calendar_body_scroll(&self, body: AnyElement) -> AnyElement {
+        let interval_width = self.calendar.month.map_or(66.25, |month| {
+            let (first, next) = interval_bounds(month);
+            66.25f32.max(16.25 + (next - first) as f32 * (23. / 16.) + 0.125)
+        });
         div()
             .id("calendar-body-scroll")
             .test_support()
@@ -4041,7 +4207,7 @@ impl ViewScreen {
             .children(self.is_interval().then(|| {
                 div()
                     .id("interval-scroll-extent")
-                    .w(rems(66.25))
+                    .w(rems(interval_width))
                     .h_0()
                     .flex_none()
             }))
@@ -4194,7 +4360,7 @@ impl ViewScreen {
             && !empty
             && let Some(report) = report
         {
-            body = body.child(self.render_intervals(report, month, cx));
+            body = body.child(self.render_intervals(report, month, w, cx));
         }
         if !self.is_interval()
             && !empty

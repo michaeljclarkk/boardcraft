@@ -1346,7 +1346,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "viewFacets" => {
             Some("{matchedItems columns{columnId values{value label count color} hasMore} issues}")
         }
-        "viewPrincipals" => Some("{id name label kind eligible}"),
+        "viewPrincipals" => Some("{id name label kind eligible avatarDataUrl}"),
         "columns"
         | "saveColumn"
         | "saveColumnOptions"
@@ -2177,6 +2177,33 @@ impl Query {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn view_principals_keep_optional_authorized_avatar_projection() {
+        let board = Uuid::from_u128(771);
+        let call = translate(
+            "POST",
+            &format!("/navigation/boards/{board}/view-principals"),
+            Some(&json!({"retained_ids":[]})),
+        )
+        .unwrap();
+        assert!(call.document.contains("eligible avatarDataUrl"));
+        let image = "data:image/png;base64,AQID";
+        let response = json!({"data":{"viewPrincipals":[
+            {"id":"person","name":"Person","label":"Person","kind":"Local","eligible":true,"avatarDataUrl":image},
+            {"id":"legacy","name":"Legacy","label":"Legacy","kind":"Local","eligible":true},
+            {"id":"team:1","name":"Team","label":"Team","kind":"Team","eligible":true,"avatarDataUrl":null}
+        ]}});
+        let (principals, _) = decode::<Vec<crate::ViewPrincipal>>(&call, &response).unwrap();
+        assert_eq!(principals[0].avatar_data_url.as_deref(), Some(image));
+        assert!(principals[1].avatar_data_url.is_none());
+        assert!(principals[2].avatar_data_url.is_none());
+        let denied = json!({"errors":[{"message":"Forbidden","extensions":{"http":403}}]});
+        assert_eq!(
+            decode::<Vec<crate::ViewPrincipal>>(&call, &denied),
+            Err(EditError::PermissionDenied)
+        );
+    }
+
     #[test]
     fn canonical_table_catalogue_projection_keeps_definition_physical_identity_and_footers() {
         use crate::{TableStructure, TableViewQuery, TableWindow, ViewCatalog, ViewSettings};

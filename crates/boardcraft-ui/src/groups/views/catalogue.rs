@@ -5,7 +5,12 @@ use boardcraft_mobile_edit_client::{
 };
 use gpui_kit::base::{Link, Selectable};
 use gpui_kit::component::menu::ContextMenuExt;
-use gpui_kit::{ClipboardItem, FontWeight, KeyDownEvent, Pixels, px};
+use gpui_kit::{
+    Bounds, ClipboardItem, DispatchPhase, FontWeight, KeyDownEvent, MouseButton, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, px,
+};
+use std::cell::Cell;
+use web_time::Instant;
 
 pub(super) fn bounded_input(text: &str, maximum: usize) -> String {
     let mut units = 0;
@@ -38,20 +43,17 @@ const VIEW_KINDS: [(&str, Option<ViewKind>); 18] = [
     ("Explore more views", None),
 ];
 
-#[derive(Clone)]
-struct TabDrag {
+struct TabPointer {
     id: Uuid,
-    name: String,
+    origin: Point<Pixels>,
+    point: Point<Pixels>,
+    dragging: bool,
 }
-impl Render for TabDrag {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_3()
-            .py_2()
-            .bg(cx.theme().background)
-            .shadow_sm()
-            .child(self.name.clone())
-    }
+#[derive(Default)]
+struct TabGeometry {
+    strip: Bounds<Pixels>,
+    tabs: HashMap<Uuid, Bounds<Pixels>>,
+    offset: Point<Pixels>,
 }
 
 #[derive(Clone)]
@@ -77,6 +79,7 @@ pub(in crate::groups) struct ViewsDialog {
     pub(super) _search_events: Subscription,
     pub(super) views: Vec<SavedView>,
     pub(super) pending: bool,
+    pub(super) deleting: Option<Uuid>,
     pub(super) active: Option<Uuid>,
     board_revision: i64,
     selection_revision: i64,
@@ -91,6 +94,12 @@ pub(in crate::groups) struct ViewsDialog {
     copied: bool,
     width: Pixels,
     tab_drop: Option<(Uuid, bool)>,
+    tab_pointer: Option<TabPointer>,
+    tab_geometry: Rc<RefCell<TabGeometry>>,
+    tab_scroll: gpui_kit::ScrollHandle,
+    tab_suppression: Option<Instant>,
+    tab_activation: Option<Subscription>,
+    tab_scroll_scheduled: Rc<Cell<bool>>,
 }
 
 impl ViewsDialog {
@@ -115,6 +124,7 @@ impl ViewsDialog {
             _search_events: search_events,
             views: Vec::new(),
             pending: false,
+            deleting: None,
             active: None,
             board_revision: 0,
             selection_revision: 0,
@@ -129,6 +139,12 @@ impl ViewsDialog {
             copied: false,
             width: px(0.),
             tab_drop: None,
+            tab_pointer: None,
+            tab_geometry: Rc::default(),
+            tab_scroll: gpui_kit::ScrollHandle::new(),
+            tab_suppression: None,
+            tab_activation: None,
+            tab_scroll_scheduled: Rc::new(Cell::new(false)),
         }
     }
 
@@ -161,6 +177,10 @@ impl ViewsDialog {
             return;
         }
         self.pending = true;
+        self.deleting = match &operation {
+            Operation::Delete(id, _) => Some(*id),
+            _ => None,
+        };
         self.notice.clear();
         self.reading = matches!(operation, Operation::Read);
         let binding = self.binding.clone();
@@ -202,6 +222,7 @@ impl ViewsDialog {
             }.await;
             let _ = dialog.update_in(cx, |dialog, w, cx| {
                 dialog.pending = false;
+                dialog.deleting = None;
                 match result {
                     Ok((catalog, target)) => {
                         dialog.reading = false;
@@ -629,6 +650,7 @@ impl ViewsDialog {
                     .id("view-operation-error")
                     .test_support()
                     .role(Role::Alert)
+                    .aria_label(self.notice.clone())
                     .child(self.notice.clone())
             }))
             .when(!self.notice.is_empty() && !self.adding, |row| {
@@ -841,7 +863,117 @@ impl ViewsDialog {
         menu
     }
 
+    fn cancel_tab_pointer(&mut self, cx: &mut Context<Self>) {
+        if self
+            .tab_pointer
+            .take()
+            .is_some_and(|pointer| pointer.dragging)
+        {
+            self.tab_suppression = Some(Instant::now() + Duration::from_millis(500));
+        }
+        self.tab_drop = None;
+        cx.notify();
+    }
+
+    fn tab_target(&self, point: Point<Pixels>) -> Option<(Uuid, bool)> {
+        let geometry = self.tab_geometry.borrow();
+        if !geometry.strip.contains(&point) {
+            return None;
+        }
+        let shift = self.tab_scroll.offset() - geometry.offset;
+        geometry.tabs.iter().find_map(|(id, bounds)| {
+            let bounds = Bounds::new(bounds.origin + shift, bounds.size);
+            bounds
+                .contains(&point)
+                .then_some((*id, point.x > bounds.center().x))
+        })
+    }
+
+    fn move_tab_pointer(&mut self, event: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(pointer) = self.tab_pointer.as_mut() else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left)
+            || !self.writable
+            || self.pending
+            || self.rename.is_some()
+        {
+            self.cancel_tab_pointer(cx);
+            return;
+        }
+        pointer.point = event.position;
+        if !pointer.dragging && (pointer.point - pointer.origin).magnitude() >= 6. {
+            pointer.dragging = true;
+            if let Some(focus) = self.focus.get(&pointer.id) {
+                focus.focus(w, cx);
+            }
+        }
+        if pointer.dragging {
+            self.tab_drop = self.tab_target(event.position);
+            w.prevent_default();
+            cx.notify();
+        }
+    }
+
+    fn finish_tab_pointer(&mut self, event: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let Some(pointer) = self.tab_pointer.take() else {
+            return;
+        };
+        self.tab_drop = None;
+        if !pointer.dragging {
+            return;
+        }
+        self.tab_suppression = Some(Instant::now() + Duration::from_millis(500));
+        if let Some((target, after)) = self.tab_target(pointer.point)
+            && target != pointer.id
+        {
+            let remaining = self
+                .views
+                .iter()
+                .filter(|view| view.id != pointer.id)
+                .map(|view| view.id)
+                .collect::<Vec<_>>();
+            if let Some(index) = remaining.iter().position(|id| *id == target) {
+                self.reorder(pointer.id, index + usize::from(after), w, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn scroll_tab_pointer(&mut self, cx: &mut Context<Self>) {
+        let Some(pointer) = self.tab_pointer.as_ref().filter(|pointer| pointer.dragging) else {
+            return;
+        };
+        let point = pointer.point;
+        let bounds = self.tab_geometry.borrow().strip;
+        let velocity = if point.x < bounds.left() + px(44.) {
+            -px((f32::from(bounds.left() + px(44.) - point.x) / 5.).ceil())
+        } else if point.x > bounds.right() - px(44.) {
+            px((f32::from(point.x - bounds.right() + px(44.)) / 5.).ceil())
+        } else {
+            px(0.)
+        };
+        let mut offset = self.tab_scroll.offset();
+        let next = (offset.x - velocity).clamp(-self.tab_scroll.max_offset().x, px(0.));
+        if offset.x != next {
+            offset.x = next;
+            self.tab_scroll.set_offset(offset);
+            self.tab_drop = self.tab_target(point);
+            cx.notify();
+        }
+    }
+
     pub(super) fn tabs(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.tab_activation.is_none() {
+            self.tab_activation = Some(cx.observe_window_activation(w, |s, w, cx| {
+                if !w.is_window_active() {
+                    s.cancel_tab_pointer(cx);
+                }
+            }));
+        }
         let style = w.text_style();
         let widths = self
             .views
@@ -889,41 +1021,90 @@ impl ViewsDialog {
         }
         let weak = cx.weak_entity();
         let measuring = weak.clone();
+        let pointer_owner = weak.clone();
+        let geometry = self.tab_geometry.clone();
+        let scroll = self.tab_scroll.clone();
+        let painted_geometry = geometry.clone();
+        let scheduled = self.tab_scroll_scheduled.clone();
+        let scrolling = self
+            .tab_pointer
+            .as_ref()
+            .is_some_and(|pointer| pointer.dragging);
+        // Keep window listeners outside the scrolling contents, including when
+        // a long selected tab is wider than the viewport.
+        let interaction = gpui_kit::canvas(
+            move |bounds, _, cx| {
+                geometry.borrow_mut().tabs.clear();
+                let owner = measuring.clone();
+                cx.defer(move |cx| {
+                    let _ = owner.update(cx, |s, cx| {
+                        if s.width != bounds.size.width {
+                            s.width = bounds.size.width;
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+            move |_, _, w, _| {
+                {
+                    let mut geometry = painted_geometry.borrow_mut();
+                    geometry.strip = scroll.bounds();
+                    geometry.offset = scroll.offset();
+                }
+                let owner = pointer_owner.clone();
+                w.on_mouse_event(move |event: &MouseMoveEvent, phase, w, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = owner.update(cx, |s, cx| s.move_tab_pointer(event, w, cx));
+                    }
+                });
+                let owner = pointer_owner.clone();
+                w.on_mouse_event(move |event: &MouseUpEvent, phase, w, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = owner.update(cx, |s, cx| s.finish_tab_pointer(event, w, cx));
+                    }
+                });
+                if scrolling && !scheduled.replace(true) {
+                    w.on_next_frame(move |_, cx| {
+                        scheduled.set(false);
+                        let _ = pointer_owner.update(cx, |s, cx| s.scroll_tab_pointer(cx));
+                    });
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
         let mut tabs = div()
             .id("board-view-catalogue")
+            .test_support()
+            .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key == "escape" && s.tab_pointer.is_some() {
+                    s.cancel_tab_pointer(cx);
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .role(Role::TabList)
             .aria_label("Board views")
             .relative()
             .flex()
+            .when(scrolling, |tabs| {
+                tabs.cursor(gpui_kit::CursorStyle::ClosedHand)
+            })
             .items_center()
             .gap(px(2.))
             .w_full()
             .min_w_0()
+            .overflow_hidden()
+            .track_scroll(&self.tab_scroll)
             .flex_shrink_0()
             .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                gpui_kit::canvas(
-                    move |bounds, _, cx| {
-                        let owner = measuring.clone();
-                        cx.defer(move |cx| {
-                            let _ = owner.update(cx, |s, cx| {
-                                if s.width != bounds.size.width {
-                                    s.width = bounds.size.width;
-                                    cx.notify();
-                                }
-                            });
-                        });
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            );
+            .border_color(cx.theme().border);
         for index in visible {
             let view = self.views[index].clone();
             let id = view.id;
             let selected = self.active == Some(id);
+            let geometry = self.tab_geometry.clone();
             let mut tab = div()
                 .id(SharedString::from(format!("view-tab-container-{id}")))
                 .relative()
@@ -942,6 +1123,15 @@ impl ViewsDialog {
                 .flex()
                 .items_center()
                 .flex_shrink_0()
+                .on_prepaint(move |bounds, _, _| {
+                    geometry.borrow_mut().tabs.insert(id, bounds);
+                })
+                .when(
+                    self.tab_pointer
+                        .as_ref()
+                        .is_some_and(|pointer| pointer.dragging && pointer.id == id),
+                    |tab| tab.opacity(0.4),
+                )
                 .border_b_2()
                 .border_color(if selected {
                     cx.theme().primary
@@ -975,6 +1165,9 @@ impl ViewsDialog {
                         .aria_selected(selected)
                         .track_focus(&focus)
                         .cursor_pointer()
+                        .when(scrolling, |label| {
+                            label.cursor(gpui_kit::CursorStyle::ClosedHand)
+                        })
                         .px(px(9.))
                         .pt(px(11.))
                         .pb(px(9.))
@@ -982,6 +1175,14 @@ impl ViewsDialog {
                         .hover(|s| s.bg(cx.theme().muted))
                         .on_key_down(cx.listener(move |s, event, w, cx| s.key(id, event, w, cx)))
                         .on_click(cx.listener(move |s, event: &gpui_kit::ClickEvent, w, cx| {
+                            if s.tab_suppression
+                                .take()
+                                .is_some_and(|until| Instant::now() < until)
+                            {
+                                w.prevent_default();
+                                cx.stop_propagation();
+                                return;
+                            }
                             if let Some(focus) = s.focus.get(&id) {
                                 focus.focus(w, cx);
                             }
@@ -996,12 +1197,24 @@ impl ViewsDialog {
                         .when(
                             self.writable && !self.pending && self.rename.is_none(),
                             |label| {
-                                label.on_drag(
-                                    TabDrag {
-                                        id,
-                                        name: view.name.clone(),
-                                    },
-                                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                                label.on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(
+                                        move |s, event: &gpui_kit::MouseDownEvent, w, cx| {
+                                            if !w.last_input_was_touch() {
+                                                if let Some(focus) = s.focus.get(&id) {
+                                                    focus.focus(w, cx);
+                                                }
+                                                s.tab_pointer = Some(TabPointer {
+                                                    id,
+                                                    origin: event.position,
+                                                    point: event.position,
+                                                    dragging: false,
+                                                });
+                                                s.tab_drop = None;
+                                            }
+                                        },
+                                    ),
                                 )
                             },
                         )
@@ -1035,47 +1248,24 @@ impl ViewsDialog {
                         }),
                 );
             }
-            if self.writable && !self.pending && self.rename.is_none() {
-                tab = tab
-                    .on_drag_move(cx.listener(
-                        move |s, event: &gpui_kit::DragMoveEvent<TabDrag>, _, cx| {
-                            let target = (id, event.event.position.x > event.bounds.center().x);
-                            if s.tab_drop != Some(target) {
-                                s.tab_drop = Some(target);
-                                cx.notify();
-                            }
-                        },
-                    ))
-                    .on_drop(cx.listener(move |s, drag: &TabDrag, w, cx| {
-                        let after = s
-                            .tab_drop
-                            .filter(|(target, _)| *target == id)
-                            .is_some_and(|(_, after)| after);
-                        s.tab_drop = None;
-                        let remaining = s
-                            .views
-                            .iter()
-                            .filter(|v| v.id != drag.id)
-                            .map(|v| v.id)
-                            .collect::<Vec<_>>();
-                        if let Some(index) = remaining.iter().position(|v| *v == id) {
-                            s.reorder(drag.id, index + usize::from(after), w, cx);
-                        }
-                    }));
-            }
-            if cx.has_active_drag()
+            if self
+                .tab_pointer
+                .as_ref()
+                .is_some_and(|pointer| pointer.dragging)
                 && let Some((target, after)) = self.tab_drop
                 && target == id
             {
                 tab = tab.child(
                     div()
+                        .id(SharedString::from(format!("view-tab-insertion-{id}")))
+                        .test_support()
                         .absolute()
                         .top(px(2.))
                         .bottom(px(2.))
                         .w(px(3.))
                         .when(after, |marker| marker.right_0())
                         .when(!after, |marker| marker.left_0())
-                        .bg(cx.theme().primary),
+                        .bg(cx.theme().link),
                 );
             }
             if selected && self.writable {
@@ -1144,9 +1334,11 @@ impl ViewsDialog {
             );
         }
         div()
+            .relative()
             .flex()
             .flex_col()
             .min_w_0()
+            .child(interaction)
             .child(tabs)
             .child(self.error(cx))
             .into_any_element()

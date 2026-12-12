@@ -999,6 +999,8 @@ pub(crate) struct GqlViewPrincipal {
     pub label: String,
     pub kind: String,
     pub eligible: bool,
+    #[serde(default)]
+    pub avatar_data_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

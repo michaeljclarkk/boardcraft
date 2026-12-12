@@ -2365,6 +2365,9 @@ impl ViewScreen {
     }
 
     pub(super) fn dismiss_overlay(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_form() && self.dismiss_form_date_picker(w, cx) {
+            return true;
+        }
         if self.is_charts() && self.settings.is_none() && self.dismiss_charts_overlay(w, cx) {
             return true;
         }

@@ -10,6 +10,7 @@
              system callback otherwise bypasses the shared UI's cancellation.
              This opts out of predictive system previews, not Back gestures. -->
         <activity android:name="dev.gpui.mobile.GpuiInputActivity" android:exported="true"
+            android:configChanges="screenSize|orientation|uiMode|screenLayout|smallestScreenSize|density"
             android:enableOnBackInvokedCallback="false"
             android:windowSoftInputMode="stateAlwaysHidden">
             <meta-data android:name="android.app.lib_name" android:value="boardcraft_kit_fixture" />
@@ -19,6 +20,8 @@
             </intent-filter>
         </activity>
         <activity android:name="dev.gpui.mobile.GpuiPathPicker" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="dev.gpui.mobile.GpuiPickerActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 </manifest>

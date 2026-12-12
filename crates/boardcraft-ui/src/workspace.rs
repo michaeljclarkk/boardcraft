@@ -764,8 +764,8 @@ impl Workspace {
         self.events.clear();
         self.events.push(cx.observe(table, |_, _, cx| cx.notify()));
         self.events.push(
-            cx.subscribe_in(table, w, |view, _, event: &AccessLost, _, cx| {
-                view.fail(event.0.clone(), cx)
+            cx.subscribe_in(table, w, |view, _, event: &AccessLost, w, cx| {
+                view.table_access_lost(event.0.clone(), w, cx)
             }),
         );
         self.events
@@ -2769,6 +2769,75 @@ impl Workspace {
             return true;
         }
         false
+    }
+
+    fn table_access_lost(&mut self, error: EditError, window: &mut Window, cx: &mut Context<Self>) {
+        if error != EditError::Missing {
+            self.fail(error, cx);
+            return;
+        }
+        // A report from the screen being replaced cannot fail its destination.
+        // The destination's own authorized read still decides whether it exists.
+        if self.pending && matches!(self.page, Page::Loading) {
+            return;
+        }
+        if self
+            .table
+            .as_ref()
+            .is_some_and(|table| table.read(cx).deleting_active_view(cx))
+        {
+            // The accepted Delete operation selects Main through its normal path.
+            return;
+        }
+        let Some(destination) = self
+            .destination
+            .filter(|destination| destination.view_id.is_some())
+        else {
+            self.fail(error, cx);
+            return;
+        };
+        let generation = self.generation;
+        let binding = self.session.clone();
+        let executor = cx.background_executor().clone();
+        self.requests
+            .push(cx.spawn_in(window, async move |workspace, cx| {
+                let catalog =
+                    session::read_view_catalog(&binding, destination.board_id, &executor).await;
+                let _ = workspace.update_in(cx, |workspace, window, cx| {
+                    if workspace.generation != generation
+                        || workspace.destination != Some(destination)
+                    {
+                        return;
+                    }
+                    match catalog {
+                        Ok(catalog)
+                            if !catalog
+                                .views
+                                .iter()
+                                .any(|view| Some(view.id) == destination.view_id) =>
+                        {
+                            if let Some(main) = catalog.views.iter().find(|view| view.is_main) {
+                                // Only an authorized catalogue proving that this view
+                                // disappeared permits recovery to the board's Main table.
+                                workspace.page = Page::Loading;
+                                workspace.pending = false;
+                                workspace.navigate(
+                                    Some(BoardDestination::view(
+                                        destination.board_id,
+                                        Some(main.id),
+                                    )),
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                workspace.fail(EditError::Missing, cx);
+                            }
+                        }
+                        Ok(_) => workspace.fail(EditError::Missing, cx),
+                        Err(error) => workspace.fail(error, cx),
+                    }
+                });
+            }));
     }
 
     fn fail(&mut self, error: EditError, cx: &mut Context<Self>) {

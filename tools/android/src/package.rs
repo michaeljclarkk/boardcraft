@@ -72,8 +72,8 @@ pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
     fs::copy(library, lib.join("libboardcraft_kit_fixture.so"))?;
     let classes = work.path().join("classes");
     fs::create_dir(&classes)?;
-    // Both Android OS bridges remain byte-for-byte from the prepared GPUI host.
-    // The Files screen uses its existing Storage Access Framework picker.
+    // Android OS bridges remain byte-for-byte from the prepared GPUI host.
+    // Signature uses its generic result proxy; Files keeps the path importer.
     checked(
         Command::new(process::tool("JAVA_HOME", "bin/javac.exe", "javac"))
             .args(["--release", "8", "-classpath"])
@@ -81,7 +81,9 @@ pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
             .args(["-encoding", "UTF-8", "-d"])
             .arg(&classes)
             .arg(&proxy)
-            .arg(proxy.with_file_name("GpuiPathPicker.java")),
+            .arg(proxy.with_file_name("GpuiPathPicker.java"))
+            .arg(proxy.with_file_name("GpuiFilePicker.java"))
+            .arg(proxy.with_file_name("GpuiPickerActivity.java")),
         SHORT,
     )?;
     let mut bytecode = Vec::new();

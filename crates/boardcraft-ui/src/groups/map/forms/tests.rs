@@ -1,6 +1,9 @@
 use super::*;
 use futures::FutureExt;
-use gpui_kit::{TestAppContext, test::TestWindowExt};
+use gpui_kit::{
+    TestAppContext,
+    test::{TestEventExt, TestWindowExt},
+};
 use serde_json::json;
 use std::cell::RefCell;
 
@@ -253,6 +256,13 @@ fn forms_editor_retains_typed_draft_across_peer_revision_preview_and_remount(
                 .revision,
             2
         );
+        w.scroll(
+            "content-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(10000.))),
+            cx,
+        );
+        w.render_frame(cx);
+        assert!(w.find("form-review-latest").visible());
         w.click("form-review-latest", cx);
         w.render_frame(cx);
         w.click("form-adopt-revision", cx);
@@ -271,6 +281,19 @@ fn forms_editor_retains_typed_draft_across_peer_revision_preview_and_remount(
         w.render_frame(cx);
         assert!(w.find("form-preview-canvas").visible());
         assert_eq!(w.find("form-preview-submit").disabled(), Some(true));
+        let background = w.find("form-preview-background").bounds();
+        let notice = w.find("form-preview-notice");
+        assert_eq!(notice.role(), Some(Role::Status));
+        let notice = notice.bounds();
+        let canvas = w.find("form-preview-canvas").bounds();
+        assert!((notice.top() - background.top() - px(40.)).abs() < px(1.));
+        assert!((canvas.size.width - px(720.)).abs() < px(1.));
+        assert!((notice.size.width - canvas.size.width).abs() < px(1.));
+        assert!((background.bottom() - canvas.bottom() - px(72.)).abs() < px(1.));
+        assert!(
+            (canvas.bottom() - w.find("form-preview-submit").bounds().bottom() - px(36.)).abs()
+                < px(1.)
+        );
         w.click("form-preview", cx);
         w.click("form-back", cx);
     })
@@ -549,6 +572,74 @@ fn forms_file_fields_share_one_full_width_picker_command_and_retain_cancelled_an
 }
 
 #[gpui_kit::test]
+fn forms_preview_file_selection_is_ignored_after_back_closes_the_editor(cx: &mut TestAppContext) {
+    for presentation in [UiPresentation::Desktop, UiPresentation::Mobile] {
+        let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.simulate_window_resize(
+            window,
+            gpui_kit::size(
+                px(if presentation.is_touch() { 420. } else { 1400. }),
+                px(1200.),
+            ),
+        );
+        let (send, receive) = futures::channel::oneshot::channel::<Vec<session::SelectedFile>>();
+        let receive = Rc::new(RefCell::new(Some(receive)));
+        let screen = cx
+            .update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    table.set_presentation(presentation, cx);
+                    table.binding = table.binding.clone().with_file_picker(move |_, _| {
+                        let receive = receive.borrow_mut().take().unwrap();
+                        async move {
+                            Ok(Some(
+                                receive.await.map_err(|_| "Picker cancelled".to_owned())?,
+                            ))
+                        }
+                        .boxed_local()
+                    });
+                });
+                let mut form = Definition::default();
+                let mut question = Question::default();
+                question.column_id = "$files:late".into();
+                question.title = "Evidence".into();
+                question.kind = QuestionKind::Files;
+                form.questions.push(question);
+                mount(&table, saved(form), w, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.click("form-edit", cx);
+            w.click("form-preview", cx);
+            w.click("form-files-1-$files:late", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            assert!(screen.read(cx).forms.editor.is_some());
+            w.click("form-back", cx);
+            assert!(screen.read(cx).forms.editor.is_none());
+        })
+        .unwrap();
+        assert!(
+            send.send(vec![session::SelectedFile::new(
+                "late.txt".into(),
+                3,
+                || futures::future::ready(Ok(vec![1, 2, 3])).boxed_local()
+            )])
+            .is_ok()
+        );
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let state = screen.read(cx);
+            assert!(state.forms.editor.is_none());
+            assert!(state.forms.response.answers.is_empty());
+            assert!(state.forms.files.is_empty());
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn forms_timeline_end_bound_tracks_its_start_without_replacing_picker_or_answers(
     cx: &mut TestAppContext,
 ) {
@@ -640,6 +731,410 @@ fn forms_timeline_end_bound_tracks_its_start_without_replacing_picker_or_answers
             let first = if preview { 20 } else { 11 };
             let later = if preview { 25 } else { 15 };
             let original_end = if preview { 22 } else { 13 };
+            if presentation.is_touch() {
+                let start_trigger = format!("form-date-trigger-a|{context}|{timeline}|start");
+                let end_trigger = format!("form-date-trigger-a|{context}|{timeline}|end");
+                for dismiss in ["cancel", "escape", "back", "outside"] {
+                    cx.update_window(window, |_, w, cx| {
+                        w.render_frame(cx);
+                        assert!(w.find(end_trigger.clone()).visible());
+                        w.click(end_trigger.clone(), cx);
+                        w.render_frame(cx);
+                        let dialog = w.find("form-native-date-dialog").bounds();
+                        assert!((w.rem_size() - px(16.)).abs() < px(1.));
+                        assert!(
+                            (dialog.size.width - px(288.)).abs() < px(1.),
+                            "native date dialog: {dialog:?}"
+                        );
+                        assert!(
+                            (dialog.size.height - px(486.)).abs() < px(1.),
+                            "native date dialog: {dialog:?}"
+                        );
+                        let clear = w.find("form-native-date-clear").bounds();
+                        let cancel = w.find("form-native-date-cancel").bounds();
+                        let set = w.find("form-native-date-set").bounds();
+                        for button in [clear, cancel, set] {
+                            assert!(
+                                (button.size.width - px(88.)).abs() < px(1.),
+                                "native date footer: {button:?}"
+                            );
+                        }
+                        assert!((clear.right() - cancel.left()).abs() < px(1.));
+                        assert!((cancel.right() - set.left()).abs() < px(1.));
+                        assert!((clear.left() - dialog.left() - px(12.)).abs() < px(1.));
+                        assert!((dialog.right() - set.right() - px(12.)).abs() < px(1.));
+                        assert!((clear.center().y - cancel.center().y).abs() < px(1.));
+                        assert!((cancel.center().y - set.center().y).abs() < px(1.));
+                        let calendar = screen
+                            .read(cx)
+                            .forms
+                            .native_date
+                            .as_ref()
+                            .unwrap()
+                            .calendar
+                            .clone();
+                        assert_eq!(
+                            calendar.read(cx).date().start().unwrap().to_string(),
+                            format!("2026-12-{original_end:02}")
+                        );
+                        w.click(format!("form-native-date-day-2026-12-{:02}", first - 1), cx);
+                        assert_eq!(
+                            calendar.read(cx).date().start().unwrap().to_string(),
+                            format!("2026-12-{original_end:02}")
+                        );
+                        w.click(format!("form-native-date-day-2026-12-{first:02}"), cx);
+                        w.render_frame(cx);
+                        let pending = calendar.read(cx).date();
+                        assert_eq!(
+                            pending.start().unwrap().to_string(),
+                            format!("2026-12-{first:02}")
+                        );
+                        assert_eq!(
+                            screen.read(cx).form_answers(preview)[&timeline]
+                                .timeline_end
+                                .as_deref(),
+                            Some(format!("2026-12-{original_end:02}").as_str())
+                        );
+                        assert!(
+                            w.try_find("form-native-date-previous").is_none(),
+                            "the minimum month has an inert Previous slot"
+                        );
+                        w.click("form-native-date-next", cx);
+                        w.render_frame(cx);
+                        assert_eq!(
+                            calendar.read(cx).date(),
+                            pending,
+                            "month navigation changes the viewed page, not the pending date"
+                        );
+                        assert_eq!(calendar.read(cx).current_month(), 1);
+                        assert_eq!(calendar.read(cx).current_year(), 2027);
+                        assert!(w.find("form-native-date-previous").visible());
+                        w.click("form-native-date-previous", cx);
+                        w.render_frame(cx);
+                        assert_eq!(calendar.read(cx).current_month(), 12);
+                        assert_eq!(calendar.read(cx).current_year(), 2026);
+                        assert_eq!(calendar.read(cx).date(), pending);
+                        assert!(w.try_find("form-native-date-previous").is_none());
+                        match dismiss {
+                            "cancel" => w.click("form-native-date-cancel", cx),
+                            "escape" => w.press("escape", cx),
+                            "back" => {
+                                assert!(table.update(cx, |table, cx| table.dismiss_top(w, cx)))
+                            }
+                            _ => {
+                                let bounds = w.find("form-native-date-dialog").bounds();
+                                let outside =
+                                    gpui_kit::point(bounds.center().x, bounds.bottom() + px(12.));
+                                assert!(
+                                    outside.y < w.viewport_size().height
+                                        && !bounds.contains(&outside)
+                                );
+                                w.pointer_down(outside, MouseButton::Left, cx);
+                                w.pointer_up(outside, MouseButton::Left, cx);
+                            }
+                        }
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                    cx.update_window(window, |_, w, cx| {
+                        w.render_frame(cx);
+                        assert!(
+                            w.try_find("form-native-date-dialog").is_none(),
+                            "{preview}/{dismiss}"
+                        );
+                        assert_eq!(w.find(end_trigger.clone()).focused(), Some(true));
+                        assert_eq!(
+                            screen.read(cx).form_answers(preview)[&timeline]
+                                .timeline_end
+                                .as_deref(),
+                            Some(format!("2026-12-{original_end:02}").as_str())
+                        );
+                    })
+                    .unwrap();
+                }
+                cx.update_window(window, |_, w, cx| {
+                    w.click(end_trigger.clone(), cx);
+                    w.click(format!("form-native-date-day-2026-12-{first:02}"), cx);
+                    assert_eq!(
+                        screen.read(cx).form_answers(preview)[&timeline]
+                            .timeline_end
+                            .as_deref(),
+                        Some(format!("2026-12-{original_end:02}").as_str())
+                    );
+                    w.click("form-native-date-set", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    assert_eq!(
+                        screen.read(cx).form_answers(preview)[&timeline]
+                            .timeline_end
+                            .as_deref(),
+                        Some(format!("2026-12-{first:02}").as_str())
+                    );
+                    w.click(start_trigger.clone(), cx);
+                    w.click(format!("form-native-date-day-2026-12-{later:02}"), cx);
+                    assert_eq!(
+                        screen.read(cx).form_answers(preview)[&timeline]
+                            .timeline_start
+                            .as_deref(),
+                        Some(format!("2026-12-{first:02}").as_str())
+                    );
+                    w.click("form-native-date-set", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    assert_eq!(
+                        screen.read(cx).form_answers(preview)[&timeline]
+                            .timeline_start
+                            .as_deref(),
+                        Some(format!("2026-12-{later:02}").as_str())
+                    );
+                    assert_eq!(
+                        screen.read(cx).form_answers(preview)[&timeline]
+                            .timeline_end
+                            .as_deref(),
+                        Some(format!("2026-12-{first:02}").as_str())
+                    );
+                    w.click(end_trigger.clone(), cx);
+                    w.render_frame(cx);
+                    let calendar = screen
+                        .read(cx)
+                        .forms
+                        .native_date
+                        .as_ref()
+                        .unwrap()
+                        .calendar
+                        .clone();
+                    assert_eq!(
+                        calendar.read(cx).date().start().unwrap().to_string(),
+                        format!("2026-12-{later:02}"),
+                        "an invalid retained End is only provisionally clamped"
+                    );
+                    w.click(format!("form-native-date-day-2026-12-{:02}", later - 1), cx);
+                    assert_eq!(
+                        calendar.read(cx).date().start().unwrap().to_string(),
+                        format!("2026-12-{later:02}")
+                    );
+                    w.click("form-native-date-cancel", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    assert_eq!(
+                        screen.read(cx).form_answers(preview)[&timeline]
+                            .timeline_end
+                            .as_deref(),
+                        Some(format!("2026-12-{first:02}").as_str())
+                    );
+                    w.click(end_trigger.clone(), cx);
+                    w.click("form-native-date-set", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                for (id, part) in [(&independent, "date"), (&other, "end")] {
+                    cx.update_window(window, |_, w, cx| {
+                        assert_eq!(
+                            screen.read(cx).form_answers(preview)[&timeline]
+                                .timeline_end
+                                .as_deref(),
+                            Some(format!("2026-12-{later:02}").as_str())
+                        );
+                        w.click(format!("form-date-trigger-a|{context}|{id}|{part}"), cx);
+                        w.click("form-native-date-day-2026-12-01", cx);
+                        w.click("form-native-date-set", cx);
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                }
+                cx.update_window(window, |_, w, cx| {
+                    assert_eq!(
+                        screen.read(cx).form_answers(preview)[&independent]
+                            .date
+                            .as_deref(),
+                        Some("2026-12-01")
+                    );
+                    assert_eq!(
+                        screen.read(cx).form_answers(preview)[&other]
+                            .timeline_end
+                            .as_deref(),
+                        Some("2026-12-01")
+                    );
+                    w.click(
+                        format!("form-date-trigger-a|{context}|{independent}|date"),
+                        cx,
+                    );
+                    w.click("form-native-date-year", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    w.render_frame(cx);
+                    let year = w.find("form-native-date-year-2027");
+                    assert!(year.visible());
+                    let dialog = w.find("form-native-date-dialog").bounds();
+                    assert!(dialog.contains(&year.bounds().center()));
+                    assert_eq!(
+                        screen
+                            .read(cx)
+                            .forms
+                            .native_date
+                            .as_ref()
+                            .unwrap()
+                            .calendar
+                            .read(cx)
+                            .view(),
+                        gpui_kit::base::CalendarView::Year
+                    );
+                    w.click("form-native-date-year-2027", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    w.render_frame(cx);
+                    assert!(w.try_find("form-native-date-year-2027").is_none());
+                    assert!(w.find("form-native-date-day-2027-12-01").visible());
+                    assert_eq!(w.find("form-native-date-year").label(), Some("2027"));
+                    let calendar = screen
+                        .read(cx)
+                        .forms
+                        .native_date
+                        .as_ref()
+                        .unwrap()
+                        .calendar
+                        .clone();
+                    assert_eq!(calendar.read(cx).view(), gpui_kit::base::CalendarView::Day);
+                    assert_eq!(
+                        calendar.read(cx).date().start().unwrap().to_string(),
+                        "2027-12-01"
+                    );
+                    assert_eq!(
+                        screen.read(cx).form_answers(preview)[&independent]
+                            .date
+                            .as_deref(),
+                        Some("2026-12-01")
+                    );
+                    w.click("form-native-date-previous", cx);
+                    assert_eq!(
+                        calendar.read(cx).date().start().unwrap().to_string(),
+                        "2027-12-01"
+                    );
+                    w.click("form-native-date-set", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    assert_eq!(
+                        screen.read(cx).form_answers(preview)[&independent]
+                            .date
+                            .as_deref(),
+                        Some("2027-12-01")
+                    );
+                    w.click(start_trigger.clone(), cx);
+                    w.click("form-native-date-clear", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    w.render_frame(cx);
+                    assert!(w.try_find("form-native-date-dialog").is_none());
+                    assert_eq!(w.find(start_trigger.clone()).focused(), Some(true));
+                    assert!(
+                        screen.read(cx).form_answers(preview)[&timeline]
+                            .timeline_start
+                            .is_none()
+                    );
+                    w.click(start_trigger.clone(), cx);
+                    w.render_frame(cx);
+                    let calendar = screen
+                        .read(cx)
+                        .forms
+                        .native_date
+                        .as_ref()
+                        .unwrap()
+                        .calendar
+                        .clone();
+                    let today = calendar.read(cx).today();
+                    assert_eq!(
+                        calendar.read(cx).date().start(),
+                        Some(today),
+                        "an empty field opens at the installed control's Today"
+                    );
+                    w.click("form-native-date-next", cx);
+                    w.click("form-native-date-cancel", cx);
+                    w.click(start_trigger.clone(), cx);
+                    w.render_frame(cx);
+                    let calendar = screen
+                        .read(cx)
+                        .forms
+                        .native_date
+                        .as_ref()
+                        .unwrap()
+                        .calendar
+                        .clone();
+                    assert_eq!(calendar.read(cx).date().start(), Some(today));
+                    assert_eq!(calendar.read(cx).current_year(), i32::from(today.year()));
+                    assert_eq!(calendar.read(cx).current_month(), today.month() as u8);
+                    w.click("form-native-date-cancel", cx);
+                    w.click(end_trigger.clone(), cx);
+                    w.click("form-native-date-day-2026-12-01", cx);
+                    w.click("form-native-date-set", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    assert_eq!(
+                        screen.read(cx).form_answers(preview)[&timeline]
+                            .timeline_end
+                            .as_deref(),
+                        Some("2026-12-01")
+                    );
+                    if preview {
+                        assert_eq!(
+                            screen.read(cx).forms.response.answers[&timeline]
+                                .timeline_start
+                                .as_deref(),
+                            Some("2026-12-11")
+                        );
+                        assert_eq!(
+                            screen.read(cx).forms.response.answers[&timeline]
+                                .timeline_end
+                                .as_deref(),
+                            Some("2026-12-13")
+                        );
+                        assert_eq!(
+                            screen.read(cx).forms.response.answers[&independent]
+                                .date
+                                .as_deref(),
+                            Some("2026-12-07")
+                        );
+                        w.click("form-back", cx);
+                        w.click(format!("form-date-trigger-a|0|{timeline}|end"), cx);
+                        w.render_frame(cx);
+                        let calendar = screen
+                            .read(cx)
+                            .forms
+                            .native_date
+                            .as_ref()
+                            .unwrap()
+                            .calendar
+                            .clone();
+                        assert_eq!(
+                            calendar.read(cx).date().start().unwrap().to_string(),
+                            "2026-12-13"
+                        );
+                        w.click("form-native-date-day-2026-12-10", cx);
+                        assert_eq!(
+                            calendar.read(cx).date().start().unwrap().to_string(),
+                            "2026-12-13"
+                        );
+                        w.click("form-native-date-cancel", cx);
+                    }
+                })
+                .unwrap();
+                continue;
+            }
             let (start, end, date, other_end, end_focus) = cx
                 .update_window(window, |_, w, cx| {
                     w.render_frame(cx);
@@ -902,6 +1397,266 @@ fn forms_timeline_end_bound_tracks_its_start_without_replacing_picker_or_answers
 }
 
 #[gpui_kit::test]
+fn forms_desktop_date_segments_follow_host_order_and_keep_independent_partial_drafts(
+    cx: &mut TestAppContext,
+) {
+    use session::DateFieldOrder::{DayMonthYear, MonthDayYear, YearMonthDay};
+    for order in [MonthDayYear, DayMonthYear, YearMonthDay] {
+        for preview in [false, true] {
+            let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+            cx.simulate_window_resize(window, gpui_kit::size(px(1400.), px(1200.)));
+            let id = Uuid::from_u128(1004).to_string();
+            let screen = cx
+                .update_window(window, |_, w, cx| {
+                    table.update(cx, |table, _| {
+                        table.binding = table
+                            .binding
+                            .clone()
+                            .with_date_field_order(move || Some(order))
+                    });
+                    let mut form = Definition::default();
+                    let mut question = Question::default();
+                    question.column_id = id.clone();
+                    question.title = "Visit date".into();
+                    form.questions = vec![question];
+                    let screen = mount(&table, saved(form), w, cx);
+                    screen.update(cx, |screen, cx| {
+                        screen.columns[0].id = Uuid::from_u128(1004);
+                        screen.columns[0].kind = ColumnKind::Date;
+                        let mut answer = Answer::new(id.clone());
+                        answer.date = Some("2026-12-07".into());
+                        screen.forms.response.answers.insert(id.clone(), answer);
+                        cx.notify();
+                    });
+                    screen
+                })
+                .unwrap();
+            cx.run_until_parked();
+            if preview {
+                cx.update_window(window, |_, w, cx| {
+                    w.click("form-edit", cx);
+                    screen.update(cx, |screen, cx| {
+                        screen.forms.editor.as_mut().unwrap().answers =
+                            screen.forms.response.answers.clone();
+                        cx.notify();
+                    });
+                    w.click("form-preview", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+            let action = format!("a|{}|{id}|date", usize::from(preview));
+            let input = cx.read(|cx| screen.read(cx).forms.desktop_dates[&action].input.clone());
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                let caption = match order {
+                    MonthDayYear => "12/07/2026",
+                    DayMonthYear => "07/12/2026",
+                    YearMonthDay => "2026/12/07",
+                };
+                assert_eq!(input.read(cx).value().as_str(), caption);
+                let month_range = match order {
+                    MonthDayYear => 0..2,
+                    DayMonthYear => 3..5,
+                    YearMonthDay => 5..7,
+                };
+                let month = input
+                    .read(cx)
+                    .range_to_bounds(&month_range)
+                    .unwrap()
+                    .center();
+                w.pointer_down(month, MouseButton::Left, cx);
+                w.pointer_up(month, MouseButton::Left, cx);
+                assert_eq!(input.read(cx).selected_range(), month_range);
+                w.input("x", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                let month_range = match order {
+                    MonthDayYear => 0..2,
+                    DayMonthYear => 3..5,
+                    YearMonthDay => 5..7,
+                };
+                assert_eq!(
+                    input.read(cx).selected_range(),
+                    month_range,
+                    "ignored letters cannot advance a completed month segment"
+                );
+                assert_eq!(
+                    screen.read(cx).form_answers(preview)[&id].date.as_deref(),
+                    Some("2026-12-07")
+                );
+                let range = match order {
+                    YearMonthDay => 0..4,
+                    _ => 6..10,
+                };
+                let year = input.read(cx).range_to_bounds(&range).unwrap().center();
+                w.pointer_down(year, MouseButton::Left, cx);
+                w.pointer_up(year, MouseButton::Left, cx);
+                assert_eq!(input.read(cx).selected_range(), range);
+                w.input("2027", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                assert_eq!(
+                    screen.read(cx).form_answers(preview)[&id].date.as_deref(),
+                    Some("2027-12-07")
+                );
+                w.press("up", cx);
+                assert_eq!(
+                    screen.read(cx).form_answers(preview)[&id].date.as_deref(),
+                    Some("2028-12-07")
+                );
+                w.press("backspace", cx);
+                assert!(screen.read(cx).form_answers(preview)[&id].date.is_none());
+                assert!(input.read(cx).value().contains("yyyy"));
+                {
+                    let state = screen.read(cx);
+                    assert_eq!(
+                        state.validate_form_response(state.accepted_form().unwrap()).is_some(),
+                        !preview,
+                        "an optional incomplete response date rejects submission; a preview draft cannot invalidate the response"
+                    );
+                }
+                let today_year = screen.read(cx).forms.desktop_dates[&action].today_year;
+                for arrow in ["up", "down"] {
+                    w.press(arrow, cx);
+                    assert_eq!(screen.read(cx).form_answers(preview)[&id].date.as_deref(), Some(format!("{today_year:04}-12-07").as_str()), "an empty year seeds the current local year for either arrow");
+                    w.press("backspace", cx);
+                }
+                for key in ["1", "0", "0", "0", "0"] { w.press(key, cx); }
+                assert_eq!(screen.read(cx).form_answers(preview)[&id].date.as_deref(), Some("10000-12-07"), "a complete extended year stays canonical instead of clamping to9999");
+                if !preview {
+                    let state = screen.read(cx);
+                    assert!(state.validate_form_response(state.accepted_form().unwrap()).is_none(), "a complete HTML-valid extended year proceeds to the existing API error path");
+                }
+                w.press("backspace", cx);
+                for key in ["2", "7", "5", "7", "6", "0"] { w.press(key, cx); }
+                assert_eq!(screen.read(cx).forms.desktop_dates[&action].parts[0], Some(275760));
+                assert!(input.read(cx).value().contains("275760"), "the source's six-digit maximum year is retained");
+                w.press("backspace", cx);
+                w.press("2", cx);
+                w.press("0", cx);
+                w.press("2", cx);
+                w.press("9", cx);
+                assert_eq!(
+                    screen.read(cx).form_answers(preview)[&id].date.as_deref(),
+                    Some("2029-12-07")
+                );
+                w.press("tab", cx);
+                if order == YearMonthDay {
+                    assert_eq!(input.read(cx).selected_range(), 5..7);
+                    w.press("tab", cx);
+                    assert_eq!(input.read(cx).selected_range(), 8..10);
+                } else {
+                    assert!(!input.read(cx).focus_handle(cx).is_focused(w));
+                }
+                if preview {
+                    assert_eq!(
+                        screen.read(cx).forms.response.answers[&id].date.as_deref(),
+                        Some("2026-12-07")
+                    );
+                }
+            })
+            .unwrap();
+            let picker = cx.read(|cx| screen.read(cx).forms.dates[&action].0.clone());
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                let trigger: gpui_kit::ElementId = ("date-picker", picker.entity_id()).into();
+                w.click(trigger.clone(), cx);
+                w.render_frame(cx);
+                assert_eq!(w.find(trigger.clone()).expanded(), Some(true));
+                let day = (0..6)
+                    .map(|week| format!("calendar-2029-12-08-0-{week}"))
+                    .find(|id| w.try_find(id.clone()).is_some())
+                    .unwrap();
+                let bounds = w.find(day.clone()).bounds();
+                assert!(w.find(day.clone()).visible());
+                assert!(
+                    !w.find(trigger).bounds().contains(&bounds.center()),
+                    "the popup day lies beyond the clipped icon suffix"
+                );
+                w.click(day, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                assert_eq!(
+                    screen.read(cx).form_answers(preview)[&id].date.as_deref(),
+                    Some("2029-12-08")
+                );
+                let caption = match order {
+                    MonthDayYear => "12/08/2029",
+                    DayMonthYear => "08/12/2029",
+                    YearMonthDay => "2029/12/08",
+                };
+                assert_eq!(
+                    input.read(cx).value().as_str(),
+                    caption,
+                    "calendar selection synchronizes the retained segmented input"
+                );
+                if preview {
+                    return;
+                }
+                let range = match order {
+                    YearMonthDay => 0..4,
+                    _ => 6..10,
+                };
+                let year = input.read(cx).range_to_bounds(&range).unwrap().center();
+                w.pointer_down(year, MouseButton::Left, cx);
+                w.pointer_up(year, MouseButton::Left, cx);
+                assert!(input.read(cx).focus_handle(cx).is_focused(w));
+                for mode in ["busy", "read_only"] {
+                    screen.update(cx, |screen, cx| {
+                        screen.forms.busy = mode == "busy";
+                        cx.notify();
+                    });
+                    if mode == "read_only" {
+                        table.update(cx, |table, cx| {
+                            table.read =
+                                boardcraft_mobile_edit_client::MainTableRead::from_response(
+                                    table.read.groups().to_vec(),
+                                    table.read.revision(),
+                                    table.read.view_revision(),
+                                    false,
+                                    false,
+                                )
+                                .unwrap();
+                            cx.notify();
+                        });
+                    }
+                    w.render_frame(cx);
+                    assert!(
+                        input.read(cx).focus_handle(cx).is_focused(w),
+                        "{mode}: disabled transition retains focus"
+                    );
+                    for key in ["up", "down", "backspace", "delete", "2"] {
+                        w.press(key, cx);
+                    }
+                    assert_eq!(
+                        screen.read(cx).forms.desktop_dates[&action].parts,
+                        [Some(2029), Some(12), Some(8)],
+                        "{mode}: disabled keys cannot change the retained segments"
+                    );
+                    assert_eq!(
+                        picker.read(cx).date().start().unwrap().to_string(),
+                        "2029-12-08",
+                        "{mode}: disabled keys cannot change the picker"
+                    );
+                    assert_eq!(
+                        screen.read(cx).forms.response.answers[&id].date.as_deref(),
+                        Some("2029-12-08")
+                    );
+                }
+            })
+            .unwrap();
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn forms_required_validation_then_uncertain_retry_keeps_immutable_answers_and_id(
     cx: &mut TestAppContext,
 ) {
@@ -1123,9 +1878,9 @@ fn forms_required_validation_then_uncertain_retry_keeps_immutable_answers_and_id
             let date = screen.read(cx).forms.dates[&action].0.clone();
             let trigger: gpui_kit::ElementId = ("date-picker", date.entity_id()).into();
             assert!((w.find(trigger.clone()).bounds().size.height - px(44.)).abs() < px(1.));
-            // The bottom of the visible input must open the picker too, rather
-            // than a 32px control sitting inside a taller wrapper.
-            w.click_at(trigger.clone(), gpui_kit::point(px(12.), px(40.)), cx);
+            // The bottom of the visible icon suffix opens the same 44px picker.
+            // Its leading 20px are clipped so the trigger's value cannot overlap the segments.
+            w.click_at(trigger.clone(), gpui_kit::point(px(32.), px(40.)), cx);
             w.render_frame(cx);
             assert_eq!(
                 w.find(trigger.clone()).expanded(),
@@ -1215,6 +1970,25 @@ fn forms_required_validation_then_uncertain_retry_keeps_immutable_answers_and_id
     .unwrap();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
+        let screen = table.read(cx).map_view.clone().unwrap();
+        let action = format!("a|0|{}|date", Uuid::from_u128(1004));
+        let date_input = screen.read(cx).forms.desktop_dates[&action].input.clone();
+        let year = date_input
+            .read(cx)
+            .range_to_bounds(&(6..10))
+            .unwrap()
+            .center();
+        w.pointer_down(year, MouseButton::Left, cx);
+        w.pointer_up(year, MouseButton::Left, cx);
+        for key in ["1", "0", "0", "0", "0"] {
+            w.press(key, cx);
+        }
+        assert_eq!(
+            screen.read(cx).forms.response.answers[&Uuid::from_u128(1004).to_string()]
+                .date
+                .as_deref(),
+            Some("10000-12-12")
+        );
         w.click("form-input-a|0|$name|text", cx);
         w.press("enter", cx);
     })
@@ -1231,6 +2005,18 @@ fn forms_required_validation_then_uncertain_retry_keeps_immutable_answers_and_id
             Some("A retained response")
         );
         assert!(w.find("form-response-unconfirmed").visible());
+        assert!(
+            screen
+                .read(cx)
+                .forms
+                .response
+                .attempt
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|answer| answer.date.as_deref() == Some("10000-12-12")),
+            "extended date reached the transport and remains in the failed immutable attempt"
+        );
         assert!(
             !screen
                 .read(cx)
@@ -1339,6 +2125,32 @@ fn forms_mobile_has_no_dock_and_uses_horizontal_outline_and_real_share_dialog(
         );
         w.render_frame(cx);
         assert_eq!(w.find("form-discard-draft").disabled(), Some(true));
+        w.click("form-preview", cx);
+        w.scroll(
+            "content-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(10000.))),
+            cx,
+        );
+        w.render_frame(cx);
+        let background = w.find("form-preview-background").bounds();
+        let notice = w.find("form-preview-notice");
+        assert_eq!(notice.role(), Some(Role::Status));
+        let notice = notice.bounds();
+        let canvas = w.find("form-preview-canvas").bounds();
+        assert!((notice.top() - background.top() - px(24.)).abs() < px(1.));
+        assert!((canvas.left() - background.left() - px(14.)).abs() < px(1.));
+        assert!((background.right() - canvas.right() - px(14.)).abs() < px(1.));
+        assert!((notice.size.width - canvas.size.width).abs() < px(1.));
+        assert!(
+            notice.size.height > px(40.),
+            "the narrow preview notice grows to fit its wrapped copy"
+        );
+        assert!((canvas.top() - notice.bottom() - px(20.)).abs() < px(1.));
+        assert!((background.bottom() - canvas.bottom() - px(48.)).abs() < px(1.));
+        assert!(
+            (canvas.bottom() - w.find("form-preview-submit").bounds().bottom() - px(32.)).abs()
+                < px(1.)
+        );
     })
     .unwrap();
 }

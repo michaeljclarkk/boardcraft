@@ -5,7 +5,7 @@ use boardcraft_mobile_edit_client::{
 };
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
-    session::{ExternalUrlTarget, Session},
+    session::{DateFieldOrder, ExternalUrlTarget, Session},
     workspace::{BoardDestination, Workspace, WorkspaceEvent},
 };
 use gpui_kit::{component::button::Button, *};
@@ -38,6 +38,33 @@ fn local_offset() -> Option<i32> {
     // JavaScript reports minutes west of UTC; the shared UI wants minutes east.
     let offset = web_sys::js_sys::Date::new_0().get_timezone_offset();
     Some(-(offset as i32))
+}
+
+fn date_field_order() -> Option<DateFieldOrder> {
+    use web_sys::js_sys::{Array, Date, Intl, Object, Reflect};
+    let options = Object::new();
+    for part in ["year", "month", "day"] {
+        if !Reflect::set(&options, &part.into(), &"numeric".into()).ok()? {
+            return None;
+        }
+    }
+    let format = Intl::DateTimeFormat::new(&Array::new(), &options);
+    let mut order = Vec::with_capacity(3);
+    for part in format.format_to_parts(&Date::new_0()).iter() {
+        let kind = Reflect::get(&part, &"type".into()).ok()?.as_string()?;
+        match kind.as_str() {
+            "year" => order.push('y'),
+            "month" => order.push('M'),
+            "day" => order.push('d'),
+            _ => {}
+        }
+    }
+    match order.as_slice() {
+        ['M', 'd', 'y'] => Some(DateFieldOrder::MonthDayYear),
+        ['d', 'M', 'y'] => Some(DateFieldOrder::DayMonthYear),
+        ['y', 'M', 'd'] => Some(DateFieldOrder::YearMonthDay),
+        _ => None,
+    }
 }
 
 fn local_offset_at(instant_ms: i64) -> Option<i32> {
@@ -313,6 +340,7 @@ impl Shell {
             .with_image_decoder(crate::image_decoder::decode)
             .with_audio_out(Rc::new(boardcraft_ui::media::SystemAudio))
             .with_local_clock(local_clock)
+            .with_date_field_order(date_field_order)
             .with_local_offset(local_offset)
             .with_local_offset_at(local_offset_at)
             .with_platform_appearance(platform_appearance)

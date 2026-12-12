@@ -268,6 +268,13 @@ impl Table {
         })
     }
 
+    pub(crate) fn deleting_active_view(&self, cx: &App) -> bool {
+        self.saved_views.as_ref().is_some_and(|dialog| {
+            let dialog = dialog.read(cx);
+            dialog.deleting.is_some() && dialog.deleting == dialog.active
+        })
+    }
+
     pub(super) fn open_main_table_destination(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.canonical_main_view_id(cx) {
             self.saved_views_model(w, cx)
