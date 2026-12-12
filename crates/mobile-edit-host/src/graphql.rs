@@ -52,6 +52,9 @@ struct GqlConversationPost {
     author_id: Uuid,
     author_name: String,
     body: String,
+    body_format: String,
+    mention_ids: Vec<Uuid>,
+    files: Vec<GqlFileEntry>,
     created_at: String,
     edited: bool,
     pinned: bool,
@@ -3020,7 +3023,7 @@ fn read_request(
     {
         return Err(415);
     }
-    let body = crate::read_body(req, crate::MAP_SETTINGS_REQUEST_LIMIT)?;
+    let body = crate::read_body(req, 224 * 1024 * 1024)?;
     let request: GraphQLRequest<DefaultScalarValue> =
         serde_json::from_slice(&body).map_err(|_| {
             if body.len() > 1024 * 1024 {
@@ -3029,10 +3032,31 @@ fn read_request(
                 400u16
             }
         })?;
-    if body.len() > 1024 * 1024 && !is_large_map_request(&request, schema) {
+    let composer_request = is_composer_request(&request, schema);
+    if (body.len() > crate::MAP_SETTINGS_REQUEST_LIMIT as usize && !composer_request)
+        || (body.len() > 1024 * 1024
+            && !composer_request
+            && !is_large_map_request(&request, schema))
+    {
         return Err(413);
     }
     Ok(request)
+}
+
+fn is_composer_request(request: &GraphQLRequest<DefaultScalarValue>, schema: &Schema) -> bool {
+    use juniper::{Definition, OperationType, Selection};
+    let Ok(document) = juniper::parser::parse_document_source(&request.query, &schema.schema)
+    else {
+        return false;
+    };
+    let [Definition::Operation(operation)] = document.as_slice() else {
+        return false;
+    };
+    let [Selection::Field(field)] = operation.item.selection_set.as_slice() else {
+        return false;
+    };
+    operation.item.operation_type == OperationType::Mutation
+        && field.item.name.item == "saveItemPost"
 }
 
 fn is_large_map_request(request: &GraphQLRequest<DefaultScalarValue>, schema: &Schema) -> bool {
@@ -3073,6 +3097,26 @@ fn is_large_map_request(request: &GraphQLRequest<DefaultScalarValue>, schema: &S
 #[cfg(test)]
 mod map_admission_tests {
     use super::*;
+
+    #[test]
+    fn composer_attachment_envelopes_only_admit_one_post_save() {
+        let schema = schema();
+        let save = "saveItemPost(boardId: \"00000000-0000-4000-8000-000000000001\", itemId: \"00000000-0000-4000-8000-000000000002\", input: \"{}\") { itemId }";
+        assert!(is_composer_request(
+            &GraphQLRequest::new(format!("mutation {{ {save} }}"), None, None),
+            &schema
+        ));
+        for document in [
+            format!("mutation {{ {save} other: {save} }}"),
+            format!("query {{ {save} }}"),
+            format!("mutation {{ ...Write }} fragment Write on Mutation {{ {save} }}"),
+        ] {
+            assert!(!is_composer_request(
+                &GraphQLRequest::new(document, None, None),
+                &schema
+            ));
+        }
+    }
 
     #[test]
     fn larger_graphql_envelopes_only_admit_a_single_view_settings_operation() {

@@ -17,8 +17,8 @@ mod conversations;
 mod directory;
 mod files;
 pub use conversations::{
-    ChangePost, ConversationPage, ConversationPost, POST_BODY_LIMIT, POST_PAGE_SIZE, PostAction,
-    PostReaction, SavePost,
+    ChangePost, ConversationPage, ConversationPost, MAX_POST_ATTACHMENTS, POST_ATTACHMENTS_LIMIT,
+    POST_BODY_LIMIT, POST_PAGE_SIZE, PostAction, PostAttachment, PostReaction, SavePost,
 };
 pub mod gql;
 pub use files::{

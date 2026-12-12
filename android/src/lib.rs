@@ -18,7 +18,7 @@ use boardcraft_ui::{
 };
 use connection::{Connection, launch_connection};
 use gpui_kit::{
-    component::{Root, button::Button},
+    component::{ActiveTheme, Root, button::Button},
     *,
 };
 use gpui_mobile::android::{host, jni};
@@ -303,6 +303,16 @@ impl BoardView {
 
 impl Render for BoardView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The shared theme owns appearance; the shell applies its status-icon
+        // contrast through the existing OS adapter, including the item composer.
+        gpui_mobile::set_system_chrome(&gpui_mobile::SystemChromeStyle {
+            status_bar_style: if cx.theme().mode.is_dark() {
+                gpui_mobile::StatusBarContentStyle::Light
+            } else {
+                gpui_mobile::StatusBarContentStyle::Dark
+            },
+            ..Default::default()
+        });
         if let Some(login) = &self.login {
             return login.form(
                 div().flex().flex_col().size_full().p_4().gap_3(),

@@ -25,6 +25,9 @@ pub struct Post {
     pub parent_id: Option<Uuid>,
     pub author_id: Uuid,
     pub body: String,
+    pub body_format: String,
+    pub mention_ids: Vec<Uuid>,
+    pub files: Vec<super::files::FileEntry>,
     pub created_at: String,
     pub edited: bool,
     pub pinned: bool,
@@ -50,6 +53,14 @@ pub struct SavePost {
     pub parent_id: Option<Uuid>,
     pub item_revision: i64,
     pub body: String,
+    pub body_format: String,
+    pub mention_ids: Vec<Uuid>,
+    pub attachments: Vec<PostAttachment>,
+}
+pub struct PostAttachment {
+    pub id: Uuid,
+    pub name: String,
+    pub content: Vec<u8>,
 }
 pub enum Change {
     Delete,
@@ -89,11 +100,12 @@ pub fn read(
         ORDER BY pinned DESC,created_at DESC,id LIMIT 100 OFFSET $3", &[&board.as_uuid(),&item.as_uuid(),&i64::from(offset)])?
         .iter().map(|row| row.get(0)).collect();
     let rows = db.query("SELECT id,parent_id,author_id,body,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),edited,pinned,
-        source_id IS NOT NULL AND source_id NOT LIKE 'scheduled:%' FROM item_updates
+        source_id IS NOT NULL AND source_id NOT LIKE 'scheduled:%',body_format,mention_ids FROM item_updates
         WHERE board_id=$1 AND item_id=$2 AND NOT deleted AND (id=ANY($3) OR parent_id=ANY($3))
         ORDER BY COALESCE(parent_id,id),parent_id NULLS FIRST,created_at,id", &[&board.as_uuid(),&item.as_uuid(),&roots])?;
     let ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
     let reactions = db.query("SELECT post_id,kind,count(*)::bigint,bool_or(account_id=$2) FROM item_update_reactions WHERE post_id=ANY($1) GROUP BY post_id,kind ORDER BY kind", &[&ids,&actor])?;
+    let files = db.query("SELECT id,name,size,content_type,owner_id,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),post_id FROM column_files WHERE board_id=$1 AND item_id=$2 AND post_id=ANY($3) AND NOT deleted ORDER BY created_at,id", &[&board.as_uuid(),&item.as_uuid(),&ids])?;
     let posts = rows
         .iter()
         .map(|row| {
@@ -103,6 +115,23 @@ pub fn read(
                 parent_id: row.get(1),
                 author_id: row.get(2),
                 body: row.get(3),
+                body_format: row.get(8),
+                mention_ids: row.get(9),
+                files: files
+                    .iter()
+                    .filter(|file| file.get::<_, Option<Uuid>>(6) == Some(id))
+                    .map(|file| {
+                        super::files::FileEntry::new(
+                            file.get(0),
+                            file.get(1),
+                            file.get::<_, i64>(2) as u64,
+                            file.get(3),
+                            file.get(4),
+                            file.get(5),
+                            file.get(6),
+                        )
+                    })
+                    .collect(),
                 created_at: row.get(4),
                 edited: row.get(5),
                 pinned: row.get(6),
@@ -148,9 +177,17 @@ pub fn save(
     input: &SavePost,
 ) -> Result<(), ConversationError> {
     if input.id.is_nil()
-        || input.body.trim().is_empty()
         || input.body.contains('\0')
         || input.body.encode_utf16().count() > 100_000
+        || !matches!(input.body_format.as_str(), "markdown" | "html" | "editor")
+        || input.attachments.len() > 20
+        || input
+            .attachments
+            .iter()
+            .map(|file| file.content.len() as u64)
+            .sum::<u64>()
+            > 50 * 1024 * 1024
+        || input.mention_ids.len() > 200
     {
         return Err(ConversationError::Invalid);
     }
@@ -159,7 +196,7 @@ pub fn save(
         "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
         &[&input.id.to_string()],
     )?;
-    let existing=db.query_opt("SELECT board_id,item_id,parent_id,author_id,body,deleted,source_id FROM item_updates WHERE id=$1 FOR UPDATE", &[&input.id])?;
+    let existing=db.query_opt("SELECT board_id,item_id,parent_id,author_id,body,deleted,source_id,body_format,mention_ids FROM item_updates WHERE id=$1 FOR UPDATE", &[&input.id])?;
     if let Some(row) = &existing {
         if row.get::<_, Uuid>(0) != board.as_uuid()
             || row.get::<_, Uuid>(1) != item.as_uuid()
@@ -181,10 +218,77 @@ pub fn save(
     if let Some(parent) = input.parent_id {
         if db.query_opt("SELECT id FROM item_updates WHERE id=$1 AND board_id=$2 AND item_id=$3 AND parent_id IS NULL AND NOT deleted", &[&parent,&board.as_uuid(),&item.as_uuid()])?.is_none() { return Err(ConversationError::Invalid); }
     }
-    if existing
-        .as_ref()
-        .is_some_and(|row| row.get::<_, String>(4) == input.body)
+    let mut mentions = input.mention_ids.clone();
+    mentions.sort_unstable();
+    if mentions.iter().any(Uuid::is_nil) || mentions.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(ConversationError::Invalid);
+    }
+    if !mentions.is_empty() {
+        let accepted: i64 = db
+            .query_one(
+                "SELECT count(*) FROM accounts WHERE id=ANY($1) AND active",
+                &[&mentions],
+            )?
+            .get(0);
+        if accepted as usize != mentions.len() {
+            return Err(ConversationError::Invalid);
+        }
+    }
+    let mut file_ids = std::collections::HashSet::new();
+    let mut prepared = Vec::new();
+    // Acquire upload identity locks in total order, including concurrent writes to other items.
+    let mut attachments: Vec<_> = input.attachments.iter().collect();
+    attachments.sort_unstable_by_key(|file| file.id);
+    for file in attachments {
+        if !file_ids.insert(file.id) {
+            return Err(ConversationError::Invalid);
+        }
+        let name = super::files::prepare_form_file(file.id, &file.name, &file.content)
+            .map_err(file_error)?;
+        db.query_one(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+            &[&file.id.to_string()],
+        )?;
+        let uploaded = db.query_opt("SELECT board_id,item_id,column_id,post_id,owner_id,name,content,deleted FROM column_files WHERE id=$1 FOR UPDATE", &[&file.id])?;
+        if let Some(row) = uploaded {
+            if row.get::<_, Uuid>(0) != board.as_uuid()
+                || row.get::<_, Uuid>(1) != item.as_uuid()
+                || row.get::<_, Option<Uuid>>(2).is_some()
+                || row.get::<_, Option<Uuid>>(3) != Some(input.id)
+                || row.get::<_, Uuid>(4) != actor
+                || row.get::<_, String>(5) != name
+                || row.get::<_, Vec<u8>>(6) != file.content
+                || row.get::<_, bool>(7)
+            {
+                return Err(ConversationError::Conflict);
+            }
+        } else {
+            prepared.push((file, name));
+        }
+    }
+    let accepted_assets = db.query_one("SELECT count(*),COALESCE(sum(size),0)::bigint FROM column_files WHERE post_id=$1 AND NOT deleted", &[&input.id])?;
+    if !has_body_content(&input.body, &input.body_format)
+        && accepted_assets.get::<_, i64>(0) == 0
+        && prepared.is_empty()
     {
+        return Err(ConversationError::Invalid);
+    }
+    if accepted_assets.get::<_, i64>(0) as usize + prepared.len() > 20
+        || accepted_assets.get::<_, i64>(1) as u64
+            + prepared
+                .iter()
+                .map(|(file, _)| file.content.len() as u64)
+                .sum::<u64>()
+            > 50 * 1024 * 1024
+    {
+        return Err(ConversationError::Invalid);
+    }
+    let same_content = existing.as_ref().is_some_and(|row| {
+        row.get::<_, String>(4) == input.body
+            && row.get::<_, String>(7) == input.body_format
+            && row.get::<_, Vec<Uuid>>(8) == mentions
+    });
+    if same_content && prepared.is_empty() {
         return Ok(());
     }
     if if existing.is_some() {
@@ -196,14 +300,79 @@ pub fn save(
     }
     if existing.is_some() {
         db.execute(
-            "UPDATE item_updates SET body=$2,edited=true,updated_at=clock_timestamp() WHERE id=$1",
-            &[&input.id, &input.body],
+            "UPDATE item_updates SET body=$2,body_format=$3,mention_ids=$4,edited=true,updated_at=clock_timestamp() WHERE id=$1",
+            &[&input.id, &input.body, &input.body_format, &mentions],
         )?;
     } else {
-        db.execute("INSERT INTO item_updates(id,board_id,item_id,parent_id,author_id,body) VALUES($1,$2,$3,$4,$5,$6)", &[&input.id,&board.as_uuid(),&item.as_uuid(),&input.parent_id,&actor,&input.body])?;
+        db.execute("INSERT INTO item_updates(id,board_id,item_id,parent_id,author_id,body,body_format,mention_ids) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", &[&input.id,&board.as_uuid(),&item.as_uuid(),&input.parent_id,&actor,&input.body,&input.body_format,&mentions])?;
+    }
+    for (file, name) in prepared {
+        db.execute("INSERT INTO column_files(id,board_id,item_id,owner_id,name,size,content_type,content,post_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)", &[&file.id,&board.as_uuid(),&item.as_uuid(),&actor,&name,&(file.content.len() as i64),&super::files::content_type(&file.content),&file.content,&input.id])?;
+    }
+    let previous_mentions = existing
+        .as_ref()
+        .map(|row| row.get::<_, Vec<Uuid>>(8))
+        .unwrap_or_default();
+    for recipient in mentions
+        .iter()
+        .filter(|id| **id != actor && !previous_mentions.contains(id))
+    {
+        crate::notifications::enqueue_delivery(
+            db,
+            &crate::notifications::DeliveryIntent {
+                board_id: board.as_uuid(),
+                item_id: item.as_uuid(),
+                automation_id: None,
+                recipient_id: *recipient,
+                actor_id: Some(actor),
+                kind: "mention",
+                title: "You were mentioned".into(),
+                message: "You were mentioned in a local item update or reply.".into(),
+                idempotency_key: format!(
+                    "post:{}:{}:mention:{}",
+                    input.id,
+                    revision + 1,
+                    recipient
+                ),
+            },
+        )?;
     }
     advance(db, board, item)?;
     Ok(())
+}
+
+fn file_error(error: super::files::FileError) -> ConversationError {
+    match error {
+        super::files::FileError::Database(error) => ConversationError::Database(error),
+        _ => ConversationError::Invalid,
+    }
+}
+
+fn has_body_content(body: &str, format: &str) -> bool {
+    if format == "markdown" {
+        return !body.trim().is_empty();
+    }
+    // The visual editor's empty paragraph and break nodes are not authored content.
+    let mut inside_tag = false;
+    let text: String = body
+        .chars()
+        .filter(|ch| {
+            if *ch == '<' {
+                inside_tag = true;
+                return false;
+            }
+            if *ch == '>' && inside_tag {
+                inside_tag = false;
+                return false;
+            }
+            !inside_tag
+        })
+        .collect();
+    !text
+        .replace("&nbsp;", " ")
+        .replace("&#160;", " ")
+        .trim()
+        .is_empty()
 }
 
 #[expect(

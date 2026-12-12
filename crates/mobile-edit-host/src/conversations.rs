@@ -53,7 +53,22 @@ pub(super) fn route(
             }
         }
         (Method::Post, None) if query.is_empty() => {
-            let input: SavePost = crate::read_json_limit(req, 700_000)?;
+            let input: SavePost = crate::read_json_limit(req, 224 * 1024 * 1024)?;
+            input.validate().map_err(|_| 422u16)?;
+            // Mentions may only notify active principals who can currently read this record.
+            if !input.mention_ids.is_empty() {
+                let sql = format!(
+                    "SELECT a.id FROM accounts a JOIN board_policies b ON b.board_id=$1 LEFT JOIN workspaces w ON w.id=b.workspace_id WHERE a.id=ANY($2) AND a.active AND {} AND (b.workspace_id IS NULL OR {})",
+                    access::board_visible("FOR SHARE").replace("$1", "a.id"),
+                    access::workspace_visible("FOR SHARE").replace("$1", "a.id")
+                );
+                let eligible = tx
+                    .query(&sql, &[&board.as_uuid(), &input.mention_ids])
+                    .map_err(|_| 503u16)?;
+                if eligible.len() != input.mention_ids.len() {
+                    return Err(422.into());
+                }
+            }
             posts::save(
                 &mut tx,
                 board,
@@ -65,6 +80,17 @@ pub(super) fn route(
                     parent_id: input.parent_id,
                     item_revision: input.item_revision,
                     body: input.body,
+                    body_format: input.body_format,
+                    mention_ids: input.mention_ids,
+                    attachments: input
+                        .attachments
+                        .into_iter()
+                        .map(|file| posts::PostAttachment {
+                            id: file.id,
+                            name: file.name,
+                            content: file.content,
+                        })
+                        .collect(),
                 },
             )
             .map_err(error)?;
@@ -130,6 +156,13 @@ pub(super) fn route(
                     author_id: post.author_id,
                     author_name,
                     body: post.body,
+                    body_format: post.body_format,
+                    mention_ids: post.mention_ids,
+                    files: post
+                        .files
+                        .into_iter()
+                        .map(|file| crate::files::entry(file, account.id, owner, can_write))
+                        .collect(),
                     created_at: post.created_at,
                     edited: post.edited,
                     pinned: post.pinned,
