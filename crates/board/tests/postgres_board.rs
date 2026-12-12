@@ -14,6 +14,240 @@ fn test_config() -> Config {
     config
 }
 
+#[test]
+fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownership() {
+    use store::conversations::{self as posts, Change, ConversationError, SavePost};
+    let config = test_config();
+    let schema = format!("conversation_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let item = ItemId::new(Uuid::new_v4()).unwrap();
+    let author = Uuid::new_v4();
+    let peer = Uuid::new_v4();
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Conversation").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let mut tx = db.transaction().unwrap();
+    let mut input = SavePost {
+        id: Uuid::new_v4(),
+        parent_id: None,
+        item_revision: 1,
+        body: "First **update**".into(),
+    };
+    posts::save(&mut tx, board, item, author, false, &input).unwrap();
+    posts::save(&mut tx, board, item, author, false, &input).unwrap();
+    assert_eq!(
+        posts::read(&mut tx, board, item, author, 0)
+            .unwrap()
+            .item_revision,
+        2
+    );
+    assert!(matches!(
+        posts::save(&mut tx, board, item, peer, false, &input),
+        Err(ConversationError::Forbidden)
+    ));
+    input.body = "Stale replacement".into();
+    assert!(matches!(
+        posts::save(&mut tx, board, item, author, false, &input),
+        Err(ConversationError::Conflict)
+    ));
+    input.item_revision = 2;
+    posts::save(&mut tx, board, item, author, false, &input).unwrap();
+    let reply = SavePost {
+        id: Uuid::new_v4(),
+        parent_id: Some(input.id),
+        item_revision: 1,
+        body: "Reply survives an unrelated edit".into(),
+    };
+    posts::save(&mut tx, board, item, peer, false, &reply).unwrap();
+    assert!(matches!(
+        posts::save(
+            &mut tx,
+            board,
+            item,
+            peer,
+            false,
+            &SavePost {
+                id: Uuid::new_v4(),
+                parent_id: Some(reply.id),
+                item_revision: 4,
+                body: "nested".into()
+            }
+        ),
+        Err(ConversationError::Invalid)
+    ));
+    assert!(matches!(
+        posts::change(
+            &mut tx,
+            board,
+            item,
+            peer,
+            false,
+            input.id,
+            4,
+            Change::Pin(true)
+        ),
+        Err(ConversationError::Forbidden)
+    ));
+    posts::change(
+        &mut tx,
+        board,
+        item,
+        author,
+        false,
+        input.id,
+        4,
+        Change::Pin(true),
+    )
+    .unwrap();
+    posts::change(
+        &mut tx,
+        board,
+        item,
+        peer,
+        false,
+        input.id,
+        5,
+        Change::React {
+            kind: "like".into(),
+            value: true,
+        },
+    )
+    .unwrap();
+    posts::change(
+        &mut tx,
+        board,
+        item,
+        peer,
+        false,
+        input.id,
+        6,
+        Change::React {
+            kind: "like".into(),
+            value: true,
+        },
+    )
+    .unwrap();
+    let page = posts::read(&mut tx, board, item, peer, 0).unwrap();
+    assert_eq!(
+        (page.item_revision, page.total_count, page.posts.len()),
+        (6, 1, 2)
+    );
+    assert!(page.posts[0].pinned && page.posts[0].edited);
+    assert_eq!(page.posts[1].parent_id, Some(input.id));
+    assert_eq!(
+        (
+            page.posts[0].reactions[0].count,
+            page.posts[0].reactions[0].selected
+        ),
+        (1, true)
+    );
+    assert!(!posts::read(&mut tx, board, item, author, 0).unwrap().posts[0].reactions[0].selected);
+    assert!(matches!(
+        posts::read(&mut tx, board, item, author, 1),
+        Err(ConversationError::Invalid)
+    ));
+    // A delete, its replies and reactions share the item's transaction.
+    posts::change(
+        &mut tx,
+        board,
+        item,
+        peer,
+        true,
+        input.id,
+        6,
+        Change::Delete,
+    )
+    .unwrap();
+    assert!(
+        posts::read(&mut tx, board, item, author, 0)
+            .unwrap()
+            .posts
+            .is_empty()
+    );
+    assert!(matches!(
+        posts::save(&mut tx, board, item, author, false, &input),
+        Err(ConversationError::Conflict)
+    ));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        posts::read(&mut tx, board, item, author, 0)
+            .unwrap()
+            .item_revision,
+        1
+    );
+    assert_eq!(
+        posts::read(&mut tx, board, item, author, 0)
+            .unwrap()
+            .total_count,
+        0
+    );
+    // Page roots independently of replies and keep a pinned old root on page zero.
+    let first_root = Uuid::new_v4();
+    for n in 0..101 {
+        posts::save(
+            &mut tx,
+            board,
+            item,
+            author,
+            false,
+            &SavePost {
+                id: if n == 0 { first_root } else { Uuid::new_v4() },
+                parent_id: None,
+                item_revision: 1,
+                body: format!("Update {n}"),
+            },
+        )
+        .unwrap();
+    }
+    posts::change(
+        &mut tx,
+        board,
+        item,
+        author,
+        false,
+        first_root,
+        102,
+        Change::Pin(true),
+    )
+    .unwrap();
+    posts::save(
+        &mut tx,
+        board,
+        item,
+        peer,
+        false,
+        &SavePost {
+            id: Uuid::new_v4(),
+            parent_id: Some(first_root),
+            item_revision: 1,
+            body: "Paged reply".into(),
+        },
+    )
+    .unwrap();
+    let first_page = posts::read(&mut tx, board, item, author, 0).unwrap();
+    assert_eq!(first_page.total_count, 101);
+    assert_eq!(first_page.posts.len(), 101);
+    assert!(first_page.has_more);
+    assert_eq!(first_page.posts[0].id, first_root);
+    assert_eq!(first_page.posts[1].parent_id, Some(first_root));
+    let last_page = posts::read(&mut tx, board, item, author, 100).unwrap();
+    assert_eq!(last_page.posts.len(), 1);
+    assert!(!last_page.has_more);
+    tx.rollback().unwrap();
+    db.batch_execute(&format!(
+        "SET search_path TO public; DROP SCHEMA {schema} CASCADE"
+    ))
+    .unwrap();
+}
+
 fn reconnect(config: &Config, schema: &str) -> Client {
     let mut client = config.connect(NoTls).unwrap();
     client

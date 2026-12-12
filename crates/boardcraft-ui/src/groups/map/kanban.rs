@@ -1607,16 +1607,17 @@ impl ViewScreen {
             }))
             .into_any_element();
         let update_title = card.name.clone();
-        let updates = Button::new(format!("kanban-updates-{id}"))
-            .icon(IconName::MessageSquare)
-            .accessibility_label(format!("Open updates for {}", card.name))
-            .ghost()
-            .xsmall()
-            .p(rems(0.125))
-            .on_click(
-                cx.listener(move |owner, _, _, cx| owner.open_item(id, update_title.clone(), cx)),
-            )
-            .into_any_element();
+        let updates =
+            Button::new(format!("kanban-updates-{id}"))
+                .icon(IconName::MessageSquare)
+                .accessibility_label(format!("Open updates for {}", card.name))
+                .ghost()
+                .xsmall()
+                .p(rems(0.125))
+                .on_click(cx.listener(move |owner, _, _, cx| {
+                    owner.open_updates(id, update_title.clone(), cx)
+                }))
+                .into_any_element();
         let options = Button::new(format!("kanban-options-{id}"))
             .icon(IconName::Ellipsis)
             .accessibility_label(format!("Options for {}", card.name))

@@ -2,7 +2,7 @@
 id: ui
 name: UI components
 order: 12
-percent: 51
+percent: 52
 code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
@@ -27,6 +27,8 @@ Keep idle cells lightweight. Mount the full editor for the active cell and key d
 - [ ] Empty, loading and error states everywhere
 
 ## Notes
+
+2026-12-12 — **51 →52%** for the shared core item Updates surface: one retained composer/timeline with desktop and mobile conditions, root/reply/edit drafts, real mutations, conflict review, loading/error states and Back/focus recovery. Windows, Chrome and dedicated5556 use the same implementation; focused item checks19 pass. Rich authoring, complete card/toolbar geometry, source-mobile visual comparison and all-tab phone dock authoring remain open. [Evidence](../docs/workflows.md#2026-12-12--core-item-updates-and-replies).
 
 2026-12-02 — UI 50→51% credits the authorized Content metadata, working asset filters and read-only Collaborators on Windows and in the integrated browser. The native and browser clients use the same shared desktop view. The phone presents its workspace board list. See the [workflow register](../docs/workflows.md) for observed data and remaining differences.
 

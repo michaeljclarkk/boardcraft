@@ -55,6 +55,7 @@ assets::icon_assets!(
         MessageCircle,
         MessageSquare,
         Ellipsis,
+        ThumbsUp,
         Moon,
         PanelsTopLeft,
         Settings,

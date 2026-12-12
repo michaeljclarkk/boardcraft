@@ -35,6 +35,7 @@ gpui_kit::assets::icon_assets!(
         Pipette,
         SquarePen,
         Ellipsis,
+        ThumbsUp,
         GripVertical,
         Search,
         PanelsTopLeft,

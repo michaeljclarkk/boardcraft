@@ -721,6 +721,50 @@ impl BoardTransport for BrowserSessionTransport {
         let s = self.clone();
         Box::pin(async move { session::save_board_form(&s.binding, b, &i, &s.executor).await })
     }
+    fn read_conversation(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<ConversationPage> {
+        let s = self.clone();
+        Box::pin(async move {
+            let page: ConversationPage = session::navigation_request(
+                &s.binding,
+                "GET",
+                &format!("/navigation/conversations/{b}/{i}?offset={o}"),
+                None,
+                &s.executor,
+            )
+            .await?;
+            page.checked(b, i, o)
+        })
+    }
+    fn save_post(&self, b: Uuid, i: Uuid, p: SavePost) -> BoardFuture<ConversationPage> {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = serde_json::to_string(&p).map_err(|_| EditError::InvalidDraft)?;
+            let page: ConversationPage = session::navigation_request(
+                &s.binding,
+                "POST",
+                &format!("/navigation/conversations/{b}/{i}"),
+                Some(body),
+                &s.executor,
+            )
+            .await?;
+            page.checked(b, i, 0)
+        })
+    }
+    fn change_post(&self, b: Uuid, i: Uuid, p: ChangePost) -> BoardFuture<ConversationPage> {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = serde_json::to_string(&p).map_err(|_| EditError::InvalidDraft)?;
+            let page: ConversationPage = session::navigation_request(
+                &s.binding,
+                "POST",
+                &format!("/navigation/conversations/{b}/{i}/change"),
+                Some(body),
+                &s.executor,
+            )
+            .await?;
+            page.checked(b, i, 0)
+        })
+    }
     fn read_item_files(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<FilePage> {
         let s = self.clone();
         Box::pin(async move { session::read_item_files(&s.binding, b, i, o, &s.executor).await })

@@ -78,13 +78,20 @@ impl EventEmitter<OpenActivity> for Table {}
 /// A board destination requested by a linked-item preview, not an item-details route.
 pub struct OpenBoard(pub Uuid);
 impl EventEmitter<OpenBoard> for Table {}
-/// The item screen requested by a row's primary action on touch.
+/// The mobile item screen requested by a row or its Updates command.
 pub struct OpenItem {
     pub board: Uuid,
     pub item: Uuid,
     pub title: String,
 }
 impl EventEmitter<OpenItem> for Table {}
+/// Open the shared item screen with its Updates tab selected.
+pub struct OpenUpdates {
+    pub board: Uuid,
+    pub item: Uuid,
+    pub title: String,
+}
+impl EventEmitter<OpenUpdates> for Table {}
 pub struct OpenLinkedItem {
     pub board: Uuid,
     pub item: Uuid,
@@ -1860,11 +1867,11 @@ impl Table {
         let activity_title = title.clone();
         let updates = PopupMenuItem::new("Open updates").on_click(move |_, _, cx| {
             let _ = activity.update(cx, |t, cx| {
-                cx.emit(OpenActivity {
+                cx.emit(OpenUpdates {
                     board: t.board,
-                    item: Some(item_id),
+                    item: item_id,
                     title: activity_title.clone(),
-                })
+                });
             });
         });
         let copy = weak.clone();

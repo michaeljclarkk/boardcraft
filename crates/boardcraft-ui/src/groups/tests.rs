@@ -3623,6 +3623,46 @@ fn item_menu_matches_reference_order_and_owner_only_archive(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn open_updates_routes_to_the_shared_item_screen_for_each_presentation(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    for presentation in [
+        crate::UiPresentation::Desktop,
+        crate::UiPresentation::Mobile,
+    ] {
+        let (window, table) = visit(cx, false);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observations = events.clone();
+        let _updates = cx.update(|cx| {
+            cx.subscribe(&table, move |_, event: &super::OpenUpdates, _| {
+                observations
+                    .borrow_mut()
+                    .push(("updates", event.item, event.title.clone()));
+            })
+        });
+        let observations = events.clone();
+        let _activity = cx.update(|cx| {
+            cx.subscribe(&table, move |_, _: &super::OpenActivity, _| {
+                observations
+                    .borrow_mut()
+                    .push(("activity", Uuid::nil(), String::new()));
+            })
+        });
+        cx.update_window(window, |_, window, cx| {
+            table.update(cx, |table, cx| table.set_presentation(presentation, cx));
+            window.render_frame(cx);
+            window.click(format!("item-menu-{}", Uuid::from_u128(59)), cx);
+            click_menu_label(window, "Open updates", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            &*events.borrow(),
+            &[("updates", Uuid::from_u128(59), "Ink".to_owned())]
+        );
+    }
+}
+
+#[gpui_kit::test]
 fn owner_item_delete_opens_the_batch_dialog_with_only_that_item_selected(cx: &mut TestAppContext) {
     let item = Uuid::from_u128(59);
     let (window, table) = visit(cx, true);

@@ -13,8 +13,13 @@ mod activity;
 mod archive;
 mod automation;
 mod columns;
+mod conversations;
 mod directory;
 mod files;
+pub use conversations::{
+    ChangePost, ConversationPage, ConversationPost, POST_BODY_LIMIT, POST_PAGE_SIZE, PostAction,
+    PostReaction, SavePost,
+};
 pub mod gql;
 pub use files::{
     FILE_PAGE_SIZE, FileEntry, FilePage, MAXIMUM_FILE_BYTES, RemoveColumnFile, UploadColumnFile,

@@ -39,6 +39,37 @@ use crate::{
 mod graphql_types;
 use graphql_types::*;
 
+#[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
+struct GqlConversationReaction {
+    kind: String,
+    count: i32,
+    selected: bool,
+}
+#[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
+struct GqlConversationPost {
+    id: Uuid,
+    parent_id: Option<Uuid>,
+    author_id: Uuid,
+    author_name: String,
+    body: String,
+    created_at: String,
+    edited: bool,
+    pinned: bool,
+    can_edit: bool,
+    reactions: Vec<GqlConversationReaction>,
+}
+#[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
+struct GqlConversationPage {
+    board_id: Uuid,
+    item_id: Uuid,
+    item_revision: i32,
+    total_count: i32,
+    offset: i32,
+    has_more: bool,
+    can_write: bool,
+    posts: Vec<GqlConversationPost>,
+}
+
 type Schema = RootNode<Query, Mutation, EmptySubscription<GraphqlContext>>;
 
 pub(crate) struct GraphqlContext {
@@ -1062,6 +1093,19 @@ impl Query {
             Method::Post,
             format!("/navigation/boards/{board_id}/views/{view_id}/visual"),
             &input,
+        )?)
+    }
+
+    fn item_conversation(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        offset: i32,
+    ) -> FieldResult<GqlConversationPage> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/conversations/{board_id}/{item_id}?offset={offset}"),
+            None,
         )?)
     }
 
@@ -2261,6 +2305,31 @@ impl Mutation {
         payload(context.call_text(
             Method::Put,
             format!("/navigation/connections/{board_id}/{column_id}/{item_id}"),
+            &input,
+        )?)
+    }
+
+    fn save_item_post(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlConversationPage> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/conversations/{board_id}/{item_id}"),
+            &input,
+        )?)
+    }
+    fn change_item_post(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        input: String,
+    ) -> FieldResult<GqlConversationPage> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/conversations/{board_id}/{item_id}/change"),
             &input,
         )?)
     }

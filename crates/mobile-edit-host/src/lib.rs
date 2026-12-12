@@ -6,6 +6,7 @@ mod board_organization;
 mod column_cells;
 mod columns;
 mod connections;
+mod conversations;
 mod directory;
 mod files;
 mod global_search;
@@ -694,6 +695,9 @@ fn operation(
         }
         _ if navigation && path.starts_with("/navigation/columns/") => {
             column_cells::route(db, req, &path, actor(), hub)
+        }
+        _ if navigation && path.starts_with("/navigation/conversations/") => {
+            conversations::route(db, req, &path, actor(), hub)
         }
         _ if navigation && path.starts_with("/navigation/connections/") => {
             connections::route(db, req, &path, actor(), hub)

@@ -2,7 +2,7 @@
 id: android
 name: Android
 order: 16
-percent: 41
+percent: 42
 code: crates/boardcraft-ui/src, android/src
 ---
 # Android
@@ -27,6 +27,8 @@ Tuesday mobile's phone screens: native Home (Rise and shine), Chats (Sidekick), 
 - [ ] Touch, keyboard dismissal and system Back
 
 ## Notes
+
+2026-12-12 — **41 →42%** for the shared core item Updates feed/thread/composer on dedicated5556: real text/reply submission, reaction readback, retained drafts, visible SVG command assets and system Back through composer/thread/feed. The final signed APK reuses the one Rust ItemScreen and native transport; no Android renderer or product state was added. Writing from other item tabs through the common dock, full rich authoring/attachments and source-phone visual comparison remain open. [Evidence](../docs/workflows.md#2026-12-12--core-item-updates-and-replies).
 
 2026-12-02 — Android 39→41% credits Home board taps, the 10-workspace preview and focused directory search, opening boards from multiple workspaces, and Back through the workspace and retained search. The phone uses full-width lists for workspaces, boards and favorites. See the [workflow register](../docs/workflows.md).
 
