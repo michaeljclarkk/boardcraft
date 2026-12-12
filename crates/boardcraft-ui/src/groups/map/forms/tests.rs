@@ -549,6 +549,359 @@ fn forms_file_fields_share_one_full_width_picker_command_and_retain_cancelled_an
 }
 
 #[gpui_kit::test]
+fn forms_timeline_end_bound_tracks_its_start_without_replacing_picker_or_answers(
+    cx: &mut TestAppContext,
+) {
+    for presentation in [UiPresentation::Desktop, UiPresentation::Mobile] {
+        for preview in [false, true] {
+            let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+            cx.simulate_window_resize(
+                window,
+                gpui_kit::size(
+                    px(if presentation.is_touch() { 420. } else { 1400. }),
+                    px(1200.),
+                ),
+            );
+            let timeline = Uuid::from_u128(1005).to_string();
+            let independent = Uuid::from_u128(1004).to_string();
+            let other = Uuid::from_u128(1006).to_string();
+            let screen = cx
+                .update_window(window, |_, w, cx| {
+                    table.update(cx, |table, cx| table.set_presentation(presentation, cx));
+                    let mut form = Definition::default();
+                    form.title = "Visit dates".into();
+                    form.questions = [
+                        (&timeline, "Visit"),
+                        (&independent, "Independent date"),
+                        (&other, "Other visit"),
+                    ]
+                    .into_iter()
+                    .map(|(id, title)| {
+                        let mut question = Question::default();
+                        question.column_id = id.clone();
+                        question.title = title.into();
+                        question
+                    })
+                    .collect();
+                    let screen = mount(&table, saved(form), w, cx);
+                    screen.update(cx, |screen, cx| {
+                        let template = screen.columns[0].clone();
+                        for (id, kind) in [
+                            (1005, ColumnKind::Timeline),
+                            (1004, ColumnKind::Date),
+                            (1006, ColumnKind::Timeline),
+                        ] {
+                            let mut column = template.clone();
+                            column.id = Uuid::from_u128(id);
+                            column.kind = kind;
+                            screen.columns.push(column);
+                        }
+                        let mut answer = Answer::new(timeline.clone());
+                        answer.timeline_start = Some("2026-12-11".into());
+                        answer.timeline_end = Some("2026-12-13".into());
+                        screen
+                            .forms
+                            .response
+                            .answers
+                            .insert(timeline.clone(), answer);
+                        let mut answer = Answer::new(independent.clone());
+                        answer.date = Some("2026-12-07".into());
+                        screen
+                            .forms
+                            .response
+                            .answers
+                            .insert(independent.clone(), answer);
+                        let mut answer = Answer::new(other.clone());
+                        answer.timeline_end = Some("2026-12-07".into());
+                        screen.forms.response.answers.insert(other.clone(), answer);
+                        cx.notify();
+                    });
+                    screen
+                })
+                .unwrap();
+            cx.run_until_parked();
+            if preview {
+                cx.update_window(window, |_, w, cx| {
+                    w.click("form-edit", cx);
+                    screen.update(cx, |screen, cx| {
+                        let editor = screen.forms.editor.as_mut().unwrap();
+                        editor.answers = screen.forms.response.answers.clone();
+                        let answer = editor.answers.get_mut(&timeline).unwrap();
+                        answer.timeline_start = Some("2026-12-20".into());
+                        answer.timeline_end = Some("2026-12-22".into());
+                        cx.notify();
+                    });
+                    w.click("form-preview", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+            let context = usize::from(preview);
+            let first = if preview { 20 } else { 11 };
+            let later = if preview { 25 } else { 15 };
+            let original_end = if preview { 22 } else { 13 };
+            let (start, end, date, other_end, end_focus) = cx
+                .update_window(window, |_, w, cx| {
+                    w.render_frame(cx);
+                    let screen = screen.read(cx);
+                    let start = screen.forms.dates[&format!("a|{context}|{timeline}|start")]
+                        .0
+                        .clone();
+                    let end = screen.forms.dates[&format!("a|{context}|{timeline}|end")]
+                        .0
+                        .clone();
+                    let date = screen.forms.dates[&format!("a|{context}|{independent}|date")]
+                        .0
+                        .clone();
+                    let other_end = screen.forms.dates[&format!("a|{context}|{other}|end")]
+                        .0
+                        .clone();
+                    let focus = end.read(cx).focus_handle(cx);
+                    (start, end, date, other_end, focus)
+                })
+                .unwrap();
+            let end_changes = Rc::new(std::cell::Cell::new(0));
+            let _end_events = cx.update(|cx| {
+                let changes = end_changes.clone();
+                cx.subscribe(&end, move |_, _: &DatePickerEvent, _| {
+                    changes.set(changes.get() + 1)
+                })
+            });
+            cx.update_window(window, |_, w, cx| {
+                let trigger: gpui_kit::ElementId = ("date-picker", end.entity_id()).into();
+                w.click(trigger.clone(), cx);
+                w.render_frame(cx);
+                let earlier = (0..6)
+                    .map(|week| format!("calendar-2026-12-{:02}-0-{week}", first - 1))
+                    .find(|id| w.try_find(id.clone()).is_some())
+                    .unwrap();
+                assert!(w.find(earlier.clone()).visible());
+                w.click(earlier, cx);
+                w.render_frame(cx);
+                assert_eq!(
+                    w.find(trigger.clone()).expanded(),
+                    Some(true),
+                    "an earlier date leaves the picker open"
+                );
+                assert_eq!(
+                    w.find(trigger).value(),
+                    Some(format!("{original_end:02}/12/2026").as_str())
+                );
+                let same_day = (0..6)
+                    .map(|week| format!("calendar-2026-12-{first:02}-0-{week}"))
+                    .find(|id| w.try_find(id.clone()).is_some())
+                    .unwrap();
+                assert!(!w.find(same_day.clone()).disabled().unwrap_or(false));
+                w.click(same_day, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            assert_eq!(
+                end_changes.get(),
+                1,
+                "only the accepted same-day click emits a date change"
+            );
+            cx.update_window(window, |_, w, cx| {
+                assert_eq!(
+                    screen.read(cx).form_answers(preview)[&timeline]
+                        .timeline_end
+                        .as_deref(),
+                    Some(format!("2026-12-{first:02}").as_str())
+                );
+                w.click(("date-picker", start.entity_id()), cx);
+                w.render_frame(cx);
+                let target = (0..6)
+                    .map(|week| format!("calendar-2026-12-{later:02}-0-{week}"))
+                    .find(|id| w.try_find(id.clone()).is_some())
+                    .unwrap();
+                w.click(target, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                let state = screen.read(cx);
+                assert_eq!(
+                    state.form_answers(preview)[&timeline]
+                        .timeline_start
+                        .as_deref(),
+                    Some(format!("2026-12-{later:02}").as_str())
+                );
+                assert_eq!(
+                    state.form_answers(preview)[&timeline]
+                        .timeline_end
+                        .as_deref(),
+                    Some(format!("2026-12-{first:02}").as_str())
+                );
+                assert_eq!(
+                    state.forms.dates[&format!("a|{context}|{timeline}|end")]
+                        .0
+                        .entity_id(),
+                    end.entity_id()
+                );
+                assert_eq!(end.read(cx).focus_handle(cx), end_focus);
+                let trigger: gpui_kit::ElementId = ("date-picker", end.entity_id()).into();
+                assert_eq!(
+                    w.find(trigger.clone()).value(),
+                    Some(format!("{first:02}/12/2026").as_str())
+                );
+                w.click(trigger, cx);
+                w.render_frame(cx);
+                let earlier = (0..6)
+                    .map(|week| format!("calendar-2026-12-{:02}-0-{week}", later - 1))
+                    .find(|id| w.try_find(id.clone()).is_some())
+                    .unwrap();
+                assert!(w.find(earlier.clone()).visible());
+                w.click(earlier, cx);
+                w.render_frame(cx);
+                let trigger: gpui_kit::ElementId = ("date-picker", end.entity_id()).into();
+                assert_eq!(w.find(trigger.clone()).expanded(), Some(true));
+                assert_eq!(
+                    w.find(trigger).value(),
+                    Some(format!("{first:02}/12/2026").as_str())
+                );
+                let same_day = (0..6)
+                    .map(|week| format!("calendar-2026-12-{later:02}-0-{week}"))
+                    .find(|id| w.try_find(id.clone()).is_some())
+                    .unwrap();
+                assert!(!w.find(same_day).disabled().unwrap_or(false));
+                w.press("escape", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            assert_eq!(
+                end_changes.get(),
+                1,
+                "a date before the updated Start emits no change"
+            );
+            for picker in [&date, &other_end] {
+                cx.update_window(window, |_, w, cx| {
+                    w.click(("date-picker", picker.entity_id()), cx);
+                    w.render_frame(cx);
+                    let target = (0..6)
+                        .map(|week| format!("calendar-2026-12-01-0-{week}"))
+                        .find(|id| w.try_find(id.clone()).is_some())
+                        .unwrap();
+                    assert!(!w.find(target.clone()).disabled().unwrap_or(false));
+                    w.click(target, cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+            cx.update_window(window, |_, w, cx| {
+                assert_eq!(
+                    screen.read(cx).form_answers(preview)[&independent]
+                        .date
+                        .as_deref(),
+                    Some("2026-12-01")
+                );
+                assert_eq!(
+                    screen.read(cx).form_answers(preview)[&other]
+                        .timeline_end
+                        .as_deref(),
+                    Some("2026-12-01")
+                );
+                assert_eq!(
+                    screen.read(cx).form_answers(preview)[&timeline]
+                        .timeline_end
+                        .as_deref(),
+                    Some(format!("2026-12-{first:02}").as_str())
+                );
+                w.click(("date-picker", start.entity_id()), cx);
+                w.press("escape", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.render_frame(cx);
+                assert!(start.read(cx).focus_handle(cx).is_focused(w));
+                w.press("backspace", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                assert!(
+                    screen.read(cx).form_answers(preview)[&timeline]
+                        .timeline_start
+                        .is_none()
+                );
+                assert_eq!(
+                    screen.read(cx).forms.dates[&format!("a|{context}|{timeline}|end")]
+                        .0
+                        .entity_id(),
+                    end.entity_id()
+                );
+                assert_eq!(end.read(cx).focus_handle(cx), end_focus);
+                w.click(("date-picker", end.entity_id()), cx);
+                w.render_frame(cx);
+                let target = (0..6)
+                    .map(|week| format!("calendar-2026-12-01-0-{week}"))
+                    .find(|id| w.try_find(id.clone()).is_some())
+                    .unwrap();
+                assert!(!w.find(target.clone()).disabled().unwrap_or(false));
+                w.click(target, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            assert_eq!(
+                end_changes.get(),
+                2,
+                "the retained picker subscription accepts a date after Start clears"
+            );
+            cx.update_window(window, |_, w, cx| {
+                assert_eq!(
+                    screen.read(cx).form_answers(preview)[&timeline]
+                        .timeline_end
+                        .as_deref(),
+                    Some("2026-12-01")
+                );
+                if preview {
+                    assert_eq!(
+                        screen.read(cx).forms.response.answers[&timeline]
+                            .timeline_start
+                            .as_deref(),
+                        Some("2026-12-11")
+                    );
+                    assert_eq!(
+                        screen.read(cx).forms.response.answers[&timeline]
+                            .timeline_end
+                            .as_deref(),
+                        Some("2026-12-13")
+                    );
+                    w.click("form-back", cx);
+                    w.render_frame(cx);
+                    let response_end = screen.read(cx).forms.dates[&format!("a|0|{timeline}|end")]
+                        .0
+                        .clone();
+                    w.click(("date-picker", response_end.entity_id()), cx);
+                    w.render_frame(cx);
+                    let earlier = (0..6)
+                        .map(|week| format!("calendar-2026-12-10-0-{week}"))
+                        .find(|id| w.try_find(id.clone()).is_some())
+                        .unwrap();
+                    assert!(w.find(earlier.clone()).visible());
+                    w.click(earlier, cx);
+                    w.render_frame(cx);
+                    let trigger: gpui_kit::ElementId =
+                        ("date-picker", response_end.entity_id()).into();
+                    assert_eq!(w.find(trigger.clone()).expanded(), Some(true));
+                    assert_eq!(w.find(trigger).value(), Some("13/12/2026"));
+                    assert_eq!(
+                        screen.read(cx).forms.response.answers[&timeline]
+                            .timeline_end
+                            .as_deref(),
+                        Some("2026-12-13")
+                    );
+                    w.press("escape", cx);
+                }
+            })
+            .unwrap();
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn forms_required_validation_then_uncertain_retry_keeps_immutable_answers_and_id(
     cx: &mut TestAppContext,
 ) {
@@ -767,7 +1120,7 @@ fn forms_required_validation_then_uncertain_retry_keeps_immutable_answers_and_id
             w.render_frame(cx);
             let screen = table.read(cx).map_view.clone().unwrap();
             let action = format!("a|0|{}|{part}", Uuid::from_u128(id));
-            let date = screen.read(cx).forms.dates[&action].clone();
+            let date = screen.read(cx).forms.dates[&action].0.clone();
             let trigger: gpui_kit::ElementId = ("date-picker", date.entity_id()).into();
             assert!((w.find(trigger.clone()).bounds().size.height - px(44.)).abs() < px(1.));
             // The bottom of the visible input must open the picker too, rather
