@@ -506,7 +506,9 @@ pub fn view_principals(
     let mut result = Vec::new();
     for row in db
         .query(
-            "SELECT id::text,username,active FROM accounts ORDER BY lower(username),id",
+            "SELECT a.id::text,a.username,a.active,p.avatar_data_url
+             FROM accounts a LEFT JOIN personal_profiles p ON p.account_id=a.id
+             ORDER BY lower(a.username),a.id",
             &[],
         )
         .map_err(ViewError::Database)?
@@ -518,11 +520,12 @@ pub fn view_principals(
             label: name,
             kind: "Local".into(),
             eligible: row.get(2),
+            avatar_data_url: row.get(3),
         });
     }
     for row in db.query("WITH choices AS (SELECT id,name,row_number() OVER(ORDER BY name,id) AS rank FROM teams) SELECT id::text,name FROM choices t WHERE rank<=1000 OR ('team:'||id::text)=ANY($2) OR EXISTS(SELECT 1 FROM item_cells v WHERE v.board_id=$1 AND ('team:'||t.id::text)=ANY(v.people)) OR EXISTS(SELECT 1 FROM saved_views v WHERE v.board_id=$1 AND strpos(coalesce(v.settings::text,''),'team:'||t.id::text)>0) ORDER BY name,id", &[&board.as_uuid(),&retained]).map_err(ViewError::Database)? {
         let name:String=row.get(1);
-        result.push(ViewPrincipal { id:format!("team:{}",row.get::<_,String>(0)),name:name.clone(),label:name,kind:"Team".into(),eligible:true });
+        result.push(ViewPrincipal { id:format!("team:{}",row.get::<_,String>(0)),name:name.clone(),label:name,kind:"Team".into(),eligible:true,avatar_data_url:None });
     }
     Ok(result)
 }

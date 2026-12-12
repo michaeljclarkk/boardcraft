@@ -1,10 +1,14 @@
 //! Windows lifecycle and transport adapter for the one shared application UI.
+#[cfg(windows)]
+use crate::file_picker::pick as pick_files;
 use boardcraft_mobile_edit_client::{
     Credentials, EditClient, EditError, ServerAddress, UserTimeFormat,
 };
+#[cfg(not(windows))]
+use boardcraft_ui::session::native_file_picker as pick_files;
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
-    session::{NativeSessionTransport, Session},
+    session::{DateFieldOrder, NativeSessionTransport, Session},
     workspace::{BoardDestination, Workspace, WorkspaceEvent},
 };
 use gpui_kit::{component::button::Button, *};
@@ -86,6 +90,39 @@ fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
 
 #[cfg(not(windows))]
 fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
+    None
+}
+
+#[cfg(windows)]
+fn date_field_order() -> Option<DateFieldOrder> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        #[link_name = "GetLocaleInfoEx"]
+        fn get_locale_info(locale: *const u16, kind: u32, data: *mut u16, capacity: i32) -> i32;
+    }
+    let mut order = [0u16; 2];
+    // LOCALE_IDATE: the current user locale's short-date field ordering.
+    let count = unsafe {
+        get_locale_info(
+            std::ptr::null(),
+            0x21,
+            order.as_mut_ptr(),
+            order.len() as i32,
+        )
+    };
+    if count != 2 {
+        return None;
+    }
+    match order[0] {
+        0x30 => Some(DateFieldOrder::MonthDayYear),
+        0x31 => Some(DateFieldOrder::DayMonthYear),
+        0x32 => Some(DateFieldOrder::YearMonthDay),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn date_field_order() -> Option<DateFieldOrder> {
     None
 }
 
@@ -434,10 +471,11 @@ impl Connected {
         let transport = Rc::new(transport);
         let appearance = Rc::new(Cell::new(platform_appearance(w)));
         let session = Session::new(transport.clone())
-            .with_file_picker(boardcraft_ui::session::native_file_picker)
+            .with_file_picker(pick_files)
             .with_file_saver(boardcraft_ui::session::native_file_saver)
             .with_audio_out(Rc::new(boardcraft_ui::media::SystemAudio))
             .with_local_clock(local_clock)
+            .with_date_field_order(date_field_order)
             .with_local_offset(local_offset)
             .with_local_offset_at(local_offset_at)
             .with_platform_appearance({

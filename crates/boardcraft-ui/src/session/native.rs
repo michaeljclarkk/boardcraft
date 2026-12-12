@@ -70,7 +70,9 @@ pub fn native_file_picker(
     })
 }
 
-pub(crate) fn native_selected_files(paths: Vec<PathBuf>, cx: &mut gpui_kit::App) -> FilePickFuture {
+/// Converts paths returned by a shell's filtered OS picker to lazy, bounded file
+/// reads. The shared Forms and Files commands still own validation and upload.
+pub fn native_selected_files(paths: Vec<PathBuf>, cx: &mut gpui_kit::App) -> FilePickFuture {
     Box::pin(selected_files(paths, cx.background_executor().clone()))
 }
 

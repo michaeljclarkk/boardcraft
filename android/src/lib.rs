@@ -2,6 +2,7 @@
 
 mod clipboard;
 mod connection;
+mod file_picker;
 mod file_saver;
 mod login;
 mod realtime;
@@ -12,7 +13,7 @@ mod session_store;
 use boardcraft_mobile_edit_client::{EditClient, EditError, ServerAddress, UserTimeFormat};
 use boardcraft_ui::{
     UiPresentation,
-    session::{NativeSessionTransport, Session},
+    session::{DateFieldOrder, NativeSessionTransport, Session},
     workspace::{BoardDestination, Workspace, WorkspaceEvent},
 };
 use connection::{Connection, launch_connection};
@@ -177,11 +178,12 @@ impl BoardView {
         let workspace = cx.new(|cx| {
             Workspace::new(
                 Session::new(transport.clone())
-                    .with_file_picker(boardcraft_ui::session::native_file_picker)
+                    .with_file_picker(file_picker::pick)
                     .with_file_saver(|_, download| file_saver::save(download))
                     .with_text_clipboard_writer(clipboard::write)
                     .with_audio_out(Rc::new(boardcraft_ui::media::SystemAudio))
                     .with_local_clock(local_clock)
+                    .with_date_field_order(date_field_order)
                     .with_local_offset(local_offset)
                     .with_local_offset_at(local_offset_at)
                     .with_platform_appearance(platform_appearance)
@@ -536,6 +538,41 @@ fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
         ))
     })
     .ok()
+}
+
+fn date_field_order() -> Option<DateFieldOrder> {
+    use ::jni::{JValue, jni_sig, jni_str, objects::JCharArray};
+    jni::with_env(|env| {
+        let app = jni::activity(env)?;
+        let result: ::jni::errors::Result<_> = env.with_local_frame(8, |env| {
+            let order = env
+                .call_static_method(
+                    jni_str!("android/text/format/DateFormat"),
+                    jni_str!("getDateFormatOrder"),
+                    jni_sig!("(Landroid/content/Context;)[C"),
+                    &[JValue::Object(&app)],
+                )?
+                .l()?;
+            let order = env.cast_local::<JCharArray>(order)?;
+            if order.len(env)? != 3 {
+                return Ok(None);
+            }
+            let mut fields = [0u16; 3];
+            order.get_region(env, 0, &mut fields)?;
+            Ok(match fields {
+                [0x4d, 0x64, 0x79] => Some(DateFieldOrder::MonthDayYear),
+                [0x64, 0x4d, 0x79] => Some(DateFieldOrder::DayMonthYear),
+                [0x79, 0x4d, 0x64] => Some(DateFieldOrder::YearMonthDay),
+                _ => None,
+            })
+        });
+        if result.is_err() {
+            env.exception_clear();
+        }
+        result.map_err(|error| error.to_string())
+    })
+    .ok()
+    .flatten()
 }
 
 /// `Configuration.uiMode`'s night bit: `Some(true)` is light, `Some(false)` is

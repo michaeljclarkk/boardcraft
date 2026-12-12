@@ -8,7 +8,7 @@ use boardcraft_mobile_edit_client::{
 };
 use gpui_kit::Hsla;
 use gpui_kit::component::{
-    calendar::{Date, Matcher},
+    calendar::{CalendarState as FormCalendarState, Date, Matcher},
     date_picker::{DatePicker, DatePickerEvent, DatePickerState},
 };
 use gpui_kit::component::{
@@ -68,6 +68,25 @@ struct Storage {
     stored: Option<String>,
     writing: bool,
 }
+struct NativeDateDraft {
+    action: String,
+    label: String,
+    calendar: Entity<FormCalendarState>,
+    return_focus: FocusHandle,
+    year_scroll: gpui_kit::UniformListScrollHandle,
+    _event: Subscription,
+}
+struct DesktopDate {
+    input: Entity<InputState>,
+    order: session::DateFieldOrder,
+    today_year: u32,
+    // Canonical component slots are year, month and day; the host determines their display order.
+    parts: [Option<u32>; 3],
+    accepted: Option<String>,
+    selected: usize,
+    typed: String,
+    typed_at: Option<web_time::Instant>,
+}
 #[derive(Clone)]
 struct Choice {
     id: String,
@@ -103,6 +122,8 @@ pub(super) struct FormsState {
     textareas: BTreeMap<String, Entity<TextareaState>>,
     colors: BTreeMap<String, Entity<ColorPickerState>>,
     dates: BTreeMap<String, (Entity<DatePickerState>, Option<Arc<Mutex<Date>>>)>,
+    desktop_dates: BTreeMap<String, DesktopDate>,
+    native_date: Option<NativeDateDraft>,
     selects: BTreeMap<String, Entity<SelectState<Vec<Choice>>>>,
     select_events: Vec<Subscription>,
     outline_scroll: gpui_kit::ScrollHandle,
@@ -145,6 +166,8 @@ impl FormsState {
             textareas: BTreeMap::new(),
             colors: BTreeMap::new(),
             dates: BTreeMap::new(),
+            desktop_dates: BTreeMap::new(),
+            native_date: None,
             input_events: vec![],
             selects: BTreeMap::new(),
             select_events: vec![],
@@ -456,6 +479,8 @@ impl ViewScreen {
         self.forms.textareas.clear();
         self.forms.colors.clear();
         self.forms.dates.clear();
+        self.forms.desktop_dates.clear();
+        self.forms.native_date = None;
         self.forms.input_events.clear();
         self.forms.selects.clear();
         self.forms.select_events.clear();
@@ -508,8 +533,7 @@ impl ViewScreen {
             )
         }
         if self.forms.editor.is_some() {
-            body.child(self.render_form_editor(w, cx))
-                .into_any_element()
+            body = body.child(self.render_form_editor(w, cx));
         } else {
             let owner = self.owner.clone();
             body = body.child(
@@ -558,9 +582,10 @@ impl ViewScreen {
                         ),
                     ),
             );
-            body.child(self.render_form_response(w, cx))
-                .into_any_element()
+            body = body.child(self.render_form_response(w, cx));
         }
+        body.children(self.render_form_date_picker(cx))
+            .into_any_element()
     }
     fn share_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.forms.share_copied = false;
