@@ -98,6 +98,9 @@ impl ViewScreen {
         if !preview && self.response_disabled(cx) {
             return;
         }
+        if let Some(focus) = self.forms.question_focus.get(&id) {
+            focus.focus(w, cx);
+        }
         let picked = if signature {
             self.binding.pick_signature_file(cx)
         } else {
@@ -296,6 +299,13 @@ impl ViewScreen {
         }
         if let Some(focus) = self.forms.question_focus.get(id) {
             focus.focus(w, cx);
+            if self.accepted_form().is_some_and(|form| {
+                form.questions.iter().any(|question| {
+                    question.column_id == id && question.kind != QuestionKind::Column
+                })
+            }) {
+                return;
+            }
             w.focus_next(cx);
         }
     }
@@ -522,14 +532,21 @@ impl ViewScreen {
             } else {
                 column.as_ref().map(|c| c.kind)
             };
+            let label_id = id.clone();
+            let signature = q.kind == QuestionKind::Signature;
             let mut row = div()
                 .id(key(format!("form-question-{context}-{id}")))
                 .test_support()
                 .anchor_scroll(anchor)
-                .track_focus(&focus)
+                .when(q.kind == QuestionKind::Column, |row| {
+                    row.track_focus(&focus)
+                })
                 .mb(px(32.))
                 .child(
                     div()
+                        .id(key(format!("form-question-label-{context}-{id}")))
+                        .test_support()
+                        .aria_label(q.title.clone())
                         .flex()
                         .gap_1()
                         .text_size(px(16.))
@@ -539,6 +556,11 @@ impl ViewScreen {
                         .child(q.title.clone())
                         .when(q.required, |r| {
                             r.child(div().text_color(cx.theme().danger).child("*"))
+                        })
+                        .when(q.kind != QuestionKind::Column && !disabled, |label| {
+                            label.on_click(cx.listener(move |s, _, w, cx| {
+                                s.pick_form_files(preview, label_id.clone(), signature, w, cx)
+                            }))
                         }),
                 );
             if !q.description.is_empty() {
@@ -568,7 +590,6 @@ impl ViewScreen {
             if q.kind != QuestionKind::Column {
                 let ids = answer.attachment_ids.clone().unwrap_or_default();
                 let file_id = id.clone();
-                let signature = q.kind == QuestionKind::Signature;
                 let selected = ids
                     .iter()
                     .filter_map(|id| self.form_files(preview).get(id))
@@ -578,98 +599,105 @@ impl ViewScreen {
                     [file] => file.name().to_owned(),
                     files => format!("{} files", files.len()),
                 };
-                row =
-                    row.child(
-                        div()
-                            .border_1()
-                            .border_dashed()
-                            .border_color(cx.theme().border)
-                            .rounded(px(6.))
-                            .p(px(18.))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .h(px(44.))
-                                    .min_h(px(44.))
-                                    .max_h(px(44.))
-                                    .border_1()
-                                    .border_color(cx.theme().border)
-                                    .rounded(px(5.))
-                                    .px(px(12.))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Button::new(key(format!("form-files-{context}-{id}")))
-                                            .accessibility_label(if signature {
-                                                "Choose file"
-                                            } else {
-                                                "Choose files"
-                                            })
-                                            .ghost()
-                                            .h(px(24.))
-                                            .min_h(px(24.))
-                                            .px(px(6.))
-                                            .py_0()
-                                            .border_1()
-                                            .border_color(cx.theme().border)
-                                            .rounded(px(2.))
-                                            .child(
-                                                div()
-                                                    .text_size(px(14.))
-                                                    .line_height(gpui_kit::relative(1.2))
-                                                    .child(if signature {
-                                                        "Choose file"
-                                                    } else {
-                                                        "Choose files"
-                                                    }),
-                                            )
-                                            .disabled(disabled)
-                                            .on_click(cx.listener(move |s, _, w, cx| {
-                                                s.pick_form_files(
-                                                    preview,
-                                                    file_id.clone(),
-                                                    signature,
-                                                    w,
-                                                    cx,
-                                                )
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(14.))
-                                            .child(summary),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .my_3()
-                                    .text_xs()
-                                    .line_height(gpui_kit::relative(1.5))
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "{} Up to 10 MiB per file, 20 MiB total per response.",
-                                        if signature {
-                                            "Upload your signature as a PNG or JPEG image."
-                                        } else {
-                                            "Choose files to upload."
-                                        }
-                                    )),
-                            )
-                            .children(ids.iter().map(|id| {
-                                div().text_xs().my_1().child(
+                row = row.child(
+                    div()
+                        .border_1()
+                        .border_dashed()
+                        .border_color(cx.theme().border)
+                        .rounded(px(6.))
+                        .p(px(18.))
+                        .child(
+                            Button::new(key(format!("form-files-{context}-{id}")))
+                                .accessibility_label(format!("{}: {summary}", q.title))
+                                .track_focus(&focus)
+                                .custom(ButtonCustomVariant::new(cx))
+                                .w_full()
+                                .min_w_0()
+                                .h(px(44.))
+                                .min_h(px(44.))
+                                .max_h(px(44.))
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .rounded(px(5.))
+                                .px(px(12.))
+                                .py_0()
+                                .disabled(disabled)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.pick_form_files(preview, file_id.clone(), signature, w, cx)
+                                }))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .font_normal()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .id(key(format!(
+                                                    "form-files-chooser-{context}-{id}"
+                                                )))
+                                                .test_support()
+                                                .h(px(24.))
+                                                .min_h(px(24.))
+                                                .flex_shrink_0()
+                                                .px(px(6.))
+                                                .border_1()
+                                                .border_color(cx.theme().border)
+                                                .rounded(px(2.))
+                                                .flex()
+                                                .items_center()
+                                                .text_size(px(14.))
+                                                .line_height(gpui_kit::relative(1.2))
+                                                .child(if signature {
+                                                    "Choose file"
+                                                } else {
+                                                    "Choose files"
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(key(format!(
+                                                    "form-files-summary-{context}-{id}"
+                                                )))
+                                                .test_support()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(14.))
+                                                .child(summary),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .my_3()
+                                .text_xs()
+                                .line_height(gpui_kit::relative(1.5))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!(
+                                    "{} Up to 10 MiB per file, 20 MiB total per response.",
+                                    if signature {
+                                        "Upload your signature as a PNG or JPEG image."
+                                    } else {
+                                        "Choose files to upload."
+                                    }
+                                )),
+                        )
+                        .children(ids.iter().map(|id| {
+                            div()
+                                .text_xs()
+                                .my_1()
+                                .child(
                                     self.form_files(preview).get(id).map_or(
                                         "File retained in draft — reselect after reload if needed"
                                             .into(),
                                         |f| f.name().to_owned(),
                                     ),
                                 )
-                            })),
-                    );
+                        })),
+                );
             } else {
                 row = match kind {
                     Some(ColumnKind::Text) => row.child(self.form_input(
