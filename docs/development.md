@@ -33,7 +33,7 @@ Open Chrome at `http://127.0.0.1:5085/`. Native Windows uses `boardcraft-desktop
 
 The full app means the shared Rust Workspace connected to the persistent application server/database, not a disposable viewer, synthetic board, control fixture or alternate renderer. It does not mean the port is feature-complete, or that mobile should expose desktop-only features absent from Tuesday mobile. Mobile presents Tuesday mobile's phone screens (native Home, Chats, My Work, Notifications and item, the board with native top controls, the floating tab bar and the screen-driven dock); Windows and browser present Tuesday's desktop layout from the same shared UI.
 
-Build the signed Android APK using the [existing Android packaging commands](../android/README.md#prepare-and-package). On this workstation, start the boardcraft Pixel with the installed image and private adb server:
+Build the signed Android APK using the [existing Android packaging commands](../android/README.md#prepare-and-package). Each build must write a new APK path, so delete the superseded file once the install check passes: only the newest APK per ABI stays on disk, and nothing is kept for rollback. On this workstation, start the boardcraft Pixel with the installed image and private adb server:
 
 ```powershell
 $env:ANDROID_AVD_HOME = 'C:\Users\Michael\.android\avd'
@@ -121,7 +121,7 @@ For a manual check, the `seed_board` example above creates a **new** synthetic b
 2. Double-click the second `Review`. Replace it with ` Review artwork `, including the surrounding spaces, and press Enter. Check that the editor closes and the row shows `Saved` and `Review artwork` without the spaces. A fast commit may make `Saving…` too brief to observe; record only what you see.
 3. Close the window normally. Run the desktop command again with the same `$board`; check that the two rows read `Review`, then `Review artwork`. Close the window before rebuilding on Windows.
 
-With tools on PATH no configuration file is needed. To place child builds on another drive, create ignored `.private/dev.json` with `toolHome` pointing to a directory containing the rustup `rustup/` and `cargo/` homes. It also places `target/` there unless `CARGO_TARGET_DIR` is set. An optional `postgresBin` points to the folder containing `pg_ctl.exe`, `initdb.exe` and `psql.exe`.
+With tools on PATH no configuration file is needed. To place child builds on another drive, create ignored `.private/dev.json` with `toolHome` pointing to a directory containing the rustup `rustup/` and `cargo/` homes. It also places `target/` there unless `CARGO_TARGET_DIR` is set. An optional `postgresBin` points to the folder containing `pg_ctl.exe`, `initdb.exe` and `psql.exe`. Every `target/` directory there is a cache, not an archive: one target per tool home, no `target-<run>` variants left behind, and a variant created for a one-off check is deleted when that check finishes. Nothing is kept for rollback.
 
 ### Loopback mobile edit service
 
@@ -186,7 +186,7 @@ Planning preflight (2026-11-26): the installed API 36.1 x86_64 image booted on a
 
 For the non-UI Android emulator probe, install `rustup target add x86_64-linux-android`. Set `ANDROID_HOME` to the SDK with the image and emulator (SDK roots can differ); put **that SDK's** `platform-tools` on PATH. Set `CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER` to the NDK's `toolchains/llvm/prebuilt/windows-x86_64/bin/x86_64-linux-android28-clang.cmd`. NDK and emulator need not be in the same SDK. No cargo-ndk, Gradle, signing or network deployment is needed here. Use existing licenses only.
 
-Create `Rustday_Edit_X64` **once** in a separate `ANDROID_AVD_HOME` on a volume with space; use the installed x86_64 image, no account or personal data. Example: `avdmanager create avd -n Rustday_Edit_X64 -k "system-images;android-36.1;google_apis_playstore;x86_64"`. Do not overwrite an existing AVD.
+Create `Rustday_Edit_X64` **once** in a separate `ANDROID_AVD_HOME` on a volume with space; use the installed x86_64 image, no account or personal data. Example: `avdmanager create avd -n Rustday_Edit_X64 -k "system-images;android-36.1;google_apis_playstore;x86_64"`. Do not overwrite an existing AVD. That AVD is retired; delete it and any scratch AVD (for example a `*-run` AVD made for one screenshot run) instead of keeping them. The only boardcraft AVD that stays on disk is `Tuesday_Test_Pixel_16G`, and Tuesday keeps its own.
 
 Use an exclusive loopback adb server. Choose three unused ports: a non-default server port and an adjacent even/odd console/transport pair **outside** other servers' emulator scan ranges. The emulator registers itself with the private server at startup; start the server first. Example (Windows PowerShell, in the activated shell):
 

@@ -46,7 +46,10 @@ and rejects tampering. Packaging reuses one ignored development signing key,
 `android`), creating it once if absent. `BOARDCRAFT_ANDROID_SIGNING_KEY` overrides
 its location; keep the same key across builds and checkouts. Invalid keys fail
 closed and are never replaced. Packaging verifies the signed APK and never
-overwrites an output or contacts a device.
+overwrites an output or contacts a device. The new path exists so a check cannot
+reuse a stale artifact, not to build a history: after installing and verifying a
+build, delete the APK it superseded, keeping only the newest file per ABI.
+Nothing is retained for rollback.
 There are no PowerShell helper entry points. General configured child commands use
 `cargo run --locked --manifest-path tools/Cargo.toml -- dev -- <program> <args>`;
 database children use `cargo run --locked --manifest-path tools/Cargo.toml -- postgres exec -- <program> <args>`.
