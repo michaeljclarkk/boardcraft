@@ -2,6 +2,7 @@ use super::*;
 use futures::FutureExt;
 use gpui_kit::{TestAppContext, test::TestWindowExt};
 use serde_json::json;
+use std::cell::RefCell;
 
 fn definition() -> Definition {
     let mut f = Definition::default();
@@ -310,6 +311,243 @@ fn forms_editor_retains_typed_draft_across_peer_revision_preview_and_remount(
     })
     .unwrap();
 }
+#[gpui_kit::test]
+fn forms_file_fields_share_one_full_width_picker_command_and_retain_cancelled_answers(
+    cx: &mut TestAppContext,
+) {
+    for presentation in [UiPresentation::Desktop, UiPresentation::Mobile] {
+        for preview in [false, true] {
+            let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+            cx.simulate_window_resize(
+                window,
+                gpui_kit::size(
+                    px(if presentation.is_touch() { 420. } else { 1400. }),
+                    px(1100.),
+                ),
+            );
+            let picks = Rc::new(RefCell::new(Vec::<session::FilePickOptions>::new()));
+            let screen = cx
+                .update_window(window, |_, w, cx| {
+                    let picks = picks.clone();
+                    table.update(cx, |table, cx| {
+                        table.set_presentation(presentation, cx);
+                        table.binding =
+                            table.binding.clone().with_file_picker(move |options, _| {
+                                let first = !picks
+                                    .borrow()
+                                    .iter()
+                                    .any(|previous| previous.multiple == options.multiple);
+                                picks.borrow_mut().push(options);
+                                let selected = first.then(|| {
+                                    vec![session::SelectedFile::new(
+                                        if options.multiple {
+                                            "evidence.txt"
+                                        } else {
+                                            "signature.png"
+                                        }
+                                        .into(),
+                                        3,
+                                        || futures::future::ready(Ok(vec![1, 2, 3])).boxed_local(),
+                                    )]
+                                });
+                                futures::future::ready(Ok(selected)).boxed_local()
+                            });
+                    });
+                    let mut form = Definition::default();
+                    form.title = "Upload form".into();
+                    form.questions = [
+                        (QuestionKind::Files, "$files:field", "Evidence"),
+                        (QuestionKind::Signature, "$signature:field", "Signature"),
+                    ]
+                    .into_iter()
+                    .map(|(kind, id, title)| {
+                        let mut question = Question::default();
+                        question.kind = kind;
+                        question.column_id = id.into();
+                        question.title = title.into();
+                        question.required = !preview && id == "$files:field";
+                        question
+                    })
+                    .collect();
+                    mount(&table, saved(form), w, cx)
+                })
+                .unwrap();
+            cx.run_until_parked();
+            if preview {
+                cx.update_window(window, |_, w, cx| {
+                    w.click("form-edit", cx);
+                    w.click("form-preview", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            } else {
+                cx.update_window(window, |_, w, cx| {
+                    w.render_frame(cx);
+                    assert!(w.find("form-submit").visible());
+                    w.click("form-submit", cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(window, |_, w, cx| {
+                    w.simulate_next_frame(cx);
+                    w.render_frame(cx);
+                    let alert = w.find("form-invalid-$files:field");
+                    assert!(alert.visible());
+                    assert_eq!(alert.role(), Some(Role::Alert));
+                    assert_eq!(w.find("form-files-0-$files:field").focused(), Some(true));
+                    assert_ne!(
+                        w.find("form-files-0-$signature:field").focused(),
+                        Some(true)
+                    );
+                })
+                .unwrap();
+                assert!(
+                    picks.borrow().is_empty(),
+                    "required validation focuses the file field without opening its picker"
+                );
+            }
+            let context = usize::from(preview);
+            for (id, question, filename, multiple) in [
+                ("$files:field", "Evidence", "evidence.txt", true),
+                ("$signature:field", "Signature", "signature.png", false),
+            ] {
+                let field = format!("form-files-{context}-{id}");
+                let mut retained = None;
+                for action in ["summary", "right", "chooser", "label", "enter", "space"] {
+                    let before = picks.borrow().len();
+                    cx.update_window(window, |_, w, cx| {
+                        w.render_frame(cx);
+                        let input = w.find(field.clone());
+                        assert_eq!(input.role(), Some(Role::Button));
+                        assert!(!input.disabled().unwrap_or(false));
+                        if action == "summary" {
+                            assert_eq!(input.label(), Some(format!("{question}: No file chosen").as_str()));
+                        }
+                        let bounds = input.bounds();
+                        assert!(bounds.left() >= px(0.) && bounds.right() <= w.viewport_size().width
+                            && bounds.top() >= px(0.) && bounds.bottom() <= w.viewport_size().height,
+                            "{presentation:?}/{preview}/{id}: the full picker field is reachable: {bounds:?}");
+                        let row = w.find(format!("form-question-{context}-{id}")).bounds();
+                        assert!((bounds.size.height - px(44.)).abs() < px(1.));
+                        assert!((bounds.size.width - (row.size.width - px(38.))).abs() < px(1.));
+                        let chooser = w.find(format!("form-files-chooser-{context}-{id}"));
+                        let summary = w.find(format!("form-files-summary-{context}-{id}"));
+                        assert_ne!(chooser.role(), Some(Role::Button));
+                        assert_ne!(summary.role(), Some(Role::Button));
+                        assert!(bounds.contains(&chooser.bounds().center()) && bounds.contains(&summary.bounds().center()));
+                        let label = w.find(format!("form-question-label-{context}-{id}")).bounds().center();
+                        assert!(label.x >= px(0.) && label.x <= w.viewport_size().width && label.y >= px(0.) && label.y <= w.viewport_size().height);
+                        match action {
+                            "summary" => {
+                                let summary = summary.bounds();
+                                w.click_at(field.clone(), summary.center() - bounds.origin, cx);
+                            }
+                            "right" => w.click_at(field.clone(), gpui_kit::point(bounds.size.width - px(3.), bounds.size.height / 2.), cx),
+                            "chooser" => w.click(format!("form-files-chooser-{context}-{id}"), cx),
+                            "label" => w.click(format!("form-question-label-{context}-{id}"), cx),
+                            key => {
+                                assert_eq!(w.find(field.clone()).focused(), Some(true));
+                                w.press(key, cx);
+                            }
+                        }
+                    }).unwrap();
+                    cx.run_until_parked();
+                    assert_eq!(
+                        picks.borrow().len(),
+                        before + 1,
+                        "{presentation:?}/{preview}/{id}/{action}: one picker activation"
+                    );
+                    let options = *picks.borrow().last().unwrap();
+                    assert_eq!(options.multiple, multiple);
+                    assert_eq!(
+                        options.accepted_mime_types,
+                        if multiple {
+                            &[][..]
+                        } else {
+                            &["image/png", "image/jpeg"][..]
+                        }
+                    );
+                    cx.update_window(window, |_, w, cx| {
+                        w.render_frame(cx);
+                        assert_eq!(w.find(field.clone()).focused(), Some(true));
+                        assert_eq!(
+                            w.find(field.clone()).label(),
+                            Some(format!("{question}: {filename}").as_str())
+                        );
+                        let screen = screen.read(cx);
+                        let answer = &screen.form_answers(preview)[id];
+                        let ids = answer.attachment_ids.clone().unwrap();
+                        assert_eq!(ids.len(), 1);
+                        assert_eq!(screen.form_files(preview)[&ids[0]].name(), filename);
+                        if let Some(retained) = &retained {
+                            assert_eq!(&ids, retained, "cancellation retains the accepted answer");
+                        } else {
+                            retained = Some(ids);
+                        }
+                    })
+                    .unwrap();
+                }
+            }
+            let before = picks.borrow().len();
+            cx.update_window(window, |_, w, cx| {
+                w.press("shift-tab", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                assert_eq!(
+                    w.find(format!("form-files-{context}-$files:field"))
+                        .focused(),
+                    Some(true)
+                );
+                w.press("tab", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                assert_eq!(
+                    w.find(format!("form-files-{context}-$signature:field"))
+                        .focused(),
+                    Some(true)
+                );
+                screen.update(cx, |screen, cx| {
+                    screen.forms.busy = true;
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                let disabled = w
+                    .find(format!("form-files-{context}-$files:field"))
+                    .disabled();
+                if preview {
+                    assert!(!disabled.unwrap_or(false));
+                } else {
+                    assert_eq!(disabled, Some(true));
+                }
+                let field = w
+                    .find(format!("form-files-{context}-$files:field"))
+                    .bounds();
+                assert!(
+                    field.left() >= px(0.)
+                        && field.right() <= w.viewport_size().width
+                        && field.top() >= px(0.)
+                        && field.bottom() <= w.viewport_size().height
+                );
+                w.click(format!("form-files-{context}-$files:field"), cx);
+                w.click(format!("form-question-label-{context}-$files:field"), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            assert_eq!(
+                picks.borrow().len(),
+                before + if preview { 2 } else { 0 },
+                "disabled response blocks both field and label; preview retains its picker"
+            );
+        }
+    }
+}
+
 #[gpui_kit::test]
 fn forms_required_validation_then_uncertain_retry_keeps_immutable_answers_and_id(
     cx: &mut TestAppContext,
