@@ -57,6 +57,7 @@ pub(super) enum MarkKind {
     Strike,
     Code,
     Color(String),
+    Size(u8),
     Link(String),
 }
 
@@ -118,6 +119,9 @@ impl MarkKind {
                 color: gpui_kit::Hsla::parse_hex(value).ok(),
                 ..Default::default()
             },
+            // Native Input decorations currently support face/color only. The
+            // inline size remains structural and renders in the saved document.
+            Self::Size(_) => HighlightStyle::default(),
         }
     }
 
@@ -132,6 +136,7 @@ impl MarkKind {
                 format!("<span style=\"color:{}\">", escape(color)),
                 "</span>",
             ),
+            Self::Size(size) => (format!("<span style=\"font-size:{size}px\">"), "</span>"),
             Self::Link(url) => (format!("<a href=\"{}\">", escape(url)), "</a>"),
         }
     }
@@ -204,13 +209,24 @@ pub(super) fn toggle(marks: &mut Vec<Mark>, range: Range<usize>, kind: MarkKind)
     if range.is_empty() {
         return;
     }
-    let remove = marks
-        .iter()
-        .filter(|mark| mark.kind == kind)
-        .any(|mark| mark.start <= range.start && mark.end >= range.end);
+    let replaces = matches!(
+        kind,
+        MarkKind::Color(_) | MarkKind::Size(_) | MarkKind::Link(_)
+    );
+    let same_kind = |value: &MarkKind| match (value, &kind) {
+        (MarkKind::Color(_), MarkKind::Color(_))
+        | (MarkKind::Size(_), MarkKind::Size(_))
+        | (MarkKind::Link(_), MarkKind::Link(_)) => true,
+        _ => value == &kind,
+    };
+    let remove = !replaces
+        && marks
+            .iter()
+            .filter(|mark| mark.kind == kind)
+            .any(|mark| mark.start <= range.start && mark.end >= range.end);
     let mut next = Vec::new();
     for mark in marks.drain(..) {
-        if mark.kind != kind || mark.end <= range.start || mark.start >= range.end {
+        if !same_kind(&mark.kind) || mark.end <= range.start || mark.start >= range.end {
             next.push(mark);
             continue;
         }
@@ -315,7 +331,7 @@ fn unescape(text: &str) -> String {
     result
 }
 
-fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     for quote in ['"', '\''] {
         let marker = format!("{name}={quote}");
         if let Some((_, tail)) = tag.split_once(&marker) {
@@ -331,7 +347,7 @@ pub(super) fn from_html(source: &str) -> (String, Vec<Mark>, Vec<Mention>) {
     let mut text = String::new();
     let mut marks = Vec::new();
     let mut mentions = Vec::new();
-    let mut stack: Vec<(String, usize, Option<MarkKind>, Option<Uuid>)> = Vec::new();
+    let mut stack: Vec<(String, usize, Vec<MarkKind>, Option<Uuid>)> = Vec::new();
     let mut rest = source;
     while !rest.is_empty() {
         let Some(open) = rest.find('<') else {
@@ -372,7 +388,7 @@ pub(super) fn from_html(source: &str) -> (String, Vec<Mark>, Vec<Mention>) {
             if let Some(position) = stack.iter().rposition(|(name, _, _, _)| name == closing) {
                 let (_, start, kind, mention) = stack.remove(position);
                 if start < text.len() {
-                    if let Some(kind) = kind {
+                    for kind in kind {
                         marks.push(Mark {
                             start,
                             end: text.len(),
@@ -397,28 +413,47 @@ pub(super) fn from_html(source: &str) -> (String, Vec<Mark>, Vec<Mention>) {
             }
             continue;
         }
-        let kind = match name.as_str() {
-            "strong" | "b" => Some(MarkKind::Bold),
-            "em" | "i" => Some(MarkKind::Italic),
-            "u" => Some(MarkKind::Underline),
-            "s" | "del" | "strike" => Some(MarkKind::Strike),
-            "code" => Some(MarkKind::Code),
+        let mut kinds = match name.as_str() {
+            "strong" | "b" => vec![MarkKind::Bold],
+            "em" | "i" => vec![MarkKind::Italic],
+            "u" => vec![MarkKind::Underline],
+            "s" | "del" | "strike" => vec![MarkKind::Strike],
+            "code" => vec![MarkKind::Code],
             "a" => attribute(tag, "href")
                 .map(unescape)
                 .filter(|url| safe_link(url))
-                .map(MarkKind::Link),
-            "span" => attribute(tag, "style")
-                .and_then(|style| style.strip_prefix("color:"))
-                .map(|color| color.trim().trim_end_matches(';'))
-                .filter(|color| gpui_kit::Hsla::parse_hex(color).is_ok())
-                .map(|color| MarkKind::Color(color.to_owned())),
-            _ => None,
+                .map(MarkKind::Link)
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
         };
+        if name == "span" {
+            for style in attribute(tag, "style").unwrap_or("").split(';') {
+                if let Some((key, value)) = style.split_once(':') {
+                    let value = value.trim();
+                    match key.trim() {
+                        "color" if gpui_kit::Hsla::parse_hex(value).is_ok() => {
+                            kinds.push(MarkKind::Color(value.to_owned()))
+                        }
+                        "font-size" => {
+                            if let Some(size) = value
+                                .strip_suffix("px")
+                                .and_then(|size| size.parse::<u8>().ok())
+                                .filter(|size| *size > 0)
+                            {
+                                kinds.push(MarkKind::Size(size));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         let mention = (attribute(tag, "data-type") == Some("mention"))
             .then(|| attribute(tag, "data-id").and_then(|value| value.parse().ok()))
             .flatten();
         if !tag.ends_with('/') {
-            stack.push((name, text.len(), kind, mention));
+            stack.push((name, text.len(), kinds, mention));
         }
     }
     (text, marks, mentions)
@@ -432,81 +467,38 @@ pub(super) fn safe_link(url: &str) -> bool {
         && !url.chars().any(char::is_control)
 }
 
-/// Structural editor nodes cannot be represented by an inline native input.
-/// Keep their accepted source intact rather than flattening a table, checklist,
-/// image, alignment or size into a destructive text edit.
-pub(super) fn supports_inline(source: &str) -> bool {
-    let mut rest = source;
-    while let Some(start) = rest.find('<') {
-        rest = &rest[start + 1..];
-        let mut quoted = None;
-        let Some(end) = rest.char_indices().find_map(|(position, character)| {
-            if matches!(character, '"' | '\'') {
-                if quoted == Some(character) {
-                    quoted = None;
-                } else if quoted.is_none() {
-                    quoted = Some(character);
-                }
-            }
-            (character == '>' && quoted.is_none()).then_some(position)
-        }) else {
-            return false;
-        };
-        let tag = &rest[..end];
-        rest = &rest[end + 1..];
-        let name = tag
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .trim_start_matches('/')
-            .trim_end_matches('/')
-            .to_ascii_lowercase();
-        if !matches!(
-            name.as_str(),
-            "p" | "br"
-                | "strong"
-                | "b"
-                | "em"
-                | "i"
-                | "u"
-                | "s"
-                | "del"
-                | "strike"
-                | "code"
-                | "span"
-                | "a"
-        ) {
-            return false;
-        }
-        if let Some(style) = attribute(tag, "style") {
-            if name != "span"
-                || style
-                    .strip_prefix("color:")
-                    .map(|color| color.trim().trim_end_matches(';'))
-                    .is_none_or(|color| gpui_kit::Hsla::parse_hex(color).is_err())
-            {
-                return false;
-            }
-        }
-        if attribute(tag, "dir").is_some()
-            || attribute(tag, "align").is_some()
-            || attribute(tag, "class").is_some()
-        {
-            return false;
-        }
-        if name == "span"
-            && attribute(tag, "data-type")
-                .is_some_and(|kind| kind != "mention" && kind != "acceptedText")
-        {
-            return false;
-        }
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn changing_size_replaces_only_the_selected_interval_and_repeating_it_keeps_the_size() {
+        let mut marks = vec![Mark {
+            start: 0,
+            end: 9,
+            kind: MarkKind::Size(12),
+        }];
+        toggle(&mut marks, 3..6, MarkKind::Size(28));
+        toggle(&mut marks, 3..6, MarkKind::Size(28));
+        assert_eq!(
+            marks
+                .iter()
+                .map(|mark| (mark.start, mark.end, mark.kind.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, 3, MarkKind::Size(12)),
+                (6, 9, MarkKind::Size(12)),
+                (3, 6, MarkKind::Size(28))
+            ]
+        );
+        let source = html("abcdefghi", &marks, &[]);
+        let (text, decoded, _) = from_html(&source);
+        assert_eq!(text, "abcdefghi");
+        assert!(
+            decoded
+                .iter()
+                .any(|mark| mark.start == 3 && mark.end == 6 && mark.kind == MarkKind::Size(28))
+        );
+    }
     #[test]
     fn rich_source_round_trips_overlapping_marks_mentions_and_escaped_characters() {
         let body = "Hi @Alice & <team>\nnext";
@@ -568,14 +560,5 @@ mod tests {
         assert_eq!((marks[0].start, marks[0].end), (6, 9));
         assert!(!safe_link("javascript:alert(1)"));
         assert!(safe_link("https://example.test/"));
-        assert!(supports_inline(
-            "<p><strong>Safe</strong><span style=\"color:#ff0000\"> color</span></p>"
-        ));
-        assert!(!supports_inline(
-            "<table><tr><td>Keep this cell</td></tr></table>"
-        ));
-        assert!(!supports_inline(
-            "<p style=\"text-align:center\">Keep alignment</p>"
-        ));
     }
 }

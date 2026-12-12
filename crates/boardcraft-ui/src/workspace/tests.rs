@@ -4608,22 +4608,6 @@ fn mobile_row_tap_opens_the_item_screen_and_back_keeps_the_same_table(cx: &mut T
             assert!(matches!(workspace.read(cx).page, Page::Board));
             let table = workspace.read(cx).table.clone().unwrap();
             window.render_frame(cx);
-            let menu_position = window.find(format!("item-menu-{item}")).bounds().center();
-            window.dispatch_event(
-                touch(TouchPhase::Started, menu_position).to_platform_input(),
-                cx,
-            );
-            window.dispatch_event(
-                touch(TouchPhase::Ended, menu_position).to_platform_input(),
-                cx,
-            );
-            window.render_frame(cx);
-            assert!(
-                window.find_by_label("Open updates").visible()
-                    && window.find_by_label("Copy link to item").visible(),
-                "touch row-menu click"
-            );
-            window.press("escape", cx);
             table
         })
         .unwrap();

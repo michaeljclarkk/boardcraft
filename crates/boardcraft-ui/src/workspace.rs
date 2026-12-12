@@ -989,14 +989,21 @@ impl Workspace {
             &screen,
             window,
             |view, _, event: &ItemScreenEvent, window, cx| match event {
-                ItemScreenEvent::Close => {
+                ItemScreenEvent::Close | ItemScreenEvent::ClosePane => {
                     if matches!(view.page, Page::Item)
                         || (view.linked_item_open
                             || view.return_to_my_work
                             || view.global_search_return)
                             && matches!(view.page, Page::Board)
                     {
-                        view.back(window, cx);
+                        if !matches!(event, ItemScreenEvent::ClosePane)
+                            || view.item_screen.as_ref().is_none_or(|screen| {
+                                screen
+                                    .update(cx, |screen, cx| screen.prepare_close_pane(window, cx))
+                            })
+                        {
+                            view.back(window, cx);
+                        }
                     }
                 }
                 ItemScreenEvent::OpenActivity { board, item, title } => {

@@ -77,6 +77,7 @@ pub(crate) enum ItemScreenEvent {
         cell: boardcraft_mobile_edit_client::TypedCell,
     },
     Close,
+    ClosePane,
 }
 
 impl EventEmitter<ItemScreenEvent> for ItemScreen {}
@@ -103,6 +104,7 @@ pub struct ItemScreen {
     tab: ItemTab,
     presentation: UiPresentation,
     desktop: bool,
+    rich_files: bool,
     desktop_close_label: &'static str,
     files: Vec<ItemFileGroup>,
     files_loaded: bool,
@@ -146,6 +148,10 @@ impl ItemScreen {
                     updates::UpdatesEvent::OpenFile(file) => {
                         screen.open_file_preview(file, window, cx)
                     }
+                    updates::UpdatesEvent::PostAccepted => {
+                        screen.rich_files = false;
+                        screen.select_tab(ItemTab::Updates, window, cx);
+                    }
                 },
             );
         let mut screen = Self {
@@ -163,6 +169,7 @@ impl ItemScreen {
             tab: ItemTab::Columns,
             presentation: UiPresentation::Mobile,
             desktop: false,
+            rich_files: false,
             desktop_close_label: "Back to My Work",
             files: Vec::new(),
             files_loaded: false,
@@ -233,10 +240,36 @@ impl ItemScreen {
     }
 
     pub(crate) fn dismiss_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.updates.read(cx).rich_composing() {
+            if self.rich_files {
+                self.rich_files = false;
+                cx.notify();
+                return true;
+            }
+            self.rich_files = false;
+            return self
+                .updates
+                .update(cx, |updates, cx| updates.rich_back(window, cx));
+        }
         (self.tab == ItemTab::Updates || self.updates.read(cx).composing())
             && self
                 .updates
                 .update(cx, |updates, cx| updates.dismiss(window, cx))
+    }
+
+    pub(crate) fn prepare_close_pane(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self
+            .updates
+            .update(cx, |updates, cx| updates.close_pane(window, cx))
+        {
+            return false;
+        }
+        self.rich_files = false;
+        true
     }
 
     fn files_columns(&self) -> Vec<(Uuid, String)> {
@@ -1047,17 +1080,41 @@ impl ItemScreen {
         }
     }
 
-    fn desktop_drawer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn item_pane(&mut self, rich_mobile: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.current_title();
         let updates_label = self.updates.read(cx).count().map_or_else(
             || "Updates".to_owned(),
             |count| format!("Updates / {count}"),
         );
+        let updates_selected = if rich_mobile {
+            !self.rich_files
+        } else {
+            self.tab == ItemTab::Updates
+        };
+        let body = if self.preview.is_none() {
+            self.state_layer(cx).into_any_element()
+        } else if rich_mobile {
+            if self.rich_files {
+                self.files_body(cx).into_any_element()
+            } else {
+                self.updates.clone().into_any_element()
+            }
+        } else {
+            self.tab_body(cx)
+        };
         let tab = |id, label, kind| {
             Button::new(id).ghost().label(label).on_click(cx.listener(
                 move |view, _, window, cx| {
                     view.scroll.set_offset(Default::default());
-                    view.select_tab(kind, window, cx);
+                    if rich_mobile {
+                        view.rich_files = kind == ItemTab::Files;
+                        if view.rich_files {
+                            view.load_files(window, cx);
+                        }
+                        cx.notify();
+                    } else {
+                        view.select_tab(kind, window, cx);
+                    }
                 },
             ))
         };
@@ -1075,15 +1132,30 @@ impl ItemScreen {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .p_4()
+                    .items_start()
+                    .gap(px(20.))
+                    .pt(px(24.))
+                    .px(px(18.))
+                    .pb(px(12.))
+                    .min_h(px(98.))
                     .child(
-                        Button::new("desktop-my-work-item-close")
-                            .ghost()
-                            .label("×")
-                            .accessibility_label(self.desktop_close_label)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ItemScreenEvent::Close))),
+                        Button::new(if rich_mobile {
+                            "mobile-rich-close"
+                        } else {
+                            "desktop-my-work-item-close"
+                        })
+                        .ghost()
+                        .label("×")
+                        .w(px(25.))
+                        .h(px(34.))
+                        .p_0()
+                        .text_size(px(24.))
+                        .accessibility_label(if rich_mobile {
+                            "Close item panel"
+                        } else {
+                            self.desktop_close_label
+                        })
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ItemScreenEvent::ClosePane))),
                     )
                     .child(
                         div()
@@ -1093,8 +1165,9 @@ impl ItemScreen {
                             .test_support()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(24.))
+                            .line_height(gpui_kit::relative(1.4))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     ),
             )
@@ -1106,9 +1179,23 @@ impl ItemScreen {
                     .px_4()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(tab("desktop-item-updates", updates_label, ItemTab::Updates))
+                    .id("item-pane-tabs")
+                    .overflow_x_scroll()
                     .child(tab(
-                        "desktop-item-files",
+                        if rich_mobile {
+                            "mobile-rich-updates"
+                        } else {
+                            "desktop-item-updates"
+                        },
+                        updates_label,
+                        ItemTab::Updates,
+                    ))
+                    .child(tab(
+                        if rich_mobile {
+                            "mobile-rich-files"
+                        } else {
+                            "desktop-item-files"
+                        },
                         "Files".to_owned(),
                         ItemTab::Files,
                     ))
@@ -1133,25 +1220,78 @@ impl ItemScreen {
                     .id("desktop-item-scroll")
                     .flex_1()
                     .min_h_0()
-                    .when(self.tab == ItemTab::Updates, |body| body.flex().flex_col())
-                    .p_4()
+                    .when(updates_selected, |body| body.flex().flex_col())
+                    .pt(px(30.))
+                    .px(px(16.))
+                    .pb(px(60.))
                     .track_scroll(&self.scroll)
-                    .when(self.tab != ItemTab::Updates, |body| {
-                        body.overflow_y_scroll()
-                    })
-                    .child(if self.preview.is_none() {
-                        self.state_layer(cx).into_any_element()
-                    } else {
-                        self.tab_body(cx)
-                    }),
+                    .when(!updates_selected, |body| body.overflow_y_scroll())
+                    .child(body),
             )
+    }
+
+    fn mobile_rich_item(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.current_title();
+        let pane = self.item_pane(true, cx).into_any_element();
+        div()
+            .id("mobile-rich-item")
+            .test_support()
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .pt(self.safe_top)
+            .pb(self.safe_bottom)
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(64.))
+                    .px_4()
+                    .gap_2()
+                    .child(
+                        Button::new("mobile-rich-back")
+                            .ghost()
+                            .label("←")
+                            .accessibility_label("Go back")
+                            .on_click(cx.listener(|screen, _, window, cx| {
+                                screen.dismiss_updates(window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(20.))
+                            .child(title.clone()),
+                    )
+                    .child(
+                        Button::new("mobile-rich-options")
+                            .ghost()
+                            .label("⋯")
+                            .accessibility_label("Item options")
+                            .on_click(
+                                cx.listener(|screen, _, window, cx| {
+                                    screen.open_options(window, cx)
+                                }),
+                            ),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(pane))
     }
 }
 
 impl Render for ItemScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.desktop {
-            return self.desktop_drawer(cx).into_any_element();
+            return self.item_pane(false, cx).into_any_element();
+        }
+        if self.updates.read(cx).rich_composing() {
+            return self.mobile_rich_item(cx).into_any_element();
         }
         if self.updates.read(cx).composing() {
             return div()
@@ -2536,7 +2676,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn item_updates_dock_preserves_origin_tabs_and_hides_while_a_thread_is_visible(
+    fn item_updates_dock_preserves_cancel_origin_opens_accepted_updates_and_hides_in_threads(
         cx: &mut TestAppContext,
     ) {
         let fixture = Fixture::new([Ok(snapshot())]);
@@ -2603,11 +2743,15 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(
                 screen.read(cx).tab,
-                ItemTab::Files,
-                "accepted save closes only the composer"
+                ItemTab::Updates,
+                "accepted save shows the saved message in Updates"
             );
-            assert!(window.find("mobile-item-tab-files").visible());
-            window.click("mobile-item-tab-updates", cx);
+            assert!(window.find("mobile-item-tab-updates").visible());
+            assert!(
+                window
+                    .find(format!("update-{}", fixture.posted.borrow()[0].id))
+                    .visible()
+            );
             window.click(format!("update-reply-{root}"), cx);
             window.click("updates-cancel", cx);
             assert!(window.find("updates-thread-back").visible());
@@ -2619,6 +2763,98 @@ mod tests {
             assert!(window.find("updates-write").visible());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn item_mobile_rich_context_returns_to_origin_and_retains_native_draft(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let (window, screen) = visit(cx, fixture);
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-files", cx);
+            window.click("mobile-item-write-update", cx);
+            window.click("input-state", cx);
+            window.input("Native draft", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(window.find("input-state").value(), Some("Native draft"));
+            window.click("updates-formatting", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("updates-rich-keep-writing", cx);
+            assert!(!screen.read(cx).updates.read(cx).rich_composing());
+            assert!(window.find("input-state").visible());
+            assert_eq!(window.find("input-state").value(), Some("Native draft"));
+            window.click("updates-formatting", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("updates-rich-open", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("mobile-rich-item").visible());
+            assert_eq!(screen.read(cx).tab, ItemTab::Files);
+            window.click("mobile-rich-files", cx);
+            assert!(window.find("mobile-rich-item").visible());
+            assert!(screen.read(cx).rich_files);
+            window.click("mobile-rich-back", cx);
+            assert!(window.find("mobile-rich-item").visible());
+            assert!(!screen.read(cx).rich_files);
+            window.click("mobile-rich-files", cx);
+            window.click("mobile-rich-updates", cx);
+            assert!(!screen.read(cx).rich_files);
+            window.click("mobile-rich-back", cx);
+            assert_eq!(screen.read(cx).tab, ItemTab::Files);
+            assert!(window.find("mobile-item-tab-files").visible());
+            window.click("mobile-item-write-update", cx);
+            assert_eq!(window.find("input-state").value(), Some("Native draft"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rich_item_close_exits_the_item_while_back_only_leaves_the_rich_files_tab(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, screen) = visit(cx, Fixture::new([Ok(snapshot())]));
+        let closed = Rc::new(Cell::new(0));
+        let _subscription = cx.update(|cx| {
+            let closed = closed.clone();
+            cx.subscribe(&screen, move |_, event: &ItemScreenEvent, _| {
+                if matches!(event, ItemScreenEvent::ClosePane) {
+                    closed.set(closed.get() + 1);
+                }
+            })
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-files", cx);
+            window.click("mobile-item-write-update", cx);
+            window.click("updates-formatting", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-rich-files", cx);
+            window.click("mobile-rich-back", cx);
+            assert!(window.find("mobile-rich-item").visible());
+            assert!(!screen.read(cx).rich_files);
+            window.click("mobile-rich-files", cx);
+            window.click("mobile-rich-close", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(closed.get(), 1);
     }
 
     #[gpui_kit::test]
@@ -3158,7 +3394,7 @@ mod tests {
                 let label = match event {
                     ItemScreenEvent::OpenActivity { .. } => "activity",
                     ItemScreenEvent::ExtractionSaved { .. } => "extraction-saved",
-                    ItemScreenEvent::Close => "close",
+                    ItemScreenEvent::Close | ItemScreenEvent::ClosePane => "close",
                 };
                 observed.borrow_mut().push(label);
             })
