@@ -38,8 +38,12 @@ impl KanbanState {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
-    use gpui_kit::{TestAppContext, test::TestWindowExt};
+    use gpui_kit::{
+        TestAppContext,
+        test::{TestEventExt, TestWindowExt},
+    };
     use serde_json::json;
+    use std::{cell::Cell, rc::Rc};
 
     fn mount(table: &Entity<Table>, w: &mut Window, cx: &mut App) -> Entity<ViewScreen> {
         mount_ids(table, 901, 502, w, cx)
@@ -514,6 +518,143 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn kanban_pointer_drops_resolve_current_cards_and_cancel_without_writes(
+        cx: &mut TestAppContext,
+    ) {
+        for mode in [
+            "latest",
+            "removed",
+            "scope",
+            "same_lane",
+            "busy",
+            "view",
+            "escape",
+            "outside",
+            "read_only",
+        ] {
+            let (window, table) =
+                crate::groups::tests::visit_titles(cx, mode != "read_only", ["Ink", "Sketch"]);
+            cx.simulate_window_resize(window, gpui_kit::size(px(1200.), px(900.)));
+            let writes = Rc::new(Cell::new(0));
+            let card_title = if mode == "latest" {
+                "A long Kanban card title that wraps across several lines while retaining its People field and actions"
+            } else {
+                "Card 1"
+            };
+            cx.update_window(window, |_, w, cx| {
+                let screen = mount(&table, w, cx);
+                screen.update(cx, |screen, cx| {
+                    let mut report = screen.kanban.report.clone().unwrap();
+                    report.cards.truncate(1);
+                    report.cards[0].name = card_title.into();
+                    report.cards[0].people = vec![Uuid::from_u128(1000).to_string()];
+                    report.people_column_id = Some(Uuid::from_u128(600));
+                    report.people_column_name = Some("People".into());
+                    report.lanes[0].total = 1;
+                    report.matched_items = 1;
+                    screen.accept_kanban_report(screen.generation, Ok(report), w, cx);
+                    let person = serde_json::from_value(json!({"id":Uuid::from_u128(1000).to_string(),"name":"Alice Example","label":"Alice Example","kind":"person","eligible":true})).unwrap();
+                    screen.kanban.people.insert(Uuid::from_u128(1000).to_string(), person);
+                });
+                table.update(cx, |table, _| {
+                    let mut columns = crate::groups::columns::tests::snapshot(160);
+                    columns.cells.clear();
+                    let window = boardcraft_mobile_edit_client::TableWindow {
+                        offset: 0, board_revision: columns.board_revision, view_revision: 1,
+                        search_revision: None, items: Vec::new(), columns, status: None,
+                    };
+                    table.binding = session::Session::with_windowed_status_for_tests(
+                        table.read.clone(), window, None,
+                        (Uuid::from_u128(502), Uuid::from_u128(1), boardcraft_mobile_edit_client::StatusEdit {
+                            revision: 9, value: None, operation_id: None,
+                        }), Err(EditError::Conflict), writes.clone(),
+                    );
+                });
+                w.render_frame(cx);
+                let card = w.find(format!("kanban-card-{}", Uuid::from_u128(1))).bounds();
+                let start = card.origin + gpui_kit::point(px(4.), px(4.));
+                let moved = start + gpui_kit::point(px(20.), px(12.));
+                w.pointer_move(start, None, cx);
+                w.pointer_down(start, MouseButton::Left, cx);
+                w.pointer_move(moved, Some(MouseButton::Left), cx);
+                assert_eq!(cx.has_active_drag(), mode != "read_only", "{mode}");
+                if mode == "read_only" {
+                    w.pointer_up(moved, MouseButton::Left, cx);
+                    return;
+                }
+                let ghost = w.find(format!("kanban-drag-card-{}", Uuid::from_u128(1)));
+                let ghost_label = format!("{card_title} · Working on it");
+                assert_eq!(ghost.label(), Some(ghost_label.as_str()));
+                let ghost = ghost.bounds();
+                assert!((ghost.size.width - card.size.width).abs() < px(1.));
+                assert!((ghost.size.height - card.size.height).abs() < px(1.));
+                assert!((ghost.left() - card.left()).abs() < px(1.));
+                assert!((ghost.top() - card.top()).abs() < px(1.));
+                let title = w.find(format!("kanban-drag-title-{}", Uuid::from_u128(1)));
+                assert_eq!(title.label(), Some(card_title));
+                let live_title = w.find(format!("kanban-title-{}", Uuid::from_u128(1))).bounds();
+                assert!((title.bounds().size.width - live_title.size.width).abs() < px(1.));
+                assert!((title.bounds().size.height - live_title.size.height).abs() < px(1.));
+                if mode == "latest" {
+                    assert!(title.bounds().size.height > px(30.), "the drag fixture actually wraps its title");
+                }
+                assert_ne!(title.role(), Some(Role::Link));
+                for action in ["updates", "options"] {
+                    let inert = w.find(format!("kanban-drag-{action}-{}", Uuid::from_u128(1)));
+                    assert_ne!(inert.role(), Some(Role::Button));
+                    let inert = inert.bounds();
+                    let live = w.find(format!("kanban-{action}-{}", Uuid::from_u128(1))).bounds();
+                    assert!((inert.size.width - px(20.)).abs() < px(1.));
+                    assert!((inert.size.height - px(20.)).abs() < px(1.));
+                    assert!((inert.size.width - live.size.width).abs() < px(1.));
+                    assert!((inert.size.height - live.size.height).abs() < px(1.));
+                }
+                assert_eq!(w.find(format!("kanban-drag-people-field-{}", Uuid::from_u128(1))).label(), Some("People"));
+                assert_eq!(w.find(format!("kanban-drag-person-{}-{}", Uuid::from_u128(1), Uuid::from_u128(1000))).label(), Some("Alice Example"));
+                let target = if mode == "outside" {
+                    gpui_kit::point(px(1190.), px(890.))
+                } else {
+                    let id = if mode == "same_lane" { "kanban-lane-working" } else { "kanban-lane-" };
+                    w.find(id).bounds().center()
+                };
+                screen.update(cx, |screen, cx| {
+                    let mut report = screen.kanban.report.clone().unwrap();
+                    report.cards[0].revision = 9;
+                    if mode == "removed" {
+                        report.cards.clear();
+                        report.lanes[0].total = 0;
+                        report.matched_items = 0;
+                    }
+                    screen.accept_kanban_report(screen.generation, Ok(report), w, cx);
+                });
+                if mode == "view" { mount_ids(&table, 902, 502, w, cx); }
+                if mode == "scope" {
+                    screen.update(cx, |screen, cx| screen.set_query("No matching card".into(), ViewFilters::default(), Duration::ZERO, w, cx));
+                }
+                if mode == "busy" { table.update(cx, |table, _| table.pending = true); }
+                w.render_frame(cx);
+                w.pointer_move(target, Some(MouseButton::Left), cx);
+                let ghost = w.find(format!("kanban-drag-card-{}", Uuid::from_u128(1))).bounds();
+                let expected = target - (moved - card.origin);
+                assert!((ghost.left() - expected.x).abs() < px(1.), "{mode}: horizontal drag offset");
+                assert!((ghost.top() - expected.y).abs() < px(1.), "{mode}: vertical drag offset");
+                if mode == "escape" {
+                    w.press("escape", cx);
+                    assert!(!cx.has_active_drag(), "Escape clears the actual card drag");
+                }
+                w.pointer_up(target, MouseButton::Left, cx);
+                assert!(!cx.has_active_drag());
+            }).unwrap();
+            cx.run_until_parked();
+            assert_eq!(
+                writes.get(),
+                usize::from(mode == "latest"),
+                "{mode}: only a current-card cross-lane drop writes"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
     fn kanban_native_touch_pans_lanes_and_settings_block_the_background(cx: &mut TestAppContext) {
         fn pan(w: &mut Window, start: Point<Pixels>, cx: &mut App) {
             for (phase, dx, time) in [
@@ -545,8 +686,9 @@ mod tests {
             let screen = mount(&table, w, cx);
             screen.update(cx, |screen, cx| {
                 let report = screen.kanban.report.as_mut().unwrap();
-                report.cards.clear();
-                report.lanes[0].total = 0;
+                report.cards.truncate(1);
+                report.lanes[0].total = 1;
+                report.matched_items = 1;
                 cx.notify();
             });
             w.render_frame(cx);
@@ -555,8 +697,13 @@ mod tests {
                 "fixed-width lanes must contribute their real content width to the scroll owner"
             );
             let lane = w.find("kanban-lane-working").bounds();
+            let card = w
+                .find(format!("kanban-card-{}", Uuid::from_u128(1)))
+                .bounds();
+            let start = gpui_kit::point(card.right() - px(18.), card.center().y);
+            assert!(card.contains(&start) && start.x < w.viewport_size().width);
             let parent_y = table.read(cx).scroll.offset().y;
-            pan(w, lane.origin + gpui_kit::point(px(220.), px(110.)), cx);
+            pan(w, start, cx);
             assert!(screen.read(cx).kanban.scroll.offset().x < px(0.));
             assert!(w.find("kanban-lane-working").bounds().left() < lane.left());
             assert_eq!(table.read(cx).scroll.offset().y, parent_y);
@@ -637,16 +784,194 @@ struct LaneEntry {
     _events: Subscription,
 }
 #[derive(Clone)]
-struct DragCard(VisualItem);
-impl Render for DragCard {
+struct DragCard {
+    board: Uuid,
+    view: Uuid,
+    card: VisualItem,
+    lane: KanbanLane,
+    people_column: Option<String>,
+    people: HashMap<String, boardcraft_mobile_edit_client::ViewPrincipal>,
+    width: Rc<RefCell<Pixels>>,
+}
+struct KanbanDragImage {
+    drag: DragCard,
+    width: Pixels,
+    _escape: Subscription,
+}
+impl Render for KanbanDragImage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .p_2()
-            .rounded_md()
-            .bg(cx.theme().background)
-            .shadow_sm()
-            .child(self.0.name.clone())
+        let id = self.drag.card.id;
+        let icon = |name, part: &str| {
+            div()
+                .id(key(format!("kanban-drag-{part}-{id}")))
+                .test_support()
+                .size(rems(1.25))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(rems(0.125))
+                .child(gpui_kit::component::Icon::new(name).size(rems(0.75)))
+        };
+        kanban_card_content(
+            "kanban-drag",
+            &self.drag.card,
+            &self.drag.lane.name,
+            self.drag.people_column.as_deref(),
+            &self.drag.people,
+            div()
+                .w_full()
+                .min_w_0()
+                .px_1()
+                .py(rems(0.1875))
+                .font_medium()
+                .text_size(rems(0.8125))
+                .text_color(cx.theme().foreground)
+                .child(self.drag.card.name.clone())
+                .into_any_element(),
+            icon(IconName::MessageSquare, "updates").into_any_element(),
+            icon(IconName::Ellipsis, "options").into_any_element(),
+            cx,
+        )
+        .w(self.width)
     }
+}
+
+fn kanban_card_content(
+    prefix: &str,
+    card: &VisualItem,
+    lane: &str,
+    people_column: Option<&str>,
+    principals: &HashMap<String, boardcraft_mobile_edit_client::ViewPrincipal>,
+    title: AnyElement,
+    updates: AnyElement,
+    options: AnyElement,
+    cx: &App,
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
+    let mut body = div()
+        .id(key(format!("{prefix}-card-{}", card.id)))
+        .test_support()
+        .role(Role::Group)
+        .aria_label(format!("{} · {lane}", card.name))
+        .font_family(map_font(cx))
+        .p_2()
+        .rounded_sm()
+        .bg(cx.theme().background)
+        .shadow_sm()
+        .min_w_0()
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .child(
+                    div()
+                        .id(key(format!("{prefix}-title-{}", card.id)))
+                        .test_support()
+                        .aria_label(card.name.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .child(title),
+                )
+                .child(updates)
+                .child(options),
+        );
+    if let Some(name) = people_column {
+        let people = card.people.iter().map(|id| {
+            let person = principals.get(id);
+            let name = person
+                .filter(|person| !person.name.is_empty())
+                .map(|person| person.name.clone())
+                .unwrap_or_else(|| {
+                    if id == "monday:unknown" {
+                        "Unknown source person".into()
+                    } else if let Some(team) = id.strip_prefix("monday:team:") {
+                        format!("Monday team {team}")
+                    } else if let Some(person) = id.strip_prefix("monday:") {
+                        format!("Monday person {person}")
+                    } else if id.starts_with("team:") {
+                        "Unavailable team".into()
+                    } else {
+                        id.clone()
+                    }
+                });
+            let initials = person
+                .filter(|person| !person.name.trim().is_empty())
+                .map_or_else(|| "?".into(), |person| crate::home::initials(&person.name));
+            let team = id.starts_with("team:")
+                || id.starts_with("monday:team:")
+                || person.is_some_and(|person| person.kind.eq_ignore_ascii_case("team"));
+            div()
+                .id(key(format!("{prefix}-person-{}-{id}", card.id)))
+                .test_support()
+                .aria_label(name)
+                .child(
+                    gpui_kit::base::Avatar::new()
+                        .size(rems(1.5625))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(crate::theme::view_person_tint(id))
+                        .text_color(if id.starts_with("monday:") {
+                            crate::theme::view_lane_foreground()
+                        } else {
+                            cx.theme().background
+                        })
+                        .text_xs()
+                        .font_bold()
+                        .fallback(
+                            gpui_kit::base::AvatarFallback::new()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(team, |fallback| {
+                                    fallback.child(
+                                        gpui_kit::component::Icon::new(IconName::Users)
+                                            .size(rems(1.25)),
+                                    )
+                                })
+                                .when(!team, |fallback| fallback.child(initials)),
+                        ),
+                )
+        });
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(rems(0.1875))
+                .mt_3()
+                .text_xs()
+                .child(
+                    div()
+                        .w(rems(4.6875))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(rems(0.3125))
+                        .text_size(rems(0.6875))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(gpui_kit::component::Icon::new(IconName::User).size(rems(0.875)))
+                        .child(name.to_owned()),
+                )
+                .child(
+                    div()
+                        .id(key(format!("{prefix}-people-field-{}", card.id)))
+                        .test_support()
+                        .aria_label(name.to_owned())
+                        .flex_1()
+                        .min_h(rems(2.125))
+                        .p_1()
+                        .bg(cx.theme().muted)
+                        .flex()
+                        .flex_wrap()
+                        .gap(rems(0.1875))
+                        .children(people),
+                ),
+        );
+    }
+    body
 }
 
 impl ViewScreen {
@@ -1155,6 +1480,28 @@ impl ViewScreen {
         }));
         cx.notify();
     }
+    fn current_drop_card(&self, drag: &DragCard, target: &str) -> Option<VisualItem> {
+        if drag.board != self.board
+            || drag.view != self.view.id
+            || !self.is_kanban()
+            || self.kanban.scope.as_ref() != Some(&self.settings_snapshot())
+        {
+            return None;
+        }
+        let report = self.kanban.report.as_ref()?;
+        if report.board_id != self.board
+            || report.view_id != self.view.id
+            || report.view_revision != self.view.revision
+            || !report.lanes.iter().any(|lane| lane.id == target)
+        {
+            return None;
+        }
+        report
+            .cards
+            .iter()
+            .find(|card| card.id == drag.card.id)
+            .cloned()
+    }
     fn kanban_card(
         &self,
         card: &VisualItem,
@@ -1164,187 +1511,121 @@ impl ViewScreen {
     ) -> AnyElement {
         let id = card.id;
         let title = card.name.clone();
-        let board = self.board;
         let editable = self.kanban_editable(cx);
         let key_card = card.clone();
         let options_card = card.clone();
         let options_owner = self.owner.clone();
         let card_focus = self.kanban.focuses[&id].clone();
-        let mut heading = div().flex().items_start().gap_2().child(
-            Link::new(key(format!("kanban-card-link-{id}")))
-                .href(format!(
-                    "{}/pulses/{id}",
-                    crate::workspace::BoardDestination::view(board, Some(self.view.id)).web_path()
-                ))
-                .child(title.clone())
-                .flex_1()
-                .min_w_0()
-                .px_1()
-                .py(rems(0.1875))
-                .font_medium()
-                .text_size(rems(0.8125))
-                .text_color(cx.theme().foreground)
-                .hover(|style| style.text_color(cx.theme().primary).text_decoration_1())
-                .on_click(cx.listener(move |owner, event, _, cx| {
-                    owner.activate_item_link(id, title.clone(), event, cx)
-                })),
-        );
+        let title = Link::new(key(format!("kanban-card-link-{id}")))
+            .href(format!(
+                "{}/pulses/{id}",
+                crate::workspace::BoardDestination::view(self.board, Some(self.view.id)).web_path()
+            ))
+            .child(title.clone())
+            .w_full()
+            .min_w_0()
+            .px_1()
+            .py(rems(0.1875))
+            .font_medium()
+            .text_size(rems(0.8125))
+            .text_color(cx.theme().foreground)
+            .hover(|style| style.text_color(cx.theme().primary).text_decoration_1())
+            .on_click(cx.listener(move |owner, event, _, cx| {
+                owner.activate_item_link(id, title.clone(), event, cx)
+            }))
+            .into_any_element();
         let update_title = card.name.clone();
-        heading = heading
-            .child(
-                Button::new(format!("kanban-updates-{id}"))
-                    .icon(IconName::MessageSquare)
-                    .accessibility_label(format!("Open updates for {}", card.name))
-                    .ghost()
-                    .xsmall()
-                    .p(rems(0.125))
-                    .on_click(cx.listener(move |owner, _, _, cx| {
-                        owner.open_item(id, update_title.clone(), cx)
-                    })),
+        let updates = Button::new(format!("kanban-updates-{id}"))
+            .icon(IconName::MessageSquare)
+            .accessibility_label(format!("Open updates for {}", card.name))
+            .ghost()
+            .xsmall()
+            .p(rems(0.125))
+            .on_click(
+                cx.listener(move |owner, _, _, cx| owner.open_item(id, update_title.clone(), cx)),
             )
-            .child(
-                Button::new(format!("kanban-options-{id}"))
-                    .icon(IconName::Ellipsis)
-                    .accessibility_label(format!("Options for {}", card.name))
-                    .ghost()
-                    .xsmall()
-                    .p(rems(0.125))
-                    .dropdown_menu(move |menu, _, cx| {
-                        if let Some(owner) = options_owner.upgrade() {
-                            owner.update(cx, |owner, cx| {
-                                owner.kanban_item_menu(menu, &options_card, cx)
-                            })
-                        } else {
-                            menu
+            .into_any_element();
+        let options = Button::new(format!("kanban-options-{id}"))
+            .icon(IconName::Ellipsis)
+            .accessibility_label(format!("Options for {}", card.name))
+            .ghost()
+            .xsmall()
+            .p(rems(0.125))
+            .dropdown_menu(move |menu, _, cx| {
+                if let Some(owner) = options_owner.upgrade() {
+                    owner.update(cx, |owner, cx| {
+                        owner.kanban_item_menu(menu, &options_card, cx)
+                    })
+                } else {
+                    menu
+                }
+            })
+            .into_any_element();
+        let width = Rc::new(RefCell::new(px(0.)));
+        let measured = width.clone();
+        let drag = DragCard {
+            board: self.board,
+            view: self.view.id,
+            card: card.clone(),
+            lane: lane.clone(),
+            people_column: people_column.map(str::to_owned),
+            people: card
+                .people
+                .iter()
+                .filter_map(|id| {
+                    self.kanban
+                        .people
+                        .get(id)
+                        .map(|person| (id.clone(), person.clone()))
+                })
+                .collect(),
+            width,
+        };
+        kanban_card_content(
+            "kanban",
+            card,
+            &lane.name,
+            people_column,
+            &self.kanban.people,
+            title,
+            updates,
+            options,
+            cx,
+        )
+        .track_focus(&self.kanban.focuses[&id])
+        .on_mouse_down(MouseButton::Left, move |_, w, cx| card_focus.focus(w, cx))
+        .focus_visible(|style| style.border_1().border_color(cx.theme().ring))
+        .on_key_down(cx.listener(move |owner, event: &KeyDownEvent, w, cx| {
+            if event.keystroke.modifiers.alt
+                && matches!(event.keystroke.key.as_str(), "left" | "right")
+                && owner.move_kanban_card(
+                    key_card.clone(),
+                    if event.keystroke.key == "left" { -1 } else { 1 },
+                    w,
+                    cx,
+                )
+            {
+                w.prevent_default();
+                cx.stop_propagation();
+            }
+        }))
+        .when(editable, |body| {
+            body.cursor_grab().on_drag(drag, |drag, _, _, cx| {
+                let drag = drag.clone();
+                let width = *drag.width.borrow();
+                cx.new(|cx| KanbanDragImage {
+                    drag,
+                    width,
+                    _escape: cx.intercept_keystrokes(|event, w, cx| {
+                        if event.keystroke.key == "escape" && cx.stop_active_drag(w) {
+                            cx.stop_propagation();
+                            w.prevent_default();
                         }
                     }),
-            );
-        let mut body = div()
-            .id(key(format!("kanban-card-{id}")))
-            .test_support()
-            .role(Role::Group)
-            .aria_label(format!("{} · {}", card.name, lane.name))
-            .p_2()
-            .rounded_sm()
-            .bg(cx.theme().background)
-            .shadow_sm()
-            .min_w_0()
-            .track_focus(&self.kanban.focuses[&id])
-            .on_mouse_down(MouseButton::Left, move |_, w, cx| card_focus.focus(w, cx))
-            .focus_visible(|style| style.border_1().border_color(cx.theme().ring))
-            .on_key_down(cx.listener(move |owner, event: &KeyDownEvent, w, cx| {
-                if event.keystroke.modifiers.alt
-                    && matches!(event.keystroke.key.as_str(), "left" | "right")
-                {
-                    if owner.move_kanban_card(
-                        key_card.clone(),
-                        if event.keystroke.key == "left" { -1 } else { 1 },
-                        w,
-                        cx,
-                    ) {
-                        w.prevent_default();
-                        cx.stop_propagation();
-                    }
-                }
-            }))
-            .child(heading);
-        if let Some(name) = people_column {
-            let people = card.people.iter().map(|id| {
-                let person = self.kanban.people.get(id);
-                let name = person
-                    .filter(|person| !person.name.is_empty())
-                    .map(|person| person.name.clone())
-                    .unwrap_or_else(|| {
-                        if id == "monday:unknown" {
-                            "Unknown source person".into()
-                        } else if let Some(team) = id.strip_prefix("monday:team:") {
-                            format!("Monday team {team}")
-                        } else if let Some(person) = id.strip_prefix("monday:") {
-                            format!("Monday person {person}")
-                        } else if id.starts_with("team:") {
-                            "Unavailable team".into()
-                        } else {
-                            id.clone()
-                        }
-                    });
-                let initials = person
-                    .filter(|person| !person.name.trim().is_empty())
-                    .map_or_else(|| "?".into(), |person| crate::home::initials(&person.name));
-                let team = id.starts_with("team:")
-                    || id.starts_with("monday:team:")
-                    || person.is_some_and(|person| person.kind.eq_ignore_ascii_case("team"));
-                div()
-                    .id(key(format!("kanban-person-{}-{id}", card.id)))
-                    .aria_label(name.to_owned())
-                    .child(
-                        gpui_kit::base::Avatar::new()
-                            .size(rems(1.5625))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .bg(crate::theme::view_person_tint(id))
-                            .text_color(if id.starts_with("monday:") {
-                                crate::theme::view_lane_foreground()
-                            } else {
-                                cx.theme().background
-                            })
-                            .text_xs()
-                            .font_bold()
-                            .fallback(
-                                gpui_kit::base::AvatarFallback::new()
-                                    .size_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(team, |fallback| {
-                                        fallback.child(
-                                            gpui_kit::component::Icon::new(IconName::Users)
-                                                .size(rems(1.25)),
-                                        )
-                                    })
-                                    .when(!team, |fallback| fallback.child(initials)),
-                            ),
-                    )
-            });
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(rems(0.1875))
-                    .mt_3()
-                    .text_xs()
-                    .child(
-                        div()
-                            .w(rems(4.6875))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(rems(0.3125))
-                            .text_size(rems(0.6875))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(gpui_kit::component::Icon::new(IconName::User).size(rems(0.875)))
-                            .child(name.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h(rems(2.125))
-                            .p_1()
-                            .bg(cx.theme().muted)
-                            .flex()
-                            .flex_wrap()
-                            .gap(rems(0.1875))
-                            .children(people),
-                    ),
-            );
-        }
-        body.when(editable, |body| {
-            body.cursor_grab()
-                .on_drag(DragCard(card.clone()), |card, _, _, cx| {
-                    cx.new(|_| card.clone())
                 })
+            })
         })
+        .on_prepaint(move |bounds, _, _| *measured.borrow_mut() = bounds.size.width)
         .into_any_element()
     }
     pub(super) fn render_kanban(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1527,7 +1808,11 @@ impl ViewScreen {
                 .flex_none()
                 .min_h(rems(15.125))
                 .rounded_lg()
-                .bg(cx.theme().muted)
+                .bg(if cx.theme().mode.is_dark() {
+                    cx.theme().muted
+                } else {
+                    cx.theme().background
+                })
                 .overflow_hidden()
                 .child(
                     div()
@@ -1559,8 +1844,12 @@ impl ViewScreen {
                     .drag_over::<DragCard>(|style, _, _, cx| {
                         style.border_2().border_color(cx.theme().primary)
                     })
-                    .on_drop(cx.listener(move |owner, card: &DragCard, w, cx| {
-                        owner.change_kanban_status(card.0.clone(), label.clone(), w, cx)
+                    .on_drop(cx.listener(move |owner, drag: &DragCard, w, cx| {
+                        if let Some(card) =
+                            owner.current_drop_card(drag, label.as_deref().unwrap_or(""))
+                        {
+                            owner.change_kanban_status(card, label.clone(), w, cx);
+                        }
                     }))
             });
             if can_add {
