@@ -519,8 +519,14 @@ impl ViewScreen {
                     ),
             );
         }
-        if (line || stacked) && widget.series.len() > 1 {
-            let mut legend = div().flex().flex_wrap().gap(rems(0.875)).my_2();
+        if stacked || (line && widget.series.len() > 1) {
+            let mut legend = div()
+                .id(key_id(&format!("{key}-series-legend")))
+                .test_support()
+                .flex()
+                .flex_wrap()
+                .gap(rems(0.875))
+                .my_2();
             for (index, series) in widget
                 .series
                 .iter()
@@ -530,16 +536,27 @@ impl ViewScreen {
             {
                 legend = legend.child(
                     div()
+                        .id(key_id(&format!("{key}-series-legend-{}", series.id)))
+                        .test_support()
                         .flex()
                         .items_center()
                         .gap(rems(0.3125))
                         .text_xs()
-                        .child(div().size(rems(0.625)).rounded(rems(0.125)).bg(color(
-                            &series.color,
-                            index,
-                            cx,
-                        )))
-                        .child(series.name.clone()),
+                        .child(
+                            div()
+                                .id(key_id(&format!("{key}-series-legend-{}-swatch", series.id)))
+                                .test_support()
+                                .size(rems(0.625))
+                                .rounded(rems(0.125))
+                                .bg(color(&series.color, index, cx)),
+                        )
+                        .child(
+                            div()
+                                .id(key_id(&format!("{key}-series-legend-{}-label", series.id)))
+                                .test_support()
+                                .aria_label(series.name.clone())
+                                .child(series.name.clone()),
+                        ),
                 );
             }
             body = body.child(legend);
