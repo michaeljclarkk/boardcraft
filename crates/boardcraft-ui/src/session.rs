@@ -41,6 +41,10 @@ use uuid::Uuid;
 
 #[cfg(not(target_family = "wasm"))]
 mod native;
+#[cfg(windows)]
+pub use native::read_rich_clipboard as native_rich_clipboard;
+#[cfg(windows)]
+pub use native::write_rich_clipboard as native_write_rich_clipboard;
 #[cfg(not(target_family = "wasm"))]
 pub use native::{
     NativeSessionTransport, native_file_picker, native_file_saver, native_selected_files,
@@ -116,6 +120,25 @@ impl SelectedFile {
         (self.read)(limit)
     }
 }
+
+/// Raw content from an actual paste gesture. Interpretation and insertion are
+/// owned by the shared editor; shells only expose the OS clipboard formats.
+#[derive(Clone, Default)]
+pub struct ClipboardPaste {
+    pub text: String,
+    pub html: Option<String>,
+    pub files: Vec<SelectedFile>,
+    /// Formats such as a Windows DIB need background conversion before the
+    /// resulting file has a truthful name and byte length. Reuse the normal
+    /// file-selection future; the shared editor retains all insertion state.
+    pub deferred_files: Option<Rc<dyn Fn() -> FilePickFuture>>,
+}
+
+pub type RichPasteCallback = Rc<dyn Fn(ClipboardPaste) -> bool>;
+
+/// `false` prepares the focused selection. `true` commits a cut only after
+/// the shell has successfully written both clipboard representations.
+pub type RichCopyCallback = Rc<dyn Fn(bool) -> Option<ClipboardPaste>>;
 
 /// One accepted file read handed to the shell's save-path adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,12 +304,24 @@ pub trait BoardTransport: AutomationTransport {
     ) -> BoardFuture<ConnectionCell> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn captured_item_activity(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: u32,
+        _: String,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::CapturedActivityPage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn read_conversation(
         &self,
         _: Uuid,
         _: Uuid,
         _: u32,
     ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn item_update_email(&self, _: Uuid, _: Uuid) -> BoardFuture<String> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn save_post(
@@ -587,6 +622,11 @@ pub struct Session {
     file_picker: Option<Rc<FilePicker>>,
     file_saver: Option<Rc<FileSaver>>,
     text_clipboard_writer: Option<Rc<TextClipboardWriter>>,
+    async_text_clipboard_writer: Option<Rc<AsyncTextClipboardWriter>>,
+    rich_clipboard_reader: Option<Rc<RichClipboardReader>>,
+    rich_paste_events: Option<Rc<RichPasteEvents>>,
+    rich_clipboard_writer: Option<Rc<RichClipboardWriter>>,
+    rich_copy_events: Option<Rc<RichCopyEvents>>,
     image_decoder: Option<Rc<ImageDecoder>>,
     audio_out: Option<Rc<dyn crate::media::AudioOut>>,
 }
@@ -614,6 +654,11 @@ type ExternalUrlLauncher = dyn Fn(String) -> LocalBoxFuture<'static, Result<bool
 type FilePicker = dyn Fn(FilePickOptions, &mut gpui_kit::App) -> FilePickFuture;
 type FileSaver = dyn Fn(&mut gpui_kit::App, FileDownload) -> FileSaveFuture;
 type TextClipboardWriter = dyn Fn(&str) -> bool;
+type AsyncTextClipboardWriter = dyn Fn(String) -> LocalBoxFuture<'static, bool>;
+type RichClipboardReader = dyn Fn() -> Option<ClipboardPaste>;
+type RichPasteEvents = dyn Fn(RichPasteCallback) -> Option<Box<dyn std::any::Any>>;
+type RichClipboardWriter = dyn Fn(&ClipboardPaste) -> bool;
+type RichCopyEvents = dyn Fn(RichCopyCallback) -> Option<Box<dyn std::any::Any>>;
 type ImageDecoder = dyn Fn(String, Vec<u8>) -> ImageDecodeFuture;
 
 /// The browser context requested by the shared external-resource control.
@@ -924,6 +969,11 @@ impl Session {
             file_picker: None,
             file_saver: None,
             text_clipboard_writer: None,
+            async_text_clipboard_writer: None,
+            rich_clipboard_reader: None,
+            rich_paste_events: None,
+            rich_clipboard_writer: None,
+            rich_copy_events: None,
             image_decoder: None,
             audio_out: None,
         }
@@ -1065,13 +1115,114 @@ impl Session {
         self
     }
 
-    pub(crate) fn write_text_to_clipboard(&self, text: String, cx: &mut gpui_kit::App) -> bool {
-        let written = self
-            .text_clipboard_writer
+    pub fn with_async_text_clipboard_writer(
+        mut self,
+        write: impl Fn(String) -> LocalBoxFuture<'static, bool> + 'static,
+    ) -> Self {
+        self.async_text_clipboard_writer = Some(Rc::new(write));
+        self
+    }
+
+    pub(crate) fn copy_text_to_clipboard(
+        &self,
+        text: String,
+        cx: &mut gpui_kit::App,
+    ) -> LocalBoxFuture<'static, bool> {
+        match &self.async_text_clipboard_writer {
+            Some(write) => write(text),
+            None => {
+                let written = self.write_text_to_clipboard(text, cx);
+                Box::pin(async move { written })
+            }
+        }
+    }
+
+    pub fn with_rich_clipboard_reader(
+        mut self,
+        read: impl Fn() -> Option<ClipboardPaste> + 'static,
+    ) -> Self {
+        self.rich_clipboard_reader = Some(Rc::new(read));
+        self
+    }
+
+    /// Browser paste events carry HTML and lazy file handles during the actual
+    /// user gesture. Dropping the returned guard unregisters the OS listener.
+    pub fn with_rich_paste_events(
+        mut self,
+        subscribe: impl Fn(RichPasteCallback) -> Option<Box<dyn std::any::Any>> + 'static,
+    ) -> Self {
+        self.rich_paste_events = Some(Rc::new(subscribe));
+        self
+    }
+
+    pub(crate) fn read_rich_clipboard(&self, _: &BackgroundExecutor) -> Option<ClipboardPaste> {
+        self.rich_clipboard_reader.as_ref().and_then(|read| read())
+    }
+
+    pub fn with_rich_clipboard_writer(
+        mut self,
+        write: impl Fn(&ClipboardPaste) -> bool + 'static,
+    ) -> Self {
+        self.rich_clipboard_writer = Some(Rc::new(write));
+        self
+    }
+
+    /// Actual browser copy/cut events provide synchronous clipboard writes.
+    /// The guard unregisters them when the shared editor is dropped.
+    pub fn with_rich_copy_events(
+        mut self,
+        subscribe: impl Fn(RichCopyCallback) -> Option<Box<dyn std::any::Any>> + 'static,
+    ) -> Self {
+        self.rich_copy_events = Some(Rc::new(subscribe));
+        self
+    }
+
+    pub(crate) fn subscribe_rich_copy(
+        &self,
+        callback: RichCopyCallback,
+    ) -> Option<Box<dyn std::any::Any>> {
+        self.rich_copy_events
             .as_ref()
-            .is_none_or(|write| write(&text));
+            .and_then(|subscribe| subscribe(callback))
+    }
+
+    pub(crate) fn write_rich_clipboard(
+        &self,
+        content: &ClipboardPaste,
+        cx: &mut gpui_kit::App,
+    ) -> bool {
+        if let Some(write) = &self.rich_clipboard_writer {
+            return write(content);
+        }
+        if content.html.is_some() {
+            return false;
+        }
+        self.write_text_to_clipboard(content.text.clone(), cx)
+    }
+
+    pub(crate) async fn item_update_email(
+        &self,
+        board: Uuid,
+        item: Uuid,
+    ) -> Result<String, EditError> {
+        self.transport.item_update_email(board, item).await
+    }
+
+    pub(crate) fn subscribe_rich_paste(
+        &self,
+        callback: RichPasteCallback,
+    ) -> Option<Box<dyn std::any::Any>> {
+        self.rich_paste_events
+            .as_ref()
+            .and_then(|subscribe| subscribe(callback))
+    }
+
+    pub(crate) fn write_text_to_clipboard(&self, text: String, cx: &mut gpui_kit::App) -> bool {
+        if let Some(write) = &self.text_clipboard_writer {
+            return write(&text);
+        }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        written
+        true
     }
 
     /// Supplies the shell's still-image decoder. The browser registers the
@@ -1636,6 +1787,19 @@ pub(crate) async fn read_columns(
 ) -> Result<ColumnTable, EditError> {
     binding.transport.read_columns(board).await
 }
+pub(crate) async fn captured_item_activity(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    offset: u32,
+    search: String,
+) -> Result<boardcraft_mobile_edit_client::CapturedActivityPage, EditError> {
+    binding
+        .transport
+        .captured_item_activity(board, item, offset, search)
+        .await
+}
+
 pub(crate) async fn read_conversation(
     binding: &Session,
     board: Uuid,
@@ -2039,6 +2203,9 @@ impl BoardTransport for FileFixtureTransport {
         o: u32,
     ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
         self.fallback.read_conversation(b, i, o)
+    }
+    fn item_update_email(&self, b: Uuid, i: Uuid) -> BoardFuture<String> {
+        self.fallback.item_update_email(b, i)
     }
     fn save_post(
         &self,

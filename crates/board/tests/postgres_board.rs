@@ -28,6 +28,7 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
     .unwrap();
     store::migrate(&mut db).unwrap();
     store::migrate(&mut db).unwrap();
+    db.batch_execute("CREATE TABLE accounts(id uuid PRIMARY KEY,username text NOT NULL,email text NOT NULL,role text NOT NULL,active boolean NOT NULL)").unwrap();
     let board = BoardId::new(Uuid::new_v4()).unwrap();
     let item = ItemId::new(Uuid::new_v4()).unwrap();
     let author = Uuid::new_v4();
@@ -36,13 +37,13 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
     seed.add_item(item, "Conversation").unwrap();
     store::create_board(&mut db, &seed).unwrap();
     let mut tx = db.transaction().unwrap();
+    tx.execute("INSERT INTO accounts(id,username,email,role,active) VALUES($1,'Conversation author','conversation-author@example.test','member',true),($2,'Conversation peer','conversation-peer@example.test','member',true)", &[&author, &peer]).unwrap();
     let mut input = SavePost {
         id: Uuid::new_v4(),
         parent_id: None,
         item_revision: 1,
         body: "First **update**".into(),
         body_format: "markdown".into(),
-        mention_ids: Vec::new(),
         attachments: vec![PostAttachment {
             id: Uuid::new_v4(),
             name: "atomic.txt".into(),
@@ -84,7 +85,6 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
         item_revision: 1,
         body: String::new(),
         body_format: "markdown".into(),
-        mention_ids: Vec::new(),
         attachments: vec![PostAttachment {
             id: Uuid::new_v4(),
             name: "reply-only.txt".into(),
@@ -92,13 +92,18 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
         }],
     };
     posts::save(&mut tx, board, item, peer, false, &reply).unwrap();
+    let deliveries: i64 = tx.query_one("SELECT count(*) FROM notification_deliveries WHERE item_id=$1 AND recipient_id=$2 AND kind='reply'", &[&item.as_uuid(), &author]).unwrap().get(0);
+    assert_eq!(deliveries, 1);
+    posts::save(&mut tx, board, item, peer, false, &reply).unwrap();
+    let deliveries: i64 = tx.query_one("SELECT count(*) FROM notification_deliveries WHERE item_id=$1 AND recipient_id=$2 AND kind='reply'", &[&item.as_uuid(), &author]).unwrap().get(0);
+    assert_eq!(deliveries, 1, "retry must not enqueue another reply notice");
     let accepted = posts::read(&mut tx, board, item, peer, 0).unwrap();
     let attached_reply = accepted
         .posts
         .iter()
         .find(|post| post.id == reply.id)
         .unwrap();
-    assert!(attached_reply.body.is_empty());
+    assert!(attached_reply.body.contains("data-reference-attachment"));
     assert_eq!(attached_reply.files.len(), 1);
     assert!(matches!(
         posts::save(
@@ -113,7 +118,6 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
                 item_revision: 4,
                 body: "nested".into(),
                 body_format: "markdown".into(),
-                mention_ids: Vec::new(),
                 attachments: Vec::new(),
             }
         ),
@@ -241,7 +245,6 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
                 item_revision: 1,
                 body: format!("Update {n}"),
                 body_format: "markdown".into(),
-                mention_ids: Vec::new(),
                 attachments: Vec::new(),
             },
         )
@@ -270,7 +273,6 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
             item_revision: 1,
             body: "Paged reply".into(),
             body_format: "markdown".into(),
-            mention_ids: Vec::new(),
             attachments: Vec::new(),
         },
     )
@@ -285,10 +287,290 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
     assert_eq!(last_page.posts.len(), 1);
     assert!(!last_page.has_more);
     tx.rollback().unwrap();
+    // Editing post content does not delete its associated attachments.
+    let mut tx = db.transaction().unwrap();
+    let media = Uuid::new_v4();
+    let ordinary = Uuid::new_v4();
+    let mut rich = SavePost {
+        id: Uuid::new_v4(),
+        parent_id: None,
+        item_revision: 1,
+        body: format!("<p>Retained text</p><a data-reference-attachment=\"{media}\">file</a>"),
+        body_format: "editor".into(),
+        attachments: vec![
+            PostAttachment {
+                id: media,
+                name: "inline.txt".into(),
+                content: b"Inline attachment".to_vec(),
+            },
+            PostAttachment {
+                id: ordinary,
+                name: "ordinary.txt".into(),
+                content: b"Ordinary attachment".to_vec(),
+            },
+        ],
+    };
+    posts::save(&mut tx, board, item, author, false, &rich).unwrap();
+    rich.attachments.clear();
+    rich.body =
+        format!("<p>Retained text changed</p><a data-reference-attachment=\"{media}\">file</a>");
+    assert!(matches!(
+        posts::save(&mut tx, board, item, author, false, &rich),
+        Err(ConversationError::Conflict)
+    ));
+    assert_eq!(
+        posts::read(&mut tx, board, item, author, 0).unwrap().posts[0]
+            .files
+            .len(),
+        2
+    );
+    rich.item_revision = 2;
+    posts::save(&mut tx, board, item, author, false, &rich).unwrap();
+    rich.item_revision = 3;
+    rich.body = "<p>Retained text</p>".into();
+    posts::save(&mut tx, board, item, author, false, &rich).unwrap();
+    let page = posts::read(&mut tx, board, item, author, 0).unwrap();
+    assert_eq!(page.posts[0].files.len(), 2);
+    assert!(page.posts[0].files.iter().any(|file| file.id == ordinary));
+    assert_eq!(page.item_revision, 4);
+    posts::save(&mut tx, board, item, author, false, &rich).unwrap();
+    tx.rollback().unwrap();
+    // One accepted post evaluates mention and creation rules in order, and a
+    // canonical configured mention replaces the fallback receipt.
+    let mut tx = db.transaction().unwrap();
+    tx.execute("INSERT INTO accounts(id,username,email,role,active) VALUES($1,'Conversation author','conversation-author@example.test','member',true),($2,'Conversation peer','conversation-peer@example.test','member',true)", &[&author, &peer]).unwrap();
+    let assigned_column = Uuid::new_v4();
+    tx.execute("INSERT INTO board_columns(id,board_id,title,kind,position,legacy_field) VALUES($1,$2,'Assigned','people',1,'assigned')", &[&assigned_column,&board.as_uuid()]).unwrap();
+    tx.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,people) VALUES($1,$2,$3,'people',1,$4)", &[&board.as_uuid(),&assigned_column,&item.as_uuid(),&vec![peer.to_string(),author.to_string()]]).unwrap();
+    for (kind, title, message) in [
+        (
+            automation::TriggerKind::PersonMentioned,
+            "You were mentioned",
+            "You were mentioned in a local item update or reply.",
+        ),
+        (
+            automation::TriggerKind::UpdatePosted,
+            "Posted",
+            "A new update",
+        ),
+    ] {
+        let input = automation::SaveInput {
+            id: format!("custom-{}", Uuid::new_v4().simple()),
+            expected_revision: 0,
+            name: title.into(),
+            enabled: true,
+            definition: automation::Definition {
+                trigger: automation::Trigger {
+                    kind,
+                    column_id: None,
+                    value: None,
+                    previous_value: None,
+                },
+                conditions: Vec::new(),
+                conditions_mode: automation::ConditionMode::All,
+                action_groups: Vec::new(),
+                actions: vec![automation::Action {
+                    kind: automation::ActionKind::Notify,
+                    column_id: None,
+                    value: None,
+                    person_ids: vec![peer.to_string()],
+                    days: 0,
+                    recipient: Some(if kind == automation::TriggerKind::PersonMentioned {
+                        automation::Recipient::TriggerPeople
+                    } else {
+                        automation::Recipient::People
+                    }),
+                    title: Some(title.into()),
+                    message: Some(message.into()),
+                    date_basis: None,
+                }],
+            },
+        };
+        automation::save(&mut tx, board.as_uuid(), &input, author).unwrap();
+    }
+    let mut consequence = SavePost {
+        id: Uuid::new_v4(),
+        parent_id: None,
+        item_revision: 1,
+        body: format!(
+            "<p>Mention <span data-type=\"\"mention\"\" data-id=\"\"{peer}\"\">@peer</span></p>"
+        )
+        .replace("\"\"", "\""),
+        body_format: "html".into(),
+        attachments: Vec::new(),
+    };
+    posts::save(&mut tx, board, item, author, false, &consequence).unwrap();
+    posts::save(&mut tx, board, item, author, false, &consequence).unwrap();
+    let counts = |tx: &mut postgres::Transaction<'_>| -> (i64, i64, i64) {
+        let row = tx.query_one("SELECT (SELECT count(*) FROM automation_runs WHERE item_id=$1), (SELECT count(*) FROM notification_deliveries WHERE item_id=$1 AND kind='mention'), (SELECT count(*) FROM notification_deliveries WHERE item_id=$1 AND title='Posted')", &[&item.as_uuid()]).unwrap();
+        (row.get(0), row.get(1), row.get(2))
+    };
+    assert_eq!(counts(&mut tx), (2, 1, 1));
+    let owner_notices: i64 = tx.query_one("SELECT count(*) FROM notification_deliveries WHERE item_id=$1 AND recipient_id=$2 AND kind='owned_item_update'", &[&item.as_uuid(),&peer]).unwrap().get(0);
+    assert_eq!(
+        owner_notices, 1,
+        "mapped assigned owner receives one notice across replay"
+    );
+    consequence.item_revision = 2;
+    consequence.body = format!(
+        "<p>Edited <span data-type=\"\"mention\"\" data-id=\"\"{peer}\"\">@peer</span></p>"
+    )
+    .replace("\"\"", "\"");
+    posts::save(&mut tx, board, item, author, false, &consequence).unwrap();
+    assert_eq!(counts(&mut tx), (2, 1, 1));
+    let third = Uuid::new_v4();
+    tx.execute("INSERT INTO accounts(id,username,email,role,active) VALUES($1,'Third','conversation-third@example.test','member',true)", &[&third]).unwrap();
+    consequence.item_revision = 3;
+    consequence.body = format!("<p><span data-type=\"\"mention\"\" data-id=\"\"{peer}\"\">@peer</span> <span data-type=\"\"mention\"\" data-id=\"\"{third}\"\">@third</span></p>").replace("\"\"", "\"");
+    posts::save(&mut tx, board, item, author, false, &consequence).unwrap();
+    assert_eq!(counts(&mut tx), (3, 2, 1));
+    tx.rollback().unwrap();
+    // Pre-renderer source still supplies the one-for-one accepted-token baseline
+    // when a now-unavailable team is retained by an explicit edit.
+    let mut tx = db.transaction().unwrap();
+    tx.execute("INSERT INTO accounts(id,username,email,role,active) VALUES($1,'Conversation author','conversation-author@example.test','member',true)", &[&author]).unwrap();
+    tx.batch_execute("CREATE TABLE teams(id uuid PRIMARY KEY,name text NOT NULL);CREATE TABLE team_members(team_id uuid,account_id uuid)").unwrap();
+    let legacy_id = Uuid::new_v4();
+    let unavailable_team = format!("team:{}", Uuid::new_v4());
+    let token = format!(
+        "<span data-type=\"mention\" data-id=\"{unavailable_team}\" data-label=\"Former team\">@Former team</span>"
+    );
+    let prior = format!("<p>Before {token}</p>");
+    tx.execute("INSERT INTO item_updates(id,board_id,item_id,author_id,body,body_format) VALUES($1,$2,$3,$4,$5,'html')", &[&legacy_id,&board.as_uuid(),&item.as_uuid(),&author,&prior]).unwrap();
+    let mut retained = SavePost {
+        id: legacy_id,
+        parent_id: None,
+        item_revision: 1,
+        body: format!("<p>After {token}</p>"),
+        body_format: "html".into(),
+        attachments: Vec::new(),
+    };
+    posts::save(&mut tx, board, item, author, false, &retained).unwrap();
+    let row = tx
+        .query_one(
+            "SELECT rendered_html FROM item_updates WHERE id=$1",
+            &[&legacy_id],
+        )
+        .unwrap();
+    assert!(row.get::<_, String>(0).contains("@Former team"));
+    retained.item_revision = 2;
+    retained.body = format!("<p>{token} {token}</p>");
+    assert!(matches!(
+        posts::save(&mut tx, board, item, author, false, &retained),
+        Err(ConversationError::Content(
+            posts::content::RenderError::MentionUnavailable
+        ))
+    ));
+    tx.rollback().unwrap();
     db.batch_execute(&format!(
         "SET search_path TO public; DROP SCHEMA {schema} CASCADE"
     ))
     .unwrap();
+}
+
+#[test]
+fn captured_item_activity_indexes_the_owned_archive_filters_and_pages_without_replaying_changes() {
+    use serde_json::json;
+    use store::conversations::activity;
+    let config = test_config();
+    let schema = format!("captured_activity_{}", Uuid::new_v4().simple());
+    let path = std::env::temp_dir().join(format!(
+        "boardcraft-captured-activity-{}.zip",
+        Uuid::new_v4().simple()
+    ));
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema};SET search_path TO {schema}"
+    ))
+    .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        store::migrate(&mut db).unwrap();
+        store::migrate(&mut db).unwrap();
+        let board = BoardId::new(Uuid::new_v4()).unwrap();
+        let item = ItemId::new(Uuid::new_v4()).unwrap();
+        let mut seed = Board::new(board);
+        seed.add_item(item, "Captured log").unwrap();
+        store::create_board(&mut db, &seed).unwrap();
+        let mut tx = db.transaction().unwrap();
+        let empty = activity::read(&mut tx, board, item, 0, "").unwrap();
+        assert_eq!(empty.total_count, 0);
+        assert_eq!(
+            empty.notice,
+            "No imported activity history is available for this item."
+        );
+        tx.commit().unwrap();
+        let logs:Vec<_> = (0..51).map(|index|json!({"id":format!("event-{index:03}"),"user_id":"7","event":"update_column_value","created_at":((index+1)*10_000_000i64).to_string(),"data":{"board_id":"source","pulse_id":"12","column_title":"Status","previous_value":{"label":{"text":"Before"}},"value":{"label":{"text":format!("Value {index}")}}}})).collect();
+        let manifest = json!({"format":"reference.monday-board.v1","sourceBoardId":"source","capturedAt":"2026-12-13T01:00:00Z","coverage":[{"area":"activity-logs","details":"Captured source period."}],"people":[{"id":"7","name":"Alex"}],"activityLogs":logs});
+        let (hash, archive) = store::monday::write_archive(&path, &manifest, &[]).unwrap();
+        let import = Uuid::new_v4();
+        let owner = Uuid::new_v4();
+        db.execute(
+            "UPDATE board_items SET source_id='12' WHERE board_id=$1 AND id=$2",
+            &[&board.as_uuid(), &item.as_uuid()],
+        )
+        .unwrap();
+        db.execute("INSERT INTO board_item_imports(id,board_id,owner_id,file_name,content,format,state,receipt,source_archive_path,content_hash,source_board_id) VALUES($1,$2,$3,'source.zip',''::bytea,1,5,'{}',$4,$5,'source')", &[&import,&board.as_uuid(),&owner,&archive,&hash]).unwrap();
+        let mut tx = db.transaction().unwrap();
+        let page = activity::read(&mut tx, board, item, 0, "").unwrap();
+        assert_eq!(page.total_count, 51);
+        assert_eq!(page.entries.len(), 50);
+        assert!(page.has_more);
+        assert_eq!(page.entries[0].id, "event-050");
+        assert_eq!(page.entries[0].actor_name, "Alex");
+        assert_eq!(
+            page.entries[0].occurred_at.as_deref(),
+            Some("1970-01-01T00:00:51.000000Z")
+        );
+        assert_eq!(page.entries[0].previous_value, "Before");
+        assert!(page.notice.contains("2026-12-13"));
+        let tail = activity::read(&mut tx, board, item, 50, "").unwrap();
+        assert_eq!(tail.entries.len(), 1);
+        assert!(!tail.has_more);
+        assert_eq!(tail.entries[0].id, "event-000");
+        let found = activity::read(&mut tx, board, item, 0, " value 50 ").unwrap();
+        assert_eq!(found.total_count, 1);
+        assert_eq!(found.entries[0].id, "event-050");
+        assert_eq!(
+            activity::read(&mut tx, board, item, 0, "%")
+                .unwrap()
+                .total_count,
+            0
+        );
+        assert_eq!(
+            tx.query_one("SELECT count(*) FROM item_activity", &[])
+                .unwrap()
+                .get::<_, i64>(0),
+            0
+        );
+        assert_eq!(
+            tx.query_one(
+                "SELECT revision FROM board_items WHERE board_id=$1 AND id=$2",
+                &[&board.as_uuid(), &item.as_uuid()]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+            1
+        );
+        tx.commit().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut tx = db.transaction().unwrap();
+        assert_eq!(
+            activity::read(&mut tx, board, item, 0, "Alex")
+                .unwrap()
+                .total_count,
+            51,
+            "accepted index remains readable if source archive is offline"
+        );
+        tx.commit().unwrap();
+    }));
+    drop(db);
+    let _ = std::fs::remove_file(&path);
+    reconnect(&config, "public")
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 fn reconnect(config: &Config, schema: &str) -> Client {

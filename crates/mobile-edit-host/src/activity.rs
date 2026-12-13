@@ -6,6 +6,87 @@ use std::collections::{HashMap, HashSet};
 use tiny_http::Method;
 use uuid::Uuid;
 
+pub(super) fn read_captured_as(
+    db: &mut Client,
+    req: &dyn crate::wire::WireRequest,
+    path: &str,
+    actor: Result<access::Actor, u16>,
+) -> ApiResult {
+    if req.method() != &Method::Get {
+        return Err(404);
+    }
+    let target = path
+        .strip_prefix("/navigation/captured-activity/")
+        .ok_or(404u16)?;
+    let (target, query) = target.split_once('?').unwrap_or((target, ""));
+    let (board, item) = target.split_once('/').ok_or(404u16)?;
+    let board = board.parse().ok().and_then(BoardId::new).ok_or(404u16)?;
+    let item = item.parse().ok().and_then(ItemId::new).ok_or(404u16)?;
+    let offset = query_value(query, "offset")
+        .unwrap_or("0")
+        .parse::<u32>()
+        .map_err(|_| 422u16)?;
+    let search = percent_encoding::percent_decode_str(query_value(query, "search").unwrap_or(""))
+        .decode_utf8()
+        .map_err(|_| 422u16)?
+        .into_owned();
+    let mut tx = db.transaction().map_err(|_| 503u16)?;
+    let account = actor?.resolve(&mut tx)?;
+    access::authorize(&mut tx, &account, board, access::Operation::SelectedRead)?;
+    let page = boardcraft_board::store::conversations::activity::read(
+        &mut tx, board, item, offset, &search,
+    )
+    .map_err(|error| match error {
+        boardcraft_board::store::conversations::ConversationError::Missing => 404u16,
+        boardcraft_board::store::conversations::ConversationError::Invalid => 422,
+        _ => 503,
+    })?;
+    let zone = crate::visual_context(&mut tx, account.id)
+        .map_err(|_| 503u16)?
+        .time_zone;
+    let stamps: Vec<_> = page
+        .entries
+        .iter()
+        .filter_map(|entry| entry.occurred_at.as_deref())
+        .collect();
+    let local: HashMap<String,(String,String)> = tx.query("SELECT stamp,to_char(stamp::timestamptz AT TIME ZONE $2,'YYYY-MM-DD'),to_char(stamp::timestamptz AT TIME ZONE $2,'HH24:MI') FROM unnest($1::text[]) stamp", &[&stamps,&zone]).map_err(|_|503u16)?.into_iter().map(|row| (row.get(0),(row.get(1),row.get(2)))).collect();
+    let entries = page
+        .entries
+        .into_iter()
+        .map(|entry| {
+            let localized = entry
+                .occurred_at
+                .as_ref()
+                .and_then(|stamp| local.get(stamp));
+            boardcraft_mobile_edit_client::CapturedActivityEntry::new(
+                entry.id,
+                entry.actor_name,
+                entry.occurred_at,
+                entry.description,
+                entry.column_name,
+                entry.previous_value,
+                entry.current_value,
+            )
+            .with_local_timestamp(
+                localized.map(|value| value.0.clone()),
+                localized.map(|value| value.1.clone()),
+            )
+        })
+        .collect();
+    let page = boardcraft_mobile_edit_client::CapturedActivityPage::new(
+        board.as_uuid(),
+        item.as_uuid(),
+        offset,
+        search.trim().into(),
+        entries,
+        page.total_count,
+        page.has_more,
+    )
+    .with_capture(page.captured_at, page.notice);
+    tx.commit().map_err(|_| 503u16)?;
+    Ok((serde_json::to_vec(&page).map_err(|_| 500u16)?, None))
+}
+
 pub(super) fn read_as(
     db: &mut Client,
     req: &dyn crate::wire::WireRequest,

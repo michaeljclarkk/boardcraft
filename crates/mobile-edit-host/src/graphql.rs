@@ -52,8 +52,9 @@ struct GqlConversationPost {
     author_id: Uuid,
     author_name: String,
     body: String,
+    html: Option<String>,
     body_format: String,
-    mention_ids: Vec<Uuid>,
+    mention_ids: Vec<String>,
     files: Vec<GqlFileEntry>,
     created_at: String,
     edited: bool,
@@ -70,7 +71,15 @@ struct GqlConversationPage {
     offset: i32,
     has_more: bool,
     can_write: bool,
+    mention_targets: Vec<GqlPostMentionTarget>,
     posts: Vec<GqlConversationPost>,
+}
+#[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
+struct GqlPostMentionTarget {
+    id: String,
+    label: String,
+    kind: String,
+    can_mention: bool,
 }
 
 type Schema = RootNode<Query, Mutation, EmptySubscription<GraphqlContext>>;
@@ -1290,6 +1299,31 @@ impl Query {
         )?)
     }
 
+    fn captured_item_activity(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        offset: i32,
+        search: String,
+    ) -> FieldResult<GqlCapturedActivityPage> {
+        if offset < 0 {
+            return Err(FieldError::new(
+                "Choose a valid activity page.",
+                graphql_value!({"code":"VALIDATION"}),
+            ));
+        }
+        payload(context.call(
+            Method::Get,
+            boardcraft_mobile_edit_client::captured_activity_path(
+                board_id,
+                item_id,
+                offset as u32,
+                &search,
+            ),
+            None,
+        )?)
+    }
+
     fn item_activity(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -2309,6 +2343,18 @@ impl Mutation {
             Method::Put,
             format!("/navigation/connections/{board_id}/{column_id}/{item_id}"),
             &input,
+        )?)
+    }
+
+    fn issue_item_update_email_address(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+    ) -> FieldResult<String> {
+        payload(context.call(
+            Method::Post,
+            format!("/navigation/conversations/{board_id}/{item_id}/email"),
+            None,
         )?)
     }
 

@@ -2,7 +2,8 @@
 use crate::{ApiError, ApiResult, access};
 use boardcraft_board::{BoardId, ItemId, store::conversations as posts};
 use boardcraft_mobile_edit_client::{
-    ChangePost, ConversationPage, ConversationPost, PostAction, PostReaction, SavePost,
+    ChangePost, ConversationPage, ConversationPost, PostAction, PostMentionTarget, PostReaction,
+    SavePost,
 };
 use postgres::Client;
 use tiny_http::Method;
@@ -39,6 +40,12 @@ pub(super) fn route(
         },
     )?;
     let owner = account.role == boardcraft_account::Role::Owner;
+    if req.method() == &Method::Post && parts.get(2) == Some(&"email") && query.is_empty() {
+        // The current host has no inbound-mail listener. Report its actual
+        // configuration state after the same selected-write authorization as
+        // authoring, rather than fabricating an unusable item email address.
+        return Err(ApiError::IncomingItemEmailNotConfigured);
+    }
     let offset = match (req.method(), parts.get(2).copied()) {
         (Method::Get, None) => {
             if query.is_empty() {
@@ -54,21 +61,24 @@ pub(super) fn route(
         }
         (Method::Post, None) if query.is_empty() => {
             let input: SavePost = crate::read_json_limit(req, 224 * 1024 * 1024)?;
-            input.validate().map_err(|_| 422u16)?;
-            // Mentions may only notify active principals who can currently read this record.
-            if !input.mention_ids.is_empty() {
-                let sql = format!(
-                    "SELECT a.id FROM accounts a JOIN board_policies b ON b.board_id=$1 LEFT JOIN workspaces w ON w.id=b.workspace_id WHERE a.id=ANY($2) AND a.active AND {} AND (b.workspace_id IS NULL OR {})",
-                    access::board_visible("FOR SHARE").replace("$1", "a.id"),
-                    access::workspace_visible("FOR SHARE").replace("$1", "a.id")
-                );
-                let eligible = tx
-                    .query(&sql, &[&board.as_uuid(), &input.mention_ids])
-                    .map_err(|_| 503u16)?;
-                if eligible.len() != input.mention_ids.len() {
-                    return Err(422.into());
+            input.validate().map_err(|error| match error {
+                boardcraft_mobile_edit_client::EditError::PostContent(reason) => {
+                    use boardcraft_mobile_edit_client::PostContentError as P;
+                    use posts::content::RenderError as R;
+                    ApiError::PostContent(match reason {
+                        P::SourceLimit => R::SourceLimit,
+                        P::RenderLimit => R::RenderLimit,
+                        P::Format => R::Format,
+                        P::Depth => R::Depth,
+                        P::MentionUnavailable => R::MentionUnavailable,
+                        P::InlineFileMissing => R::InlineFileMissing,
+                        P::InlineFileElement => R::InlineFileElement,
+                        P::InlineImageType => R::InlineImageType,
+                        P::Empty => R::Empty,
+                    })
                 }
-            }
+                _ => 422.into(),
+            })?;
             posts::save(
                 &mut tx,
                 board,
@@ -81,7 +91,6 @@ pub(super) fn route(
                     item_revision: input.item_revision,
                     body: input.body,
                     body_format: input.body_format,
-                    mention_ids: input.mention_ids,
                     attachments: input
                         .attachments
                         .into_iter()
@@ -141,6 +150,16 @@ pub(super) fn route(
         offset: page.offset,
         has_more: page.has_more,
         can_write,
+        mention_targets: page
+            .mention_targets
+            .into_iter()
+            .map(|target| PostMentionTarget {
+                id: target.id,
+                label: target.label,
+                kind: target.kind,
+                can_mention: target.can_mention,
+            })
+            .collect(),
         posts: page
             .posts
             .into_iter()
@@ -156,6 +175,7 @@ pub(super) fn route(
                     author_id: post.author_id,
                     author_name,
                     body: post.body,
+                    html: post.html,
                     body_format: post.body_format,
                     mention_ids: post.mention_ids,
                     files: post
@@ -201,6 +221,7 @@ fn error(error: posts::ConversationError) -> ApiError {
         posts::ConversationError::Invalid => 422.into(),
         posts::ConversationError::Forbidden => 403.into(),
         posts::ConversationError::Conflict => 409.into(),
+        posts::ConversationError::Content(error) => ApiError::PostContent(error),
         posts::ConversationError::Database(error) => {
             log::error!("conversation storage sqlstate={:?}", error.code());
             503.into()

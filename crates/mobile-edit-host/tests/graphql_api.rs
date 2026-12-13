@@ -115,6 +115,58 @@ fn item_conversations_native_browser_replay_permissions_and_revision_recovery() 
     assert_eq!(login.status, 200);
     let binding: String = serde_json::from_str(&login.body).unwrap();
     let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let captured = client
+        .captured_item_activity(f.board, FIRST, 0, "")
+        .unwrap();
+    assert_eq!(captured.total_count, 0);
+    assert_eq!(
+        captured.notice,
+        "No imported activity history is available for this item."
+    );
+    assert_eq!(
+        viewer
+            .captured_item_activity(f.board, FIRST, 0, "")
+            .unwrap(),
+        captured
+    );
+    let captured_call = gql::translate(
+        "GET",
+        &boardcraft_mobile_edit_client::captured_activity_path(f.board, FIRST, 0, ""),
+        None,
+    )
+    .unwrap();
+    let captured_reply = send(
+        web.port,
+        "POST",
+        "/web/api/graphql",
+        &[
+            ("Origin", origin.as_str()),
+            ("Cookie", cookie),
+            ("Boardcraft-Web", binding.as_str()),
+        ],
+        &json!({"query":captured_call.document,"variables":captured_call.variables}).to_string(),
+    );
+    let (browser_captured, _) = gql::decode::<boardcraft_mobile_edit_client::CapturedActivityPage>(
+        &captured_call,
+        &json_body(&captured_reply),
+    )
+    .unwrap();
+    assert_eq!(browser_captured, captured);
+    let special = client
+        .captured_item_activity(f.board, FIRST, 0, "  Alex + % & 🙂  ")
+        .unwrap();
+    assert_eq!(special.search, "Alex + % & 🙂");
+    assert_eq!(special.total_count, 0);
+    assert!(
+        client
+            .captured_item_activity(f.board, FIRST, 0, &"a".repeat(201))
+            .is_err()
+    );
+    assert!(
+        client
+            .captured_item_activity(Uuid::new_v4(), FIRST, 0, "")
+            .is_err()
+    );
     let browser = |method: &str, path: &str, input: Option<Value>| {
         let call = gql::translate(method, path, input.as_ref()).unwrap();
         let reply = send(
@@ -132,6 +184,18 @@ fn item_conversations_native_browser_replay_permissions_and_revision_recovery() 
     };
     let path = format!("/navigation/conversations/{}/{}", f.board, FIRST);
     assert_eq!(
+        client.item_update_email(f.board, FIRST),
+        Err(EditError::IncomingItemEmailNotConfigured)
+    );
+    assert_eq!(
+        viewer.item_update_email(f.board, FIRST),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        browser("POST", &format!("{path}/email"), None),
+        Err(EditError::IncomingItemEmailNotConfigured)
+    );
+    assert_eq!(
         browser("GET", &format!("{path}?offset=0"), None)
             .unwrap()
             .total_count,
@@ -141,9 +205,10 @@ fn item_conversations_native_browser_replay_permissions_and_revision_recovery() 
         id: Uuid::new_v4(),
         parent_id: None,
         item_revision: 1,
-        body: "First **update**".into(),
-        body_format: "markdown".into(),
-        mention_ids: vec![mentioned],
+        body: format!(
+            "<p>First <b>update</b> <span data-type=\"mention\" data-id=\"{mentioned}\">@mention</span></p>"
+        ),
+        body_format: "html".into(),
         attachments: vec![PostAttachment {
             id: Uuid::new_v4(),
             name: "review.bin".into(),
@@ -153,7 +218,7 @@ fn item_conversations_native_browser_replay_permissions_and_revision_recovery() 
     let accepted = client.save_post(f.board, FIRST, &input).unwrap();
     assert_eq!((accepted.total_count, accepted.item_revision), (1, 2));
     assert_eq!(accepted.posts[0].author_name, "post-owner");
-    assert_eq!(accepted.posts[0].mention_ids, [mentioned]);
+    assert_eq!(accepted.posts[0].mention_ids, [mentioned.to_string()]);
     assert_eq!(accepted.posts[0].files.len(), 1);
     assert_eq!(accepted.posts[0].files[0].post_id, Some(input.id));
     assert_eq!(
@@ -173,6 +238,7 @@ fn item_conversations_native_browser_replay_permissions_and_revision_recovery() 
     assert_eq!(notices, 1, "accepted upload replay must not notify twice");
     let mut lost_file = input.clone();
     lost_file.attachments.clear();
+    lost_file.body = accepted.posts[0].body.clone();
     assert_eq!(
         client.save_post(f.board, FIRST, &lost_file).unwrap(),
         accepted
@@ -185,11 +251,16 @@ fn item_conversations_native_browser_replay_permissions_and_revision_recovery() 
     );
     let mut invalid = input.clone();
     invalid.id = Uuid::new_v4();
-    invalid.mention_ids = vec![Uuid::new_v4()];
+    invalid.body = format!(
+        "<span data-type=\"mention\" data-id=\"{}\">@unknown</span>",
+        Uuid::new_v4()
+    );
     invalid.attachments[0].id = Uuid::new_v4();
     assert_eq!(
         client.save_post(f.board, FIRST, &invalid),
-        Err(EditError::InvalidDraft)
+        Err(EditError::PostContent(
+            boardcraft_mobile_edit_client::PostContentError::MentionUnavailable
+        ))
     );
     let absent: bool = db.query_one("SELECT NOT EXISTS(SELECT 1 FROM item_updates WHERE id=$1) AND NOT EXISTS(SELECT 1 FROM column_files WHERE id=$2)", &[&invalid.id,&invalid.attachments[0].id]).unwrap().get(0);
     assert!(
@@ -228,7 +299,6 @@ fn item_conversations_native_browser_replay_permissions_and_revision_recovery() 
         item_revision: 1,
         body: "Browser reply".into(),
         body_format: "markdown".into(),
-        mention_ids: Vec::new(),
         attachments: Vec::new(),
     };
     let after_reply = browser("POST", &path, Some(serde_json::to_value(&reply).unwrap())).unwrap();
@@ -350,7 +420,6 @@ fn item_conversations_native_browser_replay_permissions_and_revision_recovery() 
                 item_revision: 1,
                 body: format!("Paged update {n}"),
                 body_format: "markdown".into(),
-                mention_ids: Vec::new(),
                 attachments: Vec::new(),
             },
         )
@@ -369,6 +438,47 @@ fn item_conversations_native_browser_replay_permissions_and_revision_recovery() 
         (101, 1, false)
     );
     assert_eq!(client.read_conversation(f.board, FIRST, 100).unwrap(), last);
+    let media = Uuid::new_v4();
+    let mut rich = SavePost {
+        id: Uuid::new_v4(),
+        parent_id: None,
+        item_revision: 1,
+        body: format!("<p>Keep this text</p><a data-reference-attachment=\"{media}\">file</a>"),
+        body_format: "editor".into(),
+        attachments: vec![PostAttachment {
+            id: media,
+            name: "inline.txt".into(),
+            content: b"Embedded media".to_vec(),
+        }],
+    };
+    let accepted = client.save_post(f.board, SECOND, &rich).unwrap();
+    rich.attachments.clear();
+    rich.item_revision = accepted.item_revision;
+    rich.body = "<p>Keep this text</p>".into();
+    let second_path = format!("/navigation/conversations/{}/{}", f.board, SECOND);
+    let removed = browser(
+        "POST",
+        &second_path,
+        Some(serde_json::to_value(&rich).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(removed.posts[0].files.len(), 1);
+    assert_eq!(
+        client.read_item_file(f.board, SECOND, media),
+        Ok(b"Embedded media".to_vec())
+    );
+    assert_eq!(client.save_post(f.board, SECOND, &rich).unwrap(), removed);
+    let purge_count: i64 = db
+        .query_one(
+            "SELECT count(*) FROM job_queue WHERE idempotency_key=$1",
+            &[&format!("purge-file:{media}")],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        purge_count, 0,
+        "editing content keeps the associated attachment"
+    );
 }
 
 #[test]

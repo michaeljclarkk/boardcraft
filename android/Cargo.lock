@@ -817,6 +817,7 @@ dependencies = [
  "pmtiles",
  "serde",
  "serde_json",
+ "unicode-segmentation",
  "uuid",
  "web-time",
 ]

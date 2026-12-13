@@ -182,6 +182,11 @@ impl BoardView {
                     .with_file_picker(file_picker::pick)
                     .with_file_saver(|_, download| file_saver::save(download))
                     .with_text_clipboard_writer(clipboard::write)
+                    .with_rich_clipboard_writer(clipboard::write_rich)
+                    .with_rich_clipboard_reader({
+                        let executor = cx.background_executor().clone();
+                        move || clipboard::read(&executor)
+                    })
                     .with_audio_out(Rc::new(boardcraft_ui::media::SystemAudio))
                     .with_local_clock(local_clock)
                     .with_date_field_order(date_field_order)

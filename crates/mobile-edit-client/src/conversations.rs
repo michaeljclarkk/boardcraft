@@ -7,6 +7,52 @@ pub const POST_BODY_LIMIT: usize = 100_000;
 pub const POST_ATTACHMENTS_LIMIT: usize = 50 * 1024 * 1024;
 pub const MAX_POST_ATTACHMENTS: usize = 20;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PostContentError {
+    SourceLimit,
+    RenderLimit,
+    Format,
+    Depth,
+    MentionUnavailable,
+    InlineFileMissing,
+    InlineFileElement,
+    InlineImageType,
+    Empty,
+}
+impl PostContentError {
+    pub fn from_code(code: &str) -> Option<Self> {
+        Some(match code {
+            "POST_CONTENT_SOURCE_LIMIT" => Self::SourceLimit,
+            "POST_CONTENT_RENDER_LIMIT" => Self::RenderLimit,
+            "POST_CONTENT_FORMAT" => Self::Format,
+            "POST_CONTENT_DEPTH" => Self::Depth,
+            "POST_CONTENT_MENTION_UNAVAILABLE" => Self::MentionUnavailable,
+            "POST_CONTENT_INLINE_FILE_MISSING" => Self::InlineFileMissing,
+            "POST_CONTENT_INLINE_FILE_ELEMENT" => Self::InlineFileElement,
+            "POST_CONTENT_INLINE_IMAGE_TYPE" => Self::InlineImageType,
+            "POST_CONTENT_EMPTY" => Self::Empty,
+            _ => return None,
+        })
+    }
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::SourceLimit => "Updates are limited to 100,000 characters of source.",
+            Self::RenderLimit => "The rendered update is too large. Shorten the source.",
+            Self::Format => "Choose editor, Markdown or HTML content.",
+            Self::Depth => "The editor document is nested too deeply.",
+            Self::MentionUnavailable => {
+                "Mention must refer to an available person or team. Remove the unavailable mention or choose a current target."
+            }
+            Self::InlineFileMissing => {
+                "Inline files must belong to this update. Attach the file before referencing it."
+            }
+            Self::InlineFileElement => "Use an image or link for an inline file.",
+            Self::InlineImageType => "This file is not an image. Use a file link.",
+            Self::Empty => "Write some text or attach a file before saving.",
+        }
+    }
+}
+
 pub fn default_post_format() -> String {
     "markdown".into()
 }
@@ -34,10 +80,12 @@ pub struct ConversationPost {
     pub author_name: String,
     /// Authoring source, interpreted according to `body_format` by the shared Rust UI.
     pub body: String,
+    #[serde(default)]
+    pub html: Option<String>,
     #[serde(default = "default_post_format")]
     pub body_format: String,
     #[serde(default)]
-    pub mention_ids: Vec<Uuid>,
+    pub mention_ids: Vec<String>,
     #[serde(default)]
     pub files: Vec<crate::FileEntry>,
     pub created_at: String,
@@ -56,8 +104,18 @@ pub struct ConversationPage {
     pub offset: u32,
     pub has_more: bool,
     pub can_write: bool,
+    #[serde(default)]
+    pub mention_targets: Vec<PostMentionTarget>,
     /// One hundred top-level updates, pinned first/newest first, and their replies oldest first.
     pub posts: Vec<ConversationPost>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostMentionTarget {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub can_mention: bool,
 }
 
 impl ConversationPage {
@@ -78,6 +136,18 @@ impl ConversationPage {
             || board.is_nil()
             || item.is_nil()
             || self.item_revision < 1
+            || {
+                let mut targets = HashSet::new();
+                self.mention_targets.iter().any(|target| {
+                    target.id.is_empty()
+                        || target.label.is_empty()
+                        || !matches!(
+                            target.kind.as_str(),
+                            "person" | "team" | "imported" | "imported_team" | "pal"
+                        )
+                        || !targets.insert(&target.id)
+                })
+            }
             || roots.len() != expected
             || self.has_more
                 != (u64::from(offset) + u64::from(POST_PAGE_SIZE) < u64::from(self.total_count))
@@ -89,7 +159,7 @@ impl ConversationPage {
                         let mut mentions = HashSet::new();
                         p.mention_ids
                             .iter()
-                            .any(|id| id.is_nil() || !mentions.insert(id))
+                            .any(|id| id.is_empty() || !mentions.insert(id))
                     }
                     || {
                         let mut files = HashSet::new();
@@ -127,24 +197,25 @@ pub struct SavePost {
     #[serde(default = "default_post_format")]
     pub body_format: String,
     #[serde(default)]
-    pub mention_ids: Vec<Uuid>,
-    #[serde(default)]
     pub attachments: Vec<PostAttachment>,
 }
 
 impl SavePost {
     pub fn validate(&self) -> Result<(), crate::EditError> {
         use std::collections::HashSet;
+        if self.body.encode_utf16().count() > POST_BODY_LIMIT {
+            return Err(crate::EditError::PostContent(PostContentError::SourceLimit));
+        }
+        if !matches!(self.body_format.as_str(), "markdown" | "html" | "editor") {
+            return Err(crate::EditError::PostContent(PostContentError::Format));
+        }
         let mut files = HashSet::new();
-        let mut mentions = HashSet::new();
         if self.id.is_nil()
             || self.item_revision < 1
             || self
                 .parent_id
                 .is_some_and(|id| id.is_nil() || id == self.id)
             || self.body.contains('\0')
-            || self.body.encode_utf16().count() > POST_BODY_LIMIT
-            || !matches!(self.body_format.as_str(), "markdown" | "html" | "editor")
             || self.attachments.len() > MAX_POST_ATTACHMENTS
             || self
                 .attachments
@@ -161,11 +232,6 @@ impl SavePost {
                     || file.name.contains('\0')
                     || file.name.encode_utf16().count() > 240
             })
-            || self.mention_ids.len() > 200
-            || self
-                .mention_ids
-                .iter()
-                .any(|id| id.is_nil() || !mentions.insert(id))
         {
             Err(crate::EditError::InvalidDraft)
         } else {
@@ -194,6 +260,14 @@ pub struct ChangePost {
 
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
+    pub fn item_update_email(&self, board: Uuid, item: Uuid) -> Result<String, crate::EditError> {
+        let (address, _): (String, _) = self.gql_as(
+            "POST",
+            &format!("/navigation/conversations/{board}/{item}/email"),
+            None,
+        )?;
+        Ok(address)
+    }
     pub fn read_conversation(
         &self,
         board: Uuid,
@@ -248,7 +322,6 @@ mod tests {
             item_revision: 1,
             body: "<p></p>".into(),
             body_format: "editor".into(),
-            mention_ids: Vec::new(),
             attachments: Vec::new(),
         };
         for id in 2..7 {
@@ -276,10 +349,10 @@ mod tests {
         });
         assert_eq!(post.validate(), Err(crate::EditError::InvalidDraft));
         post.attachments.clear();
-        post.mention_ids = vec![Uuid::from_u128(8), Uuid::from_u128(8)];
-        assert_eq!(post.validate(), Err(crate::EditError::InvalidDraft));
-        post.mention_ids.clear();
         post.body_format = "unknown".into();
-        assert_eq!(post.validate(), Err(crate::EditError::InvalidDraft));
+        assert_eq!(
+            post.validate(),
+            Err(crate::EditError::PostContent(PostContentError::Format))
+        );
     }
 }

@@ -4,25 +4,29 @@ use crate::groups::files::{FilesCell, FilesEvent};
 use crate::presentation::UiPresentation;
 use crate::session::Session;
 use boardcraft_mobile_edit_client::{
-    CellValue, ColumnKind, ConnectionPreview, FileEntry, FilePage, UploadColumnFile,
+    CellValue, ColumnKind, ConnectionPreview, FileEntry, FilePage, NameEdit, SavedItem,
+    UploadColumnFile,
 };
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, ScrollHandle,
+    AnyElement, AppContext, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window,
     base::Disableable,
     component::{
         ActiveTheme, Placement, Sizable, WindowExt,
         button::{Button, ButtonVariants},
+        input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        menu::{DropdownMenu, PopupMenuItem},
         spinner::Spinner,
     },
     div,
     prelude::FluentBuilder,
     px,
 };
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 use uuid::Uuid;
 
+mod activity;
 mod extraction;
 mod updates;
 
@@ -32,8 +36,80 @@ pub(crate) const UPDATES_EMPTY_BODY: &str =
 pub(crate) const FILES_EMPTY_TITLE: &str = "There are no files in this item";
 pub(crate) const FILES_EMPTY_BODY: &str =
     "You can upload files to a file columns or through an update. All files will be shown in here";
+const FILES_EMPTY_ILLUSTRATION: &str = r###"<svg xmlns="http://www.w3.org/2000/svg" width="332" height="200" viewBox="0 0 332 200">
+  <title>Files illustration</title>
+  <desc>Original vector based on the reference app. An approximation of the observed source empty-state anatomy, not a recovered source asset.</desc>
+  <path fill="#7d91ff" opacity=".2" d="M164 20C111 17 80 53 83 111c2 42 32 67 77 69 46 3 78-18 82-62 5-52-19-94-78-98Z"/>
+  <g transform="rotate(-18 124 74)">
+    <rect x="103" y="50" width="43" height="47" rx="7" fill="#02723b"/>
+    <path fill="#fff" d="M115 61h16l5 6v18h-21Z"/>
+    <path fill="none" stroke="#02723b" stroke-width="2" d="m120 70 10 10m0-10-10 10"/>
+  </g>
+  <g transform="rotate(16 200 74)">
+    <rect x="179" y="51" width="43" height="46" rx="7" fill="#00325a"/>
+    <path fill="#31a8ff" d="M190 63h11c10 0 10 14 0 14h-5v9h-6Zm6 5v4h5c3 0 3-4 0-4Z"/>
+  </g>
+  <rect x="111" y="109" width="43" height="43" rx="7" fill="#ffd02f"/>
+  <path fill="none" stroke="#050038" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="m121 121 5 19 7-15 7 15 4-19"/>
+  <rect x="173" y="109" width="43" height="43" rx="7" fill="#00cc6f"/>
+  <circle cx="185" cy="124" r="4" fill="#fff"/>
+  <path fill="#fff" d="m181 141 7-9 5 3 6-10 9 16Z"/>
+  <path fill="#fc906a" d="m40 81 23-8 14-20c3-4 7-2 6 2l-5 11 13-14c3-3 6-1 4 3l-8 12 17-13c4-3 7-1 4 3L94 71l13-4c4-1 6 2 3 5L91 88c-5 5-11 6-19 5l-25 8Z"/>
+  <path fill="#e38272" d="m67 77 10 8 13-7 20-8c3-1 4 2 1 4L91 89c-8 5-16 6-23 3Z"/>
+  <path fill="#e7edf6" d="m35 80 12-4c6 0 12 18 9 23l-13 4Z"/>
+  <path fill="#6464d4" d="M2 85 35 77c6 3 14 24 10 31l-32 8C2 119-1 98 2 85Z"/>
+  <path fill="#c96a78" d="m288 79-24-8-13-19c-2-4-6-3-5 2l5 12-15-14c-4-4-7-1-4 3l10 12-18-11c-5-3-8 0-4 3l17 14-15-3c-5-1-6 2-2 5l17 12c7 6 13 7 20 6l25 8Z"/>
+  <path fill="#b75d70" d="m257 77-10 8-14-7-16-6c-4-1-5 2-1 4l21 13c7 5 15 6 22 2Z"/>
+  <path fill="#fff" d="m284 77-11-3c-6 1-12 18-9 23l13 5Z"/>
+  <path fill="#3597c8" d="m331 85-46-11c-6 2-14 23-10 29l40 10 13-10Z"/>
+</svg>
+"###;
 pub(crate) const ITEM_CARD_MESSAGE: &str =
     "This view is currently unavailable in mobile go to desktop to view";
+
+fn rich_back_icon() -> AnyElement {
+    gpui_kit::canvas(
+        |_, _, _| (),
+        |bounds, _, window, _| {
+            let unit = bounds.size.width / 20.;
+            let at = |x, y| bounds.origin + gpui_kit::point(unit * x, unit * y);
+            let mut path = gpui_kit::PathBuilder::stroke(unit * 1.6);
+            path.move_to(at(11.5, 4.));
+            path.line_to(at(5.5, 10.));
+            path.line_to(at(11.5, 16.));
+            path.move_to(at(6., 10.));
+            path.line_to(at(18., 10.));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, window.text_style().color);
+            }
+        },
+    )
+    .size(px(24.))
+    .into_any_element()
+}
+
+fn rich_search_icon() -> AnyElement {
+    gpui_kit::canvas(
+        |_, _, _| (),
+        |bounds, _, window, _| {
+            let unit = bounds.size.width / 20.;
+            let at = |x, y| bounds.origin + gpui_kit::point(unit * x, unit * y);
+            let mut path = gpui_kit::PathBuilder::stroke(unit * 1.6);
+            path.move_to(at(14.5, 14.5));
+            path.line_to(at(19., 19.));
+            path.move_to(at(16., 9.5));
+            path.cubic_bezier_to(at(9.5, 16.), at(16., 13.08985), at(13.08985, 16.));
+            path.cubic_bezier_to(at(3., 9.5), at(5.91015, 16.), at(3., 13.08985));
+            path.cubic_bezier_to(at(9.5, 3.), at(3., 5.91015), at(5.91015, 3.));
+            path.cubic_bezier_to(at(16., 9.5), at(13.08985, 3.), at(16., 5.91015));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, window.text_style().color);
+            }
+        },
+    )
+    .size(px(24.))
+    .into_any_element()
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ItemTab {
@@ -42,6 +118,7 @@ pub(crate) enum ItemTab {
     Updates,
     Files,
     ItemCard,
+    Activity,
 }
 
 impl ItemTab {
@@ -53,6 +130,7 @@ impl ItemTab {
             Self::Updates => "Updates",
             Self::Files => "Files",
             Self::ItemCard => "Item Card",
+            Self::Activity => "Activity log",
         }
     }
 
@@ -62,16 +140,14 @@ impl ItemTab {
             Self::Updates => "mobile-item-tab-updates",
             Self::Files => "mobile-item-tab-files",
             Self::ItemCard => "mobile-item-tab-item-card",
+            Self::Activity => "item-pane-activity",
         }
     }
 }
 
 pub(crate) enum ItemScreenEvent {
-    OpenActivity {
-        board: Uuid,
-        item: Uuid,
-        title: String,
-    },
+    PaneResized,
+    OpenSearch,
     ExtractionSaved {
         board: Uuid,
         cell: boardcraft_mobile_edit_client::TypedCell,
@@ -81,6 +157,267 @@ pub(crate) enum ItemScreenEvent {
 }
 
 impl EventEmitter<ItemScreenEvent> for ItemScreen {}
+
+/// Retained controls for the item panel's share dialog, in every presentation.
+struct ItemShare {
+    session: Session,
+    title: String,
+    address: String,
+    input: Entity<InputState>,
+    copied: bool,
+    copying: bool,
+    copy_failed: bool,
+    copy_request: Option<Task<()>>,
+    _input_subscription: Subscription,
+}
+
+impl ItemShare {
+    fn new(
+        session: Session,
+        title: String,
+        address: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(address.clone()));
+        let subscription = cx.subscribe_in(&input, window, |_, input, event, window, cx| {
+            if matches!(event, InputEvent::Focus) {
+                input.update(cx, |input, cx| input.select_all(window, cx));
+            }
+        });
+        Self {
+            session,
+            title,
+            address,
+            input,
+            copied: false,
+            copying: false,
+            copy_failed: false,
+            copy_request: None,
+            _input_subscription: subscription,
+        }
+    }
+
+    fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.copying {
+            return;
+        }
+        self.copying = true;
+        self.copied = false;
+        self.copy_failed = false;
+        let written = self
+            .session
+            .copy_text_to_clipboard(self.address.clone(), cx);
+        self.copy_request = Some(cx.spawn_in(window, async move |owner, cx| {
+            let written = written.await;
+            let _ = owner.update_in(cx, |view, window, cx| {
+                view.copy_request = None;
+                view.copying = false;
+                view.copied = written;
+                view.copy_failed = !written;
+                if !written {
+                    view.input.update(cx, |input, cx| {
+                        input.focus(window, cx);
+                        input.select_all(window, cx);
+                    });
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}
+
+impl Render for ItemShare {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .line_height(gpui_kit::relative(1.5))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(self.title.clone()))
+            .child("Recipients need access to this resource in the reference app to open the link.")
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Item"))
+            .child(
+                div().w_full().on_mouse_up(gpui_kit::MouseButton::Left, cx.listener(|view, _, window, cx| {
+                    view.input.update(cx, |input, cx| input.select_all(window, cx));
+                })).child(Input::new(&self.input)
+                    .id("item-share-url")
+                    .aria_label("Item URL")
+                    .readonly(true)
+                    .w_full()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(16.))
+                    .flex_wrap()
+                    .child(
+                        Button::new("item-share-copy")
+                            .label(if self.copying { "Copying…" } else { "Copy link" })
+                            .disabled(self.copying)
+                            .accessibility_label("Copy item link")
+                            .on_click(cx.listener(|view, _, window, cx| view.copy(window, cx))),
+                    )
+                    .child(
+                        Button::new("item-share-open")
+                            .ghost()
+                            .label("Open in new tab")
+                            .on_click(cx.listener(|view, _, _, cx| cx.open_url(&view.address))),
+                    ),
+            )
+            .children(self.copied.then(|| {
+                div()
+                    .id("item-share-status")
+                    .test_support()
+                    .role(Role::Status)
+                    .aria_label("Link copied.")
+                    .child("Link copied.")
+            }))
+            .children(self.copy_failed.then(|| {
+                div().id("item-share-error").test_support().role(Role::Alert)
+                    .text_size(px(13.)).text_color(cx.theme().danger)
+                    .child("The link could not be copied automatically. Select the address above and copy it manually.")
+            }))
+    }
+}
+
+struct ItemUpdateEmail {
+    session: Session,
+    board: Uuid,
+    item: Uuid,
+    address: Option<String>,
+    input: Entity<InputState>,
+    error: Option<String>,
+    copy_status: Option<&'static str>,
+    request: Option<Task<()>>,
+}
+
+impl ItemUpdateEmail {
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        let (session, board, item) = (self.session.clone(), self.board, self.item);
+        self.request = Some(cx.spawn_in(window, async move |owner, cx| {
+            let result = session.item_update_email(board, item).await;
+            let _ = owner.update_in(cx, |view, window, cx| {
+                view.request = None;
+                match result {
+                    Ok(address) => {
+                        view.input
+                            .update(cx, |input, cx| input.set_value(address.clone(), window, cx));
+                        view.address = Some(address);
+                    }
+                    Err(
+                        boardcraft_mobile_edit_client::EditError::IncomingItemEmailNotConfigured,
+                    ) => {
+                        view.error = Some("Incoming item email is not configured.".into());
+                    }
+                    Err(error) => {
+                        view.error = Some(format!(
+                            "Could not get the email address. {}",
+                            crate::home::reason(&error)
+                        ))
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}
+
+impl Render for ItemUpdateEmail {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut body = div().flex().flex_col().gap_3();
+        if let Some(address) = &self.address {
+            let address = address.clone();
+            let email = address.clone();
+            body = body
+                .child("Item email address")
+                .child(
+                    Input::new(&self.input)
+                        .id("item-update-email-address")
+                        .aria_label("Item email address")
+                        .readonly(true),
+                )
+                .child("Anyone with this address can post an update. Share it privately.")
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("item-update-email-copy")
+                                .label("Copy address")
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.copy_status = Some(
+                                        if view.session.write_text_to_clipboard(address.clone(), cx)
+                                        {
+                                            "Email address copied."
+                                        } else {
+                                            view.input.update(cx, |input, cx| {
+                                                input.focus(window, cx);
+                                                input.set_selected_range(0..address.len(), cx);
+                                            });
+                                            "Copy the selected address manually."
+                                        },
+                                    );
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("item-update-email-open")
+                                .ghost()
+                                .label("Open email")
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    let session = view.session.clone();
+                                    let url = format!("mailto:{email}");
+                                    cx.spawn_in(window, async move |owner, cx| {
+                                        let result = session.launch_external_url(url.clone()).await;
+                                        let _ = owner.update_in(cx, |view, _, cx| {
+                                            match result {
+                                                Ok(false) => cx.open_url(&url),
+                                                Ok(true) => {},
+                                                Err(()) => view.error = Some("Could not open email. Copy the address and try again.".into()),
+                                            }
+                                            cx.notify();
+                                        });
+                                    }).detach();
+                                })),
+                        ),
+                )
+                .children(
+                    self.copy_status
+                        .map(|status| div().id("item-update-email-copy-status").role(Role::Status).child(status)),
+                )
+                .children(
+                    self.error.as_ref().map(|error| div().id("item-update-email-open-error").role(Role::Alert).child(error.clone())),
+                );
+        } else if let Some(error) = &self.error {
+            body = body
+                .child(
+                    div()
+                        .id("item-update-email-error")
+                        .test_support()
+                        .role(Role::Alert)
+                        .aria_label(error.clone())
+                        .child(error.clone()),
+                )
+                .child(
+                    Button::new("item-update-email-retry")
+                        .label("Retry")
+                        .on_click(cx.listener(|view, _, window, cx| view.load(window, cx))),
+                );
+        } else {
+            body = body.child(
+                div()
+                    .id("item-update-email-loading")
+                    .role(Role::Status)
+                    .child("Getting the email address..."),
+            );
+        }
+        body
+    }
+}
 
 /// The item's attachment gallery, including files submitted without a Files column.
 struct ItemFileGroup {
@@ -94,6 +431,15 @@ pub struct ItemScreen {
     board: Uuid,
     item: Uuid,
     title: String,
+    title_input: Entity<TextareaState>,
+    title_focus: FocusHandle,
+    title_editing: bool,
+    title_baseline: Option<SavedItem>,
+    title_saving: bool,
+    title_error: Option<String>,
+    title_conflict: bool,
+    title_request: Option<Task<()>>,
+    _title_subscription: Subscription,
     workspace: Option<String>,
     safe_top: Pixels,
     safe_bottom: Pixels,
@@ -104,7 +450,13 @@ pub struct ItemScreen {
     tab: ItemTab,
     presentation: UiPresentation,
     desktop: bool,
-    rich_files: bool,
+    pane_width: Pixels,
+    pane_available: Rc<Cell<Pixels>>,
+    pane_resize_focus: FocusHandle,
+    pane_resize_drag: Option<(Pixels, Pixels)>,
+    rich_tab: ItemTab,
+    rich_entry_tab: ItemTab,
+    files_empty_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
     desktop_close_label: &'static str,
     files: Vec<ItemFileGroup>,
     files_loaded: bool,
@@ -124,6 +476,7 @@ pub struct ItemScreen {
     focus: FocusHandle,
     scroll: ScrollHandle,
     updates: Entity<updates::Updates>,
+    activity: Entity<activity::Activity>,
     _updates_subscription: Subscription,
     _updates_events: Subscription,
 }
@@ -138,7 +491,22 @@ impl ItemScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let title_input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 4));
+        let title_subscription = cx.subscribe_in(
+            &title_input,
+            window,
+            |screen, _, event, window, cx| match event {
+                InputEvent::Blur => screen.save_title(false, window, cx),
+                InputEvent::Change if !screen.title_conflict => {
+                    screen.title_error = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
         let updates = cx.new(|cx| updates::Updates::new(session.clone(), board, item, window, cx));
+        let activity =
+            cx.new(|cx| activity::Activity::new(session.clone(), board, item, window, cx));
         let updates_subscription = cx.observe(&updates, |_, _, cx| cx.notify());
         let updates_events =
             cx.subscribe_in(
@@ -149,7 +517,7 @@ impl ItemScreen {
                         screen.open_file_preview(file, window, cx)
                     }
                     updates::UpdatesEvent::PostAccepted => {
-                        screen.rich_files = false;
+                        screen.rich_tab = ItemTab::Updates;
                         screen.select_tab(ItemTab::Updates, window, cx);
                     }
                 },
@@ -159,6 +527,15 @@ impl ItemScreen {
             board,
             item,
             title,
+            title_input,
+            title_focus: cx.focus_handle().tab_stop(true),
+            title_editing: false,
+            title_baseline: None,
+            title_saving: false,
+            title_error: None,
+            title_conflict: false,
+            title_request: None,
+            _title_subscription: title_subscription,
             workspace: None,
             safe_top,
             safe_bottom: px(0.),
@@ -169,7 +546,21 @@ impl ItemScreen {
             tab: ItemTab::Columns,
             presentation: UiPresentation::Mobile,
             desktop: false,
-            rich_files: false,
+            pane_width: px(700.),
+            pane_available: Rc::new(Cell::new(px(700.))),
+            pane_resize_focus: cx.focus_handle().tab_stop(true),
+            pane_resize_drag: None,
+            rich_tab: ItemTab::Updates,
+            rich_entry_tab: ItemTab::Updates,
+            files_empty_image: cx
+                .svg_renderer()
+                .parse_svg(FILES_EMPTY_ILLUSTRATION.as_bytes())
+                .ok()
+                .and_then(|svg| {
+                    cx.svg_renderer()
+                        .render_parsed(&svg, gpui_kit::SvgSize::ScaleFactor(1.))
+                        .ok()
+                }),
             desktop_close_label: "Back to My Work",
             files: Vec::new(),
             files_loaded: false,
@@ -189,6 +580,7 @@ impl ItemScreen {
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             updates,
+            activity,
             _updates_subscription: updates_subscription,
             _updates_events: updates_events,
         };
@@ -224,13 +616,101 @@ impl ItemScreen {
         cx.notify();
     }
 
+    pub(crate) fn pane_available(&self) -> Rc<Cell<Pixels>> {
+        self.pane_available.clone()
+    }
+
+    pub(crate) fn pane_width(&self, window: &Window) -> Pixels {
+        if window.viewport_size().width > px(1000.) {
+            self.pane_width.max(px(570.)).min(self.pane_max_width())
+        } else {
+            px(700.)
+        }
+    }
+
+    fn pane_max_width(&self) -> Pixels {
+        self.pane_available.get().max(px(570.))
+    }
+
+    fn resize_pane(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        let width = width.max(px(570.)).min(self.pane_max_width());
+        if self.pane_width != width {
+            self.pane_width = width;
+            cx.emit(ItemScreenEvent::PaneResized);
+            cx.notify();
+        }
+    }
+
+    fn pane_resize_handle(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.pane_resize_drag.is_some() || self.pane_resize_focus.is_focused(window);
+        div()
+            .id("item-pane-resize")
+            .test_support()
+            .role(Role::Splitter)
+            .aria_label("Resize item panel")
+            .aria_orientation(gpui_kit::accesskit::Orientation::Vertical)
+            .aria_min_numeric_value(570.)
+            .aria_max_numeric_value(f32::from(self.pane_max_width()).floor() as f64)
+            .aria_numeric_value(f32::from(self.pane_width(window)).round() as f64)
+            .aria_value(format!(
+                "{} pixels",
+                f32::from(self.pane_width(window)).round()
+            ))
+            .track_focus(&self.pane_resize_focus)
+            .group("item-pane-resize")
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
+            .w(px(14.))
+            .cursor_col_resize()
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(|view, event: &gpui_kit::MouseDownEvent, window, cx| {
+                    view.pane_resize_drag = Some((event.position.x, view.pane_width(window)));
+                    view.pane_resize_focus.focus(window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_key_down(
+                cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    let current = view.pane_width(window);
+                    let width = match event.keystroke.key.as_str() {
+                        "left" => current + px(20.),
+                        "right" => current - px(20.),
+                        "home" => px(570.),
+                        "end" => view.pane_max_width(),
+                        _ => return,
+                    };
+                    view.resize_pane(width, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(3.))
+                    .h_full()
+                    .bg(cx.theme().primary)
+                    .opacity(if active { 1. } else { 0. })
+                    .group_hover("item-pane-resize", |style| style.opacity(1.)),
+            )
+            .into_any_element()
+    }
+
     fn select_tab(&mut self, tab: ItemTab, window: &mut Window, cx: &mut Context<Self>) {
+        let entering = self.tab != tab;
         self.tab = tab;
         if tab == ItemTab::Files {
             self.load_files(window, cx);
         } else if tab == ItemTab::Updates {
             self.updates
                 .update(cx, |updates, cx| updates.activate(window, cx));
+        } else if tab == ItemTab::Activity && entering {
+            self.activity
+                .update(cx, |activity, cx| activity.activate(window, cx));
         }
         cx.notify();
     }
@@ -239,14 +719,35 @@ impl ItemScreen {
         self.select_tab(ItemTab::Updates, window, cx);
     }
 
+    pub(crate) fn open_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.desktop {
+            self.select_tab(ItemTab::Activity, window, cx);
+        } else if self
+            .updates
+            .update(cx, |updates, cx| updates.open_rich_panel(window, cx))
+        {
+            self.rich_tab = ItemTab::Activity;
+            self.rich_entry_tab = ItemTab::Activity;
+            self.activity
+                .update(cx, |activity, cx| activity.activate(window, cx));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn resume_from_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        self.reload(window, cx);
+    }
+
     pub(crate) fn dismiss_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.updates.read(cx).rich_composing() {
-            if self.rich_files {
-                self.rich_files = false;
+            if self.rich_tab != self.rich_entry_tab {
+                self.rich_tab = self.rich_entry_tab;
                 cx.notify();
                 return true;
             }
-            self.rich_files = false;
+            self.rich_tab = ItemTab::Updates;
+            self.rich_entry_tab = ItemTab::Updates;
             return self
                 .updates
                 .update(cx, |updates, cx| updates.rich_back(window, cx));
@@ -268,7 +769,8 @@ impl ItemScreen {
         {
             return false;
         }
-        self.rich_files = false;
+        self.rich_tab = ItemTab::Updates;
+        self.rich_entry_tab = ItemTab::Updates;
         true
     }
 
@@ -468,6 +970,8 @@ impl ItemScreen {
     }
 
     pub(crate) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.activity
+            .update(cx, |activity, cx| activity.refresh(window, cx));
         if self.loading {
             return;
         }
@@ -528,6 +1032,226 @@ impl ItemScreen {
             .map_or_else(|| self.title.clone(), |preview| preview.item_name.clone())
     }
 
+    fn begin_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.title_editing
+            || !self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.can_edit)
+        {
+            return;
+        }
+        self.title_editing = true;
+        self.title_error = None;
+        self.title_conflict = false;
+        let title = self.current_title();
+        self.title_input.update(cx, |input, cx| {
+            input.set_value(title, window, cx);
+            input.select_all(window, cx);
+            input.focus(window, cx);
+        });
+        let (session, board, item) = (self.session.clone(), self.board, self.item);
+        let executor = cx.background_executor().clone();
+        self.title_request = Some(cx.spawn_in(window, async move |screen, cx| {
+            let result = crate::session::name_for_retry(&session, board, item, &executor).await;
+            let _ = screen.update_in(cx, |screen, _, cx| {
+                if !screen.title_editing {
+                    return;
+                }
+                match result {
+                    Ok(accepted) => screen.title_baseline = Some(accepted),
+                    Err(error) => screen.title_error = Some(crate::home::reason(&error).into()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn finish_title(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.title_editing = false;
+        self.title_baseline = None;
+        self.title_error = None;
+        self.title_conflict = false;
+        self.title_request = None;
+        if focus {
+            self.title_focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn save_title(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.title_editing || self.title_saving || (!focus && self.title_error.is_some()) {
+            return;
+        }
+        let Some(baseline) = self.title_baseline.clone() else {
+            return;
+        };
+        let title = self.title_input.read(cx).value().trim().to_owned();
+        if title.is_empty() {
+            self.title_error = Some("Enter an item name.".into());
+            cx.notify();
+            return;
+        }
+        if title == baseline.title && !self.title_conflict {
+            self.finish_title(focus, window, cx);
+            return;
+        }
+        self.title_saving = true;
+        self.title_error = None;
+        let (session, board, item, conflict) = (
+            self.session.clone(),
+            self.board,
+            self.item,
+            self.title_conflict,
+        );
+        let executor = cx.background_executor().clone();
+        self.title_request = Some(cx.spawn_in(window, async move |screen, cx| {
+            let result = async {
+                let revision = if conflict {
+                    crate::session::name_for_retry(&session, board, item, &executor)
+                        .await?
+                        .revision
+                } else {
+                    baseline.revision
+                };
+                crate::session::rename(
+                    &session,
+                    board,
+                    item,
+                    &NameEdit { title, revision },
+                    &executor,
+                )
+                .await
+            }
+            .await;
+            let _ = screen.update_in(cx, |screen, window, cx| {
+                screen.title_saving = false;
+                match result {
+                    Ok(saved) => {
+                        screen.title = saved.title.clone();
+                        if let Some(preview) = &mut screen.preview {
+                            preview.item_name = saved.title;
+                        }
+                        screen.finish_title(focus, window, cx);
+                        screen.reload(window, cx);
+                    }
+                    Err(error) => {
+                        screen.title_conflict =
+                            error == boardcraft_mobile_edit_client::EditError::Conflict;
+                        screen.title_error = Some(if screen.title_conflict {
+                            "The item changed. Press Enter to save your name over the latest value."
+                                .into()
+                        } else {
+                            crate::home::reason(&error).into()
+                        });
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn pane_title(&self, font_size: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let title = self.current_title();
+        div()
+            .id("desktop-item-title")
+            .role(Role::Heading)
+            .aria_label(title.clone())
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .text_size(font_size)
+            .line_height(gpui_kit::relative(1.4))
+            .font_weight(FontWeight::SEMIBOLD)
+            .on_mouse_down_out(
+                cx.listener(|view, event: &gpui_kit::MouseDownEvent, window, cx| {
+                    if event.button == gpui_kit::MouseButton::Left {
+                        view.save_title(false, window, cx);
+                    }
+                }),
+            )
+            .child(if self.title_editing {
+                div()
+                    .capture_action(cx.listener(
+                        |view, _: &gpui_kit::component::input::Enter, window, cx| {
+                            if view.title_input.update(cx, |input, cx| {
+                                input.marked_text_range(window, cx).is_some()
+                            }) {
+                                cx.propagate();
+                                return;
+                            }
+                            view.save_title(true, window, cx);
+                            cx.stop_propagation();
+                        },
+                    ))
+                    .capture_action(cx.listener(
+                        |view, _: &gpui_kit::component::input::Escape, window, cx| {
+                            if view.title_input.update(cx, |input, cx| {
+                                input.marked_text_range(window, cx).is_some()
+                            }) {
+                                cx.propagate();
+                                return;
+                            }
+                            if !view.title_saving {
+                                view.finish_title(true, window, cx);
+                            }
+                            cx.stop_propagation();
+                        },
+                    ))
+                    .child(
+                        Textarea::new(&self.title_input)
+                            .accessibility_id("item-title-input")
+                            .aria_label("Item name")
+                            .readonly(self.title_saving || self.title_baseline.is_none())
+                            .text_size(font_size)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .w_full(),
+                    )
+                    .into_any_element()
+            } else if self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.can_edit)
+            {
+                Button::new("item-title-rename")
+                    .ghost()
+                    .p_0()
+                    .h_auto()
+                    .text_size(font_size)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .w_full()
+                    .track_focus(&self.title_focus)
+                    .accessibility_label(format!("Rename item: {title}"))
+                    .child(
+                        div()
+                            .w_full()
+                            .text_left()
+                            .text_size(font_size)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_normal()
+                            .child(title),
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| view.begin_title(window, cx)))
+                    .into_any_element()
+            } else {
+                div().child(title).into_any_element()
+            })
+            .children(self.title_error.as_ref().map(|error| {
+                div()
+                    .id("item-title-error")
+                    .test_support()
+                    .role(Role::Alert)
+                    .aria_label(error.clone())
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(cx.theme().danger)
+                    .child(error.clone())
+            }))
+            .into_any_element()
+    }
+
     fn breadcrumb(&self) -> Option<String> {
         let preview = self.preview.as_ref()?;
         let mut parts = Vec::new();
@@ -541,6 +1265,122 @@ impl ItemScreen {
             parts.push(preview.group_name.clone());
         }
         (!parts.is_empty()).then(|| parts.join(" › "))
+    }
+
+    fn share_item(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let address = self.session.item_link(self.board, None, self.item);
+        let title = self.current_title();
+        let share = cx.new(|cx| ItemShare::new(self.session.clone(), title, address, window, cx));
+        let width = (window.viewport_size().width - px(24.))
+            .min(px(620.))
+            .max(px(0.));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.title("Share item").w(width).child(share.clone())
+        });
+    }
+
+    fn update_via_email(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(|cx| {
+            let mut dialog = ItemUpdateEmail {
+                session: self.session.clone(),
+                board: self.board,
+                item: self.item,
+                address: None,
+                input: cx.new(|cx| InputState::new(window, cx)),
+                error: None,
+                copy_status: None,
+                request: None,
+            };
+            dialog.load(window, cx);
+            dialog
+        });
+        window.open_dialog(cx, move |builder, _, _| {
+            builder.title("Update via email").child(dialog.clone())
+        });
+    }
+
+    fn pane_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        let actor_name = self
+            .preview
+            .as_ref()
+            .and_then(|preview| {
+                preview
+                    .people
+                    .iter()
+                    .find(|person| person.id == preview.columns.actor_id)
+            })
+            .map(|person| person.username.as_str())
+            .unwrap_or("");
+        let initials: String = actor_name
+            .split_whitespace()
+            .take(2)
+            .filter_map(|word| word.chars().next())
+            .flat_map(char::to_uppercase)
+            .collect();
+        let weak = cx.weak_entity();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .id("item-pane-avatar")
+                    .test_support()
+                    .aria_label(actor_name.to_owned())
+                    .size(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(cx.theme().accent)
+                    .text_color(cx.theme().accent_foreground)
+                    .text_size(px(12.))
+                    .child(initials),
+            )
+            .child(
+                Button::new("item-pane-share")
+                    .outline()
+                    .label("Share")
+                    .accessibility_label("Share item")
+                    .on_click(cx.listener(|view, _, window, cx| view.share_item(window, cx))),
+            )
+            .child(
+                Button::new("item-pane-options")
+                    .ghost()
+                    .label("⋯")
+                    .accessibility_label("Item options")
+                    .dropdown_menu(move |menu, _, _| {
+                        let reload = weak.clone();
+                        let copy = weak.clone();
+                        let open = weak.clone();
+                        menu.item(PopupMenuItem::new("Reload item").on_click(
+                            move |_, window, cx| {
+                                let _ = reload.update(cx, |view, cx| view.reload(window, cx));
+                            },
+                        ))
+                        .item(
+                            PopupMenuItem::new("Copy link to item").on_click(move |_, _, cx| {
+                                let _ = copy.update(cx, |view, cx| {
+                                    view.session.write_text_to_clipboard(
+                                        view.session.item_link(view.board, None, view.item),
+                                        cx,
+                                    );
+                                });
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Open item in new tab").on_click(move |_, _, cx| {
+                                let _ = open.update(cx, |view, cx| {
+                                    cx.open_url(
+                                        &view.session.item_link(view.board, None, view.item),
+                                    )
+                                });
+                            }),
+                        )
+                    }),
+            )
+            .into_any_element()
     }
 
     fn open_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -565,13 +1405,8 @@ impl ItemScreen {
                                 .label("Activity")
                                 .w_full()
                                 .on_click(move |_, window, cx| {
-                                    let _ = activity.update(cx, |screen, cx| {
-                                        cx.emit(ItemScreenEvent::OpenActivity {
-                                            board: screen.board,
-                                            item: screen.item,
-                                            title: screen.current_title(),
-                                        });
-                                    });
+                                    let _ = activity
+                                        .update(cx, |screen, cx| screen.open_activity(window, cx));
                                     window.close_sheet(cx);
                                 }),
                         )
@@ -855,6 +1690,19 @@ impl ItemScreen {
                 .gap(px(8.))
                 .py(px(40.))
                 .px(px(8.))
+                .children(
+                    (!self.desktop && !self.updates.read(cx).rich_composing())
+                        .then(|| self.files_empty_image.as_ref())
+                        .flatten()
+                        .map(|image| {
+                            use gpui_kit::StyledImage;
+                            gpui_kit::img(image.clone())
+                                .w_full()
+                                .max_w(px(332.))
+                                .h(px(200.))
+                                .object_fit(gpui_kit::ObjectFit::Contain)
+                        }),
+                )
                 .child(
                     div()
                         .id("mobile-item-files-title")
@@ -1077,46 +1925,124 @@ impl ItemScreen {
             ItemTab::Updates => self.updates.clone().into_any_element(),
             ItemTab::Files => self.files_body(cx).into_any_element(),
             ItemTab::ItemCard => self.item_card_body(cx).into_any_element(),
+            ItemTab::Activity => self.activity.clone().into_any_element(),
         }
     }
 
-    fn item_pane(&mut self, rich_mobile: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self.current_title();
+    fn item_pane(
+        &mut self,
+        rich_mobile: bool,
+        compact: bool,
+        title_size: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let updates_label = self.updates.read(cx).count().map_or_else(
             || "Updates".to_owned(),
             |count| format!("Updates / {count}"),
         );
         let updates_selected = if rich_mobile {
-            !self.rich_files
+            self.rich_tab == ItemTab::Updates
         } else {
             self.tab == ItemTab::Updates
         };
         let body = if self.preview.is_none() {
             self.state_layer(cx).into_any_element()
         } else if rich_mobile {
-            if self.rich_files {
-                self.files_body(cx).into_any_element()
-            } else {
-                self.updates.clone().into_any_element()
+            match self.rich_tab {
+                ItemTab::Files => self.files_body(cx).into_any_element(),
+                ItemTab::Activity => self.activity.clone().into_any_element(),
+                _ => self.updates.clone().into_any_element(),
             }
         } else {
             self.tab_body(cx)
         };
+        let body =
+            if updates_selected
+                && self
+                    .preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.can_edit)
+            {
+                div()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .child(
+                        div().flex().justify_start().mb(px(4.)).child(
+                            Button::new("item-update-email")
+                                .ghost()
+                                .min_h(px(28.))
+                                .h(px(28.))
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .icon(gpui_kit::assets::IconName::Mail)
+                                .label("Update via email")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.update_via_email(window, cx)
+                                })),
+                        ),
+                    )
+                    .child(div().flex_1().min_h_0().child(body))
+                    .into_any_element()
+            } else {
+                body
+            };
+        let pane_title = self.pane_title(title_size, cx);
+        let pane_actions = self.pane_actions(cx);
+        let selected_color = cx.theme().primary;
         let tab = |id, label, kind| {
-            Button::new(id).ghost().label(label).on_click(cx.listener(
-                move |view, _, window, cx| {
+            let selected = if rich_mobile {
+                self.rich_tab == kind
+            } else {
+                self.tab == kind
+            };
+            let button = Button::new(id)
+                .ghost()
+                .label(label)
+                .h(px(42.))
+                .px(px(14.))
+                .when(kind == ItemTab::Updates, |button| {
+                    button.icon(gpui_kit::assets::IconName::House)
+                })
+                .rounded_none()
+                .when(selected, |button| {
+                    button
+                        .text_color(selected_color)
+                        .border_b_2()
+                        .border_color(selected_color)
+                })
+                .on_click(cx.listener(move |view, _, window, cx| {
                     view.scroll.set_offset(Default::default());
                     if rich_mobile {
-                        view.rich_files = kind == ItemTab::Files;
-                        if view.rich_files {
+                        let entering = view.rich_tab != kind;
+                        view.rich_tab = kind;
+                        if kind == ItemTab::Files {
                             view.load_files(window, cx);
+                        } else if kind == ItemTab::Activity && entering {
+                            view.activity
+                                .update(cx, |activity, cx| activity.activate(window, cx));
                         }
                         cx.notify();
                     } else {
                         view.select_tab(kind, window, cx);
                     }
-                },
-            ))
+                }));
+            div()
+                .relative()
+                .flex_shrink_0()
+                .child(button)
+                .when(kind != ItemTab::Updates, |tab| {
+                    tab.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(13.5))
+                            .w(px(1.))
+                            .h(px(15.))
+                            .bg(cx.theme().border),
+                    )
+                })
         };
         div()
             .id("desktop-my-work-item")
@@ -1126,18 +2052,27 @@ impl ItemScreen {
             .flex_col()
             .size_full()
             .bg(cx.theme().background)
+            .font_family("Figtree")
             .text_color(cx.theme().foreground)
             .border_l_1()
             .border_color(cx.theme().border)
             .child(
                 div()
                     .flex()
-                    .items_start()
-                    .gap(px(20.))
-                    .pt(px(24.))
-                    .px(px(18.))
-                    .pb(px(12.))
-                    .min_h(px(98.))
+                    .items_center()
+                    .gap(px(16.))
+                    .pt(px(20.))
+                    .px(px(20.))
+                    .pb(px(8.))
+                    .when(compact, |header| {
+                        header
+                            .flex_wrap()
+                            .gap_y(px(8.))
+                            .pt(px(24.))
+                            .px(px(18.))
+                            .pb(px(12.))
+                            .min_h(px(98.))
+                    })
                     .child(
                         Button::new(if rich_mobile {
                             "mobile-rich-close"
@@ -1145,7 +2080,7 @@ impl ItemScreen {
                             "desktop-my-work-item-close"
                         })
                         .ghost()
-                        .label("×")
+                        .child(div().text_size(px(24.)).line_height(px(24.)).child("×"))
                         .w(px(25.))
                         .h(px(34.))
                         .p_0()
@@ -1157,25 +2092,19 @@ impl ItemScreen {
                         })
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ItemScreenEvent::ClosePane))),
                     )
+                    .child(pane_title)
                     .child(
                         div()
-                            .id("desktop-item-title")
-                            .role(Role::Heading)
-                            .aria_label(title.clone())
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(24.))
-                            .line_height(gpui_kit::relative(1.4))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .flex()
+                            .when(compact, |actions| actions.w_full().justify_end())
+                            .child(pane_actions),
                     ),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_0()
                     .px_4()
                     .border_b_1()
                     .border_color(cx.theme().border)
@@ -1199,18 +2128,11 @@ impl ItemScreen {
                         "Files".to_owned(),
                         ItemTab::Files,
                     ))
-                    .child(
-                        Button::new("desktop-item-activity")
-                            .ghost()
-                            .label("Activity Log")
-                            .on_click(cx.listener(|screen, _, _, cx| {
-                                cx.emit(ItemScreenEvent::OpenActivity {
-                                    board: screen.board,
-                                    item: screen.item,
-                                    title: screen.current_title(),
-                                });
-                            })),
-                    ),
+                    .child(tab(
+                        "desktop-item-activity",
+                        "Activity log".to_owned(),
+                        ItemTab::Activity,
+                    )),
             )
             .children(
                 (self.preview.is_some() && !self.message.is_empty()).then(|| self.feedback(cx)),
@@ -1218,10 +2140,11 @@ impl ItemScreen {
             .child(
                 div()
                     .id("desktop-item-scroll")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .when(updates_selected, |body| body.flex().flex_col())
-                    .pt(px(30.))
+                    .pt(px(6.))
                     .px(px(16.))
                     .pb(px(60.))
                     .track_scroll(&self.scroll)
@@ -1232,7 +2155,7 @@ impl ItemScreen {
 
     fn mobile_rich_item(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.current_title();
-        let pane = self.item_pane(true, cx).into_any_element();
+        let pane = self.item_pane(true, true, px(24.), cx).into_any_element();
         div()
             .id("mobile-rich-item")
             .test_support()
@@ -1255,7 +2178,7 @@ impl ItemScreen {
                     .child(
                         Button::new("mobile-rich-back")
                             .ghost()
-                            .label("←")
+                            .child(rich_back_icon())
                             .accessibility_label("Go back")
                             .on_click(cx.listener(|screen, _, window, cx| {
                                 screen.dismiss_updates(window, cx);
@@ -1268,6 +2191,15 @@ impl ItemScreen {
                             .truncate()
                             .text_size(px(20.))
                             .child(title.clone()),
+                    )
+                    .child(
+                        Button::new("mobile-rich-search")
+                            .ghost()
+                            .child(rich_search_icon())
+                            .accessibility_label("Search")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(ItemScreenEvent::OpenSearch)),
+                            ),
                     )
                     .child(
                         Button::new("mobile-rich-options")
@@ -1288,7 +2220,75 @@ impl ItemScreen {
 impl Render for ItemScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.desktop {
-            return self.item_pane(false, cx).into_any_element();
+            let resizable = window.viewport_size().width > px(1000.);
+            let title_size = if window.viewport_size().width <= px(600.) {
+                px(24.)
+            } else {
+                px((f32::from(window.viewport_size().width) * 0.0156).clamp(18., 24.))
+            };
+            let pane = self
+                .item_pane(
+                    false,
+                    window.viewport_size().width <= px(600.),
+                    title_size,
+                    cx,
+                )
+                .into_any_element();
+            let handle = resizable.then(|| self.pane_resize_handle(window, cx));
+            let owner = cx.entity();
+            return div()
+                .relative()
+                .size_full()
+                .child(pane)
+                .children(handle)
+                .when(resizable, |pane| {
+                    pane.child(
+                        gpui_kit::canvas(
+                            |_, _, _| (),
+                            move |_, _, window, _| {
+                                let motion_owner = owner.clone();
+                                window.on_mouse_event(
+                                    move |event: &gpui_kit::MouseMoveEvent, phase, window, cx| {
+                                        if !phase.bubble() {
+                                            return;
+                                        }
+                                        motion_owner.update(cx, |view, cx| {
+                                            if let Some((start, width)) = view.pane_resize_drag {
+                                                if event.dragging() {
+                                                    view.resize_pane(
+                                                        width + start - event.position.x,
+                                                        cx,
+                                                    );
+                                                    window.prevent_default();
+                                                    cx.stop_propagation();
+                                                } else {
+                                                    view.pane_resize_drag = None;
+                                                    cx.notify();
+                                                }
+                                            }
+                                        });
+                                    },
+                                );
+                                window.on_mouse_event(
+                                    move |event: &gpui_kit::MouseUpEvent, phase, _, cx| {
+                                        if phase.bubble()
+                                            && event.button == gpui_kit::MouseButton::Left
+                                        {
+                                            owner.update(cx, |view, cx| {
+                                                if view.pane_resize_drag.take().is_some() {
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }
+                                    },
+                                );
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                })
+                .into_any_element();
         }
         if self.updates.read(cx).rich_composing() {
             return self.mobile_rich_item(cx).into_any_element();
@@ -1615,6 +2615,7 @@ mod tests {
     struct Fixture {
         responses: Rc<RefCell<VecDeque<FixtureResult>>>,
         calls: Rc<Cell<usize>>,
+        email_calls: Rc<Cell<usize>>,
         files: Rc<RefCell<Vec<FileEntry>>>,
         conversation: Rc<RefCell<boardcraft_mobile_edit_client::ConversationPage>>,
         fail_post: Rc<Cell<bool>>,
@@ -1622,6 +2623,19 @@ mod tests {
         drafts: Rc<RefCell<HashMap<String, String>>>,
         draft_gate: Rc<RefCell<Option<futures::channel::oneshot::Receiver<()>>>>,
         picked_files: Rc<RefCell<Option<Vec<crate::session::SelectedFile>>>>,
+        name: Rc<RefCell<SavedItem>>,
+        names_saved: Rc<RefCell<Vec<NameEdit>>>,
+        activity_calls: Rc<RefCell<Vec<(u32, String)>>>,
+        activity_pages: Rc<
+            RefCell<
+                VecDeque<
+                    Result<
+                        boardcraft_mobile_edit_client::CapturedActivityPage,
+                        boardcraft_mobile_edit_client::EditError,
+                    >,
+                >,
+            >,
+        >,
     }
 
     impl Fixture {
@@ -1629,6 +2643,7 @@ mod tests {
             Self {
                 responses: Rc::new(RefCell::new(responses.into_iter().collect())),
                 calls: Rc::new(Cell::new(0)),
+                email_calls: Rc::new(Cell::new(0)),
                 files: Rc::new(RefCell::new(Vec::new())),
                 conversation: Rc::new(RefCell::new(
                     boardcraft_mobile_edit_client::ConversationPage {
@@ -1639,6 +2654,7 @@ mod tests {
                         offset: 0,
                         has_more: false,
                         can_write: true,
+                        mention_targets: Vec::new(),
                         posts: Vec::new(),
                     },
                 )),
@@ -1647,6 +2663,16 @@ mod tests {
                 drafts: Rc::new(RefCell::new(HashMap::new())),
                 draft_gate: Rc::new(RefCell::new(None)),
                 picked_files: Rc::new(RefCell::new(None)),
+                name: Rc::new(RefCell::new(SavedItem {
+                    id: Uuid::from_u128(ITEM),
+                    title: "Ink".into(),
+                    revision: 1,
+                    parent_item_id: None,
+                    group_id: Some("work".into()),
+                })),
+                names_saved: Rc::new(RefCell::new(Vec::new())),
+                activity_calls: Rc::new(RefCell::new(Vec::new())),
+                activity_pages: Rc::new(RefCell::new(VecDeque::new())),
             }
         }
     }
@@ -1690,6 +2716,41 @@ mod tests {
     }
 
     impl crate::session::BoardTransport for Fixture {
+        fn captured_item_activity(
+            &self,
+            board: Uuid,
+            item: Uuid,
+            offset: u32,
+            search: String,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::CapturedActivityPage> {
+            self.activity_calls
+                .borrow_mut()
+                .push((offset, search.clone()));
+            if let Some(result) = self.activity_pages.borrow_mut().pop_front() {
+                return Box::pin(async move { result });
+            }
+            Box::pin(async move {
+                Ok(boardcraft_mobile_edit_client::CapturedActivityPage::new(
+                    board,
+                    item,
+                    offset,
+                    search.trim().into(),
+                    Vec::new(),
+                    0,
+                    false,
+                )
+                .with_capture(
+                    None,
+                    "No imported activity history is available for this item.".into(),
+                ))
+            })
+        }
+        fn item_update_email(&self, _: Uuid, _: Uuid) -> BoardFuture<String> {
+            self.email_calls.set(self.email_calls.get() + 1);
+            Box::pin(async {
+                Err(boardcraft_mobile_edit_client::EditError::IncomingItemEmailNotConfigured)
+            })
+        }
         fn read_conversation(
             &self,
             _: Uuid,
@@ -1718,7 +2779,8 @@ mod tests {
             if let Some(post) = page.posts.iter_mut().find(|post| post.id == input.id) {
                 post.body = input.body;
                 post.body_format = input.body_format;
-                post.mention_ids = input.mention_ids;
+                post.mention_ids.clear();
+                post.html = None;
                 post.edited = true;
                 post.files.extend(input.attachments.iter().map(|file| {
                     FileEntry::new(
@@ -1741,7 +2803,8 @@ mod tests {
                         author_name: "Review Team".into(),
                         body: input.body,
                         body_format: input.body_format,
-                        mention_ids: input.mention_ids,
+                        mention_ids: Vec::new(),
+                        html: None,
                         files: input
                             .attachments
                             .iter()
@@ -1795,10 +2858,25 @@ mod tests {
             unavailable()
         }
         fn name_for_retry(&self, _: Uuid, _: Uuid) -> BoardFuture<SavedItem> {
-            unavailable()
+            let name = self.name.borrow().clone();
+            Box::pin(async move { Ok(name) })
         }
-        fn rename(&self, _: Uuid, _: Uuid, _: NameEdit) -> BoardFuture<SavedItem> {
-            unavailable()
+        fn rename(&self, _: Uuid, _: Uuid, edit: NameEdit) -> BoardFuture<SavedItem> {
+            self.names_saved.borrow_mut().push(edit.clone());
+            let name = self.name.clone();
+            let responses = self.responses.clone();
+            Box::pin(async move {
+                let mut name = name.borrow_mut();
+                if name.revision != edit.revision {
+                    return Err(boardcraft_mobile_edit_client::EditError::Conflict);
+                }
+                name.title = edit.title;
+                name.revision += 1;
+                if let Some(Ok(preview)) = responses.borrow_mut().front_mut() {
+                    preview.item_name = name.title.clone();
+                }
+                Ok(name.clone())
+            })
         }
         fn read_status(&self, _: Uuid) -> BoardFuture<StatusTable> {
             unavailable()
@@ -2690,6 +3768,7 @@ mod tests {
                 body: "A thread".into(),
                 body_format: "markdown".into(),
                 mention_ids: Vec::new(),
+                html: None,
                 files: Vec::new(),
                 created_at: "2026-12-12T00:00:00Z".into(),
                 edited: false,
@@ -2753,7 +3832,7 @@ mod tests {
                     .visible()
             );
             window.click(format!("update-reply-{root}"), cx);
-            window.click("updates-cancel", cx);
+            window.click(format!("reply-{root}-updates-cancel"), cx);
             assert!(window.find("updates-thread-back").visible());
             assert!(
                 window.try_find("updates-write").is_none(),
@@ -2806,13 +3885,13 @@ mod tests {
             assert_eq!(screen.read(cx).tab, ItemTab::Files);
             window.click("mobile-rich-files", cx);
             assert!(window.find("mobile-rich-item").visible());
-            assert!(screen.read(cx).rich_files);
+            assert_eq!(screen.read(cx).rich_tab, ItemTab::Files);
             window.click("mobile-rich-back", cx);
             assert!(window.find("mobile-rich-item").visible());
-            assert!(!screen.read(cx).rich_files);
+            assert_eq!(screen.read(cx).rich_tab, ItemTab::Updates);
             window.click("mobile-rich-files", cx);
             window.click("mobile-rich-updates", cx);
-            assert!(!screen.read(cx).rich_files);
+            assert_eq!(screen.read(cx).rich_tab, ItemTab::Updates);
             window.click("mobile-rich-back", cx);
             assert_eq!(screen.read(cx).tab, ItemTab::Files);
             assert!(window.find("mobile-item-tab-files").visible());
@@ -2828,11 +3907,16 @@ mod tests {
     ) {
         let (window, screen) = visit(cx, Fixture::new([Ok(snapshot())]));
         let closed = Rc::new(Cell::new(0));
+        let searched = Rc::new(Cell::new(0));
         let _subscription = cx.update(|cx| {
             let closed = closed.clone();
+            let searched = searched.clone();
             cx.subscribe(&screen, move |_, event: &ItemScreenEvent, _| {
                 if matches!(event, ItemScreenEvent::ClosePane) {
                     closed.set(closed.get() + 1);
+                }
+                if matches!(event, ItemScreenEvent::OpenSearch) {
+                    searched.set(searched.get() + 1);
                 }
             })
         });
@@ -2845,16 +3929,18 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
+            window.click("mobile-rich-search", cx);
             window.click("mobile-rich-files", cx);
             window.click("mobile-rich-back", cx);
             assert!(window.find("mobile-rich-item").visible());
-            assert!(!screen.read(cx).rich_files);
+            assert_eq!(screen.read(cx).rich_tab, ItemTab::Updates);
             window.click("mobile-rich-files", cx);
             window.click("mobile-rich-close", cx);
         })
         .unwrap();
         cx.run_until_parked();
         assert_eq!(closed.get(), 1);
+        assert_eq!(searched.get(), 1);
     }
 
     #[gpui_kit::test]
@@ -2930,6 +4016,7 @@ mod tests {
                 body: "Original update".into(),
                 body_format: "markdown".into(),
                 mention_ids: Vec::new(),
+                html: None,
                 files: Vec::new(),
                 created_at: "2026-12-12T00:00:00Z".into(),
                 edited: false,
@@ -2948,14 +4035,22 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.click(format!("update-reply-{root}"), cx);
-            assert!(window.find("updates-composer").visible());
-            window.click("input-state", cx);
+            assert!(
+                window
+                    .find(format!("reply-{root}-updates-composer"))
+                    .visible()
+            );
+            window
+                .within(format!("reply-{root}-updates-composer"))
+                .click("input-state", cx);
             window.input("Reply from Rust", cx);
         })
         .unwrap();
         cx.run_until_parked();
-        cx.update_window(window, |_, window, cx| window.click("updates-submit", cx))
-            .unwrap();
+        cx.update_window(window, |_, window, cx| {
+            window.click(format!("reply-{root}-updates-submit"), cx)
+        })
+        .unwrap();
         cx.run_until_parked();
         let reply = fixture.posted.borrow()[0].clone();
         assert_eq!(reply.parent_id, Some(root));
@@ -2974,18 +4069,33 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
-            assert_eq!(window.find("input-state").value(), Some("Original update"));
-            window.click("input-state", cx);
+            assert_eq!(
+                window
+                    .within(format!("edit-{root}-updates-composer"))
+                    .find("input-state")
+                    .value(),
+                Some("Original update")
+            );
+            window
+                .within(format!("edit-{root}-updates-composer"))
+                .click("input-state", cx);
             window.press("secondary-a", cx);
             window.input("Retained edit", cx);
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
-            window.click("updates-cancel", cx);
-            assert_eq!(
-                window.find(format!("update-body-{root}")).label(),
-                Some("Original update")
+            window.click(format!("edit-{root}-updates-cancel"), cx);
+            window.render_frame(cx);
+            let body = window.find(format!("update-body-{root}"));
+            let painted = gpui_kit::base::test_support::texts(window);
+            assert!(
+                painted
+                    .iter()
+                    .any(|text| text.path().starts_with(body.path())
+                        && text.text() == "Original update"
+                        && text.visible()),
+                "body={body:?}; painted={painted:?}"
             );
         })
         .unwrap();
@@ -3019,7 +4129,13 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(reopened, |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(window.find("input-state").value(), Some("Retained edit"));
+            assert_eq!(
+                window
+                    .within(format!("edit-{root}-updates-composer"))
+                    .find("input-state")
+                    .value(),
+                Some("Retained edit")
+            );
         })
         .unwrap();
     }
@@ -3084,6 +4200,7 @@ mod tests {
                 body: "First accepted text".into(),
                 body_format: "markdown".into(),
                 mention_ids: Vec::new(),
+                html: None,
                 files: Vec::new(),
                 created_at: "2026-12-12T00:00:00Z".into(),
                 edited: false,
@@ -3108,7 +4225,9 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
-            window.click("input-state", cx);
+            window
+                .within(format!("edit-{root}-updates-composer"))
+                .click("input-state", cx);
             window.press("secondary-a", cx);
             window.input("My retained change", cx);
         })
@@ -3118,29 +4237,47 @@ mod tests {
             page.item_revision = 2;
             page.posts[0].body = "Peer accepted change".into();
         }
-        cx.update_window(window, |_, window, cx| window.click("updates-submit", cx))
-            .unwrap();
+        cx.update_window(window, |_, window, cx| {
+            window.click(format!("edit-{root}-updates-submit"), cx)
+        })
+        .unwrap();
         cx.run_until_parked();
         assert_eq!(fixture.posted.borrow()[0].item_revision, 1);
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(
-                window.find("input-state").value(),
+                window
+                    .within(format!("edit-{root}-updates-composer"))
+                    .find("input-state")
+                    .value(),
                 Some("My retained change")
             );
-            assert_eq!(window.find("updates-submit").disabled(), Some(true));
+            assert_eq!(
+                window
+                    .find(format!("edit-{root}-updates-submit"))
+                    .disabled(),
+                Some(true)
+            );
             window.click("updates-retry", cx);
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             assert_eq!(
-                window.find("input-state").value(),
+                window
+                    .within(format!("edit-{root}-updates-composer"))
+                    .find("input-state")
+                    .value(),
                 Some("My retained change")
             );
-            assert_eq!(window.find("updates-submit").disabled(), Some(true));
+            assert_eq!(
+                window
+                    .find(format!("edit-{root}-updates-submit"))
+                    .disabled(),
+                Some(true)
+            );
             window.click("updates-replace", cx);
-            window.click("updates-submit", cx);
+            window.click(format!("edit-{root}-updates-submit"), cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -3165,6 +4302,7 @@ mod tests {
                 body: "Open a reply".into(),
                 body_format: "markdown".into(),
                 mention_ids: Vec::new(),
+                html: None,
                 files: Vec::new(),
                 created_at: "2026-12-12T00:00:00Z".into(),
                 edited: false,
@@ -3192,14 +4330,20 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.click(format!("update-reply-{root}"), cx);
-            window.click("input-state", cx);
+            window
+                .within(format!("reply-{root}-updates-composer"))
+                .click("input-state", cx);
             window.input("Keep this reply draft", cx);
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
-            window.click("updates-cancel", cx);
-            assert!(window.try_find("input-state").is_none());
+            window.click(format!("reply-{root}-updates-cancel"), cx);
+            assert!(
+                window
+                    .try_find(format!("reply-{root}-updates-composer"))
+                    .is_none()
+            );
             assert!(window.find("updates-thread-back").visible());
             assert_eq!(closes.get(), 0);
             window.click("mobile-item-back", cx);
@@ -3239,6 +4383,7 @@ mod tests {
                 body: "Keyboard reply thread".into(),
                 body_format: "markdown".into(),
                 mention_ids: Vec::new(),
+                html: None,
                 files: Vec::new(),
                 created_at: "2026-12-12T00:00:00Z".into(),
                 edited: false,
@@ -3257,14 +4402,20 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.click(format!("update-reply-{root}"), cx);
-            window.click("input-state", cx);
+            window
+                .within(format!("reply-{root}-updates-composer"))
+                .click("input-state", cx);
             window.input("Retain keyboard reply", cx);
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.press("escape", cx);
-            assert!(window.try_find("input-state").is_none());
+            assert!(
+                window
+                    .try_find(format!("reply-{root}-updates-composer"))
+                    .is_none()
+            );
             assert!(window.find("updates-thread-back").visible());
             assert_eq!(window.find("item-updates").focused(), Some(true));
             window.press("escape", cx);
@@ -3382,6 +4533,464 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn item_pane_resizes_with_captured_pointer_and_keyboard_only_on_wide_desktop(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, screen) = visit(cx, Fixture::new([Ok(snapshot())]));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.resize(size(px(1200.), px(820.)));
+            window.bounds_changed(cx);
+            screen.read(cx).pane_available.set(px(980.));
+            window.render_frame(cx);
+            assert!(window.find("item-pane-resize").visible());
+            window.click("item-pane-resize", cx);
+            window.press("left", cx);
+            assert_eq!(screen.read(cx).pane_width(window), px(720.));
+            window.press("right", cx);
+            assert_eq!(screen.read(cx).pane_width(window), px(700.));
+            window.press("home", cx);
+            assert_eq!(screen.read(cx).pane_width(window), px(570.));
+            window.press("end", cx);
+            assert_eq!(screen.read(cx).pane_width(window), px(980.));
+            let start = window.find("item-pane-resize").bounds().center();
+            window.drag(start, start + gpui_kit::point(px(300.), px(0.)), cx);
+            assert_eq!(screen.read(cx).pane_width(window), px(680.));
+            assert!(screen.read(cx).pane_resize_drag.is_none());
+            let start = window.find("item-pane-resize").bounds().center();
+            window.drag(start, start + gpui_kit::point(px(600.), px(0.)), cx);
+            assert_eq!(screen.read(cx).pane_width(window), px(570.));
+            window.resize(size(px(800.), px(820.)));
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("item-pane-resize").is_none());
+            assert_eq!(screen.read(cx).pane_width(window), px(700.));
+            window.resize(size(px(1200.), px(820.)));
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+            assert_eq!(screen.read(cx).pane_width(window), px(570.));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn item_panel_share_keeps_a_readonly_address_and_reports_copy(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, screen) = visit(cx, Fixture::new([Ok(snapshot())]));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.render_frame(cx);
+            window.click("item-pane-share", cx);
+            window.render_frame(cx);
+            let address = window.find("item-share-url").value().unwrap().to_owned();
+            assert!(address.ends_with(&format!("/pulses/{}", Uuid::from_u128(ITEM))));
+            window.click("item-share-url", cx);
+            window.input("replacement", cx);
+            assert_eq!(
+                window.find("item-share-url").value(),
+                Some(address.as_str())
+            );
+            window.click("item-share-copy", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("item-share-status").label(),
+                Some("Link copied.")
+            );
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("item-share-url").is_none());
+            assert!(window.find("item-pane-share").visible());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn item_title_keeps_ime_enter_and_escape_inside_the_active_composition(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.render_frame(cx);
+            window.click("item-title-rename", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            let input = screen.read(cx).title_input.clone();
+            input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "IME", Some(3..3), window, cx)
+            });
+            window.press("enter", cx);
+            assert!(screen.read(cx).title_editing);
+            assert!(!screen.read(cx).title_saving);
+            assert!(fixture.names_saved.borrow().is_empty());
+            input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "Candidate", Some(9..9), window, cx)
+            });
+            window.press("escape", cx);
+            assert!(screen.read(cx).title_editing);
+            assert!(!screen.read(cx).title_saving);
+            input.update(cx, |input, cx| {
+                let length = input.value().encode_utf16().count();
+                input.replace_text_in_range(Some(0..length), "Composed title", window, cx);
+                input.unmark_text(window, cx);
+            });
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            fixture.names_saved.borrow().last().unwrap().title,
+            "Composed title"
+        );
+        cx.read(|cx| assert!(!screen.read(cx).title_editing));
+    }
+
+    #[gpui_kit::test]
+    fn item_share_reports_clipboard_failure_selects_the_address_and_retries(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, screen) = visit(cx, Fixture::new([Ok(snapshot())]));
+        let (finish, pending) = futures::channel::oneshot::channel::<bool>();
+        let result = Rc::new(RefCell::new(Some(pending)));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| {
+                screen.session =
+                    screen
+                        .session
+                        .clone()
+                        .with_async_text_clipboard_writer(move |_| {
+                            let pending = result.borrow_mut().take();
+                            Box::pin(async move {
+                                match pending {
+                                    Some(pending) => pending.await.unwrap_or(false),
+                                    None => true,
+                                }
+                            })
+                        });
+                screen.use_desktop_drawer(cx);
+            });
+            window.render_frame(cx);
+            window.click("item-pane-share", cx);
+            window.click("item-share-copy", cx);
+        })
+        .unwrap();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("item-share-copy").label(),
+                Some("Copy item link")
+            );
+            assert_eq!(window.find("item-share-copy").disabled(), Some(true));
+            assert!(window.try_find("item-share-error").is_none());
+        })
+        .unwrap();
+        finish.send(false).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("item-share-error").visible());
+            assert!(window.try_find("item-share-status").is_none());
+            assert_eq!(window.find("item-share-url").focused(), Some(true));
+            let address = window.find("item-share-url").value().unwrap().to_owned();
+            window.press("secondary-c", cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some(address)
+            );
+            window.click("item-share-copy", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("item-share-status").visible());
+            assert!(window.try_find("item-share-error").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn item_update_email_retries_the_unconfigured_host_without_losing_the_pane(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.render_frame(cx);
+            window.click("item-update-email", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("item-update-email-error").label(),
+                Some("Incoming item email is not configured.")
+            );
+            window.click("item-update-email-retry", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.email_calls.get(), 2);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("item-update-email-error").visible());
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("item-update-email-error").is_none());
+            assert!(window.find("item-update-email").visible());
+        })
+        .unwrap();
+        assert!(fixture.posted.borrow().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn item_panel_title_validates_cancels_and_requires_explicit_conflict_review(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = Fixture::new([Ok(snapshot()), Ok(snapshot()), Ok(snapshot())]);
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.render_frame(cx);
+            window.click("item-title-rename", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.press("secondary-a", cx);
+            window.press("backspace", cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("item-title-error").label(),
+                Some("Enter an item name.")
+            );
+            window.input("Cancelled", cx);
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .within("desktop-item-title")
+                    .try_find("input-state")
+                    .is_none()
+            );
+            assert!(fixture.names_saved.borrow().is_empty());
+            assert_eq!(screen.read(cx).current_title(), "Ink");
+            window.click("item-title-rename", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.input("Retained title", cx);
+            fixture.name.borrow_mut().revision = 2;
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .within("desktop-item-title")
+                    .find("input-state")
+                    .value(),
+                Some("Retained title")
+            );
+            assert_eq!(
+                window.find("item-title-error").label(),
+                Some("The item changed. Press Enter to save your name over the latest value.")
+            );
+            window.click("item-pane-share", cx);
+            window.press("escape", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            fixture.names_saved.borrow().len(),
+            1,
+            "blur must not overwrite a conflict"
+        );
+        cx.update_window(window, |_, window, cx| {
+            window.within("desktop-item-title").click("input-state", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.name.borrow().title, "Retained title");
+        assert_eq!(fixture.names_saved.borrow()[1].revision, 2);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("desktop-item-title").label(),
+                Some("Retained title")
+            );
+            assert!(
+                window
+                    .within("desktop-item-title")
+                    .try_find("input-state")
+                    .is_none()
+            );
+            window.click("item-title-rename", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.input("Saved on blur", cx);
+            window.click("desktop-item-files", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.name.borrow().title, "Saved on blur");
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("desktop-item-title").label(),
+                Some("Saved on blur")
+            );
+            assert_eq!(screen.read(cx).tab, ItemTab::Files);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn item_activity_pages_retries_and_debounces_search_inside_the_same_pane(
+        cx: &mut TestAppContext,
+    ) {
+        use boardcraft_mobile_edit_client::{
+            CapturedActivityEntry, CapturedActivityPage, EditError,
+        };
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let entry = |ix| {
+            CapturedActivityEntry::new(
+                format!("event-{ix}"),
+                "Alex".into(),
+                Some("2026-12-13T00:00:00Z".into()),
+                "Changed Status".into(),
+                "Status".into(),
+                "Working on it".into(),
+                "Done".into(),
+            )
+            .with_local_timestamp(Some("2026-12-13".into()), Some("10:00".into()))
+        };
+        let page = |offset, entries: Vec<_>, search: &str, total| {
+            CapturedActivityPage::new(
+                Uuid::from_u128(BOARD),
+                Uuid::from_u128(ITEM),
+                offset,
+                search.into(),
+                entries,
+                total,
+                offset + 50 < total,
+            )
+            .with_capture(
+                Some("2026-12-13T00:00:00Z".into()),
+                "Captured source history".into(),
+            )
+        };
+        fixture.activity_pages.borrow_mut().extend([
+            Ok(page(0, (0..50).map(entry).collect(), "", 51)),
+            Err(EditError::Transport),
+            Ok(page(50, vec![entry(50)], "", 51)),
+            Ok(page(0, Vec::new(), "No match", 0)),
+        ]);
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.render_frame(cx);
+            window.click("desktop-item-activity", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(screen.read(cx).tab, ItemTab::Activity);
+            assert!(window.find("item-captured-activity-event-0").visible());
+            // The pane's normal scroll region owns the complete bounded page.
+            window.scroll(
+                "desktop-item-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-18000.))),
+                cx,
+            );
+            assert_eq!(window.find("item-activity-newer").disabled(), Some(true));
+            window.click("item-activity-older", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.scroll(
+                "desktop-item-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(18000.))),
+                cx,
+            );
+            window.click("item-activity-retry", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("item-captured-activity-event-50").visible());
+            assert_eq!(window.find("item-activity-older").disabled(), Some(true));
+            window.scroll(
+                "desktop-item-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(18000.))),
+                cx,
+            );
+            window.click("item-activity-search", cx);
+            window.input("No match", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            &*fixture.activity_calls.borrow(),
+            &[(0, String::new()), (50, String::new()), (50, String::new())]
+        );
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(249));
+        cx.run_until_parked();
+        assert_eq!(fixture.activity_calls.borrow().len(), 3);
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(1));
+        cx.run_until_parked();
+        assert_eq!(
+            fixture.activity_calls.borrow().last(),
+            Some(&(0, "No match".into()))
+        );
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("item-captured-activity-event-50").is_none());
+            assert!(window.try_find("item-activity-older").is_none());
+            assert_eq!(
+                window.find("item-activity-search").value(),
+                Some("No match")
+            );
+            window.click("desktop-item-updates", cx);
+            window.click("desktop-item-activity", cx);
+            assert_eq!(window.find("item-activity-search").value(), Some(""));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn item_screen_overflow_sheet_activity_and_reload_are_real(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
         let fixture = Fixture::new([Ok(snapshot()), Ok(snapshot())]);
@@ -3392,7 +5001,8 @@ mod tests {
         let _subscription = cx.update(|cx| {
             cx.subscribe(&screen, move |_, event: &ItemScreenEvent, _| {
                 let label = match event {
-                    ItemScreenEvent::OpenActivity { .. } => "activity",
+                    ItemScreenEvent::PaneResized => "resize",
+                    ItemScreenEvent::OpenSearch => "search",
                     ItemScreenEvent::ExtractionSaved { .. } => "extraction-saved",
                     ItemScreenEvent::Close | ItemScreenEvent::ClosePane => "close",
                 };
@@ -3407,10 +5017,20 @@ mod tests {
             window.click("mobile-item-sheet-activity", cx);
         })
         .unwrap();
+        cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(&events.borrow()[..], ["activity"]);
+            assert!(events.borrow().is_empty());
             assert!(!window.has_active_sheet(cx));
+            assert!(window.find("item-captured-activity").visible());
+            assert_eq!(screen.read(cx).rich_tab, ItemTab::Activity);
+            window.click("mobile-rich-back", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("mobile-item").visible());
             window.click("mobile-item-more", cx);
             window.click("mobile-item-sheet-reload", cx);
         })
@@ -3418,7 +5038,7 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(&events.borrow()[..], ["activity"]);
+            assert!(events.borrow().is_empty());
             assert!(!window.has_active_sheet(cx));
             assert_eq!(fixture.calls.get(), 2);
         })

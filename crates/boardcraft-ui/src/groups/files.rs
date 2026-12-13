@@ -731,6 +731,77 @@ fn raster_image(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<Arc<Render
     Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
 }
 
+/// The update editor and Files preview decode the same authorized attachment bytes.
+/// Pending selections can omit a MIME type; their actual image header is checked.
+pub(crate) async fn attachment_image(
+    binding: &session::Session,
+    content_type: &str,
+    bytes: Vec<u8>,
+    svg: SvgRenderer,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Option<(ImageSource, f32)> {
+    let data = still_preview_image(binding, content_type, bytes, svg, executor).await?;
+    let dimensions = data.size(0);
+    if dimensions.width.0 == 0 || dimensions.height.0 == 0 {
+        return None;
+    }
+    let ratio = dimensions.width.0 as f32 / dimensions.height.0 as f32;
+    Some((ImageSource::Render(data), ratio))
+}
+
+async fn still_preview_image(
+    binding: &session::Session,
+    content_type: &str,
+    bytes: Vec<u8>,
+    svg: SvgRenderer,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Option<Arc<RenderImage>> {
+    if bytes.len() as u64 > MAX_PREVIEW_BYTES {
+        return None;
+    }
+    let content_type = normalize_content_type(content_type);
+    let avif = content_type == "image/avif"
+        || (content_type.is_empty()
+            && image::guess_format(&bytes).ok() == Some(image::ImageFormat::Avif));
+    if avif {
+        let decoded = match binding.decode_image("image/avif", bytes.clone()) {
+            Some(future) => future.await.ok(),
+            None => {
+                #[cfg(not(target_family = "wasm"))]
+                let decoded = executor
+                    .spawn(async move { decode_avif_rgba(&bytes) })
+                    .await;
+                #[cfg(target_family = "wasm")]
+                let decoded: Option<(u32, u32, Vec<u8>)> = {
+                    let _ = (bytes, executor);
+                    None
+                };
+                decoded.and_then(|(width, height, rgba)| {
+                    session::DecodedImage::new(width, height, rgba)
+                })
+            }
+        }?;
+        let (width, height, rgba) = decoded.into_parts();
+        return raster_image(width, height, rgba);
+    }
+    let format = image_format(&content_type).or_else(|| {
+        if !content_type.is_empty() && content_type != "application/octet-stream" {
+            return None;
+        }
+        match image::guess_format(&bytes).ok()? {
+            image::ImageFormat::Png => Some(ImageFormat::Png),
+            image::ImageFormat::Jpeg => Some(ImageFormat::Jpeg),
+            image::ImageFormat::Gif => Some(ImageFormat::Gif),
+            image::ImageFormat::WebP => Some(ImageFormat::Webp),
+            image::ImageFormat::Bmp => Some(ImageFormat::Bmp),
+            _ => None,
+        }
+    })?;
+    executor
+        .spawn(async move { Image::from_bytes(format, bytes).to_image_data(svg).ok() })
+        .await
+}
+
 fn pdf_failure(error: craft_pdf::OpenError, password: &str) -> PdfFailure {
     match error {
         craft_pdf::OpenError::Load(craft_pdf::syntax::LoadPdfError::Decryption(_)) => {
@@ -1906,27 +1977,9 @@ impl FilesCell {
                     Some((bytes, render))
                 }
                 Ok(bytes) if kind == PreviewKind::Image && content_type == "image/avif" => {
-                    let decoded = match binding.decode_image(&content_type, bytes.clone()) {
-                        Some(future) => future.await.ok(),
-                        None => {
-                            #[cfg(not(target_family = "wasm"))]
-                            let fallback = executor
-                                .spawn(async move { decode_avif_rgba(&bytes) })
-                                .await;
-                            #[cfg(target_family = "wasm")]
-                            let fallback: Option<(u32, u32, Vec<u8>)> = {
-                                let _ = bytes;
-                                None
-                            };
-                            fallback.and_then(|(width, height, rgba)| {
-                                session::DecodedImage::new(width, height, rgba)
-                            })
-                        }
-                    }
-                    .and_then(|image| {
-                        let (width, height, rgba) = image.into_parts();
-                        raster_image(width, height, rgba)
-                    });
+                    let decoded =
+                        still_preview_image(&binding, &content_type, bytes, svg.clone(), &executor)
+                            .await;
                     let state = match decoded {
                         Some(image) => PreviewState::Image(PreviewImage::Raster(image)),
                         None => PreviewState::Note(IMAGE_FAILED_NOTE.into()),

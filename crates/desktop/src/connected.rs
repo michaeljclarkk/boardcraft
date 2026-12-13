@@ -485,9 +485,23 @@ impl Connected {
         #[cfg(windows)]
         let session = {
             let executor = cx.background_executor().clone();
-            session.with_external_url_launcher(move |url| {
-                Box::pin(executor.spawn(async move { try_open_external_url(&url) }))
-            })
+            let clipboard_executor = executor.clone();
+            session
+                .with_rich_clipboard_reader(move || {
+                    boardcraft_ui::session::native_rich_clipboard(&clipboard_executor)
+                })
+                .with_rich_clipboard_writer(boardcraft_ui::session::native_write_rich_clipboard)
+                .with_text_clipboard_writer(|text| {
+                    boardcraft_ui::session::native_write_rich_clipboard(
+                        &boardcraft_ui::session::ClipboardPaste {
+                            text: text.into(),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .with_external_url_launcher(move |url| {
+                    Box::pin(executor.spawn(async move { try_open_external_url(&url) }))
+                })
         };
         let destination = self.destination;
         let workspace = cx.new(|cx| {

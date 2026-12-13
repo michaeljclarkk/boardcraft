@@ -25,6 +25,7 @@ impl FailedRename {
 
 fn reason(error: &EditError) -> &'static str {
     match error {
+        EditError::PostContent(reason) => reason.message(),
         EditError::ViewValidation(kind) => kind.message(),
         EditError::InvalidDraft => "An item needs a name of 1–255 characters.",
         EditError::Conflict => {
@@ -59,6 +60,7 @@ fn reason(error: &EditError) -> &'static str {
             "Choose up to 250 distinct tags. Use 1–100 characters per tag without a leading #, surrounding spaces or control characters."
         }
         EditError::HostFault
+        | EditError::IncomingItemEmailNotConfigured
         | EditError::ConnectionTextConfirmation
         | EditError::DependencyCycle
         | EditError::DependencyExists

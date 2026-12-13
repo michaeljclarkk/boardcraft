@@ -57,9 +57,6 @@ impl WorkspaceTransport for Services {
     fn mark_seen(&self, _: Vec<Uuid>) -> WorkspaceFuture<()> {
         Box::pin(async { Ok(()) })
     }
-    fn activity(&self, _: Uuid, _: Uuid) -> WorkspaceFuture<Vec<ActivityEntry>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
     fn board_activity(&self, _: Uuid, _: i64, _: i64) -> WorkspaceFuture<Vec<ActivityEntry>> {
         Box::pin(async {
             Ok(vec![ActivityEntry {
@@ -289,10 +286,6 @@ impl WorkspaceTransport for AuxiliaryServices {
                 Ok(())
             }
         })
-    }
-
-    fn activity(&self, _: Uuid, _: Uuid) -> WorkspaceFuture<Vec<ActivityEntry>> {
-        Box::pin(async { Ok(Vec::new()) })
     }
 
     fn board_activity(
@@ -2433,7 +2426,11 @@ fn mirror_link_opens_and_closes_the_same_board_item_panel_on_desktop_and_mobile(
         let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
         let original_table = cx.read(|cx| workspace.read(cx).table.clone().unwrap());
         let touch = presentation.is_touch();
-        cx.update_window(window, |_, _, cx| {
+        cx.update_window(window, |_, w, cx| {
+            if !touch {
+                w.resize(gpui_kit::size(px(1600.), px(1000.)));
+                w.bounds_changed(cx);
+            }
             original_table.update(cx, |_, cx| {
                 cx.emit(OpenLinkedItem {
                     board,
@@ -2462,6 +2459,14 @@ fn mirror_link_opens_and_closes_the_same_board_item_panel_on_desktop_and_mobile(
                     w.find("desktop-my-work-item-close").label(),
                     Some("Close item")
                 );
+                assert_eq!(w.find("desktop-my-work-item").bounds().size.width, px(700.));
+                w.click("item-pane-resize", cx);
+                w.press("home", cx);
+                w.render_frame(cx);
+                assert_eq!(w.find("desktop-my-work-item").bounds().size.width, px(570.));
+                w.press("left", cx);
+                w.render_frame(cx);
+                assert_eq!(w.find("desktop-my-work-item").bounds().size.width, px(590.));
                 w.click("desktop-my-work-item-close", cx);
             }
         })
@@ -4640,6 +4645,43 @@ fn mobile_row_tap_opens_the_item_screen_and_back_keeps_the_same_table(cx: &mut T
             "a touch tap opens the item instead of starting rename"
         );
         assert!(window.try_find("mobile-item-name").is_some());
+    })
+    .unwrap();
+    let retained_item = cx.read(|cx| workspace.read(cx).item_screen.clone().unwrap());
+    cx.update_window(window, |_, _, cx| {
+        retained_item.update(cx, |_, cx| cx.emit(ItemScreenEvent::OpenSearch));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::QuickSearch));
+        assert_eq!(
+            workspace
+                .read(cx)
+                .item_search_origin
+                .as_ref()
+                .unwrap()
+                .screen
+                .entity_id(),
+            retained_item.entity_id()
+        );
+        window.click("mobile-search-back", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(workspace.read(cx).page, Page::Item));
+        assert_eq!(
+            workspace.read(cx).item_screen.as_ref().unwrap().entity_id(),
+            retained_item.entity_id()
+        );
+        assert_eq!(
+            workspace.read(cx).table.as_ref().unwrap().entity_id(),
+            table.entity_id()
+        );
+        assert!(workspace.read(cx).item_search_origin.is_none());
     })
     .unwrap();
     cx.run_until_parked();

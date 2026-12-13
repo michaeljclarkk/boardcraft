@@ -336,6 +336,9 @@ impl Shell {
         ));
         let session = Session::new(adapter.clone())
             .with_file_picker(crate::file_picker::pick)
+            .with_rich_paste_events(crate::file_picker::paste_events)
+            .with_rich_copy_events(crate::file_picker::copy_events)
+            .with_async_text_clipboard_writer(crate::file_picker::write_text)
             .with_file_saver(crate::file_saver::save)
             .with_image_decoder(crate::image_decoder::decode)
             .with_audio_out(Rc::new(boardcraft_ui::media::SystemAudio))

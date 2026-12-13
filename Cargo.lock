@@ -813,7 +813,10 @@ dependencies = [
 name = "boardcraft-board"
 version = "0.1.0"
 dependencies = [
+ "html5ever",
  "log",
+ "markdown",
+ "markup5ever_rcdom",
  "postgres",
  "serde",
  "serde_json",
@@ -904,6 +907,7 @@ dependencies = [
  "pmtiles",
  "serde",
  "serde_json",
+ "unicode-segmentation",
  "uuid",
  "web-time",
 ]

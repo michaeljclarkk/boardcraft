@@ -20,6 +20,23 @@ pub struct Event {
 }
 
 impl Event {
+    /// A conversation transition shares its stable identity across its events.
+    pub fn conversation(
+        kind: TriggerKind,
+        actor: Uuid,
+        recipients: Vec<String>,
+        source: String,
+    ) -> Self {
+        Self {
+            kind,
+            column_id: None,
+            before: Vec::new(),
+            after: Vec::new(),
+            recipients,
+            actor,
+            source: Some(source),
+        }
+    }
     pub fn item_created(actor: Uuid) -> Self {
         Self {
             kind: TriggerKind::ItemCreated,
@@ -204,7 +221,7 @@ pub fn press_button(
     )?;
     let mut event = Event::button_clicked(actor, &column_id);
     event.source = Some(source);
-    apply_rules(db, board, item, event, rules).map_err(ButtonError::Engine)?;
+    apply_rules(db, board, item, event, Vec::new(), rules).map_err(ButtonError::Engine)?;
     Ok(
         if accepted_outcome(db, board, item, actor, &prefix)?
             .iter()
@@ -441,7 +458,23 @@ pub fn apply(
     event: Event,
 ) -> Result<usize, Error> {
     let rules = load_rules(db, board)?;
-    apply_rules(db, board, item, event, rules)
+    apply_rules(db, board, item, event, Vec::new(), rules)
+}
+
+/// Evaluate the ordered events from one accepted conversation transition in
+/// the same queue and state as their cascading actions.
+pub fn apply_conversation_post(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    item: ItemId,
+    mut events: Vec<Event>,
+) -> Result<usize, Error> {
+    if events.is_empty() {
+        return Ok(0);
+    }
+    let rules = load_rules(db, board)?;
+    let first = events.remove(0);
+    apply_rules(db, board, item, first, events, rules)
 }
 
 fn apply_rules(
@@ -449,6 +482,7 @@ fn apply_rules(
     board: BoardId,
     item: ItemId,
     event: Event,
+    following: Vec<Event>,
     rules: Vec<Rule>,
 ) -> Result<usize, Error> {
     if rules.is_empty() {
@@ -477,6 +511,7 @@ fn apply_rules(
     let trigger_column = event.column_id.clone();
     let actor = event.actor;
     let mut queue = VecDeque::from([event]);
+    queue.extend(following);
     let mut evaluated = HashSet::new();
     let mut runs = 0;
     while let Some(event) = queue.pop_front() {
@@ -832,6 +867,9 @@ fn execute(
                 let Ok(recipient) = Uuid::parse_str(&recipient) else {
                     continue;
                 };
+                if event.kind == TriggerKind::PersonMentioned && recipient == event.actor {
+                    continue;
+                }
                 let exists = db.query_opt(
                     "SELECT 1 FROM accounts WHERE id=$1 AND active",
                     &[&recipient],
@@ -847,7 +885,11 @@ fn execute(
                         automation_id: Some(automation_id),
                         recipient_id: recipient,
                         actor_id: Some(event.actor),
-                        kind: "automation",
+                        kind: if event.kind == TriggerKind::PersonMentioned {
+                            "mention"
+                        } else {
+                            "automation"
+                        },
                         title: expand(title, state, event, catalog),
                         message: expand(message, state, event, catalog),
                         idempotency_key: format!("notify:{idempotency}:{index}:{recipient}"),

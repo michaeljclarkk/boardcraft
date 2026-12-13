@@ -9,6 +9,42 @@ use jni::{
 
 const FAILED: &str = "Could not read the selected image. Select it again.";
 
+/// Resolve a clipboard content URI without reading its bytes.
+pub(super) fn clipboard_metadata(uri: &str) -> Result<(String, u64), String> {
+    host_jni::with_env(|env| {
+        let activity = host_jni::activity(env)?;
+        let result: jni::errors::Result<_> = env.with_local_frame(32, |env| {
+            let resolver = env.call_method(&activity, jni_str!("getContentResolver"), jni_sig!("()Landroid/content/ContentResolver;"), &[])?.l()?;
+            let value = env.new_string(uri)?;
+            let uri = env.call_static_method(jni_str!("android/net/Uri"), jni_str!("parse"), jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"), &[JValue::Object(&value)])?.l()?;
+            let fallback = "clipboard file";
+            let name = display_name(env, &resolver, &uri, fallback)?;
+            let null = JObject::null();
+            let cursor = env.call_method(&resolver, jni_str!("query"), jni_sig!("(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;"), &[JValue::Object(&uri), JValue::Object(&null), JValue::Object(&null), JValue::Object(&null), JValue::Object(&null)])?.l()?;
+            if cursor.is_null() { return Err(jni::errors::Error::NullPtr("clipboard file metadata")); }
+            let size = (|| {
+                if !env.call_method(&cursor, jni_str!("moveToFirst"), jni_sig!("()Z"), &[])?.z()? { return Err(jni::errors::Error::NullPtr("clipboard file metadata")); }
+                let column = env.new_string("_size")?;
+                let index = env.call_method(&cursor, jni_str!("getColumnIndex"), jni_sig!("(Ljava/lang/String;)I"), &[JValue::Object(&column)])?.i()?;
+                if index < 0 || env.call_method(&cursor, jni_str!("isNull"), jni_sig!("(I)Z"), &[JValue::Int(index)])?.z()? { return Err(jni::errors::Error::NullPtr("clipboard file size")); }
+                let size = env.call_method(&cursor, jni_str!("getLong"), jni_sig!("(I)J"), &[JValue::Int(index)])?.j()?;
+                u64::try_from(size).map_err(|_| jni::errors::Error::NullPtr("clipboard file size"))
+            })();
+            if size.is_err() { env.exception_clear(); }
+            let closed = env.call_method(&cursor, jni_str!("close"), jni_sig!("()V"), &[]);
+            let size = size?;
+            closed?;
+            Ok((name, size))
+        });
+        if result.is_err() {
+            env.exception_clear();
+        }
+        result.map_err(|_| {
+            "Could not read clipboard file metadata. Select the file again.".to_owned()
+        })
+    })
+}
+
 pub(super) fn pick(options: FilePickOptions, cx: &mut gpui_kit::App) -> FilePickFuture {
     if options.multiple || options.accepted_mime_types != ["image/png", "image/jpeg"] {
         return boardcraft_ui::session::native_file_picker(options, cx);
@@ -22,7 +58,7 @@ pub(super) fn pick(options: FilePickOptions, cx: &mut gpui_kit::App) -> FilePick
         // Photo Picker returns a content URI. Read its granted stream into bounded
         // memory, rather than treating the URI as a path or retaining a handle.
         let fallback_name = uri.rsplit('/').next().unwrap_or(&uri);
-        read_selected(&uri, fallback_name).map(Some)
+        read_selected(&uri, fallback_name, MAXIMUM_FILE_BYTES).map(Some)
     });
     Box::pin(async move {
         let Some((name, bytes)) = selection.await? else {
@@ -126,7 +162,11 @@ fn photo_uri() -> Result<Option<String>, String> {
     })
 }
 
-fn read_selected(uri: &str, fallback_name: &str) -> Result<(String, Vec<u8>), String> {
+pub(super) fn read_selected(
+    uri: &str,
+    fallback_name: &str,
+    limit: u64,
+) -> Result<(String, Vec<u8>), String> {
     host_jni::with_env(|env| {
         let activity = host_jni::activity(env)?;
         let result: jni::errors::Result<_> = env.with_local_frame(32, |env| {
@@ -159,7 +199,7 @@ fn read_selected(uri: &str, fallback_name: &str) -> Result<(String, Vec<u8>), St
             if stream.is_null() {
                 return Err(jni::errors::Error::NullPtr("selected image stream"));
             }
-            let read = read_stream(env, &stream);
+            let read = read_stream(env, &stream, limit);
             if read.is_err() {
                 env.exception_clear();
             }
@@ -244,12 +284,17 @@ fn display_name(
     Ok(name)
 }
 
-fn read_stream(env: &mut Env<'_>, stream: &JObject<'_>) -> jni::errors::Result<Vec<u8>> {
+fn read_stream(
+    env: &mut Env<'_>,
+    stream: &JObject<'_>,
+    limit: u64,
+) -> jni::errors::Result<Vec<u8>> {
     let buffer = JByteArray::new(env, 64 * 1024)?;
     let mut chunk = vec![0i8; 64 * 1024];
-    // Preserve one extra byte so existing shared form validation rejects a
-    // file larger than its 10 MiB policy without an unbounded allocation.
-    let bound = MAXIMUM_FILE_BYTES as usize + 1;
+    // Preserve one extra byte so the caller can reject an oversized stream.
+    let bound = usize::try_from(limit)
+        .unwrap_or(usize::MAX - 1)
+        .saturating_add(1);
     let mut bytes = Vec::new();
     while bytes.len() < bound {
         let requested = (bound - bytes.len()).min(chunk.len());

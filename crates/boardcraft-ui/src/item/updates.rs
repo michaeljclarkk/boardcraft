@@ -3,13 +3,13 @@ use super::{Session, UPDATES_EMPTY_BODY, UPDATES_EMPTY_TITLE};
 use boardcraft_mobile_edit_client::{
     ChangePost, ConversationPage, ConversationPost, DirectoryUser, EditError, FileEntry,
     MAX_POST_ATTACHMENTS, MAXIMUM_FILE_BYTES, POST_ATTACHMENTS_LIMIT, POST_BODY_LIMIT,
-    POST_PAGE_SIZE, PostAction, PostAttachment, SavePost,
+    POST_PAGE_SIZE, PostAction, PostAttachment, PostMentionTarget, SavePost,
 };
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window,
-    base::{Disableable, Selectable},
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, TestSupportExt, Window,
+    base::{Disableable, ElementExt, Selectable},
     canvas,
     component::{
         ActiveTheme, Colorize, Icon, Sizable, WindowExt,
@@ -32,8 +32,74 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 use uuid::Uuid;
 
 mod composer;
+mod editor;
 mod structured;
 use composer::{Mark, MarkKind, Mention};
+
+fn displayed_post(id: SharedString, post: &ConversationPost, native: bool) -> TextView {
+    if let Some(html) = &post.html {
+        TextView::html(
+            id,
+            if native {
+                structured::Document::native_display(html)
+            } else {
+                html.clone()
+            },
+        )
+    } else if post.body_format == "markdown" {
+        TextView::markdown(id, post.body.clone())
+    } else {
+        TextView::html(
+            id,
+            if native {
+                structured::Document::native_display(&post.body)
+            } else {
+                post.body.clone()
+            },
+        )
+    }
+}
+
+fn post_text_style(native: bool, cx: &gpui_kit::App) -> TextViewStyle {
+    let style = TextViewStyle::default()
+        .table_head(gpui_kit::StyleRefinement::default().text_color(cx.theme().foreground));
+    if native {
+        style
+            .paragraph_gap(gpui_kit::rems(0.5))
+            .heading_font_size(|level, _| {
+                px(match level {
+                    1 => 22.,
+                    2 => 19.,
+                    _ => 17.,
+                })
+            })
+            .code_block(
+                gpui_kit::StyleRefinement::default()
+                    .font_family("Open Sans")
+                    .text_size(px(16.))
+                    .bg(cx.theme().muted)
+                    .rounded(px(8.))
+                    .px(px(10.))
+                    .py(px(8.)),
+            )
+    } else {
+        style
+    }
+}
+
+fn editable_post_source(post: &ConversationPost) -> String {
+    if post.body_format == "editor" {
+        post.body.clone()
+    } else {
+        composer::accepted_editor_html(&post.html.clone().unwrap_or_else(|| {
+            if post.body_format == "html" {
+                post.body.clone()
+            } else {
+                composer::literal_document(&post.body)
+            }
+        }))
+    }
+}
 
 fn first_document_block(node: &structured::Node) -> Option<Uuid> {
     match node {
@@ -161,6 +227,9 @@ impl Draft {
 
     fn content(&self) -> InputContent {
         let mut content = InputContent::new(self.body.clone());
+        if !self.rich && self.document.is_none() {
+            return content;
+        }
         for mention in &self.mentions {
             if let Ok(next) = content.clone().with_token(
                 mention.start..mention.end,
@@ -193,7 +262,12 @@ impl Draft {
     }
 
     fn retained(&self) -> bool {
-        !self.body.is_empty() || !self.attachments.is_empty() || self.document.is_some()
+        !self.body.is_empty()
+            || !self.attachments.is_empty()
+            || self
+                .document
+                .as_ref()
+                .is_some_and(|_| self.source() != "<p></p>")
     }
 
     fn ensure_document(&mut self) {
@@ -228,6 +302,75 @@ struct DraftJournal {
     failed: bool,
 }
 
+#[derive(Clone)]
+struct EditorSnapshot {
+    draft: Draft,
+    selection: std::ops::Range<usize>,
+    active_marks: Vec<MarkKind>,
+    document_selection: Option<(editor::Position, editor::Position)>,
+}
+
+#[derive(Default)]
+struct EditorHistory {
+    undo: Vec<EditorSnapshot>,
+    redo: Vec<EditorSnapshot>,
+    typing: Option<TypingRun>,
+}
+
+struct TypingRun {
+    block: Option<Uuid>,
+    caret: usize,
+    deletion: bool,
+    marks: Vec<MarkKind>,
+    time: web_time::Instant,
+}
+
+struct DraftControl {
+    generation: Uuid,
+    input: Entity<TextareaState>,
+    scope: FocusHandle,
+    _change: Subscription,
+    _edits: Subscription,
+    color: Entity<ColorPickerState>,
+    _color: Subscription,
+    _focus: Subscription,
+    _blur: Subscription,
+    expanded: bool,
+    formatting: bool,
+    marks: Vec<MarkKind>,
+    selection: Option<(editor::Position, editor::Position)>,
+    composition: Option<editor::Composition>,
+    committed_composition: Option<String>,
+    commands: BTreeMap<&'static str, FocusHandle>,
+}
+
+#[derive(Clone)]
+struct MediaResize {
+    key: String,
+    generation: Uuid,
+    file: Uuid,
+    start: gpui_kit::Pixels,
+    width: u16,
+    touch: bool,
+}
+
+struct PreparedCopy {
+    key: String,
+    generation: Uuid,
+    source: String,
+    selection: std::ops::Range<usize>,
+    reversed: bool,
+    payload: crate::session::ClipboardPaste,
+}
+
+struct NativeOrigin {
+    key: String,
+    generation: Uuid,
+    expanded: bool,
+    thread: Option<Uuid>,
+    scroll: gpui_kit::Point<gpui_kit::Pixels>,
+}
+
 pub(super) struct Updates {
     session: Session,
     board: Uuid,
@@ -246,8 +389,11 @@ pub(super) struct Updates {
     input: Entity<TextareaState>,
     drafts: BTreeMap<String, Draft>,
     journal: Rc<RefCell<DraftJournal>>,
-    input_subscription: Subscription,
-    _edits_subscription: Subscription,
+    controls: BTreeMap<String, DraftControl>,
+    rich_paste_events: Option<Box<dyn std::any::Any>>,
+    rich_copy_events: Option<Box<dyn std::any::Any>>,
+    prepared_copy: Option<PreparedCopy>,
+    rich_origin: Option<NativeOrigin>,
     scroll: ScrollHandle,
     conflict: bool,
     focus: FocusHandle,
@@ -255,45 +401,96 @@ pub(super) struct Updates {
     board_title: String,
     people: Vec<DirectoryUser>,
     picking: bool,
+    pick: Option<Task<()>>,
     show_formatting: bool,
     active_marks: Vec<MarkKind>,
     mention_query: Option<(usize, String)>,
     mention_index: usize,
-    color: Entity<ColorPickerState>,
-    _color_subscription: Subscription,
     link: Entity<InputState>,
     link_range: Option<std::ops::Range<usize>>,
     pending_write: bool,
     rich_mobile: bool,
     pending_rich: bool,
+    rich_transition: Option<Task<()>>,
+    histories: BTreeMap<String, EditorHistory>,
+    editor_geometry: Option<Rc<editor::Geometry>>,
+    editor_drag_anchor: Option<editor::Position>,
+    editor_selection: Option<(editor::Position, editor::Position)>,
+    block_geometries: BTreeMap<Uuid, Rc<editor::Geometry>>,
+    media_images: BTreeMap<Uuid, Option<(gpui_kit::ImageSource, f32)>>,
+    media_tasks: BTreeMap<Uuid, Task<()>>,
+    media_resizing: Option<MediaResize>,
 }
 
 impl Updates {
-    pub(super) fn new(
-        session: Session,
-        board: Uuid,
-        item: Uuid,
+    fn new_control(
+        key: String,
+        generation: Uuid,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Self {
-        composer::register_fonts(cx);
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(3, 8)
-                .placeholder("Write an update")
-        });
-        let edits_subscription = cx.subscribe_in(
+    ) -> DraftControl {
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8));
+        let edit_key = key.clone();
+        let edits = cx.subscribe_in(
             &input,
             window,
-            |view, _, event: &InputEditsEvent, _, _cx| {
-                if let Some(draft) = view.drafts.get_mut(&view.editor) {
-                    for (edit, text) in event.edits() {
+            move |view, _, event: &InputEditsEvent, _, cx| {
+                if !view
+                    .drafts
+                    .get(&edit_key)
+                    .is_some_and(|draft| draft.id == generation)
+                {
+                    return;
+                }
+                let composition = view
+                    .controls
+                    .get_mut(&edit_key)
+                    .and_then(|control| control.composition.take());
+                let committed = view
+                    .controls
+                    .get_mut(&edit_key)
+                    .and_then(|control| control.committed_composition.take());
+                let marks = if view.editor == edit_key {
+                    view.active_marks.clone()
+                } else {
+                    view.controls
+                        .get(&edit_key)
+                        .map(|control| control.marks.clone())
+                        .unwrap_or_default()
+                };
+                for (index, (edit, text)) in event.edits().iter().enumerate() {
+                    let text = text.to_string();
+                    if index == 0 && committed.as_deref() == Some(text.as_str()) {
+                        continue;
+                    }
+                    let mut edit = *edit;
+                    if index == 0 {
+                        if let (Some(composition), Some(draft)) =
+                            (&composition, view.drafts.get(&edit_key))
+                        {
+                            let (range, inserted) = editor::composition_edit(
+                                &draft.body,
+                                &text,
+                                composition.original.clone(),
+                            );
+                            edit.start_byte = range.start;
+                            edit.old_end_byte = range.end;
+                            edit.new_end_byte = range.start + inserted;
+                        }
+                        if !composition
+                            .as_ref()
+                            .is_some_and(|composition| composition.remembered)
+                        {
+                            view.remember_edit(&edit_key, &edit, cx);
+                        }
+                    }
+                    if let Some(draft) = view.drafts.get_mut(&edit_key) {
                         composer::adjust(
                             &mut draft.marks,
                             edit.start_byte..edit.old_end_byte,
                             edit.new_end_byte - edit.start_byte,
                         );
-                        for kind in &view.active_marks {
+                        for kind in marks.iter().filter(|kind| kind.accepts_new_text()) {
                             if edit.new_end_byte > edit.start_byte {
                                 draft.marks.push(Mark {
                                     start: edit.start_byte,
@@ -303,49 +500,230 @@ impl Updates {
                             }
                         }
                         composer::compact(&mut draft.marks);
-                        draft.body = text.to_string();
+                        draft.body = text;
                         draft.accepted_source = None;
-                        draft.accepted_format = None;
+                        if draft.rich {
+                            draft.accepted_format = None;
+                        }
                     }
                 }
             },
         );
-        let input_subscription = cx.subscribe_in(&input, window, |view, input, event, _, cx| {
-            if !matches!(event, InputEvent::Change) {
+        let color_key = key.clone();
+        let focus_key = key.clone();
+        let change = cx.subscribe_in(&input, window, move |view, input, event, _, cx| {
+            if !matches!(event, InputEvent::Change)
+                || !view
+                    .drafts
+                    .get(&key)
+                    .is_some_and(|draft| draft.id == generation)
+            {
                 return;
             }
-            let text = input.read(cx).value().to_string();
-            if let Some(draft) = view.drafts.get_mut(&view.editor) {
-                draft.body = text;
-                draft.mentions = input
-                    .read(cx)
-                    .tokens()
-                    .iter()
-                    .filter_map(|span| {
-                        let range = span.range();
-                        Some(Mention {
-                            start: range.start,
-                            end: range.end,
-                            id: span.token().id().parse().ok()?,
-                            label: span.token().text().to_string(),
+            if let Some(draft) = view.drafts.get_mut(&key) {
+                draft.body = input.read(cx).value().to_string();
+                draft.mentions = if !draft.rich {
+                    composer::native_mentions(&draft.body, &draft.mentions)
+                } else {
+                    input
+                        .read(cx)
+                        .tokens()
+                        .iter()
+                        .filter_map(|span| {
+                            let range = span.range();
+                            Some(Mention {
+                                start: range.start,
+                                end: range.end,
+                                id: span.token().id().to_string(),
+                                label: span.token().text().to_string(),
+                            })
                         })
-                    })
-                    .collect();
+                        .collect()
+                };
             }
-            view.update_mention_query(cx);
-            view.decorate(cx);
+            if view.editor == key {
+                view.update_mention_query(cx);
+                view.decorate(cx);
+            }
             view.persist(cx);
             cx.notify();
         });
-        let mut drafts = BTreeMap::new();
-        drafts.insert("new".into(), Draft::blank(Uuid::new_v4(), None, 0));
         let color = cx.new(|cx| ColorPickerState::new(window, cx));
-        let color_subscription = cx.subscribe_in(&color, window, |view, _, event, window, cx| {
-            if let ColorPickerEvent::Change(Some(color)) = event {
-                view.format(MarkKind::Color(color.to_hex()), window, cx);
+        let color_subscription =
+            cx.subscribe_in(&color, window, move |view, _, event, window, cx| {
+                if !view
+                    .drafts
+                    .get(&color_key)
+                    .is_some_and(|draft| draft.id == generation)
+                {
+                    return;
+                }
+                if let ColorPickerEvent::Change(Some(color)) = event {
+                    view.activate_composer(&color_key, window, cx);
+                    view.format(MarkKind::Color(color.to_hex()), window, cx);
+                }
+            });
+        let scope = cx.focus_handle().tab_stop(false);
+        let actual_scope = scope.clone();
+        let blur_key = focus_key.clone();
+        let focused = cx.on_focus_in(&scope, window, move |view, window, cx| {
+            if view
+                .drafts
+                .get(&focus_key)
+                .is_some_and(|draft| draft.id == generation)
+                && actual_scope.contains_focused(window, cx)
+            {
+                if view.editor != focus_key {
+                    view.activate_control(&focus_key, window, cx);
+                }
+                if view.input_focused(window, cx) {
+                    view.expanded = true;
+                }
+                cx.notify();
             }
         });
+        let blurred = cx.on_focus_out(&scope, window, move |view, _, window, cx| {
+            if view.editor == blur_key
+                && view
+                    .drafts
+                    .get(&blur_key)
+                    .is_some_and(|draft| draft.id == generation)
+            {
+                view.finish_composition(window, cx);
+            }
+            cx.notify();
+        });
+        DraftControl {
+            generation,
+            input,
+            scope,
+            _change: change,
+            _edits: edits,
+            color,
+            _color: color_subscription,
+            _focus: focused,
+            _blur: blurred,
+            expanded: false,
+            formatting: false,
+            marks: Vec::new(),
+            selection: None,
+            composition: None,
+            committed_composition: None,
+            commands: [
+                "updates-submit",
+                "updates-cancel",
+                "updates-attach",
+                "updates-formatting",
+                "updates-mention",
+                "updates-emoji",
+                "updates-format-heading",
+                "updates-format-bold",
+                "updates-format-italic",
+                "updates-format-underline",
+                "updates-format-strike",
+                "updates-format-size",
+                "updates-format-ordered",
+                "updates-format-bullet",
+                "updates-format-table",
+                "updates-format-link",
+                "updates-format-alignment",
+                "updates-format-line",
+                "updates-format-direction",
+                "updates-format-checklist",
+                "updates-format-code",
+            ]
+            .into_iter()
+            .map(|id| (id, cx.focus_handle().tab_stop(true)))
+            .collect(),
+        }
+    }
+
+    fn retain_control_state(&mut self) {
+        if let Some(control) = self.controls.get_mut(&self.editor) {
+            control.expanded = self.expanded;
+            control.formatting = self.show_formatting;
+            control.marks = self.active_marks.clone();
+            control.selection = self.editor_selection;
+        }
+    }
+
+    fn activate_control(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepared_copy = None;
+        if self.editor != key {
+            self.finish_composition(window, cx);
+        }
+        self.retain_control_state();
+        let Some(draft) = self.drafts.get(key) else {
+            return;
+        };
+        let generation = draft.id;
+        let content = draft.content();
+        if self
+            .controls
+            .get(key)
+            .is_none_or(|control| control.generation != generation)
+        {
+            let control = Self::new_control(key.to_owned(), generation, window, cx);
+            control
+                .input
+                .update(cx, |input, cx| input.set_value(content, window, cx));
+            self.controls.insert(key.to_owned(), control);
+        }
+        let control = &self.controls[key];
+        self.input = control.input.clone();
+        self.expanded = control.expanded;
+        self.show_formatting = control.formatting;
+        self.active_marks = control.marks.clone();
+        self.editor_selection = control.selection;
+        self.editor = key.to_owned();
+        self.editor_geometry = None;
+        self.editor_drag_anchor = None;
+        self.mention_query = None;
+        self.link_range = None;
+    }
+
+    pub(super) fn new(
+        session: Session,
+        board: Uuid,
+        item: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        composer::register_fonts(cx);
+        let mut drafts = BTreeMap::new();
+        let draft = Draft::blank(Uuid::new_v4(), None, 0);
+        let control = Self::new_control("new".into(), draft.id, window, cx);
+        let input = control.input.clone();
+        let mut controls = BTreeMap::new();
+        controls.insert("new".into(), control);
+        drafts.insert("new".into(), draft);
         let link = cx.new(|cx| InputState::new(window, cx).placeholder("https://"));
+        let owner = cx.weak_entity();
+        let paste_context = window.to_async(cx);
+        let rich_paste_events = session.subscribe_rich_paste(Rc::new(move |paste| {
+            let mut context = paste_context.clone();
+            context
+                .update(|window, cx| {
+                    owner
+                        .update(cx, |view, cx| view.paste_content(paste, window, cx))
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false)
+        }));
+        let owner = cx.weak_entity();
+        let copy_context = window.to_async(cx);
+        let rich_copy_events = session.subscribe_rich_copy(Rc::new(move |cut| {
+            let mut context = copy_context.clone();
+            context
+                .update(|window, cx| {
+                    owner
+                        .update(cx, |view, cx| view.copy_content(cut, window, cx))
+                        .ok()
+                        .flatten()
+                })
+                .ok()
+                .flatten()
+        }));
         let view = Self {
             session,
             board,
@@ -364,8 +742,11 @@ impl Updates {
             input,
             drafts,
             journal: Rc::new(RefCell::new(DraftJournal::default())),
-            input_subscription,
-            _edits_subscription: edits_subscription,
+            controls,
+            rich_paste_events,
+            rich_copy_events,
+            prepared_copy: None,
+            rich_origin: None,
             scroll: ScrollHandle::new(),
             conflict: false,
             focus: cx.focus_handle().tab_stop(true),
@@ -373,17 +754,25 @@ impl Updates {
             board_title: String::new(),
             people: Vec::new(),
             picking: false,
+            pick: None,
             show_formatting: true,
             active_marks: Vec::new(),
             mention_query: None,
             mention_index: 0,
-            color,
-            _color_subscription: color_subscription,
             link,
             link_range: None,
             pending_write: false,
             rich_mobile: false,
             pending_rich: false,
+            rich_transition: None,
+            histories: BTreeMap::new(),
+            editor_geometry: None,
+            editor_drag_anchor: None,
+            editor_selection: None,
+            block_geometries: BTreeMap::new(),
+            media_images: BTreeMap::new(),
+            media_tasks: BTreeMap::new(),
+            media_resizing: None,
         };
         view
     }
@@ -393,13 +782,28 @@ impl Updates {
             return;
         }
         if self.actor.is_some() {
+            self.pick = None;
+            self.picking = false;
+            self.media_images.clear();
+            self.media_tasks.clear();
+            self.media_resizing = None;
+            self.editor_selection = None;
+            self.editor_drag_anchor = None;
+            self.block_geometries.clear();
+            self.editor_geometry = None;
+            self.histories.clear();
+            self.controls.clear();
+            self.prepared_copy = None;
+            self.rich_origin = None;
             self.drafts.clear();
             self.drafts
                 .insert("new".into(), Draft::blank(Uuid::new_v4(), None, 0));
             self.editor = "new".into();
+            self.activate_control("new", window, cx);
             self.expanded = false;
             self.rich_mobile = false;
             self.pending_rich = false;
+            self.rich_transition = None;
             self.thread = None;
             self.page = None;
             self.input
@@ -439,6 +843,8 @@ impl Updates {
                             .get(&view.editor)
                             .map(Draft::content)
                             .unwrap_or_else(|| InputContent::new(""));
+                        let key = view.editor.clone();
+                        view.activate_control(&key, window, cx);
                         view.input
                             .update(cx, |input, cx| input.set_value(text, window, cx));
                         view.decorate(cx);
@@ -455,6 +861,14 @@ impl Updates {
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.writing || self.pending_rich {
             return true;
+        }
+        self.finish_composition(window, cx);
+        if self.desktop {
+            if self.mention_query.take().is_some() || self.link_range.take().is_some() {
+                cx.notify();
+                return true;
+            }
+            return false;
         }
         if self.rich_mobile {
             return self.rich_back(window, cx);
@@ -517,7 +931,28 @@ impl Updates {
         if self.writing || self.pending_rich {
             return true;
         }
+        self.finish_composition(window, cx);
+        self.persist(cx);
         self.rich_mobile = false;
+        if let Some(origin) = self.rich_origin.take() {
+            if self
+                .drafts
+                .get(&origin.key)
+                .is_some_and(|draft| draft.id == origin.generation)
+            {
+                self.activate_control(&origin.key, window, cx);
+                self.expanded = origin.expanded;
+                self.thread = origin.thread;
+                self.scroll.set_offset(origin.scroll);
+                if origin.expanded && !self.native_preview(&origin.key) {
+                    self.input.update(cx, |input, cx| input.focus(window, cx));
+                } else {
+                    self.focus.focus(window, cx);
+                }
+                cx.notify();
+                return true;
+            }
+        }
         self.cancel_editor(window, cx);
         true
     }
@@ -526,6 +961,9 @@ impl Updates {
         if self.writing || self.pending_rich {
             return false;
         }
+        self.pick = None;
+        self.rich_origin = None;
+        self.picking = false;
         self.rich_mobile = false;
         self.thread = None;
         self.cancel_editor(window, cx);
@@ -537,8 +975,21 @@ impl Updates {
         self.desktop || self.rich_mobile
     }
 
+    fn native_preview(&self, key: &str) -> bool {
+        !self.rich_presentation()
+            && self.drafts.get(key).is_some_and(|draft| {
+                draft.rich
+                    || draft.document.is_some()
+                    || matches!(draft.accepted_format.as_deref(), Some("editor" | "html"))
+            })
+    }
+
     fn root_editor(&self) -> &'static str {
         if self.rich_mobile { "rich-new" } else { "new" }
+    }
+
+    fn input_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.input.read(cx).focus_handle(cx).is_focused(window)
     }
 
     fn request_rich(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -560,7 +1011,7 @@ impl Updates {
                         .child(Button::new("updates-rich-keep-writing").label("Keep writing here").on_click(|_, window, cx| window.close_dialog(cx)))
                         .child(Button::new("updates-rich-open").primary().label("Open rich editor").on_click(move |_, window, cx| {
                             window.close_dialog(cx);
-                            let _ = open.update(cx, |view, cx| view.preserve_and_open_rich(window, cx));
+                            let _ = open.update(cx, |view, cx| view.preserve_and_open_rich(false,window, cx));
                         })))
             });
         } else {
@@ -568,23 +1019,68 @@ impl Updates {
         }
     }
 
-    fn preserve_and_open_rich(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_rich_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.writing || self.pending_rich {
+            return false;
+        }
+        if self.rich_mobile {
+            return true;
+        }
+        self.finish_composition(window, cx);
+        self.rich_origin = Some(NativeOrigin {
+            key: self.editor.clone(),
+            generation: self.drafts[&self.editor].id,
+            expanded: self.expanded,
+            thread: self.thread,
+            scroll: self.scroll.offset(),
+        });
+        self.persist(cx);
+        let settled = self.actor.is_none() || {
+            let journal = self.journal.borrow();
+            journal.loaded
+                && !journal.writing
+                && !journal.failed
+                && journal.stored == journal.wanted
+        };
+        if settled {
+            self.enter_rich_panel(window, cx);
+        } else {
+            self.preserve_and_open_rich(true, window, cx);
+        }
+        true
+    }
+
+    fn enter_rich_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drafts.entry("rich-new".into()).or_insert_with(|| {
+            let mut draft = Draft::blank(Uuid::new_v4(), None, 0);
+            draft.rich = true;
+            draft
+        });
+        self.activate_control("rich-new", window, cx);
+        self.rich_mobile = true;
+        self.thread = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn preserve_and_open_rich(&mut self, panel: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.persist(cx);
         self.pending_rich = true;
         let journal = self.journal.clone();
         let executor = cx.background_executor().clone();
         let editor = self.editor.clone();
         let actor = self.actor;
-        cx.spawn_in(window, async move |owner, cx| {
+        let generation = self.drafts[&editor].id;
+        self.rich_transition=Some(cx.spawn_in(window, async move |owner, cx| {
             loop {
                 let status = { let journal = journal.borrow();
                     if journal.failed { Some(false) } else if journal.loaded && !journal.writing && journal.stored == journal.wanted { Some(true) } else { None }
                 };
                 if let Some(saved) = status {
                     let _ = owner.update_in(cx, |view, window, cx| {
+                        if view.editor != editor || view.actor != actor || !view.drafts.get(&editor).is_some_and(|draft|draft.id==generation) || !panel&&!view.expanded { cx.notify(); return; }
                         view.pending_rich = false;
-                        if view.editor != editor || view.actor != actor || !view.expanded { cx.notify(); return; }
-                        if saved { view.enter_rich(window, cx); } else {
+                        if saved { if panel{view.enter_rich_panel(window,cx);}else{view.enter_rich(window, cx);} } else {
                             view.error = Some("Your native draft could not be saved. Keep writing here and try again.".into()); cx.notify();
                         }
                     });
@@ -592,11 +1088,12 @@ impl Updates {
                 }
                 executor.timer(std::time::Duration::from_millis(16)).await;
             }
-        }).detach();
+        }));
         cx.notify();
     }
 
     fn enter_rich(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rich_origin = None;
         let key = format!("rich-{}", self.editor);
         let current = &self.drafts[&self.editor];
         let (id, parent, revision, editing) = (
@@ -616,19 +1113,14 @@ impl Updates {
             draft.editing = editing;
             draft.rich = true;
             if let Some(post) = accepted.filter(|_| editing) {
-                draft.accepted_source =
-                    Some(if matches!(post.body_format.as_str(), "editor" | "html") {
-                        post.body
-                    } else {
-                        composer::html(&post.body, &[], &[])
-                    });
+                draft.accepted_source = Some(editable_post_source(&post));
                 draft.accepted_format = Some("editor".into());
                 draft.rich = true;
                 draft.ensure_document();
             }
             draft
         });
-        self.editor = key;
+        self.activate_control(&key, window, cx);
         self.rich_mobile = true;
         self.expanded = true;
         self.show_formatting = true;
@@ -636,11 +1128,31 @@ impl Updates {
         self.mention_query = None;
         self.link_range = None;
         self.sync_input(window, cx);
+        self.focus.focus(window, cx);
+        let key = self.editor.clone();
+        let generation = self.drafts[&key].id;
+        let owner = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = owner.update(cx, |view, cx| {
+                if view.rich_mobile
+                    && view.editor == key
+                    && view
+                        .drafts
+                        .get(&key)
+                        .is_some_and(|draft| draft.id == generation)
+                {
+                    view.input.update(cx, |input, cx| input.focus(window, cx));
+                    view.notify_document_input(window, cx);
+                    cx.notify();
+                }
+            });
+        });
         cx.notify();
     }
 
     fn sync_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(draft) = self.drafts.get_mut(&self.editor) {
+        let rich = self.rich_presentation();
+        if let Some(draft) = self.drafts.get_mut(&self.editor).filter(|_| rich) {
             if draft.accepted_source.is_some()
                 && matches!(draft.accepted_format.as_deref(), Some("html" | "editor"))
             {
@@ -665,16 +1177,170 @@ impl Updates {
             input.set_auto_grow(min_rows, max_rows, cx);
             input.set_placeholder(placeholder, window, cx);
             input.set_value(content, window, cx);
-            input.focus(window, cx);
         });
+        self.notify_document_input(window, cx);
         self.decorate(cx);
+    }
+
+    fn notify_document_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.input.read(cx).focus_handle(cx);
+        window.notify_text_input_changed(&focus);
+        let key = self.editor.clone();
+        let generation = self.drafts[&key].id;
+        let owner = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = owner.update(cx, |view, cx| {
+                if view.editor == key
+                    && view
+                        .drafts
+                        .get(&key)
+                        .is_some_and(|draft| draft.id == generation)
+                    && view.input_focused(window, cx)
+                {
+                    window.notify_text_input_changed(&focus);
+                }
+            });
+        });
+    }
+
+    fn notify_document_selection(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.notify_text_selection_changed(&self.input.read(cx).focus_handle(cx));
+    }
+
+    fn snapshot(
+        &self,
+        selection: Option<std::ops::Range<usize>>,
+        cx: &gpui_kit::App,
+    ) -> Option<EditorSnapshot> {
+        self.snapshot_for(&self.editor, selection, cx)
+    }
+
+    fn snapshot_for(
+        &self,
+        key: &str,
+        selection: Option<std::ops::Range<usize>>,
+        cx: &gpui_kit::App,
+    ) -> Option<EditorSnapshot> {
+        let active = self.editor == key;
+        let control = self.controls.get(key)?;
+        Some(EditorSnapshot {
+            draft: self.drafts.get(key)?.clone(),
+            selection: selection.unwrap_or_else(|| control.input.read(cx).selected_range()),
+            active_marks: if active {
+                self.active_marks.clone()
+            } else {
+                control.marks.clone()
+            },
+            document_selection: if active {
+                self.editor_selection
+            } else {
+                control.selection
+            },
+        })
+    }
+
+    fn remember(&mut self, selection: Option<std::ops::Range<usize>>, cx: &gpui_kit::App) {
+        let Some(snapshot) = self.snapshot(selection, cx) else {
+            return;
+        };
+        let history = self.histories.entry(self.editor.clone()).or_default();
+        history.undo.push(snapshot);
+        if history.undo.len() > 100 {
+            history.undo.remove(0);
+        }
+        history.redo.clear();
+        history.typing = None;
+    }
+
+    fn remember_edit(
+        &mut self,
+        key: &str,
+        edit: &gpui_kit::component::input::InputEdit,
+        cx: &gpui_kit::App,
+    ) {
+        let Some(snapshot) = self.snapshot_for(key, Some(edit.start_byte..edit.old_end_byte), cx)
+        else {
+            return;
+        };
+        let marks = snapshot.active_marks.clone();
+        let history = self.histories.entry(key.to_owned()).or_default();
+        let block = snapshot
+            .draft
+            .document
+            .as_ref()
+            .map(|document| document.active);
+        let deletion = edit.new_end_byte == edit.start_byte && edit.old_end_byte > edit.start_byte;
+        let insertion = edit.old_end_byte == edit.start_byte && edit.new_end_byte > edit.start_byte;
+        let coalesced = (deletion || insertion)
+            && history.typing.as_ref().is_some_and(|run| {
+                run.block == block
+                    && run.deletion == deletion
+                    && run.marks == marks
+                    && run.time.elapsed() < std::time::Duration::from_millis(500)
+                    && (run.caret == edit.start_byte || deletion && run.caret == edit.old_end_byte)
+            });
+        if !coalesced {
+            history.undo.push(snapshot);
+            if history.undo.len() > 100 {
+                history.undo.remove(0);
+            }
+        }
+        history.redo.clear();
+        history.typing = (deletion || insertion).then(|| TypingRun {
+            block,
+            caret: edit.new_end_byte,
+            deletion,
+            marks,
+            time: web_time::Instant::now(),
+        });
+    }
+
+    fn restore_history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.writing || !self.expanded || !self.can_write() {
+            return;
+        }
+        let Some(current) = self.snapshot(None, cx) else {
+            return;
+        };
+        let history = self.histories.entry(self.editor.clone()).or_default();
+        history.typing = None;
+        let snapshot = if redo {
+            history.redo.pop()
+        } else {
+            history.undo.pop()
+        };
+        let Some(snapshot) = snapshot else {
+            return;
+        };
+        if redo {
+            history.undo.push(current);
+        } else {
+            history.redo.push(current);
+        }
+        let length = snapshot.draft.body.len();
+        let selection = snapshot.selection.start.min(length)..snapshot.selection.end.min(length);
+        self.drafts.insert(self.editor.clone(), snapshot.draft);
+        self.active_marks = snapshot.active_marks;
+        self.editor_selection = snapshot.document_selection;
+        self.mention_query = None;
+        self.link_range = None;
+        self.sync_input(window, cx);
+        self.input
+            .update(cx, |input, cx| input.set_selected_range(selection, cx));
+        self.persist(cx);
+        cx.notify();
     }
 
     fn select_block(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if self.writing {
             return;
         }
+        self.finish_composition(window, cx);
         self.drafts.get_mut(&self.editor).unwrap().select_block(id);
+        if let Some(history) = self.histories.get_mut(&self.editor) {
+            history.typing = None;
+        }
+        self.editor_selection = None;
         self.active_marks.clear();
         self.mention_query = None;
         self.link_range = None;
@@ -687,6 +1353,28 @@ impl Updates {
         if self.writing || !self.can_write() {
             return;
         }
+        self.finish_composition(window, cx);
+        if self
+            .drafts
+            .get(&self.editor)
+            .is_some_and(|draft| draft.body != self.input.read(cx).value().as_ref())
+        {
+            let command = command.to_owned();
+            let key = self.editor.clone();
+            let generation = self.drafts[&key].id;
+            cx.defer_in(window, move |view, window, cx| {
+                if view.editor == key
+                    && view
+                        .drafts
+                        .get(&key)
+                        .is_some_and(|draft| draft.id == generation)
+                {
+                    view.structure(&command, window, cx)
+                }
+            });
+            return;
+        }
+        self.remember(None, cx);
         let draft = self.drafts.get_mut(&self.editor).unwrap();
         draft.ensure_document();
         let document = draft.document.as_mut().unwrap();
@@ -712,7 +1400,38 @@ impl Updates {
     }
 
     fn split_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_composition(window, cx);
+        if self
+            .drafts
+            .get(&self.editor)
+            .is_some_and(|draft| draft.body != self.input.read(cx).value().as_ref())
+        {
+            let range = self.input.read(cx).selected_range();
+            let key = self.editor.clone();
+            let generation = self.drafts[&key].id;
+            cx.defer_in(window, move |view, window, cx| {
+                if view.editor != key
+                    || !view
+                        .drafts
+                        .get(&key)
+                        .is_some_and(|draft| draft.id == generation)
+                {
+                    return;
+                }
+                view.input
+                    .update(cx, |input, cx| input.set_selected_range(range, cx));
+                view.split_block(window, cx);
+            });
+            return;
+        }
+        self.replace_document_selection("", window, cx);
         let range = self.input.read(cx).selected_range();
+        if self.drafts.get(&self.editor).is_none_or(|draft| {
+            !draft.body.is_char_boundary(range.start) || !draft.body.is_char_boundary(range.end)
+        }) {
+            return;
+        }
+        self.remember(None, cx);
         let draft = self.drafts.get_mut(&self.editor).unwrap();
         draft.ensure_document();
         let fragment = |range: std::ops::Range<usize>| {
@@ -755,6 +1474,7 @@ impl Updates {
     }
 
     fn tab_block(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let before = self.snapshot(None, cx);
         let Some(draft) = self.drafts.get_mut(&self.editor) else {
             return false;
         };
@@ -787,6 +1507,13 @@ impl Updates {
             draft.accepted_source = None;
             draft.accepted_format = None;
         }
+        if changed {
+            let history = self.histories.entry(self.editor.clone()).or_default();
+            if let Some(before) = before {
+                history.undo.push(before);
+                history.redo.clear();
+            }
+        }
         self.sync_input(window, cx);
         self.persist(cx);
         cx.notify();
@@ -794,9 +1521,13 @@ impl Updates {
     }
 
     fn backspace_block(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.replace_document_selection("", window, cx) {
+            return true;
+        }
         if self.input.read(cx).selected_range() != (0..0) {
             return false;
         }
+        let before = self.snapshot(None, cx);
         let Some(draft) = self.drafts.get_mut(&self.editor) else {
             return false;
         };
@@ -810,6 +1541,11 @@ impl Updates {
         (draft.body, draft.marks, draft.mentions) = document.active_content();
         draft.accepted_source = None;
         draft.accepted_format = None;
+        let history = self.histories.entry(self.editor.clone()).or_default();
+        if let Some(before) = before {
+            history.undo.push(before);
+            history.redo.clear();
+        }
         self.sync_input(window, cx);
         self.input
             .update(cx, |input, cx| input.set_selected_range(caret..caret, cx));
@@ -857,6 +1593,62 @@ impl Updates {
     }
 
     fn persist(&mut self, cx: &mut Context<Self>) {
+        for draft in self.drafts.values_mut() {
+            if draft.accepted_source.is_none() {
+                if let Some(document) = &mut draft.document {
+                    document.finish_transaction();
+                }
+            }
+        }
+        let documents: Vec<_> = self
+            .drafts
+            .values()
+            .chain(self.histories.values().flat_map(|history| {
+                history
+                    .undo
+                    .iter()
+                    .chain(&history.redo)
+                    .map(|snapshot| &snapshot.draft)
+            }))
+            .collect();
+        let staged: Vec<_> = documents
+            .iter()
+            .flat_map(|draft| &draft.attachments)
+            .filter(|file| file.selected.is_some())
+            .map(|file| file.id)
+            .collect();
+        let accepted: Vec<_> = self
+            .page
+            .as_ref()
+            .into_iter()
+            .flat_map(|page| &page.posts)
+            .flat_map(|post| &post.files)
+            .map(|file| file.id)
+            .collect();
+        let referenced: Vec<_> = self
+            .drafts
+            .values()
+            .chain(self.histories.values().flat_map(|history| {
+                history
+                    .undo
+                    .iter()
+                    .chain(&history.redo)
+                    .map(|snapshot| &snapshot.draft)
+            }))
+            .flat_map(|draft| {
+                draft
+                    .document
+                    .as_ref()
+                    .map(|document| document.media_ids())
+                    .unwrap_or_default()
+            })
+            .collect();
+        self.media_images.retain(|id, _| {
+            referenced.contains(id) && (staged.contains(id) || accepted.contains(id))
+        });
+        self.media_tasks.retain(|id, _| {
+            referenced.contains(id) && (staged.contains(id) || accepted.contains(id))
+        });
         let wanted = self.journal_wanted();
         {
             let mut journal = self.journal.borrow_mut();
@@ -966,7 +1758,11 @@ impl Updates {
         let decorations = draft
             .marks
             .iter()
-            .filter(|mark| mark.start < mark.end && mark.end <= draft.body.len())
+            .filter(|mark| {
+                mark.start < mark.end
+                    && mark.end <= draft.body.len()
+                    && mark.kind != MarkKind::AcceptedText
+            })
             .map(|mark| TextDecoration::new(mark.start..mark.end, mark.kind.style(accent, muted)))
             .collect();
         self.input
@@ -977,11 +1773,41 @@ impl Updates {
         if self.writing || !self.can_write() {
             return;
         }
+        self.finish_composition(window, cx);
+        if self
+            .drafts
+            .get(&self.editor)
+            .is_some_and(|draft| draft.body != self.input.read(cx).value().as_ref())
+        {
+            let range = self.input.read(cx).selected_range();
+            let key = self.editor.clone();
+            let generation = self.drafts[&key].id;
+            cx.defer_in(window, move |view, window, cx| {
+                if view.editor != key
+                    || !view
+                        .drafts
+                        .get(&key)
+                        .is_some_and(|draft| draft.id == generation)
+                {
+                    return;
+                }
+                view.input
+                    .update(cx, |input, cx| input.set_selected_range(range, cx));
+                view.format(kind, window, cx);
+            });
+            return;
+        }
+        if self.format_document_selection(kind.clone(), window, cx) {
+            return;
+        }
         if self.drafts.get(&self.editor).and_then(|draft| draft.document.as_ref())
             .is_some_and(|document| matches!(document.active_node(), structured::Node::Text { tag, .. } if tag == "pre")) {
             return;
         }
         let range = self.input.read(cx).selected_range();
+        if !range.is_empty() {
+            self.remember(None, cx);
+        }
         if range.is_empty() {
             if matches!(
                 kind,
@@ -1016,23 +1842,33 @@ impl Updates {
     }
 
     fn update_mention_query(&mut self, cx: &mut Context<Self>) {
+        let rich = self.rich_presentation();
         let input = self.input.read(cx);
         let range = input.selected_range();
         let value = input.value();
         let before = value.get(..range.start).unwrap_or("");
-        let next = if range.is_empty() {
+        let next = if !rich {
+            composer::native_query(&value, range.start)
+        } else if range.is_empty() {
             before
                 .rfind('@')
                 .filter(|start| {
                     (*start == 0
-                        || before[..*start]
-                            .chars()
-                            .next_back()
-                            .is_some_and(char::is_whitespace))
-                        && !before[*start..]
-                            .chars()
-                            .any(|character| matches!(character, '\n' | '\r'))
-                        && before.len() - start <= 100
+                        || before[..*start].chars().next_back().is_some_and(|ch| {
+                            if rich {
+                                ch.is_whitespace()
+                            } else {
+                                !ch.is_alphanumeric() && !matches!(ch, '_' | '-' | '.' | '+')
+                            }
+                        }))
+                        && !before[*start + 1..].chars().any(|ch| {
+                            if rich {
+                                matches!(ch, '@' | '<' | '>' | '\n' | '\r')
+                            } else {
+                                ch.is_whitespace()
+                            }
+                        })
+                        && (!rich || before[*start + 1..].encode_utf16().count() <= 160)
                         && !input
                             .tokens()
                             .iter()
@@ -1048,48 +1884,303 @@ impl Updates {
         self.mention_query = next;
     }
 
-    fn mention_candidates(&self) -> Vec<DirectoryUser> {
+    fn mention_candidates(&self) -> Vec<PostMentionTarget> {
         let Some((_, query)) = &self.mention_query else {
             return Vec::new();
         };
         let query = query.to_lowercase();
-        self.people
-            .iter()
-            .filter(|person| person.username.to_lowercase().contains(&query))
-            .take(8)
+        self.page
+            .as_ref()
+            .into_iter()
+            .flat_map(|page| &page.mention_targets)
+            .filter(|person| {
+                person.can_mention
+                    && !matches!(person.kind.as_str(), "imported" | "imported_team")
+                    && person.label.to_lowercase().contains(&query)
+            })
+            .take(if self.rich_presentation() {
+                8
+            } else {
+                usize::MAX
+            })
             .cloned()
             .collect()
     }
 
+    fn mention_label(&self, person: &PostMentionTarget) -> String {
+        let label = person.label.trim();
+        let ambiguous = !self.rich_presentation()
+            && (self.page.as_ref().is_some_and(|page| {
+                page.mention_targets.iter().any(|other| {
+                    other.id != person.id
+                        && other.label.trim().to_lowercase() == label.to_lowercase()
+                })
+            }) || self.drafts.get(&self.editor).is_some_and(|draft| {
+                draft.mentions.iter().any(|other| {
+                    other.id != person.id
+                        && other.label.trim_start_matches('@').to_lowercase()
+                            == label.to_lowercase()
+                })
+            }));
+        if ambiguous {
+            format!("{label} ({})", person.id)
+        } else {
+            label.to_owned()
+        }
+    }
+
     fn choose_mention(
         &mut self,
-        person: DirectoryUser,
+        person: PostMentionTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.writing || !self.can_write() {
             return;
         }
-        let Some((start, _)) = self.mention_query.clone() else {
+        if !self.page.as_ref().is_some_and(|page| {
+            page.mention_targets.iter().any(|target| {
+                target.id == person.id
+                    && target.can_mention
+                    && !matches!(target.kind.as_str(), "imported" | "imported_team")
+            })
+        }) {
+            return;
+        }
+        self.finish_composition(window, cx);
+        if self.drafts[&self.editor].body != self.input.read(cx).value().as_ref() {
+            let key = self.editor.clone();
+            let generation = self.drafts[&key].id;
+            cx.defer_in(window, move |view, window, cx| {
+                if view.editor == key
+                    && view
+                        .drafts
+                        .get(&key)
+                        .is_some_and(|draft| draft.id == generation)
+                {
+                    view.choose_mention(person, window, cx);
+                }
+            });
+            return;
+        }
+        let Some((mut start, query)) = self.mention_query.clone() else {
             return;
         };
-        let end = self.input.read(cx).selected_range().end;
-        let result = self.input.update(cx, |input, cx| {
-            input.replace_range_with_token(
-                start..end,
-                InlineToken::new(person.id.to_string(), format!("@{}", person.username)),
-                window,
-                cx,
-            )
-        });
-        if result.is_ok() {
-            if let Some(draft) = self.drafts.get_mut(&self.editor) {
-                draft.rich = true;
-            }
-            self.mention_query = None;
-            self.persist(cx);
-            self.input.update(cx, |input, cx| input.focus(window, cx));
+        let rich = self.rich_presentation();
+        let mut end = if rich {
+            self.input.read(cx).selected_range().end
+        } else {
+            start + 1 + query.len()
+        };
+        if !rich && self.drafts[&self.editor].body.get(start..start + 1) != Some("@") {
+            start = self.drafts[&self.editor].body.len();
+            end = start;
         }
+        if start > end || self.drafts[&self.editor].body.get(start..end).is_none() {
+            return;
+        }
+        self.remember(None, cx);
+        let label = format!(
+            "@{}",
+            if rich {
+                person.label.clone()
+            } else {
+                self.mention_label(&person)
+            }
+        );
+        let insertion = format!("{label} ");
+        let draft = self.drafts.get_mut(&self.editor).unwrap();
+        composer::adjust(&mut draft.marks, start..end, insertion.len());
+        let delta = insertion.len() as isize - (end - start) as isize;
+        draft.mentions.retain_mut(|mention| {
+            if mention.end <= start {
+                true
+            } else if mention.start >= end {
+                mention.start = mention.start.saturating_add_signed(delta);
+                mention.end = mention.end.saturating_add_signed(delta);
+                true
+            } else {
+                false
+            }
+        });
+        draft.body.replace_range(start..end, &insertion);
+        if rich
+            || !draft
+                .mentions
+                .iter()
+                .any(|mention| mention.id == person.id && mention.label == label)
+        {
+            draft.mentions.push(Mention {
+                start,
+                end: start + label.len(),
+                id: person.id,
+                label,
+            });
+        }
+        draft.rich = rich;
+        if !rich {
+            draft.mentions = composer::native_mentions(&draft.body, &draft.mentions);
+        }
+        draft.accepted_source = None;
+        if rich {
+            draft.accepted_format = None;
+        }
+        self.mention_query = None;
+        self.sync_input(window, cx);
+        self.input.update(cx, |input, cx| {
+            input.set_selected_range(start + insertion.len()..start + insertion.len(), cx);
+            input.focus(window, cx);
+        });
+        self.persist(cx);
+        cx.notify();
+    }
+
+    fn preview_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.drafts.get(&self.editor) else {
+            return;
+        };
+        let ids = draft
+            .document
+            .as_ref()
+            .map(|document| document.media_ids())
+            .unwrap_or_default();
+        for id in ids {
+            if self.media_images.contains_key(&id) {
+                continue;
+            }
+            let pending = draft.attachments.iter().find(|file| file.id == id);
+            if pending.is_some_and(|file| file.selected.is_none()) {
+                continue;
+            }
+            let accepted = self.page.as_ref().and_then(|page| {
+                page.posts
+                    .iter()
+                    .flat_map(|post| &post.files)
+                    .find(|file| file.id == id)
+            });
+            let (name, mime, selected) = if let Some(file) = pending {
+                (file.name.clone(), String::new(), file.selected.clone())
+            } else if let Some(file) = accepted {
+                (file.name.clone(), file.content_type.clone(), None)
+            } else {
+                continue;
+            };
+            let extension = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            if !mime.starts_with("image/")
+                && !matches!(
+                    extension.as_str(),
+                    "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif"
+                )
+            {
+                continue;
+            }
+            self.media_images.insert(id, None);
+            let binding = self.session.clone();
+            let board = self.board;
+            let item = self.item;
+            let actor = self.actor;
+            let executor = cx.background_executor().clone();
+            let svg = cx.svg_renderer();
+            self.media_tasks.insert(
+                id,
+                cx.spawn_in(window, async move |owner, cx| {
+                    let bytes = if let Some(selected) = selected {
+                        selected.read().await.map_err(|_| ())
+                    } else {
+                        crate::session::read_item_file(&binding, board, item, id, &executor)
+                            .await
+                            .map_err(|_| ())
+                    };
+                    let image = if let Ok(bytes) = bytes {
+                        crate::groups::files::attachment_image(
+                            &binding, &mime, bytes, svg, &executor,
+                        )
+                        .await
+                    } else {
+                        None
+                    };
+                    let _ = owner.update(cx, |view, cx| {
+                        if view.actor == actor {
+                            view.media_images.insert(id, image);
+                            view.media_tasks.remove(&id);
+                            cx.notify();
+                        }
+                    });
+                }),
+            );
+        }
+    }
+
+    fn insert_pending_media(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.rich_presentation() {
+            return;
+        }
+        let range = self.input.read(cx).selected_range();
+        let draft = self.drafts.get_mut(&self.editor).unwrap();
+        draft.ensure_document();
+        let file = draft.attachments.iter().find(|file| file.id == id).unwrap();
+        let image = matches!(
+            file.name
+                .rsplit('.')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif"
+        );
+        let source = if image {
+            format!(
+                "<img data-reference-attachment=\"{id}\" alt=\"{}\" width=\"480\">",
+                composer::escape(&file.name)
+            )
+        } else {
+            format!(
+                "<a data-reference-attachment=\"{id}\" href=\"#\">{}</a>",
+                composer::escape(&file.name)
+            )
+        };
+        let left = composer::fragment(&draft.body, &draft.marks, &draft.mentions, 0..range.start);
+        let right = composer::fragment(
+            &draft.body,
+            &draft.marks,
+            &draft.mentions,
+            range.end..draft.body.len(),
+        );
+        let document = draft.document.as_mut().unwrap();
+        document.insert_media(left, right, source);
+        (draft.body, draft.marks, draft.mentions) = document.active_content();
+        draft.accepted_source = None;
+        draft.accepted_format = None;
+        self.sync_input(window, cx);
+    }
+
+    fn remove_media(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.remember(None, cx);
+        if let Some(draft) = self.drafts.get_mut(&self.editor) {
+            if let Some(document) = &mut draft.document {
+                document.remove_media(id);
+            }
+            draft.attachments.retain(|file| file.id != id);
+            draft.accepted_source = None;
+            draft.accepted_format = None;
+        }
+        self.persist(cx);
+        cx.notify();
+    }
+
+    fn resize_media(&mut self, id: Uuid, width: u16, record: bool, cx: &mut Context<Self>) {
+        if record {
+            self.remember(None, cx);
+        }
+        if let Some(draft) = self.drafts.get_mut(&self.editor) {
+            if let Some(document) = &mut draft.document {
+                if document.media_width(id, width) {
+                    draft.accepted_source = None;
+                    draft.accepted_format = None;
+                }
+            }
+        }
+        self.persist(cx);
         cx.notify();
     }
 
@@ -1098,74 +2189,237 @@ impl Updates {
             return;
         }
         let selection = self.session.pick_column_files(cx);
-        self.picking = true;
+        self.accept_pasted_files(selection, window, cx);
+    }
+    fn paste_content(
+        &mut self,
+        paste: crate::session::ClipboardPaste,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.writing
+            || self.picking
+            || !self.expanded
+            || !self.can_write()
+            || !self.input.read(cx).focus_handle(cx).is_focused(window)
+        {
+            return false;
+        }
+        if !paste.files.is_empty() {
+            self.accept_pasted_files(Box::pin(async move { Ok(Some(paste.files)) }), window, cx);
+            return true;
+        }
+        if let Some(files) = paste.deferred_files {
+            self.accept_pasted_files(files(), window, cx);
+            return true;
+        }
+        if !self.rich_presentation() {
+            self.input
+                .update(cx, |input, cx| input.replace(paste.text, window, cx));
+            return true;
+        }
+        let markup_in_text = paste.text.match_indices('<').any(|(at, _)| {
+            let rest = paste.text[at + 1..]
+                .strip_prefix('/')
+                .unwrap_or(&paste.text[at + 1..]);
+            rest.chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_alphabetic())
+                && rest.contains('>')
+        });
+        let source = if let Some(html) = paste
+            .html
+            .filter(|html| !html.is_empty() && !markup_in_text)
+        {
+            structured::paste_html(&html)
+        } else {
+            paste
+                .text
+                .replace("\r\n", "\n")
+                .replace('\r', "\n")
+                .split('\n')
+                .map(|line| format!("<p>{}</p>", composer::escape(line)))
+                .collect::<String>()
+        };
+        if !self.replace_document_selection("", window, cx) {
+            self.remember(None, cx);
+        }
+        let range = self.input.read(cx).selected_range();
+        let draft = self.drafts.get_mut(&self.editor).unwrap();
+        draft.ensure_document();
+        let document = draft.document.as_mut().unwrap();
+        document.commit(&draft.body, &draft.marks, &draft.mentions);
+        if let Some(caret) = document.paste(range, &source) {
+            (draft.body, draft.marks, draft.mentions) = document.active_content();
+            draft.accepted_source = None;
+            draft.accepted_format = None;
+            self.sync_input(window, cx);
+            self.input
+                .update(cx, |input, cx| input.set_selected_range(caret..caret, cx));
+            self.preview_media(window, cx);
+            self.persist(cx);
+            cx.notify();
+        }
+        true
+    }
+
+    fn accept_pasted_files(
+        &mut self,
+        selection: crate::session::FilePickFuture,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let key = self.editor.clone();
+        let generation = self.drafts[&key].id;
         let actor = self.actor;
-        cx.spawn_in(window, async move |owner, cx| {
-            let selected = selection.await;
-            let _ = owner.update_in(cx, |view, _, cx| {
-                view.picking = false;
-                if view.actor != actor {
-                    return;
+        self.picking = true;
+        self.pick = Some(cx.spawn_in(window, async move |owner, cx| {
+            let mut resolved = Vec::new();
+            let mut failure = None;
+            let files = match selection.await {
+                Ok(Some(files)) => files,
+                Ok(None) => Vec::new(),
+                Err(error) => {
+                    failure = Some(error);
+                    Vec::new()
                 }
-                match selected {
-                    Ok(Some(files)) => {
-                        if let Some(draft) = view.drafts.get_mut(&key) {
-                            let mut next = draft.attachments.clone();
-                            let mut error = None;
-                            for file in files {
-                                if file.size() == 0 || file.size() > MAXIMUM_FILE_BYTES {
-                                    error = Some(format!(
-                                        "{} must be between 1 byte and 10 MiB.",
-                                        file.name()
-                                    ));
-                                    break;
-                                }
-                                if let Some(retained) = next.iter_mut().find(|old| {
-                                    old.selected.is_none()
-                                        && old.name == file.name()
-                                        && old.size == file.size()
-                                }) {
-                                    retained.selected = Some(file);
-                                } else {
-                                    next.push(PendingAttachment {
-                                        id: Uuid::new_v4(),
-                                        name: file.name().to_owned(),
-                                        size: file.size(),
-                                        selected: Some(file),
-                                    });
-                                }
-                            }
-                            if next.len() > MAX_POST_ATTACHMENTS
-                                || next.iter().map(|file| file.size).sum::<u64>()
-                                    > POST_ATTACHMENTS_LIMIT as u64
-                            {
-                                error = Some(
-                                    "Attach up to 20 files, 10 MiB each and 50 MiB in total."
-                                        .into(),
-                                );
-                            }
-                            if error.is_none() {
-                                draft.attachments = next;
-                            }
-                            view.error = error;
-                            view.persist(cx);
+            };
+            for file in files {
+                if file.size() == 0 {
+                    match file.read().await {
+                        Ok(bytes)
+                            if !bytes.is_empty() && bytes.len() as u64 <= MAXIMUM_FILE_BYTES =>
+                        {
+                            let bytes = Rc::new(bytes);
+                            resolved.push(crate::session::SelectedFile::new(
+                                file.name().to_owned(),
+                                bytes.len() as u64,
+                                move || {
+                                    let bytes = bytes.clone();
+                                    Box::pin(async move { Ok((*bytes).clone()) })
+                                },
+                            ));
+                        }
+                        Ok(_) => {
+                            failure = Some(format!(
+                                "{} must be between 1 byte and 10 MiB.",
+                                file.name()
+                            ));
+                            break;
+                        }
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
                         }
                     }
-                    Ok(None) => (),
-                    Err(error) => view.error = Some(error),
+                } else {
+                    resolved.push(file);
+                }
+            }
+            let _ = owner.update_in(cx, |view, window, cx| {
+                if view.actor != actor
+                    || !view
+                        .drafts
+                        .get(&key)
+                        .is_some_and(|draft| draft.id == generation)
+                {
+                    return;
+                }
+                view.picking = false;
+                view.pick = None;
+                if let Some(error) = failure {
+                    view.error = Some(error);
+                    cx.notify();
+                    return;
+                }
+                if resolved.is_empty() {
+                    cx.notify();
+                    return;
+                }
+                let mut next = view.drafts[&key].attachments.clone();
+                let mut inserted = Vec::new();
+                let mut reselected = Vec::new();
+                for file in resolved {
+                    if let Some(retained) = next.iter_mut().find(|old| {
+                        old.selected.is_none()
+                            && old.name == file.name()
+                            && (old.size == 0 || old.size == file.size())
+                    }) {
+                        reselected.push(retained.id);
+                        retained.size = file.size();
+                        retained.selected = Some(file);
+                    } else {
+                        let id = Uuid::new_v4();
+                        inserted.push(id);
+                        next.push(PendingAttachment {
+                            id,
+                            name: file.name().to_owned(),
+                            size: file.size(),
+                            selected: Some(file),
+                        });
+                    }
+                }
+                if next.len() > MAX_POST_ATTACHMENTS
+                    || next
+                        .iter()
+                        .any(|file| file.size == 0 || file.size > MAXIMUM_FILE_BYTES)
+                    || next.iter().map(|file| file.size).sum::<u64>()
+                        > POST_ATTACHMENTS_LIMIT as u64
+                {
+                    view.error =
+                        Some("Attach up to 20 files, 10 MiB each and 50 MiB in total.".into());
+                    cx.notify();
+                    return;
+                }
+                let previous = view.editor.clone();
+                let previous_focus = window.focused(cx);
+                if view.editor != key {
+                    view.activate_control(&key, window, cx);
+                }
+                view.remember(None, cx);
+                view.drafts.get_mut(&key).unwrap().attachments = next;
+                view.error = None;
+                for id in reselected {
+                    view.media_images.remove(&id);
+                    view.media_tasks.remove(&id);
+                }
+                for id in inserted {
+                    view.insert_pending_media(id, window, cx);
+                }
+                view.preview_media(window, cx);
+                view.persist(cx);
+                if previous != key {
+                    view.activate_control(&previous, window, cx);
+                    if let Some(focus) = previous_focus {
+                        focus.focus(window, cx);
+                    }
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
         cx.notify();
     }
 
-    fn activate_composer(&mut self, root: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if (root && self.editor != self.root_editor()) || !self.expanded {
-            self.open_editor(None, None, window, cx);
+    fn activate_composer(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.drafts.contains_key(key) {
+            let parent = key
+                .trim_start_matches("rich-")
+                .strip_prefix("reply-")
+                .and_then(|id| id.parse().ok());
+            self.open_editor(None, parent, window, cx);
+            return;
         }
+        if self.editor != key {
+            self.activate_control(key, window, cx);
+        }
+        if self.rich_presentation() {
+            self.drafts.get_mut(key).unwrap().ensure_document();
+        }
+        self.expanded = true;
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+        self.decorate(cx);
+        self.preview_media(window, cx);
+        cx.notify();
     }
 
     fn insert_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1182,6 +2436,86 @@ impl Updates {
         }
     }
 
+    fn activate_rendered_composer(
+        &mut self,
+        key: &str,
+        generation: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if generation.is_some() && self.drafts.get(key).map(|draft| draft.id) != generation {
+            return false;
+        }
+        self.activate_composer(key, window, cx);
+        true
+    }
+
+    fn activate_command(
+        &mut self,
+        key: &str,
+        generation: Option<Uuid>,
+        id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if generation.is_some() && self.drafts.get(key).map(|draft| draft.id) != generation {
+            return false;
+        }
+        if !self.drafts.contains_key(key) {
+            return false;
+        }
+        if self.editor != key {
+            self.activate_control(key, window, cx);
+        }
+        if self.rich_presentation() {
+            self.drafts.get_mut(key).unwrap().ensure_document();
+        }
+        if self.rich_presentation() {
+            if let Some(focus) = self
+                .controls
+                .get(key)
+                .and_then(|control| control.commands.get(id))
+            {
+                focus.focus(window, cx);
+            }
+        }
+        true
+    }
+
+    fn command_button(
+        &self,
+        key: &str,
+        id: &'static str,
+        button: Button,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let Some(control) = self.controls.get(key) else {
+            return button;
+        };
+        let Some(focus) = control.commands.get(id) else {
+            return button;
+        };
+        let button = button.track_focus(focus);
+        if !self.rich_presentation() {
+            return button;
+        }
+        let focus = focus.clone();
+        let key = key.to_owned();
+        let generation = control.generation;
+        button.capture_any_mouse_down(cx.listener(
+            move |view, event: &gpui_kit::MouseDownEvent, window, cx| {
+                if event.button == gpui_kit::MouseButton::Left
+                    && view
+                        .drafts
+                        .get(&key)
+                        .is_some_and(|draft| draft.id == generation)
+                {
+                    focus.focus(window, cx);
+                }
+            },
+        ))
+    }
+
     fn open_editor(
         &mut self,
         post: Option<ConversationPost>,
@@ -1195,13 +2529,6 @@ impl Updates {
         let editing = post.is_some();
         let id = post.as_ref().map_or_else(Uuid::new_v4, |post| post.id);
         let parent_id = post.as_ref().map_or(parent, |post| post.parent_id);
-        if !self.desktop
-            && post
-                .as_ref()
-                .is_some_and(|post| matches!(post.body_format.as_str(), "html" | "editor"))
-        {
-            self.rich_mobile = true;
-        }
         let mut key = if editing {
             format!("edit-{id}")
         } else if let Some(parent) = parent_id {
@@ -1227,21 +2554,36 @@ impl Updates {
             draft.editing = editing;
             draft.rich = rich;
             if let Some(post) = post {
-                if matches!(post.body_format.as_str(), "html" | "editor") {
-                    (draft.body, draft.marks, draft.mentions) = composer::from_html(&post.body);
+                if rich {
+                    let source = editable_post_source(&post);
+                    (draft.body, draft.marks, draft.mentions) = composer::from_html(&source);
                     draft.rich = true;
 
+                    draft.accepted_source = Some(source);
+                    draft.accepted_format = Some("editor".into());
+                    draft.ensure_document();
+                } else if matches!(post.body_format.as_str(), "editor" | "html")
+                    || post.body.contains("data-reference-attachment")
+                    || post.body.contains("data-checked")
+                    || post.body.contains("taskItem")
+                {
+                    draft.rich = true;
                     draft.accepted_source = Some(post.body);
                     draft.accepted_format = Some(post.body_format);
-                    draft.ensure_document();
                 } else {
                     draft.body = post.body;
+                    draft.accepted_format = Some(post.body_format);
                 }
             }
             draft
         });
-        self.editor = key;
-        if let Some(draft) = self.drafts.get_mut(&self.editor) {
+        let had_control = self.controls.get(&key).is_some_and(|control| {
+            self.drafts
+                .get(&key)
+                .is_some_and(|draft| draft.id == control.generation)
+        });
+        self.activate_control(&key, window, cx);
+        if let Some(draft) = self.drafts.get_mut(&self.editor).filter(|_| rich) {
             if draft.accepted_source.is_some()
                 && matches!(draft.accepted_format.as_deref(), Some("html" | "editor"))
             {
@@ -1249,7 +2591,9 @@ impl Updates {
             }
         }
         if rich {
-            self.drafts.get_mut(&self.editor).unwrap().rich = true;
+            let draft = self.drafts.get_mut(&self.editor).unwrap();
+            draft.rich = true;
+            draft.ensure_document();
         }
         self.expanded = true;
         self.conflict = false;
@@ -1257,9 +2601,14 @@ impl Updates {
         self.active_marks.clear();
         self.mention_query = None;
         self.link_range = None;
-        self.show_formatting = self.rich_presentation() && parent_id.is_none();
+        if !rich {
+            self.show_formatting = false;
+        } else if !had_control {
+            self.show_formatting = parent_id.is_none();
+        }
         let body = self.drafts[&self.editor].content();
         let structured = self.drafts[&self.editor].document.is_some();
+        let preview = self.native_preview(&self.editor);
         self.input.update(cx, |input, cx| {
             input.set_auto_grow(if rich { 1 } else { 3 }, if rich { 100_000 } else { 8 }, cx);
             input.set_placeholder(
@@ -1276,25 +2625,39 @@ impl Updates {
                 cx,
             );
             input.set_value(body, window, cx);
-            input.focus(window, cx);
+            let length = input.value().len();
+            input.set_selected_range(length..length, cx);
+            if !preview {
+                input.focus(window, cx);
+            }
         });
+        if preview {
+            self.focus.focus(window, cx);
+        }
         self.decorate(cx);
+        self.preview_media(window, cx);
         cx.notify();
     }
 
     fn cancel_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_composition(window, cx);
         if self.writing {
             return;
         }
+        let collapse_root = !self.rich_presentation() || self.editor == self.root_editor();
         self.expanded = false;
         self.conflict = false;
-        self.editor = self.root_editor().into();
+        let key = self.root_editor().to_owned();
         let rich = self.rich_presentation();
-        self.drafts.entry(self.editor.clone()).or_insert_with(|| {
+        self.drafts.entry(key.clone()).or_insert_with(|| {
             let mut draft = Draft::blank(Uuid::new_v4(), None, 0);
             draft.rich = rich;
             draft
         });
+        self.activate_control(&key, window, cx);
+        if collapse_root {
+            self.expanded = false;
+        }
         self.active_marks.clear();
         self.mention_query = None;
         self.link_range = None;
@@ -1319,15 +2682,43 @@ impl Updates {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_write() || self.writing || self.conflict {
+        self.finish_composition(window, cx);
+        if !self.can_write() || self.writing || self.conflict || self.native_preview(&self.editor) {
             return;
         }
         let Some(draft) = self.drafts.get(&self.editor).cloned() else {
             return;
         };
+        let native_plain = !draft.rich && draft.document.is_none();
+        let body = if native_plain {
+            let Some(source) = composer::native_source(
+                &draft.body,
+                &draft.mentions,
+                draft.accepted_format.as_deref() == Some("plain"),
+                |id| {
+                    self.page
+                        .as_ref()?
+                        .mention_targets
+                        .iter()
+                        .find(|target| target.id == id)
+                        .map(|target| target.label.clone())
+                },
+            ) else {
+                self.error = Some(
+                    boardcraft_mobile_edit_client::PostContentError::MentionUnavailable
+                        .message()
+                        .into(),
+                );
+                cx.notify();
+                return;
+            };
+            source
+        } else {
+            draft.source()
+        };
         if !draft.has_text() && !self.has_files(&draft) {
             self.error = Some(
-                if draft.document.is_some() {
+                if draft.document.is_some() && draft.source() != "<p></p>" {
                     "Write some text or attach a file before saving."
                 } else {
                     "Write an update or attach a file before saving."
@@ -1337,7 +2728,7 @@ impl Updates {
             cx.notify();
             return;
         }
-        if draft.source().encode_utf16().count() > POST_BODY_LIMIT {
+        if body.encode_utf16().count() > POST_BODY_LIMIT {
             self.error = Some("Updates are limited to 100,000 characters of source.".into());
             cx.notify();
             return;
@@ -1350,18 +2741,18 @@ impl Updates {
         let mut input = SavePost {
             id: draft.id,
             parent_id: draft.parent_id,
-            body: draft.source(),
+            body,
             body_format: draft
                 .accepted_format
                 .clone()
+                .map(|format| {
+                    if format == "plain" {
+                        "html".into()
+                    } else {
+                        format
+                    }
+                })
                 .unwrap_or_else(|| if draft.rich { "editor" } else { "markdown" }.into()),
-            mention_ids: composer::from_html(&draft.source())
-                .2
-                .iter()
-                .map(|mention| mention.id)
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect(),
             attachments: Vec::new(),
             item_revision: if draft.editing {
                 draft.revision
@@ -1410,8 +2801,16 @@ impl Updates {
                                 && current.attachments.iter().map(|file| file.id).eq(draft.attachments.iter().map(|file|file.id))
                         }) {
                             view.drafts.remove(&key);
+                            view.histories.remove(&key);
+                            view.controls.remove(&key);
+                            if view.editor == key {
+                                view.editor_selection=None;
+                                view.editor_drag_anchor=None;
+                            }
                         }
-                        view.cancel_editor(window, cx);
+                        if view.editor == key {
+                            view.cancel_editor(window, cx);
+                        }
                         view.persist(cx);
                         cx.emit(UpdatesEvent::PostAccepted);
                     }
@@ -1420,6 +2819,8 @@ impl Updates {
                         view.error = Some(if error == EditError::Conflict {
                             "This item changed. Your draft is retained; refresh updates and retry."
                                 .into()
+                        } else if let EditError::PostContent(reason)=error {
+                            reason.message().into()
                         } else {
                             format!(
                                 "Could not save. Your draft is retained. {}",
@@ -1458,15 +2859,55 @@ impl Updates {
         let executor = cx.background_executor().clone();
         self.write = Some(cx.spawn_in(window, async move |owner, cx| {
             let result = crate::session::change_post(&session, board, item, input, &executor).await;
-            let _ = owner.update_in(cx, |view, _, cx| {
+            let _ = owner.update_in(cx, |view, window, cx| {
                 view.writing = false;
                 view.write = None;
                 match result {
                     Ok(page) => {
+                        let mut discarded_current = false;
+                        if action == PostAction::Delete {
+                            let deleted: Vec<_> = view
+                                .page
+                                .as_ref()
+                                .into_iter()
+                                .flat_map(|page| &page.posts)
+                                .filter(|old| !page.posts.iter().any(|post| post.id == old.id))
+                                .map(|post| post.id)
+                                .collect();
+                            view.histories.retain(|_, history| {
+                                !history.undo.iter().chain(&history.redo).any(|snapshot| {
+                                    deleted.contains(&snapshot.draft.id)
+                                        || snapshot
+                                            .draft
+                                            .parent_id
+                                            .is_some_and(|parent| deleted.contains(&parent))
+                                })
+                            });
+                            let discarded: Vec<_> = view
+                                .drafts
+                                .iter()
+                                .filter(|(_, draft)| {
+                                    deleted.contains(&draft.id)
+                                        || draft
+                                            .parent_id
+                                            .is_some_and(|parent| deleted.contains(&parent))
+                                })
+                                .map(|(key, _)| key.clone())
+                                .collect();
+                            discarded_current = discarded.contains(&view.editor);
+                            for key in discarded {
+                                view.controls.remove(&key);
+                                view.histories.remove(&key);
+                            }
+                        }
                         if action == PostAction::Delete && view.thread == Some(post.id) {
                             view.thread = None;
                         }
                         view.page = Some(page);
+                        if discarded_current {
+                            view.cancel_editor(window, cx);
+                        }
+                        view.persist(cx);
                     }
                     Err(error) => {
                         view.error = Some(format!(
@@ -1511,25 +2952,27 @@ impl Updates {
     #[inline(never)]
     fn document_node(
         &self,
+        key: &str,
         node: &structured::Node,
         active: Uuid,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match node {
-            structured::Node::Text { .. } => self.document_text(node, active, disabled, cx),
+            structured::Node::Text { .. } => self.document_text(key, node, active, disabled, cx),
             structured::Node::Container {
                 tag,
                 attrs,
                 children,
-            } => self.document_container(tag, attrs, children, active, disabled, cx),
-            structured::Node::Atom(source) => self.document_atom(source, cx),
+            } => self.document_container(key, tag, attrs, children, active, disabled, cx),
+            structured::Node::Atom(source) => self.document_atom(key, source, cx),
         }
     }
 
     #[inline(never)]
     fn document_text(
         &self,
+        key: &str,
         node: &structured::Node,
         active: Uuid,
         disabled: bool,
@@ -1589,77 +3032,277 @@ impl Updates {
                 };
             }
         }
-        if id == active {
-            block
-                .child(self.document_active_input(tag, alignment, disabled, cx))
-                .into_any_element()
-        } else {
-            block
-                .cursor_text()
-                .capture_any_mouse_down(cx.listener(
-                    move |view, event: &gpui_kit::MouseDownEvent, window, cx| {
-                        if !disabled && event.button == gpui_kit::MouseButton::Left {
-                            view.select_block(id, window, cx);
-                            cx.stop_propagation();
-                        }
-                    },
-                ))
-                .child(if inner.is_empty() {
-                    div().min_h(px(21.)).into_any_element()
+        let is_active = id == active;
+        let (text, marks, mentions) = if is_active {
+            let draft = &self.drafts[key];
+            let text = self
+                .controls
+                .get(key)
+                .map(|control| control.input.read(cx).value().to_string())
+                .unwrap_or_else(|| draft.body.clone());
+            let mut marks = draft.marks.clone();
+            if let Some(composition) = self
+                .controls
+                .get(key)
+                .and_then(|control| control.composition.as_ref())
+            {
+                let (range, inserted) =
+                    editor::composition_edit(&draft.body, &text, composition.original.clone());
+                composer::adjust(&mut marks, range.clone(), inserted);
+                let inherited = if self.editor == key {
+                    &self.active_marks
                 } else {
-                    TextView::html(
-                        SharedString::from(format!("updates-block-text-{id}")),
-                        node.source(None),
-                    )
-                    .into_any_element()
+                    &self.controls[key].marks
+                };
+                for kind in inherited.iter().filter(|kind| kind.accepts_new_text()) {
+                    if inserted > 0 {
+                        marks.push(Mark {
+                            start: range.start,
+                            end: range.start + inserted,
+                            kind: kind.clone(),
+                        });
+                    }
+                }
+                if inserted > 0 {
+                    marks.push(Mark {
+                        start: range.start,
+                        end: range.start + inserted,
+                        kind: MarkKind::Underline,
+                    });
+                }
+            }
+            let mentions = self
+                .controls
+                .get(key)
+                .map(|control| {
+                    control
+                        .input
+                        .read(cx)
+                        .tokens()
+                        .iter()
+                        .filter_map(|span| {
+                            Some(Mention {
+                                start: span.range().start,
+                                end: span.range().end,
+                                id: span.token().id().to_string(),
+                                label: span.token().text().to_string(),
+                            })
+                        })
+                        .collect()
                 })
-                .into_any_element()
-        }
+                .unwrap_or_else(|| draft.mentions.clone());
+            (text, marks, mentions)
+        } else {
+            composer::from_html(inner)
+        };
+        let paragraph = editor::Paragraph {
+            owner: cx.entity(),
+            key: key.to_owned(),
+            generation: self.drafts[key].id,
+            id,
+            text: text.clone(),
+            placeholder: (text.is_empty() && self.drafts[key].source() == "<p></p>").then(|| {
+                if self.drafts[key].parent_id.is_some() {
+                    "Write a reply and mention others with @"
+                } else {
+                    "Write an update and mention others with @"
+                }
+                .to_owned()
+            }),
+            marks,
+            mentions,
+            font_size: px(match tag.as_str() {
+                "h1" => 28.,
+                "h2" => 24.,
+                "h3" => 20.,
+                _ => 14.,
+            }),
+            bold: tag.starts_with('h'),
+            code: tag == "pre",
+            rtl: composer::attribute(&format!("{tag}{attrs}"), "dir") == Some("rtl"),
+            alignment,
+            active: is_active && self.editor == key,
+            disabled,
+        };
+        block.cursor_text().child(paragraph).into_any_element()
     }
 
     #[inline(never)]
-    fn document_active_input(
+    fn document_input(
         &self,
-        tag: &str,
-        alignment: gpui_kit::TextAlign,
-        disabled: bool,
-        _cx: &mut Context<Self>,
+        key: &str,
+        value: String,
+        body: AnyElement,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        Textarea::new(&self.input)
-                                .accessibility_id("updates-input")
-                                .aria_label("Write an update")
-                                .w_full()
-                                .appearance(false)
-                                .text_size(px(14.))
-                                .line_height(gpui_kit::relative(1.5))
-                                .text_align(alignment)
-                                .when(tag.starts_with('h'), |input| {
-                                    input.font_weight(FontWeight::BOLD).text_size(px(match tag {
-                                        "h1" => 28., "h2" => 24., _ => 20.,
-                                    }))
-                                })
-                                .when(tag == "pre", |input| input.font_family("monospace"))
-                                .when_some(self.drafts.get(&self.editor).and_then(|draft| {
-                                    draft.marks.iter().find_map(|mark| match mark.kind {
-                                        MarkKind::Size(size) if mark.start == 0 && mark.end == draft.body.len()
-                                            && draft.marks.iter().all(|other| !matches!(other.kind, MarkKind::Size(other_size) if other_size != size)) => Some(size),
-                                        _ => None,
-                                    })
-                                }), |input, size| input.text_size(px(f32::from(size))))
-                                .disabled(disabled)
-                                .token(|context, _, cx| {
-                                    div()
-                                        .px_1()
-                                        .rounded_sm()
-                                        .text_color(cx.theme().primary)
-                                        .bg(cx.theme().muted)
-                                        .child(context.token().label().clone())
-                                }).into_any_element()
+        use gpui_kit::Focusable;
+        use gpui_kit::component::input as action;
+        let focus_owner = cx.entity();
+        let value_owner = focus_owner.clone();
+        let focus_key = key.to_owned();
+        let value_key = key.to_owned();
+        let generation = self.drafts[key].id;
+        let pointer_key = key.to_owned();
+        let handler_key = key.to_owned();
+        let handler_owner = cx.entity();
+        let handler = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let view = handler_owner.read(cx);
+                if view.editor == handler_key
+                    && !view.writing
+                    && view.can_write()
+                    && view
+                        .drafts
+                        .get(&handler_key)
+                        .is_some_and(|draft| draft.id == generation)
+                {
+                    let focus = view.input.read(cx).focus_handle(cx);
+                    window.handle_input(
+                        &focus,
+                        gpui_kit::ElementInputHandler::new(bounds, handler_owner.clone()),
+                        cx,
+                    );
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+        let control_input = self
+            .controls
+            .get(key)
+            .map(|control| &control.input)
+            .unwrap_or(&self.input);
+        let mut input = div()
+            .id(Self::composer_control_id("input-state", key))
+            .test_support()
+            .accessibility_id(Self::composer_control_id("updates-input", key))
+            .role(gpui_kit::Role::MultilineTextInput)
+            .aria_label(if self.drafts[key].parent_id.is_some() {
+                "Write a reply"
+            } else {
+                "Write an update"
+            })
+            .aria_value(value)
+            .track_focus(&control_input.read(cx).focus_handle(cx))
+            .key_context("Input")
+            .cursor_text()
+            .relative()
+            .w_full()
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(move |view, event: &gpui_kit::MouseDownEvent, window, cx| {
+                    if window.default_prevented() {
+                        return;
+                    }
+                    if !view.activate_rendered_composer(&pointer_key, Some(generation), window, cx)
+                    {
+                        return;
+                    }
+                    let Some(position) = view.document_point(&pointer_key, event.position, cx)
+                    else {
+                        return;
+                    };
+                    view.select_document_position(position, event.modifiers.shift, window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_key_down(cx.listener(|view, event, window, cx| view.editor_key(event, window, cx)))
+            .on_a11y_action(gpui_kit::AccessibleAction::Focus, move |_, window, cx| {
+                focus_owner.update(cx, |view, cx| {
+                    if !view.writing && view.can_write() {
+                        if !view.activate_rendered_composer(
+                            &focus_key,
+                            Some(generation),
+                            window,
+                            cx,
+                        ) {
+                            return;
+                        }
+                        view.input.update(cx, |input, cx| input.focus(window, cx));
+                    }
+                });
+            })
+            .on_a11y_action(
+                gpui_kit::AccessibleAction::SetValue,
+                move |data, window, cx| {
+                    if let Some(gpui_kit::accesskit::ActionData::Value(value)) = data {
+                        value_owner.update(cx, |view, cx| {
+                            if !view.writing && view.can_write() {
+                                if !view.activate_rendered_composer(
+                                    &value_key,
+                                    Some(generation),
+                                    window,
+                                    cx,
+                                ) {
+                                    return;
+                                }
+                                view.replace_editor_value(value, window, cx);
+                            }
+                        });
+                    }
+                },
+            );
+        macro_rules! command {
+            ($action:ty,$key:literal,$secondary:expr,$shift:expr) => {
+                input = input.on_action(cx.listener(|view, _: &$action, window, cx| {
+                    view.editor_action($key, $secondary, $shift, window, cx)
+                }));
+            };
+        }
+        command!(action::MoveLeft, "left", false, false);
+        command!(action::MoveRight, "right", false, false);
+        command!(action::MoveUp, "up", false, false);
+        command!(action::MoveDown, "down", false, false);
+        command!(action::MoveHome, "home", false, false);
+        command!(action::MoveEnd, "end", false, false);
+        command!(action::MoveToStart, "home", true, false);
+        command!(action::MoveToEnd, "end", true, false);
+        command!(action::MoveToStartOfLine, "home", false, false);
+        command!(action::MoveToEndOfLine, "end", false, false);
+        command!(action::MoveToPreviousWord, "left", true, false);
+        command!(action::MoveToNextWord, "right", true, false);
+        command!(action::IndentInline, "tab", false, false);
+        command!(action::OutdentInline, "tab", false, true);
+        command!(gpui_kit::base::actions::SelectLeft, "left", false, true);
+        command!(gpui_kit::base::actions::SelectRight, "right", false, true);
+        command!(gpui_kit::base::actions::SelectUp, "up", false, true);
+        command!(gpui_kit::base::actions::SelectDown, "down", false, true);
+        command!(action::SelectToStart, "home", true, true);
+        command!(action::SelectToEnd, "end", true, true);
+        command!(action::SelectToStartOfLine, "home", false, true);
+        command!(action::SelectToEndOfLine, "end", false, true);
+        command!(action::SelectToPreviousWordStart, "left", true, true);
+        command!(action::SelectToNextWordEnd, "right", true, true);
+        command!(action::SelectAll, "a", true, false);
+        command!(action::Undo, "z", true, false);
+        command!(action::Redo, "y", true, false);
+        command!(action::Copy, "c", true, false);
+        command!(action::Cut, "x", true, false);
+        command!(action::Paste, "v", true, false);
+        command!(action::Backspace, "backspace", false, false);
+        command!(action::Delete, "delete", false, false);
+        command!(action::DeleteToPreviousWordStart, "backspace", true, false);
+        command!(action::DeleteToNextWordEnd, "delete", true, false);
+        input = input.on_action(cx.listener(|view, action: &action::Enter, window, cx| {
+            if !view.input_focused(window, cx) || view.native_composing(window, cx) {
+                cx.propagate();
+                return;
+            }
+            if action.shift
+                || view.drafts[&view.editor].document.as_ref().is_some_and(
+                    |doc| matches!(doc.active_node(),structured::Node::Text{tag,..}if tag=="pre"),
+                )
+            {
+                view.editor_action("enter", false, true, window, cx);
+            }
+        }));
+        input.child(body).child(handler).into_any_element()
     }
-
     #[inline(never)]
     fn document_container(
         &self,
+        key: &str,
         tag: &str,
         attrs: &str,
         children: &[structured::Node],
@@ -1672,11 +3315,13 @@ impl Updates {
             let task =
                 composer::attribute(&format!("{tag}{attrs}"), "data-type") == Some("taskList");
             for (index, child) in children.iter().enumerate() {
-                content.push(self.document_list_row(tag, task, index, child, active, disabled, cx));
+                content.push(
+                    self.document_list_row(key, tag, task, index, child, active, disabled, cx),
+                );
             }
         } else {
             for child in children {
-                content.push(self.document_node(child, active, disabled, cx));
+                content.push(self.document_node(key, child, active, disabled, cx));
             }
         }
         self.document_container_box(tag, content, cx)
@@ -1719,6 +3364,7 @@ impl Updates {
     #[inline(never)]
     fn document_list_row(
         &self,
+        key: &str,
         tag: &str,
         task: bool,
         index: usize,
@@ -1727,11 +3373,11 @@ impl Updates {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let content = self.document_node(child, active, disabled, cx);
+        let content = self.document_node(key, child, active, disabled, cx);
         let marker = if task {
             let id = first_document_block(child).unwrap_or(active);
             let checked = matches!(child,structured::Node::Container{attrs,..}if composer::attribute(&format!("li{attrs}"),"data-checked")==Some("true"));
-            self.document_task(id, checked, disabled, cx)
+            self.document_task(key, id, checked, disabled, cx)
         } else {
             self.document_list_marker(tag, index)
         };
@@ -1766,11 +3412,14 @@ impl Updates {
     #[inline(never)]
     fn document_task(
         &self,
+        key: &str,
         id: Uuid,
         checked: bool,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let generation = self.drafts[key].id;
+        let key = key.to_owned();
         Button::new(SharedString::from(format!("updates-task-{id}")))
             .ghost()
             .small()
@@ -1778,7 +3427,11 @@ impl Updates {
             .accessibility_label("Toggle checklist task")
             .selected(checked)
             .disabled(disabled)
-            .on_click(cx.listener(move |view, _, _, cx| {
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if !view.activate_rendered_composer(&key, Some(generation), window, cx) {
+                    return;
+                }
+                view.remember(None, cx);
                 if let Some(draft) = view.drafts.get_mut(&view.editor) {
                     if let Some(document) = &mut draft.document {
                         document.toggle_task(id);
@@ -1793,8 +3446,12 @@ impl Updates {
     }
 
     #[inline(never)]
-    fn document_atom(&self, source: &str, cx: &mut Context<Self>) -> AnyElement {
-        if source.starts_with("<hr") {
+    fn document_atom(&self, key: &str, source: &str, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(id) =
+            composer::attribute(source, "data-reference-attachment").and_then(|id| id.parse().ok())
+        {
+            self.document_media(key, source, id, cx)
+        } else if source.starts_with("<hr") {
             div()
                 .h(px(1.))
                 .my_2()
@@ -1810,62 +3467,426 @@ impl Updates {
         }
     }
 
+    #[inline(never)]
+    fn document_media(
+        &self,
+        key: &str,
+        source: &str,
+        id: Uuid,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pending = self
+            .drafts
+            .get(key)
+            .and_then(|draft| draft.attachments.iter().find(|file| file.id == id));
+        let accepted = self.page.as_ref().and_then(|page| {
+            page.posts
+                .iter()
+                .flat_map(|post| &post.files)
+                .find(|file| file.id == id)
+        });
+        let (name, size) = if let Some(file) = pending {
+            (file.name.clone(), file.size)
+        } else if let Some(file) = accepted {
+            (file.name.clone(), file.size)
+        } else {
+            (
+                composer::attribute(source, "alt")
+                    .unwrap_or("Attached file")
+                    .to_owned(),
+                0,
+            )
+        };
+        let width = composer::attribute(source, "width")
+            .and_then(|width| width.parse::<u16>().ok())
+            .unwrap_or(480)
+            .clamp(160, 1200);
+        let disabled = self.writing || !self.can_write();
+        let generation = self.drafts[key].id;
+        let mut media = div()
+            .id(SharedString::from(format!("updates-media-{id}")))
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_w_0()
+            .w_full()
+            .my_2();
+        if let Some(Some((image, ratio))) = self
+            .media_images
+            .get(&id)
+            .filter(|_| pending.is_none_or(|file| file.selected.is_some()))
+        {
+            let pointer_key = key.to_owned();
+            let keyboard_key = key.to_owned();
+            let touch_key = key.to_owned();
+            let touch_owner = cx.entity();
+            let displayed_width = Rc::new(std::cell::Cell::new(width));
+            let pointer_width = displayed_width.clone();
+            let touch_width = displayed_width.clone();
+            let measured_width = displayed_width.clone();
+            let touch = canvas(
+                |bounds, window, _| window.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal),
+                move |_, hitbox, window, _| {
+                    let owner = touch_owner.clone();
+                    let key = touch_key.clone();
+                    let width = touch_width.clone();
+                    window.on_mouse_event(
+                        move |event: &gpui_kit::TouchDragEvent, phase, window, cx| {
+                            if !phase.bubble() {
+                                return;
+                            }
+                            owner.update(cx, |view, cx| {
+                                if disabled
+                                    || !view
+                                        .drafts
+                                        .get(&key)
+                                        .is_some_and(|draft| draft.id == generation)
+                                {
+                                    return;
+                                }
+                                if event.phase == gpui_kit::TouchPhase::Started {
+                                    if window.default_prevented() || !hitbox.is_hovered(window) {
+                                        return;
+                                    }
+                                    if view.editor != key {
+                                        view.activate_control(&key, window, cx);
+                                    }
+                                    view.remember(None, cx);
+                                    view.media_resizing = Some(MediaResize {
+                                        key: key.clone(),
+                                        generation,
+                                        file: id,
+                                        start: event.start_position.x,
+                                        width: width.get(),
+                                        touch: true,
+                                    });
+                                }
+                                let Some(resize) = view.media_resizing.clone().filter(|resize| {
+                                    resize.touch
+                                        && resize.key == key
+                                        && resize.generation == generation
+                                        && resize.file == id
+                                        && resize.start == event.start_position.x
+                                }) else {
+                                    return;
+                                };
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                if matches!(
+                                    event.phase,
+                                    gpui_kit::TouchPhase::Moved | gpui_kit::TouchPhase::Ended
+                                ) {
+                                    let next = (f32::from(resize.width)
+                                        + f32::from(event.position.x - resize.start))
+                                    .round()
+                                    .clamp(160., 1200.)
+                                        as u16;
+                                    view.resize_media(id, next, false, cx);
+                                }
+                                if matches!(
+                                    event.phase,
+                                    gpui_kit::TouchPhase::Ended | gpui_kit::TouchPhase::Cancelled
+                                ) {
+                                    view.media_resizing = None;
+                                }
+                            });
+                        },
+                    );
+                },
+            )
+            .absolute()
+            .inset_0();
+            let handle = Button::new(SharedString::from(format!("updates-resize-media-{id}")))
+                .ghost()
+                .size(px(14.))
+                .p_0()
+                .border_2()
+                .border_color(gpui_kit::rgb(0xffffff))
+                .rounded(px(3.))
+                .bg(gpui_kit::rgb(0x0073ea))
+                .accessibility_label(format!("Resize {name}"))
+                .tooltip("Drag to resize image")
+                .disabled(disabled)
+                .absolute()
+                .bottom(px(-5.))
+                .right(px(-5.))
+                .capture_any_mouse_down(cx.listener(
+                    move |view, event: &gpui_kit::MouseDownEvent, window, cx| {
+                        if event.button == gpui_kit::MouseButton::Left && !disabled {
+                            if !view
+                                .drafts
+                                .get(&pointer_key)
+                                .is_some_and(|draft| draft.id == generation)
+                            {
+                                return;
+                            }
+                            if view.editor != pointer_key {
+                                view.activate_control(&pointer_key, window, cx);
+                            }
+                            view.remember(None, cx);
+                            view.media_resizing = Some(MediaResize {
+                                key: pointer_key.clone(),
+                                generation,
+                                file: id,
+                                start: event.position.x,
+                                width: pointer_width.get(),
+                                touch: false,
+                            });
+                            window.prevent_default();
+                        }
+                    },
+                ))
+                .on_key_down(cx.listener(
+                    move |view, event: &gpui_kit::KeyDownEvent, window, cx| {
+                        let next = match event.keystroke.key.as_str() {
+                            "left" => width.saturating_sub(20),
+                            "right" => width.saturating_add(20),
+                            _ => return,
+                        };
+                        if !view
+                            .drafts
+                            .get(&keyboard_key)
+                            .is_some_and(|draft| draft.id == generation)
+                        {
+                            return;
+                        }
+                        if view.editor != keyboard_key {
+                            view.activate_control(&keyboard_key, window, cx);
+                        }
+                        view.resize_media(id, next, true, cx);
+                        cx.stop_propagation();
+                        window.prevent_default();
+                    },
+                ))
+                .child(touch);
+            media = media.child(
+                div()
+                    .id(SharedString::from(format!("updates-media-image-{id}")))
+                    .test_support()
+                    .relative()
+                    .w(px(f32::from(width)))
+                    .max_w_full()
+                    .aspect_ratio(*ratio)
+                    .on_prepaint(move |bounds, _, _| {
+                        measured_width
+                            .set(f32::from(bounds.size.width).round().clamp(160., 1200.) as u16)
+                    })
+                    .child(
+                        gpui_kit::img(image.clone())
+                            .w_full()
+                            .h_full()
+                            .object_fit(gpui_kit::ObjectFit::Contain)
+                            .rounded_lg(),
+                    )
+                    .child(handle),
+            );
+        } else if self.media_tasks.contains_key(&id) {
+            media = media.child(Spinner::new());
+        }
+        let size = if size == 0 {
+            String::new()
+        } else if size < 1024 {
+            format!("{size} B")
+        } else if size < 1024 * 1024 {
+            format!("{:.1} KB", size as f64 / 1024.)
+        } else {
+            format!("{:.1} MB", size as f64 / (1024. * 1024.))
+        };
+        let remove_key = key.to_owned();
+        media
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(paperclip(16.))
+                    .child(div().min_w_0().text_sm().child(name.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(size),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("updates-remove-file-{id}")))
+                            .ghost()
+                            .small()
+                            .label("×")
+                            .accessibility_label(format!("Remove {name}"))
+                            .disabled(disabled)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                if !view
+                                    .drafts
+                                    .get(&remove_key)
+                                    .is_some_and(|draft| draft.id == generation)
+                                {
+                                    return;
+                                }
+                                if view.editor != remove_key {
+                                    view.activate_control(&remove_key, window, cx);
+                                }
+                                view.remove_media(id, cx)
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn media_resize_events(&self, cx: &mut Context<Self>) -> AnyElement {
+        let owner = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let owner = owner.clone();
+                let release = owner.clone();
+                window.on_mouse_event(move |event: &gpui_kit::MouseMoveEvent, phase, _, cx| {
+                    if !phase.bubble() || !event.dragging() {
+                        return;
+                    }
+                    owner.update(cx, |view, cx| {
+                        if let Some(resize) =
+                            view.media_resizing.clone().filter(|resize| !resize.touch)
+                        {
+                            if view.editor != resize.key
+                                || !view
+                                    .drafts
+                                    .get(&resize.key)
+                                    .is_some_and(|draft| draft.id == resize.generation)
+                            {
+                                view.media_resizing = None;
+                                return;
+                            }
+                            let width = (f32::from(resize.width)
+                                + f32::from(event.position.x - resize.start))
+                            .round()
+                            .clamp(160., 1200.) as u16;
+                            view.resize_media(resize.file, width, false, cx);
+                        }
+                    });
+                });
+                window.on_mouse_event(move |event: &gpui_kit::MouseUpEvent, phase, _, cx| {
+                    if phase.bubble() && event.button == gpui_kit::MouseButton::Left {
+                        release.update(cx, |view, _| {
+                            if view
+                                .media_resizing
+                                .as_ref()
+                                .is_some_and(|resize| !resize.touch)
+                            {
+                                view.media_resizing = None;
+                            }
+                        });
+                    }
+                });
+            },
+        )
+        .size(px(0.))
+        .into_any_element()
+    }
+
     // These type-erased boundaries keep the shared debug renderer within the
     // native activity thread's stack budget, including the collapsed branch.
     #[inline(never)]
     fn composer_submit(
         &self,
+        key: &str,
         draft: Option<&Draft>,
         rich: bool,
         label: &'static str,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        Button::new("updates-submit")
-            .map(|button| {
-                if rich {
-                    button
-                        .primary()
-                        .bg(gpui_kit::rgb(0x0073ea))
-                        .text_color(gpui_kit::rgb(0xffffff))
-                } else {
-                    button.ghost()
-                }
-            })
-            .label(if rich { label } else { "Update" })
-            .when(!rich, |button| {
+        let generation = draft.map(|draft| draft.id);
+        let key = key.to_owned();
+        self.command_button(
+            &key,
+            "updates-submit",
+            Button::new(Self::composer_control_id("updates-submit", &key)),
+            cx,
+        )
+        .map(|button| {
+            if rich {
                 button
-                    .h(px(44.))
-                    .px(px(14.))
-                    .py(px(10.))
+                    .primary()
+                    .bg(gpui_kit::rgb(0x0073ea))
+                    .text_color(gpui_kit::rgb(0xffffff))
+            } else {
+                button.ghost()
+            }
+        })
+        .when(rich, |button| button.label(label))
+        .when(!rich, |button| {
+            button.child(
+                div()
                     .text_size(px(16.))
                     .font_weight(FontWeight::BOLD)
-            })
-            .loading(self.writing)
-            .disabled(
-                disabled
-                    || self.conflict
-                    || draft.is_none_or(|draft| {
-                        (!rich && !draft.has_text() && !self.has_files(draft))
-                            || draft.attachments.iter().any(|file| file.selected.is_none())
-                    }),
+                    .child("Update"),
             )
-            .on_click(cx.listener(|view, _, window, cx| view.submit(window, cx)))
-            .into_any_element()
+        })
+        .accessibility_label(if rich { label } else { "Update" })
+        .when(!rich, |button| {
+            button
+                .h(px(44.))
+                .px(px(14.))
+                .py(px(10.))
+                .text_size(px(16.))
+                .font_weight(FontWeight::BOLD)
+        })
+        .loading(self.writing)
+        .disabled(
+            disabled
+                || self.native_preview(&key)
+                || self.conflict
+                || draft.is_none_or(|draft| {
+                    (!rich && !draft.has_text() && !self.has_files(draft))
+                        || draft.attachments.iter().any(|file| file.selected.is_none())
+                }),
+        )
+        .on_click(cx.listener(move |view, _, window, cx| {
+            if !view.activate_command(&key, generation, "updates-submit", window, cx) {
+                return;
+            }
+            view.submit(window, cx)
+        }))
+        .into_any_element()
     }
 
     #[inline(never)]
-    fn composer_cancel(&self, rich: bool, cx: &mut Context<Self>) -> AnyElement {
-        Button::new("updates-cancel")
-            .ghost()
-            .label(if rich { "Cancel" } else { "×" })
-            .when(!rich, |button| {
-                button.w(px(56.)).h(px(56.)).p_0().text_size(px(30.))
-            })
-            .accessibility_label("Close without posting")
-            .disabled(self.writing)
-            .on_click(cx.listener(|view, _, window, cx| view.cancel_editor(window, cx)))
-            .into_any_element()
+    fn composer_cancel(&self, key: &str, rich: bool, cx: &mut Context<Self>) -> AnyElement {
+        let generation = self.drafts.get(key).map(|draft| draft.id);
+        let key = key.to_owned();
+        self.command_button(
+            &key,
+            "updates-cancel",
+            Button::new(Self::composer_control_id("updates-cancel", &key)),
+            cx,
+        )
+        .ghost()
+        .when(rich, |button| button.label("Cancel"))
+        .when(!rich, |button| {
+            button.child(
+                div()
+                    .text_size(px(30.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("×"),
+            )
+        })
+        .when(!rich, |button| {
+            button.w(px(56.)).h(px(56.)).p_0().text_size(px(30.))
+        })
+        .accessibility_label("Close without posting")
+        .disabled(self.writing)
+        .on_click(cx.listener(move |view, _, window, cx| {
+            if !view.activate_command(&key, generation, "updates-cancel", window, cx) {
+                return;
+            }
+            if !rich || view.drafts.get(&key).is_some_and(|draft| draft.editing) {
+                view.cancel_editor(window, cx);
+            } else {
+                cx.notify();
+            }
+        }))
+        .into_any_element()
     }
 
     #[inline(never)]
@@ -1873,6 +3894,10 @@ impl Updates {
         &self,
         id: SharedString,
         rich: bool,
+        root: bool,
+        reply: bool,
+        focus: Option<FocusHandle>,
+        focused: bool,
         children: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1882,29 +3907,44 @@ impl Updates {
             .flex()
             .flex_col()
             .w_full()
+            .when_some(focus, |surface, focus| surface.track_focus(&focus))
             .when(rich, |surface| {
                 surface
                     .p_0()
                     .gap_0()
-                    .mt(px(10.))
-                    .mb(px(28.))
+                    .mt(px(if root { 4. } else if reply { 0. } else { 10. }))
+                    .mb(px(if root { 16. } else if reply { 0. } else { 28. }))
                     .border_1()
-                    .border_color(cx.theme().border)
+                    .border_color(if focused { gpui_kit::rgb(0x0073ea).into() } else { cx.theme().border })
                     .rounded_lg()
             })
             .when(!rich, |surface| {
-                surface.p_0().gap_0().flex_1().min_h_0()
+                surface.p_0().gap_0().flex_1().min_h_0().font_family("Open Sans")
             })
+            .capture_action(cx.listener(|view, _: &gpui_kit::component::input::Undo, window, cx| {
+                if view.rich_presentation() && view.expanded && !view.writing && view.input_focused(window,cx) {
+                    view.restore_history(false, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|view, _: &gpui_kit::component::input::Redo, window, cx| {
+                if view.rich_presentation() && view.expanded && !view.writing && view.input_focused(window,cx) {
+                    view.restore_history(true, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .capture_action(cx.listener(
                 |view, action: &gpui_kit::component::input::Enter, window, cx| {
                     if !view.expanded
                         || view.writing
+                        || !view.input_focused(window,cx)
                         || action.shift
                         || view.link_range.is_some()
+                        || view.native_composing(window,cx)
                     {
                         return;
                     }
-                    if view.mention_query.is_some() {
+                    if view.rich_presentation() && view.mention_query.is_some() {
                         let candidates = view.mention_candidates();
                         if let Some(person) = candidates.get(view.mention_index.min(candidates.len().saturating_sub(1))) {
                             view.choose_mention(person.clone(), window, cx);
@@ -1921,23 +3961,23 @@ impl Updates {
                 },
             ))
             .capture_action(cx.listener(|view, _: &gpui_kit::component::input::Backspace, window, cx| {
-                if view.rich_presentation() && !view.writing && view.expanded && view.backspace_block(window, cx) {
+                if view.rich_presentation() && !view.writing && view.expanded && view.input_focused(window,cx) && view.backspace_block(window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|view, _: &gpui_kit::component::input::IndentInline, window, cx| {
-                if view.rich_presentation() && !view.writing && view.expanded && view.tab_block(false, window, cx) {
+                if view.rich_presentation() && !view.writing && view.expanded && view.input_focused(window,cx) && view.tab_block(false, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|view, _: &gpui_kit::component::input::OutdentInline, window, cx| {
-                if view.rich_presentation() && !view.writing && view.expanded && view.tab_block(true, window, cx) {
+                if view.rich_presentation() && !view.writing && view.expanded && view.input_focused(window,cx) && view.tab_block(true, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(
-                cx.listener(|view, _: &gpui_kit::component::input::MoveDown, _, cx| {
-                    if view.mention_query.is_some() && !view.writing {
+                cx.listener(|view, _: &gpui_kit::component::input::MoveDown, window, cx| {
+                    if view.rich_presentation() && view.mention_query.is_some() && !view.writing && view.input_focused(window,cx) {
                         let count = view.mention_candidates().len();
                         if count > 0 {
                             view.mention_index = (view.mention_index + 1) % count;
@@ -1948,8 +3988,8 @@ impl Updates {
                 }),
             )
             .capture_action(
-                cx.listener(|view, _: &gpui_kit::component::input::MoveUp, _, cx| {
-                    if view.mention_query.is_some() && !view.writing {
+                cx.listener(|view, _: &gpui_kit::component::input::MoveUp, window, cx| {
+                    if view.rich_presentation() && view.mention_query.is_some() && !view.writing && view.input_focused(window,cx) {
                         let count = view.mention_candidates().len();
                         if count > 0 {
                             view.mention_index = (view.mention_index + count - 1) % count;
@@ -1960,8 +4000,8 @@ impl Updates {
                 }),
             )
             .capture_action(
-                cx.listener(|view, _: &gpui_kit::component::input::Escape, _, cx| {
-                    if view.mention_query.take().is_some() {
+                cx.listener(|view, _: &gpui_kit::component::input::Escape, window, cx| {
+                    if view.rich_presentation() && view.input_focused(window,cx) && view.mention_query.take().is_some() {
                         cx.stop_propagation();
                         cx.notify();
                     }
@@ -1969,10 +4009,17 @@ impl Updates {
             )
             .capture_key_down(
                 cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
-                    if !view.expanded || view.writing {
+                    if !view.expanded || view.writing || !view.input_focused(window,cx) {
                         return;
                     }
-                    let key = event.keystroke.key.as_str();
+                    let normalized_key = event.keystroke.key.to_lowercase();
+                    let key = normalized_key.as_str();
+                    if key=="enter" && view.native_composing(window,cx) {return;}
+                    if view.rich_presentation() && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+                        && matches!(key, "z" | "я" | "y") && view.link_range.is_none() {
+                        view.restore_history(key == "y" || event.keystroke.modifiers.shift, window, cx);
+                        cx.stop_propagation(); window.prevent_default(); return;
+                    }
                     if view.rich_presentation() && view.mention_query.is_none() && view.link_range.is_none() {
                         if key == "tab" && view.tab_block(event.keystroke.modifiers.shift, window, cx) {
                             cx.stop_propagation(); window.prevent_default(); return;
@@ -1986,7 +4033,7 @@ impl Updates {
                             if !code {view.split_block(window,cx);cx.stop_propagation();window.prevent_default();return;}
                         }
                     }
-                    if event.keystroke.modifiers.control || event.keystroke.modifiers.platform {
+                    if view.rich_presentation() && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform) {
                         let kind = match key {
                             "b" => Some(MarkKind::Bold),
                             "i" => Some(MarkKind::Italic),
@@ -2000,7 +4047,7 @@ impl Updates {
                             return;
                         }
                     }
-                    if view.mention_query.is_some() {
+                    if view.rich_presentation() && view.mention_query.is_some() {
                         let candidates = view.mention_candidates();
                         match key {
                             "down" if !candidates.is_empty() => {
@@ -2031,7 +4078,7 @@ impl Updates {
     #[inline(never)]
     fn composer_body(
         &self,
-        root: bool,
+        key: &str,
         draft: Option<&Draft>,
         rich: bool,
         collapsed: bool,
@@ -2039,49 +4086,110 @@ impl Updates {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if collapsed {
-            Button::new("updates-write")
-                .ghost()
-                .accessibility_label("Write an update and mention others with @")
+        if self.native_preview(key) {
+            let retained = draft.is_some_and(Draft::retained);
+            let notice = if retained {
+                "Your rich native draft is retained unchanged. Use the rich editor to edit the accepted update visually; the native draft is not copied there."
+            } else {
+                "This update contains rich content. Open the rich editor to edit it without losing formatting, images or checklist tasks."
+            };
+            div()
+                .id(Self::composer_control_id("updates-rich-preview", key))
+                .test_support()
+                .mx(px(16.))
+                .mt(px(4.))
+                .mb(px(6.))
+                .font_family("Open Sans")
+                .text_size(px(16.))
+                .line_height(gpui_kit::relative(1.5))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
                 .child(
                     div()
-                        .w_full()
-                        .text_left()
-                        .child("Write an update and mention others with @"),
+                        .id(Self::composer_control_id("updates-rich-notice", key))
+                        .test_support()
+                        .aria_label(notice)
+                        .text_size(px(14.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(notice),
                 )
+                .when_some(
+                    draft.and_then(|draft| {
+                        self.page
+                            .as_ref()?
+                            .posts
+                            .iter()
+                            .find(|post| post.id == draft.id)
+                    }),
+                    |body, post| {
+                        body.child(
+                            displayed_post(
+                                Self::composer_control_id("updates-rich-preview-body", key),
+                                post,
+                                true,
+                            )
+                            .style(post_text_style(true, cx))
+                            .inline_code_style(
+                                gpui_kit::StyleRefinement::default()
+                                    .font_family("Open Sans")
+                                    .text_color(cx.theme().primary),
+                            ),
+                        )
+                    },
+                )
+                .into_any_element()
+        } else if collapsed {
+            let reply =
+                draft.is_some_and(|draft| draft.parent_id.is_some()) || key.contains("reply-");
+            let placeholder = if reply {
+                "Write a reply and mention others with @"
+            } else {
+                "Write an update and mention others with @"
+            };
+            let generation = draft.map(|draft| draft.id);
+            let key = key.to_owned();
+            Button::new(Self::composer_control_id("updates-write", &key))
+                .ghost()
+                .accessibility_label(placeholder)
+                .child(div().w_full().text_left().child(placeholder))
                 .w_full()
-                .h(px(52.))
-                .px(px(12.))
+                .h(px(if reply { 54. } else { 52. }))
+                .px(px(if reply { 16. } else { 12. }))
                 .justify_start()
                 .text_left()
                 .text_color(cx.theme().muted_foreground)
                 .disabled(disabled)
-                .on_click(
-                    cx.listener(move |view, _, window, cx| {
-                        view.activate_composer(root, window, cx)
-                    }),
-                )
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.activate_rendered_composer(&key, generation, window, cx);
+                }))
                 .into_any_element()
         } else if let Some(document) = draft.and_then(|draft| draft.document.as_ref()) {
-            div()
-                .id("updates-document")
+            let body = div()
+                .id(Self::composer_control_id("updates-document", key))
                 .test_support()
                 .flex()
                 .flex_col()
                 .w_full()
                 .gap_0()
-                .min_h(px(110.))
-                .p(px(12.))
+                .min_h(px(if key.contains("reply-") { 92. } else { 110. }))
+                .p(px(if key.contains("reply-") { 16. } else { 12. }))
                 .children(
                     document
                         .nodes
                         .iter()
-                        .map(|node| self.document_node(node, document.active, disabled, cx)),
+                        .map(|node| self.document_node(key, node, document.active, disabled, cx)),
                 )
-                .into_any_element()
+                .into_any_element();
+            self.document_input(key, self.document_value(key, cx), body, cx)
         } else {
-            let input = Textarea::new(&self.input)
-                .accessibility_id("updates-input")
+            let control_input = self
+                .controls
+                .get(key)
+                .map(|control| &control.input)
+                .unwrap_or(&self.input);
+            let input = Textarea::new(control_input)
+                .accessibility_id(Self::composer_control_id("updates-input", key))
                 .aria_label(if label == "Reply" {
                     "Write a reply"
                 } else {
@@ -2160,6 +4268,7 @@ impl Updates {
         let mut list = div()
             .id("updates-mention-options")
             .test_support()
+            .role(gpui_kit::Role::ListBox)
             .aria_label("Mention suggestions")
             .flex()
             .flex_col()
@@ -2169,38 +4278,79 @@ impl Updates {
             .rounded_lg()
             .bg(cx.theme().popover);
         if candidates.is_empty() {
+            let empty = if self.rich_presentation() {
+                "No matching people or teams".to_owned()
+            } else if self.page.as_ref().is_none_or(|page| {
+                !page.mention_targets.iter().any(|target| {
+                    target.can_mention
+                        && !matches!(target.kind.as_str(), "imported" | "imported_team")
+                })
+            }) {
+                "No people or teams are available to mention.".to_owned()
+            } else {
+                format!(
+                    "No people or teams match \"{}\".",
+                    self.mention_query
+                        .as_ref()
+                        .map_or("", |(_, query)| query.as_str())
+                )
+            };
             list = list.child(
                 div()
                     .p_2()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("No people found"),
+                    .child(empty),
             );
         }
         for (position, person) in candidates.into_iter().enumerate() {
-            let id = person.id;
+            let id = person.id.clone();
+            let label = if self.rich_presentation() {
+                person.label.clone()
+            } else {
+                self.mention_label(&person)
+            };
             list = list.child(
-                Button::new(SharedString::from(format!("updates-mention-{id}")))
-                    .ghost()
-                    .label(person.username.clone())
-                    .selected(position == self.mention_index)
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.choose_mention(person.clone(), window, cx)
-                    })),
+                div()
+                    .id(SharedString::from(format!("updates-mention-option-{id}")))
+                    .role(gpui_kit::Role::ListBoxOption)
+                    .aria_selected(position == self.mention_index)
+                    .child(
+                        Button::new(SharedString::from(format!("updates-mention-{id}")))
+                            .ghost()
+                            .label(label)
+                            .when(person.kind == "team", |button| {
+                                button.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("Team"),
+                                )
+                            })
+                            .selected(position == self.mention_index)
+                            .disabled(disabled)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.choose_mention(person.clone(), window, cx)
+                            })),
+                    ),
             );
         }
-        list.into_any_element()
+        list.when(!self.rich_presentation(), |list| {
+            list.max_h(px(300.)).overflow_y_scroll()
+        })
+        .into_any_element()
     }
 
     #[inline(never)]
     fn composer_attachment(
         &self,
+        key: &str,
         file: &PendingAttachment,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = file.id;
+        let key = key.to_owned();
         let missing = file.selected.is_none();
         let row = div()
             .id(SharedString::from(format!("updates-pending-file-{id}")))
@@ -2227,7 +4377,7 @@ impl Updates {
                     .accessibility_label(format!("Remove {}", file.name))
                     .disabled(disabled)
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(draft) = view.drafts.get_mut(&view.editor) {
+                        if let Some(draft) = view.drafts.get_mut(&key) {
                             draft.attachments.retain(|file| file.id != id);
                         }
                         view.persist(cx);
@@ -2240,13 +4390,14 @@ impl Updates {
     #[inline(never)]
     fn composer_native_header(
         &self,
+        key: &str,
         draft: Option<&Draft>,
         label: &'static str,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let close = self.composer_cancel(false, cx);
-        let submit = self.composer_submit(draft, false, label, disabled, cx);
+        let close = self.composer_cancel(key, false, cx);
+        let submit = self.composer_submit(key, draft, false, label, disabled, cx);
         let title = div()
             .flex_1()
             .text_center()
@@ -2304,12 +4455,14 @@ impl Updates {
     #[inline(never)]
     fn composer_toolbar_button(
         &self,
+        key: &str,
         id: &'static str,
         label: &'static str,
         title: &'static str,
         disabled: bool,
+        cx: &mut Context<Self>,
     ) -> Button {
-        Button::new(id)
+        self.command_button(key, id, Button::new(Self::composer_control_id(id, key)), cx)
             .ghost()
             .small()
             .h(px(30.))
@@ -2325,6 +4478,7 @@ impl Updates {
     #[inline(never)]
     fn composer_structure_button(
         &self,
+        key: &str,
         command: &'static str,
         id: &'static str,
         label: &'static str,
@@ -2332,15 +4486,24 @@ impl Updates {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.composer_toolbar_button(id, label, title, disabled)
+        let button = self.composer_toolbar_button(key, id, label, title, disabled, cx);
+        let generation = self.drafts.get(key).map(|draft| draft.id);
+        let key = key.to_owned();
+        button
             .tooltip(title)
-            .on_click(cx.listener(move |view, _, window, cx| view.structure(command, window, cx)))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if !view.activate_rendered_composer(&key, generation, window, cx) {
+                    return;
+                }
+                view.structure(command, window, cx)
+            }))
             .into_any_element()
     }
 
     #[inline(never)]
     fn composer_mark_button(
         &self,
+        key: &str,
         draft: Option<&Draft>,
         id: &'static str,
         label: &'static str,
@@ -2349,28 +4512,46 @@ impl Updates {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let range = self.input.read(cx).selected_range();
-        let selected = self.active_marks.contains(&kind)
+        let control = self.controls.get(key);
+        let range = control
+            .map(|control| control.input.read(cx).selected_range())
+            .unwrap_or(0..0);
+        let marks = if self.editor == key {
+            &self.active_marks
+        } else {
+            control
+                .map(|control| &control.marks)
+                .unwrap_or(&self.active_marks)
+        };
+        let selected = marks.contains(&kind)
             || draft.is_some_and(|draft| {
                 !range.is_empty()
                     && draft.marks.iter().any(|mark| {
                         mark.kind == kind && mark.start <= range.start && mark.end >= range.end
                     })
             });
-        self.composer_toolbar_button(id, label, title, disabled)
+        let button = self.composer_toolbar_button(key, id, label, title, disabled, cx);
+        let generation = self.drafts.get(key).map(|draft| draft.id);
+        let key = key.to_owned();
+        button
             .tooltip(title)
             .selected(selected)
-            .on_click(cx.listener(move |view, _, window, cx| view.format(kind.clone(), window, cx)))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if !view.activate_rendered_composer(&key, generation, window, cx) {
+                    return;
+                }
+                view.format(kind.clone(), window, cx)
+            }))
             .into_any_element()
     }
 
     #[inline(never)]
-    fn composer_color(&self, disabled: bool, _: &mut Context<Self>) -> AnyElement {
-        if disabled {
-            self.composer_toolbar_button("updates-color-disabled", "A", "Text color", true)
+    fn composer_color(&self, key: &str, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        if disabled || !self.controls.contains_key(key) {
+            self.composer_toolbar_button(key, "updates-color-disabled", "A", "Text color", true, cx)
                 .into_any_element()
         } else {
-            ColorPicker::new(&self.color)
+            ColorPicker::new(&self.controls[key].color)
                 .label("A")
                 .accessibility_label("Text color")
                 .into_any_element()
@@ -2378,15 +4559,30 @@ impl Updates {
     }
 
     #[inline(never)]
-    fn composer_size(&self, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn composer_size(&self, key: &str, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
         let owner = cx.weak_entity();
-        self.composer_toolbar_button("updates-format-size", "Size", "Text size", disabled)
+        let generation = self.drafts.get(key).map(|draft| draft.id);
+        let button = self.composer_toolbar_button(
+            key,
+            "updates-format-size",
+            "Size",
+            "Text size",
+            disabled,
+            cx,
+        );
+        let key = key.to_owned();
+        button
             .dropdown_menu(move |mut menu, _, _| {
                 for (label, size) in [("Small", 12), ("Normal", 16), ("Large", 20), ("Huge", 28)] {
                     let owner = owner.clone();
+                    let key = key.clone();
                     menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        let _ = owner
-                            .update(cx, |view, cx| view.format(MarkKind::Size(size), window, cx));
+                        let _ = owner.update(cx, |view, cx| {
+                            if !view.activate_rendered_composer(&key, generation, window, cx) {
+                                return;
+                            }
+                            view.format(MarkKind::Size(size), window, cx)
+                        });
                     }));
                 }
                 menu
@@ -2397,11 +4593,13 @@ impl Updates {
     #[inline(never)]
     fn composer_alignment(
         &self,
+        key: &str,
         draft: Option<&Draft>,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let owner = cx.weak_entity();
+        let generation = self.drafts.get(key).map(|draft| draft.id);
         let alignment = draft
             .and_then(|draft| draft.document.as_ref())
             .and_then(|document| match document.active_node() {
@@ -2418,13 +4616,28 @@ impl Updates {
         } else {
             "Left"
         };
-        self.composer_toolbar_button("updates-format-alignment", label, "Align text", disabled)
+        let button = self.composer_toolbar_button(
+            key,
+            "updates-format-alignment",
+            label,
+            "Align text",
+            disabled,
+            cx,
+        );
+        let key = key.to_owned();
+        button
             .dropdown_menu(move |mut menu, _, _| {
                 for (label, command) in [("Left", "left"), ("Center", "center"), ("Right", "right")]
                 {
                     let owner = owner.clone();
+                    let key = key.clone();
                     menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        let _ = owner.update(cx, |view, cx| view.structure(command, window, cx));
+                        let _ = owner.update(cx, |view, cx| {
+                            if !view.activate_rendered_composer(&key, generation, window, cx) {
+                                return;
+                            }
+                            view.structure(command, window, cx)
+                        });
                     }));
                 }
                 menu
@@ -2433,9 +4646,21 @@ impl Updates {
     }
 
     #[inline(never)]
-    fn composer_link_button(&self, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
-        self.composer_toolbar_button("updates-format-link", "Link", "Link", disabled)
-            .on_click(cx.listener(|view, _, window, cx| {
+    fn composer_link_button(
+        &self,
+        key: &str,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let generation = self.drafts.get(key).map(|draft| draft.id);
+        let button =
+            self.composer_toolbar_button(key, "updates-format-link", "Link", "Link", disabled, cx);
+        let key = key.to_owned();
+        button
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if !view.activate_command(&key, generation, "updates-format-link", window, cx) {
+                    return;
+                }
                 view.link_range = Some(view.input.read(cx).selected_range());
                 view.link.update(cx, |input, cx| {
                     input.set_value("", window, cx);
@@ -2449,12 +4674,14 @@ impl Updates {
     #[inline(never)]
     fn composer_toolbar(
         &self,
+        key: &str,
         draft: Option<&Draft>,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut controls = Vec::new();
         controls.push(self.composer_structure_button(
+            key,
             "heading",
             "updates-format-heading",
             "Aa",
@@ -2483,19 +4710,21 @@ impl Updates {
                 MarkKind::Strike,
             ),
         ] {
-            controls.push(self.composer_mark_button(draft, id, label, title, kind, disabled, cx));
+            controls
+                .push(self.composer_mark_button(key, draft, id, label, title, kind, disabled, cx));
         }
-        controls.push(self.composer_color(disabled, cx));
-        controls.push(self.composer_size(disabled, cx));
+        controls.push(self.composer_color(key, disabled, cx));
+        controls.push(self.composer_size(key, disabled, cx));
         for (command, id, label, title) in [
             ("ordered", "updates-format-ordered", "1.", "Numbered list"),
             ("bullet", "updates-format-bullet", "•", "Bullet list"),
             ("table", "updates-format-table", "Table", "Table"),
         ] {
-            controls.push(self.composer_structure_button(command, id, label, title, disabled, cx));
+            controls
+                .push(self.composer_structure_button(key, command, id, label, title, disabled, cx));
         }
-        controls.push(self.composer_link_button(disabled, cx));
-        controls.push(self.composer_alignment(draft, disabled, cx));
+        controls.push(self.composer_link_button(key, disabled, cx));
+        controls.push(self.composer_alignment(key, draft, disabled, cx));
         for (command, id, label, title) in [
             ("line", "updates-format-line", "—", "Line"),
             (
@@ -2507,7 +4736,8 @@ impl Updates {
             ("checklist", "updates-format-checklist", "☑", "Checklist"),
             ("code", "updates-format-code", "</>", "Code block"),
         ] {
-            controls.push(self.composer_structure_button(command, id, label, title, disabled, cx));
+            controls
+                .push(self.composer_structure_button(key, command, id, label, title, disabled, cx));
         }
         div()
             .flex()
@@ -2520,67 +4750,94 @@ impl Updates {
             .into_any_element()
     }
 
-    fn composer_control_id(id: &'static str, root_inactive: bool) -> SharedString {
-        if root_inactive {
-            format!("root-{id}").into()
-        } else {
+    fn composer_control_id(id: &'static str, key: &str) -> SharedString {
+        if matches!(key, "new" | "rich-new") {
             id.into()
+        } else {
+            format!("{key}-{id}").into()
         }
     }
 
     #[inline(never)]
     fn composer_attach(
         &self,
-        root: bool,
-        root_inactive: bool,
+        key: &str,
         rich: bool,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        Button::new(Self::composer_control_id("updates-attach", root_inactive))
-            .ghost()
-            .when(!rich, |button| button.w(px(48.)).h(px(44.)).p_0())
-            .child(paperclip(if rich { 18. } else { 24. }))
-            .accessibility_label("Attach files")
-            .loading(self.picking)
-            .disabled(disabled)
-            .on_click(cx.listener(move |view, _, window, cx| {
-                view.activate_composer(root, window, cx);
-                view.pick_attachments(window, cx);
-            }))
-            .into_any_element()
+        let generation = self.drafts.get(key).map(|draft| draft.id);
+        let key = key.to_owned();
+        self.command_button(
+            &key,
+            "updates-attach",
+            Button::new(Self::composer_control_id("updates-attach", &key)),
+            cx,
+        )
+        .ghost()
+        .when(!rich, |button| button.w(px(48.)).h(px(44.)).p_0())
+        .child(paperclip(if rich { 18. } else { 24. }))
+        .accessibility_label("Attach files")
+        .loading(self.picking)
+        .disabled(disabled)
+        .on_click(cx.listener(move |view, _, window, cx| {
+            if !view.activate_command(&key, generation, "updates-attach", window, cx) {
+                return;
+            }
+            view.pick_attachments(window, cx);
+        }))
+        .into_any_element()
     }
 
     #[inline(never)]
     fn composer_formatting(
         &self,
-        root: bool,
-        root_inactive: bool,
+        key: &str,
         rich: bool,
         collapsed: bool,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        Button::new(Self::composer_control_id(
+        let generation = self.drafts.get(key).map(|draft| draft.id);
+        let formatting = if self.editor == key {
+            self.show_formatting
+        } else {
+            self.controls
+                .get(key)
+                .is_some_and(|control| control.formatting)
+        };
+        let key = key.to_owned();
+        self.command_button(
+            &key,
             "updates-formatting",
-            root_inactive,
-        ))
+            Button::new(Self::composer_control_id("updates-formatting", &key)),
+            cx,
+        )
         .ghost()
-        .label("Aa")
+        .when(rich, |button| button.label("Aa"))
+        .when(!rich, |button| {
+            button.child(div().text_size(px(20.)).child("Aa"))
+        })
         .when(!rich, |button| {
             button.w(px(48.)).h(px(44.)).p_0().text_size(px(20.))
         })
-        .accessibility_label("Text formatting")
-        .selected(self.show_formatting && !collapsed)
+        .accessibility_label(if rich {
+            "Text formatting"
+        } else {
+            "Open rich editor"
+        })
+        .selected(formatting && !collapsed)
         .disabled(disabled)
         .on_click(cx.listener(move |view, _, window, cx| {
-            if !view.desktop && !view.rich_mobile {
+            if !view.activate_command(&key, generation, "updates-formatting", window, cx) {
+                return;
+            }
+            if !rich {
                 view.request_rich(window, cx);
                 return;
             }
-            let was_open = view.expanded && (!root || view.editor == view.root_editor());
-            let show = !was_open || !view.show_formatting;
-            view.activate_composer(root, window, cx);
+            let show = collapsed || !formatting;
+            view.expanded = true;
             view.show_formatting = show;
             cx.notify();
         }))
@@ -2590,82 +4847,96 @@ impl Updates {
     #[inline(never)]
     fn composer_mention(
         &self,
-        root: bool,
-        root_inactive: bool,
+        key: &str,
         rich: bool,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        Button::new(Self::composer_control_id("updates-mention", root_inactive))
-            .ghost()
-            .label("@")
-            .when(!rich, |button| {
-                button.w(px(48.)).h(px(44.)).p_0().text_size(px(24.))
-            })
-            .accessibility_label("Mention")
-            .disabled(disabled)
-            .on_click(cx.listener(move |view, _, window, cx| {
-                view.activate_composer(root, window, cx);
-                view.input.update(cx, |input, cx| {
-                    input.focus(window, cx);
-                    input.replace("@", window, cx);
-                });
-                if let Some(draft) = view.drafts.get_mut(&view.editor) {
-                    draft.body = view.input.read(cx).value().to_string();
-                }
-                view.update_mention_query(cx);
-                view.persist(cx);
-                cx.notify();
-            }))
-            .into_any_element()
+        let generation = self.drafts.get(key).map(|draft| draft.id);
+        let key = key.to_owned();
+        self.command_button(
+            &key,
+            "updates-mention",
+            Button::new(Self::composer_control_id("updates-mention", &key)),
+            cx,
+        )
+        .ghost()
+        .when(rich, |button| button.label("@"))
+        .when(!rich, |button| {
+            button.child(div().text_size(px(24.)).child("@"))
+        })
+        .when(!rich, |button| {
+            button.w(px(48.)).h(px(44.)).p_0().text_size(px(24.))
+        })
+        .accessibility_label("Mention")
+        .disabled(disabled)
+        .on_click(cx.listener(move |view, _, window, cx| {
+            if !view.activate_rendered_composer(&key, generation, window, cx) {
+                return;
+            }
+            view.input.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.replace("@", window, cx);
+            });
+            if let Some(draft) = view.drafts.get_mut(&view.editor) {
+                draft.body = view.input.read(cx).value().to_string();
+            }
+            view.update_mention_query(cx);
+            view.persist(cx);
+            cx.notify();
+        }))
+        .into_any_element()
     }
 
     #[inline(never)]
-    fn composer_emoji(
-        &self,
-        root: bool,
-        root_inactive: bool,
-        disabled: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn composer_emoji(&self, key: &str, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
         let owner = cx.weak_entity();
-        Button::new(Self::composer_control_id("updates-emoji", root_inactive))
-            .ghost()
-            .child(quick_emoji_icon())
-            .accessibility_label("Add emoji")
-            .disabled(disabled)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (symbol, label) in [
-                    ("👍", "Thumbs up"),
-                    ("👏", "Clap"),
-                    ("🙏", "Thanks"),
-                    ("❤️", "Heart"),
-                    ("😃", "Smile"),
-                    ("✅", "Done"),
-                ] {
-                    let owner = owner.clone();
-                    menu = menu.item(PopupMenuItem::new(format!("{symbol} {label}")).on_click(
-                        move |_, window, cx| {
-                            let _ = owner.update(cx, |view, cx| {
-                                view.activate_composer(root, window, cx);
-                                view.input.update(cx, |input, cx| {
-                                    input.focus(window, cx);
-                                    input.replace(symbol, window, cx);
-                                });
+        let generation = self.drafts.get(key).map(|draft| draft.id);
+        let key = key.to_owned();
+        self.command_button(
+            &key,
+            "updates-emoji",
+            Button::new(Self::composer_control_id("updates-emoji", &key)),
+            cx,
+        )
+        .ghost()
+        .child(quick_emoji_icon())
+        .accessibility_label("Add emoji")
+        .disabled(disabled)
+        .dropdown_menu(move |mut menu, _, _| {
+            for (symbol, label) in [
+                ("👍", "Thumbs up"),
+                ("👏", "Clap"),
+                ("🙏", "Thanks"),
+                ("❤️", "Heart"),
+                ("😃", "Smile"),
+                ("✅", "Done"),
+            ] {
+                let owner = owner.clone();
+                let key = key.clone();
+                menu = menu.item(PopupMenuItem::new(format!("{symbol} {label}")).on_click(
+                    move |_, window, cx| {
+                        let _ = owner.update(cx, |view, cx| {
+                            if !view.activate_rendered_composer(&key, generation, window, cx) {
+                                return;
+                            }
+                            view.input.update(cx, |input, cx| {
+                                input.focus(window, cx);
+                                input.replace(symbol, window, cx);
                             });
-                        },
-                    ));
-                }
-                menu
-            })
-            .into_any_element()
+                        });
+                    },
+                ));
+            }
+            menu
+        })
+        .into_any_element()
     }
 
     #[inline(never)]
     fn composer_footer(
         &self,
-        root: bool,
-        root_inactive: bool,
+        key: &str,
         draft: Option<&Draft>,
         rich: bool,
         collapsed: bool,
@@ -2673,56 +4944,152 @@ impl Updates {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mention = self.composer_mention(root, root_inactive, rich, disabled, cx);
-        let attach = self.composer_attach(root, root_inactive, rich, disabled, cx);
-        let formatting =
-            self.composer_formatting(root, root_inactive, rich, collapsed, disabled, cx);
+        let mention = self.composer_mention(key, rich, disabled, cx);
+        let attach = self.composer_attach(key, rich, disabled, cx);
+        let formatting = self.composer_formatting(key, rich, collapsed, disabled, cx);
+        let preview = self.native_preview(key);
         let mut tools = div()
             .flex()
             .items_center()
             .gap_1()
             .when(rich, |tools| tools.min_h(px(48.)).p(px(8.)).gap(px(6.)))
-            .child(mention);
+            .when(!preview, |tools| tools.child(mention));
         if rich {
             tools = tools
                 .child(attach)
-                .child(self.composer_emoji(root, root_inactive, disabled, cx))
+                .child(self.composer_emoji(key, disabled, cx))
                 .child(formatting)
                 .child(div().flex_1());
             if !collapsed {
-                tools = tools
-                    .child(self.composer_cancel(true, cx))
-                    .child(self.composer_submit(draft, true, label, disabled, cx));
+                if draft.is_some_and(|draft| draft.editing || draft.parent_id.is_some())
+                    || key.contains("reply-")
+                {
+                    tools = tools.child(self.composer_cancel(key, true, cx));
+                }
+                tools = tools.child(self.composer_submit(key, draft, true, label, disabled, cx));
             }
         } else {
             tools = tools
                 .mx(px(16.))
                 .mb(px(16.))
                 .child(div().flex_1())
-                .child(formatting)
-                .child(attach);
+                .child(formatting);
+            if !preview {
+                tools = tools.child(attach);
+            }
         }
         tools.into_any_element()
     }
 
     #[inline(never)]
-    fn composer(&self, root: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn composer_recovery(
+        &self,
+        key: &str,
+        draft: &Draft,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let generation = draft.id;
+        let key = key.to_owned();
+        let remove_key = key.clone();
+        let names = draft
+            .attachments
+            .iter()
+            .filter(|file| file.selected.is_none())
+            .map(|file| file.name.clone())
+            .collect::<Vec<_>>()
+            .join(", ");
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .text_sm()
+            .text_color(cx.theme().danger)
+            .child(format!(
+                "Pending attachments: {names}. Select them again before saving."
+            ))
+            .child(
+                Button::new(SharedString::from(format!("{key}-updates-reselect-files")))
+                    .ghost()
+                    .small()
+                    .label("Select file")
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if !view.activate_rendered_composer(&key, Some(generation), window, cx) {
+                            return;
+                        }
+                        view.pick_attachments(window, cx);
+                    })),
+            )
+            .child(
+                Button::new(SharedString::from(format!(
+                    "{remove_key}-updates-remove-pending"
+                )))
+                .ghost()
+                .small()
+                .label("Remove from draft")
+                .disabled(disabled)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    if !view
+                        .drafts
+                        .get(&remove_key)
+                        .is_some_and(|draft| draft.id == generation)
+                    {
+                        return;
+                    }
+                    if view.editor != remove_key {
+                        view.activate_control(&remove_key, window, cx);
+                    }
+                    view.remember(None, cx);
+                    if let Some(draft) = view.drafts.get_mut(&view.editor) {
+                        if let Some(document) = &mut draft.document {
+                            for id in draft.attachments.iter().map(|file| file.id) {
+                                while document.remove_media(id) {}
+                            }
+                        }
+                        draft.attachments.clear();
+                        draft.accepted_source = None;
+                        draft.accepted_format = None;
+                    }
+                    view.persist(cx);
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn composer(&self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let rich = self.rich_presentation();
         let disabled = self.writing || self.picking || self.pending_rich || !self.can_write();
-        let root_inactive = root && self.editor != self.root_editor();
-        let collapsed = rich && (root_inactive || !self.expanded);
-        let control_id = |id: &str| {
-            SharedString::from(if root_inactive {
-                format!("root-{id}")
-            } else {
-                id.to_owned()
-            })
-        };
-        let draft = self.drafts.get(if root_inactive {
-            self.root_editor()
+        let control = self.controls.get(key);
+        let active = self.editor == key;
+        let expanded = if active {
+            self.expanded
         } else {
-            &self.editor
+            control.is_some_and(|control| control.expanded)
+        };
+        let formatting = if active {
+            self.show_formatting
+        } else {
+            control.is_some_and(|control| control.formatting)
+        };
+        let draft = self.drafts.get(key);
+        let reply = key.contains("reply-")
+            || draft.is_some_and(|draft| draft.parent_id.is_some() && !draft.editing);
+        let focused = control.is_some_and(|control| {
+            control.scope.contains_focused(window, cx)
+                || control.input.read(cx).focus_handle(cx).is_focused(window)
         });
+        let collapsed = rich
+            && if reply {
+                !focused && draft.is_none_or(|draft| !draft.retained())
+            } else {
+                !expanded
+            };
         let label = if draft.is_some_and(|draft| draft.editing) {
             "Save"
         } else if draft.is_some_and(|draft| draft.parent_id.is_some()) {
@@ -2732,41 +5099,66 @@ impl Updates {
         };
         let mut children = Vec::new();
         if !rich {
-            children.push(self.composer_native_header(draft, label, disabled, cx));
+            children.push(self.composer_native_header(key, draft, label, disabled, cx));
             children.push(self.composer_item_context(cx));
         }
-        if self.show_formatting && !collapsed {
-            children.push(self.composer_toolbar(draft, disabled, cx));
+        if rich && formatting && !collapsed {
+            children.push(self.composer_toolbar(key, draft, disabled, cx));
         }
-        if self.link_range.is_some() && !collapsed {
+        if active && self.link_range.is_some() && !collapsed {
             children.push(self.composer_link(disabled, cx));
         }
-        children.push(self.composer_body(root, draft, rich, collapsed, label, disabled, cx));
-        if self.mention_query.is_some() && !collapsed {
+        children.push(self.composer_body(key, draft, rich, collapsed, label, disabled, cx));
+        if active && self.mention_query.is_some() && !collapsed {
             children.push(self.composer_mentions(disabled, cx));
         }
         if let Some(draft) = draft.filter(|_| !collapsed) {
             for file in &draft.attachments {
-                children.push(self.composer_attachment(file, disabled, cx));
+                if !rich
+                    || draft
+                        .document
+                        .as_ref()
+                        .is_none_or(|document| !document.media_ids().contains(&file.id))
+                {
+                    children.push(self.composer_attachment(key, file, disabled, cx));
+                }
             }
+        }
+        if !collapsed && active {
+            children.push(self.media_resize_events(cx));
         }
         if !rich {
             children.push(div().flex_1().into_any_element());
         }
-        children.push(self.composer_footer(
-            root,
-            root_inactive,
-            draft,
+        if !reply || !collapsed {
+            children.push(self.composer_footer(key, draft, rich, collapsed, label, disabled, cx));
+        }
+        if rich && !collapsed {
+            if let Some(draft) =
+                draft.filter(|draft| draft.attachments.iter().any(|file| file.selected.is_none()))
+            {
+                children.push(self.composer_recovery(key, draft, disabled, cx));
+            }
+        }
+        self.composer_surface(
+            Self::composer_control_id("updates-composer", key),
             rich,
-            collapsed,
-            label,
-            disabled,
+            matches!(key, "new" | "rich-new"),
+            reply,
+            control.map(|control| control.scope.clone()),
+            focused,
+            children,
             cx,
-        ));
-        self.composer_surface(control_id("updates-composer"), rich, children, cx)
+        )
     }
 
-    fn post_card(&self, post: &ConversationPost, cx: &mut Context<Self>) -> AnyElement {
+    fn post_card(
+        &self,
+        post: &ConversationPost,
+        children: Vec<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = post.id;
         let is_reply = post.parent_id.is_some();
         let disabled = !self.can_write() || self.writing;
@@ -2826,180 +5218,229 @@ impl Updates {
             });
         let like_post = post.clone();
         let reply_post = post.clone();
-        let body =
-            div()
-                .id(SharedString::from(format!("update-{id}")))
-                .test_support()
-                .aria_label(format!("Update by {}", post.author_name))
-                .flex()
-                .flex_col()
-                .w_full()
-                .min_w_0()
-                .gap_2()
-                .p_4()
-                .border_1()
-                .border_color(cx.theme().border)
-                .rounded(if self.rich_presentation() {
-                    px(8.)
-                } else {
-                    px(22.)
-                })
-                .when(is_reply && self.rich_presentation(), |card| {
-                    card.ml_6().bg(cx.theme().muted)
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(if self.rich_presentation() {
-                                    px(30.)
-                                } else {
-                                    px(48.)
-                                })
-                                .rounded_full()
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .text_sm()
-                                .child(initials),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::BOLD)
-                                        .truncate()
-                                        .child(post.author_name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(format!(
-                                            "{time}{}{}",
-                                            if post.edited { " · Edited" } else { "" },
-                                            if post.pinned { " · Pinned" } else { "" }
-                                        )),
-                                ),
-                        )
-                        .when(post.can_edit, |header| header.child(options)),
-                )
-                .child(
-                    if self.rich_presentation()
-                        && self.expanded
-                        && self
-                            .drafts
-                            .get(&self.editor)
-                            .is_some_and(|draft| draft.editing && draft.id == id)
-                    {
-                        self.composer(false, cx)
-                    } else {
-                        div()
-                            .id(SharedString::from(format!("update-body-{id}")))
-                            .test_support()
-                            .aria_label(post.body.clone())
-                            .min_w_0()
-                            .child(
-                                if post.body_format == "markdown" {
-                                    TextView::markdown(
-                                        SharedString::from(format!("update-markdown-{id}")),
-                                        post.body.clone(),
-                                    )
-                                } else {
-                                    TextView::html(
-                                        SharedString::from(format!("update-html-{id}")),
-                                        post.body.clone(),
-                                    )
-                                }
-                                .style(
-                                    TextViewStyle::default().table_head(
-                                        gpui_kit::StyleRefinement::default()
-                                            .text_color(cx.theme().foreground),
-                                    ),
-                                )
-                                .selectable(true),
-                            )
-                            .into_any_element()
-                    },
-                )
-                .children(post.files.iter().map(|file| {
-                    let file = file.clone();
-                    Button::new(SharedString::from(format!("update-file-{id}-{}", file.id)))
-                        .outline()
-                        .child(paperclip(18.))
-                        .label(file.name.clone())
-                        .accessibility_label(format!("Open attachment {}", file.name))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(UpdatesEvent::OpenFile(file.clone()))
-                        }))
-                }))
-                .when(count > 0, |card| {
-                    card.child(
+        let body = div()
+            .id(SharedString::from(format!("update-{id}")))
+            .test_support()
+            .aria_label(format!("Update by {}", post.author_name))
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .p_4()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(if self.rich_presentation() {
+                px(8.)
+            } else {
+                px(22.)
+            })
+            .when(self.rich_presentation(), |card| card.p_0().gap_0())
+            .when(is_reply && self.rich_presentation(), |card| {
+                card.ml(px(48.))
+                    .mr(px(16.))
+                    .mt(px(8.))
+                    .mb(px(18.))
+                    .w_auto()
+                    .border_0()
+                    .bg(gpui_kit::transparent_black())
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(self.rich_presentation(), |header| {
+                        header
+                            .relative()
+                            .px(px(if is_reply { 12. } else { 24. }))
+                            .pt(px(if is_reply { 10. } else { 20. }))
+                            .pb(px(if is_reply { 0. } else { 12. }))
+                            .gap(px(10.))
+                    })
+                    .when(self.rich_presentation() && is_reply, |header| {
+                        header.bg(cx.theme().muted).rounded_t_lg()
+                    })
+                    .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .justify_center()
+                            .size(if self.rich_presentation() {
+                                px(if is_reply { 26. } else { 30. })
+                            } else {
+                                px(48.)
+                            })
+                            .rounded_full()
+                            .border_1()
+                            .border_color(cx.theme().border)
                             .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(Icon::new(gpui_kit::assets::IconName::ThumbsUp).size(px(16.)))
-                            .child(count.to_string()),
+                            .when(self.rich_presentation() && is_reply, |avatar| {
+                                avatar.absolute().left(px(-34.)).top(px(6.))
+                            })
+                            .child(initials),
                     )
-                })
-                .child(
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .when(self.rich_presentation(), |author| {
+                                author.flex_row().items_baseline().gap(px(6.)).flex_wrap()
+                            })
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::BOLD)
+                                    .truncate()
+                                    .when(self.rich_presentation(), |name| name.text_size(px(14.)))
+                                    .child(post.author_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .when(self.rich_presentation(), |time| time.text_size(px(13.)))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!(
+                                        "{time}{}{}",
+                                        if post.edited { " · Edited" } else { "" },
+                                        if post.pinned { " · Pinned" } else { "" }
+                                    )),
+                            ),
+                    )
+                    .when(post.can_edit, |header| header.child(options)),
+            )
+            .child(
+                if self.rich_presentation()
+                    && self.expanded
+                    && self
+                        .drafts
+                        .get(&self.editor)
+                        .is_some_and(|draft| draft.editing && draft.id == id)
+                {
+                    self.composer(&self.editor, window, cx)
+                } else {
+                    div()
+                        .id(SharedString::from(format!("update-body-{id}")))
+                        .test_support()
+                        .min_w_0()
+                        .when(!self.rich_presentation(), |content| {
+                            content
+                                .font_family("Open Sans")
+                                .text_size(px(16.))
+                                .line_height(gpui_kit::relative(1.5))
+                        })
+                        .when(self.rich_presentation(), |content| {
+                            content
+                                .px(px(if is_reply { 12. } else { 24. }))
+                                .pt(px(if is_reply { 2. } else { 4. }))
+                                .pb(px(if is_reply { 6. } else { 18. }))
+                                .text_size(px(14.))
+                                .line_height(gpui_kit::relative(1.5))
+                        })
+                        .when(self.rich_presentation() && is_reply, |content| {
+                            content.bg(cx.theme().muted).rounded_b_lg()
+                        })
+                        .child(
+                            displayed_post(
+                                SharedString::from(format!("update-html-{id}")),
+                                post,
+                                !self.rich_presentation(),
+                            )
+                            .style(post_text_style(!self.rich_presentation(), cx))
+                            .when(!self.rich_presentation(), |text| {
+                                text.inline_code_style(
+                                    gpui_kit::StyleRefinement::default()
+                                        .font_family("Open Sans")
+                                        .text_color(cx.theme().primary),
+                                )
+                            })
+                            .selectable(true),
+                        )
+                        .into_any_element()
+                },
+            )
+            .children(post.files.iter().map(|file| {
+                let file = file.clone();
+                Button::new(SharedString::from(format!("update-file-{id}-{}", file.id)))
+                    .outline()
+                    .child(paperclip(18.))
+                    .label(file.name.clone())
+                    .accessibility_label(format!("Open attachment {}", file.name))
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| {
+                            cx.emit(UpdatesEvent::OpenFile(file.clone()))
+                        }),
+                    )
+            }))
+            .when(count > 0, |card| {
+                card.child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .pt_2()
-                        .child(
-                            Button::new(SharedString::from(format!("update-like-{id}")))
-                                .ghost()
-                                .label(if selected { "Liked" } else { "Like" })
-                                .disabled(disabled)
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.change(
-                                        like_post.clone(),
-                                        PostAction::React,
-                                        !selected,
-                                        window,
-                                        cx,
-                                    )
-                                })),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("update-reply-{id}")))
-                                .ghost()
-                                .label("Reply")
-                                .disabled(disabled)
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    let root = reply_post.parent_id.unwrap_or(reply_post.id);
-                                    if !view.rich_presentation() {
-                                        view.thread = Some(root);
-                                        view.scroll.set_offset(Default::default());
-                                    }
-                                    view.open_editor(None, Some(root), window, cx);
-                                })),
-                        ),
-                );
-        body.into_any_element()
+                        .gap_1()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Icon::new(gpui_kit::assets::IconName::ThumbsUp).size(px(16.)))
+                        .child(count.to_string()),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_2()
+                    .when(self.rich_presentation(), |footer| {
+                        footer
+                            .min_h(px(if is_reply { 32. } else { 48. }))
+                            .px(px(if is_reply { 0. } else { 16. }))
+                            .py(px(if is_reply { 3. } else { 4. }))
+                            .gap(px(2.))
+                    })
+                    .when(self.rich_presentation() && is_reply, |footer| {
+                        footer.border_0()
+                    })
+                    .child(
+                        Button::new(SharedString::from(format!("update-like-{id}")))
+                            .ghost()
+                            .label(if selected { "Liked" } else { "Like" })
+                            .disabled(disabled)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.change(
+                                    like_post.clone(),
+                                    PostAction::React,
+                                    !selected,
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("update-reply-{id}")))
+                            .ghost()
+                            .label("Reply")
+                            .disabled(disabled)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                let root = reply_post.parent_id.unwrap_or(reply_post.id);
+                                if !view.rich_presentation() {
+                                    view.thread = Some(root);
+                                    view.scroll.set_offset(Default::default());
+                                }
+                                view.open_editor(None, Some(root), window, cx);
+                            })),
+                    ),
+            );
+        body.children(children).into_any_element()
     }
 }
 
 impl Render for Updates {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = &self.input_subscription;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.block_geometries.clear();
         let mut feed = div().flex().flex_col().gap_4().min_w_0().w_full();
         if self.loading && self.page.is_none() {
             feed = feed.child(
@@ -3041,7 +5482,7 @@ impl Render for Updates {
             if let Some(latest) = latest {
                 feed = feed.child(div().p_3().border_1().border_color(cx.theme().border)
                     .child("This update changed. Review the latest saved value; your draft is unchanged.")
-                    .child(if latest.body_format=="markdown" {TextView::markdown("updates-conflict-latest", latest.body.clone())} else {TextView::html("updates-conflict-latest",latest.body.clone())})
+                    .child(displayed_post("updates-conflict-latest".into(),latest,!self.rich_presentation()).style(post_text_style(!self.rich_presentation(),cx)))
                     .child(Button::new("updates-replace").label("Replace latest update with my draft")
                         .on_click(cx.listener(|view, _, _, cx| {
                             if let Some(draft) = view.drafts.get_mut(&view.editor) {
@@ -3084,10 +5525,10 @@ impl Render for Updates {
                     }),
                 )
                 .child(feed)
-                .child(self.composer(false, cx));
+                .child(self.composer(&self.editor, window, cx));
         }
         if self.rich_presentation() && self.can_write() {
-            feed = feed.child(self.composer(true, cx));
+            feed = feed.child(self.composer(self.root_editor(), window, cx));
         }
         if self.page.as_ref().is_some_and(|page| page.posts.is_empty()) {
             feed = feed.child(
@@ -3151,32 +5592,85 @@ impl Render for Updates {
                         .thread
                         .is_none_or(|root| self.rich_presentation() || post.id == root)
             }) {
-                let mut thread = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .min_w_0()
-                    .w_full()
-                    .child(self.post_card(post, cx));
+                let mut children = Vec::new();
                 if self.rich_presentation() || self.thread.is_some() {
-                    for reply in page
+                    let mut replies: Vec<_> = page
                         .posts
                         .iter()
                         .filter(|reply| reply.parent_id == Some(post.id))
-                    {
-                        thread = thread.child(self.post_card(reply, cx));
+                        .collect();
+                    replies.sort_by(|left, right| {
+                        left.created_at
+                            .cmp(&right.created_at)
+                            .then(left.id.cmp(&right.id))
+                    });
+                    for reply in replies {
+                        children.push(self.post_card(reply, Vec::new(), window, cx));
                     }
                 }
-                if self.rich_presentation()
-                    && self.expanded
-                    && self
-                        .drafts
-                        .get(&self.editor)
-                        .is_some_and(|draft| !draft.editing && draft.parent_id == Some(post.id))
-                {
-                    thread = thread.child(self.composer(false, cx));
+                if self.rich_presentation() && self.can_write() {
+                    let key = format!(
+                        "{}reply-{}",
+                        if self.rich_mobile { "rich-" } else { "" },
+                        post.id
+                    );
+                    let initials = self
+                        .people
+                        .iter()
+                        .find(|person| Some(person.id) == self.actor)
+                        .map(|person| {
+                            person
+                                .username
+                                .split_whitespace()
+                                .take(2)
+                                .filter_map(|word| word.chars().next())
+                                .collect::<String>()
+                                .to_uppercase()
+                        })
+                        .unwrap_or_default();
+                    children.push(
+                        div()
+                            .id(SharedString::from(format!("reply-composer-{}", post.id)))
+                            .test_support()
+                            .flex()
+                            .gap(px(10.))
+                            .px(px(16.))
+                            .pt(px(4.))
+                            .pb(px(16.))
+                            .child(
+                                div()
+                                    .size(px(26.))
+                                    .flex_shrink_0()
+                                    .mt(px(6.))
+                                    .rounded_full()
+                                    .bg(cx.theme().muted)
+                                    .text_center()
+                                    .text_xs()
+                                    .child(initials),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(self.composer(&key, window, cx)),
+                            )
+                            .into_any_element(),
+                    );
                 }
-                feed = feed.child(thread);
+                if self.rich_presentation() {
+                    feed = feed.child(self.post_card(post, children, window, cx));
+                } else {
+                    feed = feed.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .min_w_0()
+                            .w_full()
+                            .child(self.post_card(post, Vec::new(), window, cx))
+                            .children(children),
+                    );
+                }
             }
             if page.has_more && (self.rich_presentation() || self.thread.is_none()) {
                 let offset = page.offset + POST_PAGE_SIZE;
@@ -3260,11 +5754,26 @@ impl Render for Updates {
 mod tests {
     use super::*;
     use gpui_kit::{
-        AnyWindowHandle, Bounds, TestAppContext, WindowBounds, WindowOptions, size,
+        AnyWindowHandle, Bounds, EntityInputHandler, TestAppContext, WindowBounds, WindowOptions,
+        size,
         test::{TestQueryExt, TestWindowExt},
     };
 
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0,
+        0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, 0x49, 0x44,
+        0x41, 0x54, 0x78, 0xda, 0x63, 0x64, 0x60, 0xf8, 0x5f, 0x0f, 0, 2, 0x87, 1, 0x80, 0xeb,
+        0x47, 0xba, 0x92, 0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
     fn visit(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Updates>) {
+        visit_with_session(cx, Session::unavailable())
+    }
+
+    fn visit_with_session(
+        cx: &mut TestAppContext,
+        session: Session,
+    ) -> (AnyWindowHandle, Entity<Updates>) {
         cx.update(gpui_kit::init);
         cx.update(|cx| {
             gpui_kit::open_window(
@@ -3279,7 +5788,7 @@ mod tests {
                 |window, cx| {
                     cx.new(|cx| {
                         let mut updates = Updates::new(
-                            Session::unavailable(),
+                            session,
                             Uuid::from_u128(1),
                             Uuid::from_u128(2),
                             window,
@@ -3294,6 +5803,12 @@ mod tests {
                             offset: 0,
                             has_more: false,
                             can_write: true,
+                            mention_targets: vec![PostMentionTarget {
+                                id: Uuid::from_u128(3).to_string(),
+                                label: "Alice".into(),
+                                kind: "person".into(),
+                                can_mention: true,
+                            }],
                             posts: Vec::new(),
                         });
                         updates.set_context(
@@ -3319,6 +5834,294 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn native_formatted_edit_admits_preview_before_rich_and_panel_entry_preserves_draft(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        let post = ConversationPost {
+            id: Uuid::from_u128(912),
+            parent_id: None,
+            author_id: Uuid::from_u128(3),
+            author_name: "Alice".into(),
+            body: "<p>Normal <span style=\"font-size:28px\"><strong>Huge</strong></span></p>"
+                .into(),
+            body_format: "editor".into(),
+            html: Some(
+                "<p>Normal <span style=\"font-size:28px\"><strong>Huge</strong></span></p>".into(),
+            ),
+            mention_ids: Vec::new(),
+            files: Vec::new(),
+            created_at: "2026-12-13T00:00:00Z".into(),
+            edited: false,
+            pinned: false,
+            can_edit: true,
+            reactions: Vec::new(),
+        };
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.desktop = false;
+                view.page.as_mut().unwrap().posts.push(post.clone());
+                view.open_editor(Some(post.clone()), None, window, cx);
+                assert!(view.native_preview(&view.editor));
+                assert!(!view.rich_mobile);
+                assert!(!view.input_focused(window, cx));
+            });
+            window.render_frame(cx);
+            let key = updates.read(cx).editor.clone();
+            assert!(
+                window
+                    .try_find(Updates::composer_control_id("input-state", &key))
+                    .is_none()
+            );
+            assert_eq!(
+                window
+                    .find(Updates::composer_control_id("updates-submit", &key))
+                    .disabled(),
+                Some(true)
+            );
+            assert!(
+                window
+                    .try_find(Updates::composer_control_id("updates-mention", &key))
+                    .is_none()
+            );
+            updates.update(cx, |view, cx| {
+                view.enter_rich(window, cx);
+                assert!(view.rich_mobile);
+                assert!(
+                    view.drafts[&view.editor]
+                        .source()
+                        .contains("font-size:28px")
+                );
+                assert!(
+                    !view.input_focused(window, cx),
+                    "native and rich IME owners must have a rendered focus boundary"
+                );
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.rich_back(window, cx);
+                view.cancel_editor(window, cx);
+                view.drafts
+                    .insert("new".into(), Draft::blank(Uuid::new_v4(), None, 1));
+                view.open_editor(None, None, window, cx);
+                view.input
+                    .update(cx, |input, cx| input.set_value("Native kept", window, cx));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                let generation = view.drafts["new"].id;
+                assert!(view.open_rich_panel(window, cx));
+                assert_eq!(view.editor, "rich-new");
+                assert!(!view.input_focused(window, cx));
+                assert_eq!(view.drafts["rich-new"].body, "");
+                view.rich_back(window, cx);
+                assert_eq!(view.editor, "new");
+                assert_eq!(view.drafts["new"].id, generation);
+                assert_eq!(view.input.read(cx).value().as_ref(), "Native kept");
+                assert!(view.expanded);
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn phone_rich_input_registers_after_native_focus_and_accepts_text_below_touch_resized_media(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.desktop = false;
+                view.drafts
+                    .insert("new".into(), Draft::blank(Uuid::new_v4(), None, 1));
+                view.open_editor(None, None, window, cx);
+            });
+            window.render_frame(cx);
+            updates.update(cx, |view, cx| view.request_rich(window, cx));
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            window.input("Phone", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(updates.read(cx).drafts["rich-new"].body, "Phone");
+            updates.update(cx, |view, cx| {
+                let id = Uuid::from_u128(919);
+                view.drafts
+                    .get_mut("rich-new")
+                    .unwrap()
+                    .attachments
+                    .push(PendingAttachment {
+                        id,
+                        name: "phone.png".into(),
+                        size: PNG.len() as u64,
+                        selected: Some(crate::session::SelectedFile::new(
+                            "phone.png".into(),
+                            PNG.len() as u64,
+                            || Box::pin(async { Ok(PNG.to_vec()) }),
+                        )),
+                    });
+                view.insert_pending_media(id, window, cx);
+                view.preview_media(window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.resize(size(px(380.), px(760.)));
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+            let handle = format!("updates-resize-media-{}", Uuid::from_u128(919));
+            let start = window.find(handle.clone()).bounds().center();
+            for (phase, position) in [
+                (gpui_kit::TouchPhase::Started, start),
+                (gpui_kit::TouchPhase::Moved, start - point(px(30.), px(0.))),
+                (gpui_kit::TouchPhase::Ended, start - point(px(30.), px(0.))),
+            ] {
+                window.dispatch_event(
+                    gpui_kit::PlatformInput::Touch(gpui_kit::TouchEvent {
+                        id: gpui_kit::TouchId(91),
+                        phase,
+                        position,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                window.render_frame(cx);
+            }
+            let tail = updates.read(cx).drafts["rich-new"]
+                .document
+                .as_ref()
+                .unwrap()
+                .blocks()
+                .last()
+                .unwrap()
+                .0;
+            window.click(format!("updates-block-{tail}"), cx);
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            window.input("尾😀", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            updates.update(cx, |view, cx| {
+                assert!(view.drafts["rich-new"].source().ends_with("<p>尾😀</p>"));
+                assert!(view.input_focused(window, cx));
+                let mut adjusted = None;
+                assert_eq!(
+                    view.text_for_range(6..9, &mut adjusted, window, cx)
+                        .as_deref(),
+                    Some("尾😀")
+                );
+                let glyphs = view.selection_bounds_for_range(6..9, Default::default(), window, cx);
+                assert!(
+                    !glyphs.is_empty() && glyphs.iter().all(|bounds| bounds.size.width>px(0.) && bounds.size.height>px(0.)),
+                    "registered native insertion must produce painted glyph geometry"
+                );
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rich_clipboard_two_phase_cut_requires_unchanged_focused_selection(cx: &mut TestAppContext) {
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                let document = structured::Document::new("<p><strong>First</strong></p><p><span style=\"font-size:28px\">Second</span></p>");
+                view.drafts.get_mut("new").unwrap().document = Some(document);
+                let (text, marks, mentions) = view.drafts["new"].document.as_ref().unwrap().active_content();
+                let draft=view.drafts.get_mut("new").unwrap();draft.body=text;draft.marks=marks;draft.mentions=mentions;draft.rich=true;
+                view.sync_input(window,cx);
+                view.input.update(cx,|input,cx|input.focus(window,cx));
+                view.set_selected_text_range(2..9,window,cx);
+                let before=view.drafts["new"].source();
+                let payload=view.copy_content(false,window,cx).unwrap();
+                assert_eq!(payload.text,"rst\n\nSec");
+                assert!(payload.html.as_ref().unwrap().contains("<strong>rst</strong>"));
+                assert!(payload.html.as_ref().unwrap().contains("font-size:28px"));
+                assert_eq!(view.drafts["new"].source(),before,"preparing a browser copy or failed OS write cannot cut");
+                view.set_selected_text_range(0..1,window,cx);
+                assert!(view.copy_content(true,window,cx).is_none(),"a delayed callback must not cut a changed selection");
+                assert_eq!(view.drafts["new"].source(),before);
+                view.set_selected_text_range(2..9,window,cx);
+                view.copy_content(false,window,cx).unwrap();
+                view.copy_content(true,window,cx).unwrap();
+                assert_eq!(view.drafts["new"].body,"Fiond");
+                view.restore_history(false,window,cx);
+                assert_eq!(view.drafts["new"].source(),before);
+                view.copy_content(false,window,cx).unwrap();
+                view.focus.focus(window,cx);
+                assert!(view.copy_content(true,window,cx).is_none(),"scope focus is not actual contenteditable focus");
+            });
+        }).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn native_mentions_remain_plain_editable_and_removed_names_do_not_retag(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.desktop = false;
+                view.drafts
+                    .insert("new".into(), Draft::blank(Uuid::new_v4(), None, 1));
+                view.open_editor(None, None, window, cx);
+            });
+            window.render_frame(cx);
+            window.input("@Al", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            let person = updates.read(cx).page.as_ref().unwrap().mention_targets[0].clone();
+            updates.update(cx, |view, cx| view.choose_mention(person, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                assert_eq!(view.drafts["new"].body, "@Alice ");
+                assert!(!view.drafts["new"].rich);
+                assert!(view.input.read(cx).tokens().is_empty());
+                view.input
+                    .update(cx, |input, cx| input.set_selected_range(4..5, cx));
+                assert!(view.input_focused(window, cx));
+                assert_eq!(view.input.read(cx).selected_range(), 4..5);
+            });
+            window.press("backspace", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(updates.read(cx).drafts["new"].body, "@Alie ");
+            assert!(updates.read(cx).drafts["new"].mentions.is_empty());
+            window.input("c", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, cx| {
+            assert_eq!(updates.read(cx).drafts["new"].body, "@Alice ");
+            assert!(updates.read(cx).drafts["new"].mentions.is_empty());
+            assert!(!updates.read(cx).rich_mobile);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn rich_phone_feed_keeps_inline_reply_and_edit_in_the_shared_pane(cx: &mut TestAppContext) {
         let (window, updates) = visit(cx);
         let root = Uuid::from_u128(12);
@@ -3340,6 +6143,7 @@ mod tests {
                     author_id: Uuid::from_u128(3),
                     author_name: "Alice".into(),
                     body: format!("<p>{body}</p>"),
+                    html: None,
                     body_format: "editor".into(),
                     mention_ids: Vec::new(),
                     files: Vec::new(),
@@ -3366,11 +6170,21 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
-            assert!(window.find("input-state").visible());
+            assert!(
+                window
+                    .find(Updates::composer_control_id(
+                        "input-state",
+                        &updates.read(cx).editor
+                    ))
+                    .visible()
+            );
             let state = updates.read(cx);
             assert_eq!(state.thread, Some(native_thread));
             assert_eq!(state.drafts[&state.editor].parent_id, Some(root));
-            window.click("updates-cancel", cx);
+            window.click(
+                Updates::composer_control_id("updates-cancel", &updates.read(cx).editor),
+                cx,
+            );
             window.click(format!("update-options-{root}"), cx);
             let edit = window.find_by_label("Edit");
             window.click(edit.path().last().unwrap().clone(), cx);
@@ -3378,9 +6192,363 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
-            assert_eq!(window.find("input-state").value(), Some("An update"));
+            assert_eq!(
+                window
+                    .find(Updates::composer_control_id(
+                        "input-state",
+                        &updates.read(cx).editor
+                    ))
+                    .value(),
+                Some("An update")
+            );
             assert!(window.try_find("updates-thread-back").is_none());
             assert!(updates.read(cx).drafts[&updates.read(cx).editor].editing);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn root_and_multiple_reply_drafts_keep_independent_native_controls_and_formatting(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        let a = Uuid::from_u128(101);
+        let b = Uuid::from_u128(102);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, _| {
+                let post = |id| ConversationPost {
+                    id,
+                    parent_id: None,
+                    author_id: Uuid::from_u128(3),
+                    author_name: "Alice".into(),
+                    body: "<p>Root</p>".into(),
+                    html: None,
+                    body_format: "editor".into(),
+                    mention_ids: Vec::new(),
+                    files: Vec::new(),
+                    created_at: "2026-12-13T00:00:00Z".into(),
+                    edited: false,
+                    pinned: false,
+                    can_edit: true,
+                    reactions: Vec::new(),
+                };
+                view.page.as_mut().unwrap().posts = vec![post(a), post(b)];
+            });
+            window.render_frame(cx);
+            window.click("input-state", cx);
+            window.input("Root draft", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| view.open_editor(None, Some(a), window, cx));
+            window.input("Reply A", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.show_formatting = true;
+                view.open_editor(None, Some(b), window, cx);
+            });
+            window.input("Reply B", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            let state = updates.read(cx);
+            assert_eq!(state.drafts["new"].body, "Root draft");
+            assert_eq!(state.drafts[&format!("reply-{a}")].body, "Reply A");
+            assert_eq!(state.drafts[&format!("reply-{b}")].body, "Reply B");
+            assert!(state.controls[&format!("reply-{a}")].formatting);
+            assert!(!state.show_formatting);
+            assert_ne!(
+                state.controls[&format!("reply-{a}")].input,
+                state.controls[&format!("reply-{b}")].input
+            );
+            updates.update(cx, |view, cx| view.open_editor(None, Some(a), window, cx));
+            window.input("!", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(
+                updates.read(cx).drafts[&format!("reply-{a}")].body,
+                "Reply A!"
+            );
+            assert_eq!(
+                updates.read(cx).drafts[&format!("reply-{b}")].body,
+                "Reply B"
+            );
+            assert!(updates.read(cx).show_formatting);
+            assert!(window.try_find("updates-cancel").is_none());
+            assert!(
+                window
+                    .try_find(format!("reply-{a}-updates-composer"))
+                    .is_some()
+            );
+            assert!(
+                window
+                    .try_find(format!("reply-{b}-updates-composer"))
+                    .is_some()
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn browser_copy_cut_gesture_propagates_and_commits_only_after_raw_clipboard_success(
+        cx: &mut TestAppContext,
+    ) {
+        let callback: Rc<RefCell<Option<crate::session::RichCopyCallback>>> =
+            Rc::new(RefCell::new(None));
+        let registered = callback.clone();
+        let session = Session::unavailable().with_rich_copy_events(move |copy| {
+            *registered.borrow_mut() = Some(copy);
+            Some(Box::new(()))
+        });
+        let (window, updates) = visit_with_session(cx, session);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.replace_editor_value("Bold tail", window, cx);
+                view.set_selected_text_range(0..4, window, cx);
+                view.format(MarkKind::Bold, window, cx);
+            });
+            window.render_frame(cx);
+            let result = window.dispatch_event(
+                gpui_kit::PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                    keystroke: gpui_kit::Keystroke::parse_with_os(
+                        "secondary-x",
+                        cx.platform_info().os,
+                    )
+                    .unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            assert!(
+                result.propagate && !result.default_prevented,
+                "the browser must receive its actual Cut event"
+            );
+        })
+        .unwrap();
+        let copy = callback.borrow().clone().unwrap();
+        let payload = copy(false).unwrap();
+        assert_eq!(payload.text, "Bold");
+        assert!(payload.html.unwrap().contains("<strong>Bold</strong>"));
+        cx.update_window(window, |_, _, cx| {
+            assert_eq!(updates.read(cx).drafts["new"].body, "Bold tail")
+        })
+        .unwrap();
+        assert!(copy(true).is_some());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(updates.read(cx).drafts["new"].body, " tail");
+            updates.update(cx, |view, cx| view.focus.focus(window, cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert!(
+            copy(false).is_none(),
+            "copy outside a focused editor must propagate to the owning surface"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn native_rich_cut_does_not_mutate_until_both_clipboard_formats_are_accepted(
+        cx: &mut TestAppContext,
+    ) {
+        let accepted = Rc::new(std::cell::Cell::new(false));
+        let written = Rc::new(RefCell::new(Vec::new()));
+        let accept = accepted.clone();
+        let writes = written.clone();
+        let session = Session::unavailable().with_rich_clipboard_writer(move |payload| {
+            writes.borrow_mut().push(payload.clone());
+            accept.get()
+        });
+        let (window, updates) = visit_with_session(cx, session);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.replace_editor_value("Retain rest", window, cx);
+                view.set_selected_text_range(0..6, window, cx);
+                view.format(MarkKind::Bold, window, cx);
+            });
+            window.press("secondary-x", cx);
+            assert_eq!(updates.read(cx).drafts["new"].body, "Retain rest");
+            assert_eq!(written.borrow().len(), 1);
+            assert!(
+                written.borrow()[0]
+                    .html
+                    .as_ref()
+                    .unwrap()
+                    .contains("<strong>Retain</strong>")
+            );
+            accepted.set(true);
+            window.press("secondary-x", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, cx| {
+            assert_eq!(updates.read(cx).drafts["new"].body, " rest")
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn browser_paste_key_propagates_to_the_focused_shared_os_event(cx: &mut TestAppContext) {
+        let callback: Rc<RefCell<Option<crate::session::RichPasteCallback>>> =
+            Rc::new(RefCell::new(None));
+        let registered = callback.clone();
+        let session = Session::unavailable().with_rich_paste_events(move |accept| {
+            *registered.borrow_mut() = Some(accept);
+            Some(Box::new(()))
+        });
+        let (window, updates) = visit_with_session(cx, session);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("input-state", cx);
+            let result = window.dispatch_event(
+                gpui_kit::PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                    keystroke: gpui_kit::Keystroke::parse_with_os(
+                        "secondary-v",
+                        cx.platform_info().os,
+                    )
+                    .unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            assert!(
+                result.propagate,
+                "the bound Paste action must leave the browser paste gesture uncancelled"
+            );
+            assert!(!result.default_prevented);
+            assert!(updates.read(cx).drafts["new"].body.is_empty());
+        })
+        .unwrap();
+        let accept = callback.borrow().clone().unwrap();
+        assert!(accept(crate::session::ClipboardPaste {
+            text: "Browser text".into(),
+            html: Some("<p><strong>Browser text</strong></p>".into()),
+            ..Default::default()
+        }));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<p><strong>Browser text</strong></p>"
+            );
+            updates.update(cx, |view, cx| view.focus.focus(window, cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert!(!accept(crate::session::ClipboardPaste {
+            text: "outside the editor".into(),
+            ..Default::default()
+        }));
+        cx.update_window(window, |_, _, cx| {
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<p><strong>Browser text</strong></p>"
+            )
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn native_paste_imports_rich_blocks_literal_source_and_provider_failures(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        cx.update_window(window,|_,window,cx| {
+            updates.update(cx,|view,_| view.session=Session::unavailable().with_rich_clipboard_reader(||Some(crate::session::ClipboardPaste {
+                text:"Rich\nCell".into(), html:Some("<p><strong>Rich</strong></p><table><tr><td><p>Cell</p></td></tr></table><script>bad()</script><img src='https://remote.invalid/image.png'>".into()), files:Vec::new(), deferred_files:None
+            })));
+            window.render_frame(cx);
+            window.click("input-state",cx);
+            window.press("secondary-v",cx);
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<p><strong>Rich</strong></p><table><tr><td><p>Cell</p></td></tr></table><p></p>"
+            );
+            window.press("secondary-z", cx);
+            assert_eq!(updates.read(cx).drafts["new"].source(), "<p></p>");
+            updates.update(cx, |view, _| {
+                view.session = Session::unavailable().with_rich_clipboard_reader(|| {
+                    Some(crate::session::ClipboardPaste {
+                        text: "<b>literal</b>\n**plain**".into(),
+                        html: Some("<b>Different</b>".into()),
+                        files: Vec::new(),
+                        deferred_files: None,
+                    })
+                })
+            });
+            window.press("secondary-v", cx);
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<p>&lt;b&gt;literal&lt;/b&gt;</p><p>**plain**</p>"
+            );
+            updates.update(cx, |view, _| {
+                view.session = Session::unavailable().with_rich_clipboard_reader(|| {
+                    Some(crate::session::ClipboardPaste {
+                        text: "content://missing".into(),
+                        html: None,
+                        files: vec![crate::session::SelectedFile::new(
+                            "unavailable.png".into(),
+                            0,
+                            || Box::pin(async { Err("Select the file again.".into()) }),
+                        )],
+                        deferred_files: None,
+                    })
+                })
+            });
+            window.press("secondary-v", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(
+                window.find("updates-error").label(),
+                Some("Select the file again.")
+            );
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<p>&lt;b&gt;literal&lt;/b&gt;</p><p>**plain**</p>"
+            );
+            assert!(!updates.read(cx).picking);
+            updates.update(cx, |view, _| {
+                view.session = Session::unavailable().with_rich_clipboard_reader(|| {
+                    Some(crate::session::ClipboardPaste {
+                        text: "DIB data must not become text".into(),
+                        deferred_files: Some(Rc::new(|| {
+                            Box::pin(async {
+                                Ok(Some(vec![crate::session::SelectedFile::new(
+                                    "clipboard.txt".into(),
+                                    3,
+                                    || Box::pin(async { Ok(b"raw".to_vec()) }),
+                                )]))
+                            })
+                        })),
+                        ..Default::default()
+                    })
+                })
+            });
+            window.press("secondary-v", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, cx| {
+            let draft = &updates.read(cx).drafts["new"];
+            assert_eq!(draft.attachments.len(), 1);
+            assert_eq!(draft.attachments[0].name, "clipboard.txt");
+            assert!(draft.source().contains("data-reference-attachment"));
+            assert!(!draft.source().contains("DIB data must not become text"));
+            assert!(updates.read(cx).error.is_none());
         })
         .unwrap();
     }
@@ -3389,19 +6557,46 @@ mod tests {
     fn rich_composer_rejects_empty_structure_without_discarding_it(cx: &mut TestAppContext) {
         let (window, updates) = visit(cx);
         cx.update_window(window, |_, window, cx| {
-            assert_ne!(window.find("updates-submit").disabled(), Some(true));
-            window.click("updates-submit", cx);
+            assert_ne!(
+                window
+                    .find(Updates::composer_control_id(
+                        "updates-submit",
+                        &updates.read(cx).editor
+                    ))
+                    .disabled(),
+                Some(true)
+            );
+            window.click(
+                Updates::composer_control_id("updates-submit", &updates.read(cx).editor),
+                cx,
+            );
             assert_eq!(
                 window.find("updates-error").label(),
                 Some("Write an update or attach a file before saving.")
             );
-            window.click("updates-format-line", cx);
-            window.click("updates-submit", cx);
+            window.click(
+                Updates::composer_control_id("updates-format-line", &updates.read(cx).editor),
+                cx,
+            );
+            let before = updates.read(cx).drafts["new"].source();
+            for _ in 0..40 {
+                if window.find("updates-submit").focused() == Some(true) {
+                    break;
+                }
+                window.press("tab", cx);
+            }
+            assert_eq!(window.find("updates-submit").focused(), Some(true));
+            window.press("enter", cx);
             assert_eq!(
                 window.find("updates-error").label(),
                 Some("Write some text or attach a file before saving.")
             );
             assert!(updates.read(cx).drafts["new"].source().contains("<hr>"));
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                before,
+                "Enter on the footer submits instead of splitting the document"
+            );
             assert!(!updates.read(cx).writing);
             assert!(updates.read(cx).page.as_ref().unwrap().posts.is_empty());
         })
@@ -3420,6 +6615,7 @@ mod tests {
                     author_id: Uuid::from_u128(3),
                     author_name: "Alice".into(),
                     body: "<p></p>".into(),
+                    html: None,
                     body_format: "editor".into(),
                     mention_ids: Vec::new(),
                     files: vec![FileEntry::new(
@@ -3443,8 +6639,19 @@ mod tests {
                 view.open_editor(Some(post), None, window, cx);
             });
             window.render_frame(cx);
-            assert_ne!(window.find("updates-submit").disabled(), Some(true));
-            window.click("updates-submit", cx);
+            assert_ne!(
+                window
+                    .find(Updates::composer_control_id(
+                        "updates-submit",
+                        &updates.read(cx).editor
+                    ))
+                    .disabled(),
+                Some(true)
+            );
+            window.click(
+                Updates::composer_control_id("updates-submit", &updates.read(cx).editor),
+                cx,
+            );
         })
         .unwrap();
         cx.run_until_parked();
@@ -3479,25 +6686,41 @@ mod tests {
             }
             assert!(window.try_find("input-state").is_none());
             assert!(window.try_find("updates-submit").is_none());
-            window.click("updates-attach", cx);
+            window.click(
+                Updates::composer_control_id("updates-attach", &updates.read(cx).editor),
+                cx,
+            );
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             assert!(
-                updates.read(cx).expanded,
-                "cancelled picker leaves the same composer open"
+                !updates.read(cx).expanded,
+                "cancelled picker preserves the collapsed composer"
             );
-            assert_eq!(window.find("input-state").value(), Some(""));
-            window.click("updates-cancel", cx);
-            window.click("updates-mention", cx);
+            assert!(window.try_find("input-state").is_none());
+            assert!(window.try_find("updates-cancel").is_none());
+            window.click(
+                Updates::composer_control_id("updates-mention", &updates.read(cx).editor),
+                cx,
+            );
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
-            assert_eq!(window.find("input-state").value(), Some("@"));
-            window.click("updates-cancel", cx);
-            window.click("updates-emoji", cx);
+            assert_eq!(
+                window
+                    .find(Updates::composer_control_id(
+                        "input-state",
+                        &updates.read(cx).editor
+                    ))
+                    .value(),
+                Some("@")
+            );
+            window.click(
+                Updates::composer_control_id("updates-emoji", &updates.read(cx).editor),
+                cx,
+            );
         })
         .unwrap();
         cx.run_until_parked();
@@ -3514,11 +6737,36 @@ mod tests {
                 body.contains('👍') && body.contains('@'),
                 "emoji uses the same retained root draft"
             );
-            window.click("updates-cancel", cx);
-            window.click("updates-formatting", cx);
-            assert!(window.find("updates-format-bold").visible());
-            assert_eq!(window.find("input-state").value(), Some(body.as_str()));
-            window.click("updates-attach", cx);
+            assert!(window.try_find("updates-cancel").is_none());
+            window.click(
+                Updates::composer_control_id("updates-formatting", &updates.read(cx).editor),
+                cx,
+            );
+            window.click(
+                Updates::composer_control_id("updates-formatting", &updates.read(cx).editor),
+                cx,
+            );
+            assert!(
+                window
+                    .find(Updates::composer_control_id(
+                        "updates-format-bold",
+                        &updates.read(cx).editor
+                    ))
+                    .visible()
+            );
+            assert_eq!(
+                window
+                    .find(Updates::composer_control_id(
+                        "input-state",
+                        &updates.read(cx).editor
+                    ))
+                    .value(),
+                Some(body.as_str())
+            );
+            window.click(
+                Updates::composer_control_id("updates-attach", &updates.read(cx).editor),
+                cx,
+            );
         })
         .unwrap();
         cx.run_until_parked();
@@ -3539,15 +6787,29 @@ mod tests {
         let (window, updates) = visit(cx);
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            window.click("input-state", cx);
+            window.click(
+                Updates::composer_control_id("input-state", &updates.read(cx).editor),
+                cx,
+            );
             window.input("aaaa", cx);
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.press("secondary-a", cx);
-            window.click("updates-format-bold", cx);
-            assert_eq!(window.find("input-state").value(), Some("aaaa"));
+            window.click(
+                Updates::composer_control_id("updates-format-bold", &updates.read(cx).editor),
+                cx,
+            );
+            assert_eq!(
+                window
+                    .find(Updates::composer_control_id(
+                        "input-state",
+                        &updates.read(cx).editor
+                    ))
+                    .value(),
+                Some("aaaa")
+            );
             window.press("left", cx);
             window.input("a", cx);
         })
@@ -3566,11 +6828,620 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             let state = updates.read(cx);
-            assert_eq!(window.find("input-state").value(), Some("aaaaaé"));
+            assert_eq!(
+                window
+                    .find(Updates::composer_control_id(
+                        "input-state",
+                        &updates.read(cx).editor
+                    ))
+                    .value(),
+                Some("aaaaaé")
+            );
             assert_eq!(
                 state.drafts["new"].source(),
                 "<p>a<strong>aaaa</strong><em>é</em></p>"
             );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rich_editor_grapheme_navigation_deletion_pointer_and_wrapping_are_atomic(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        let clusters = ["a\u{301}", "❤️", "👨‍👩‍👧‍👦", "👍🏽", "🇦🇺"];
+        let text = clusters.concat();
+        let mut boundaries = vec![0];
+        for cluster in clusters {
+            boundaries.push(boundaries.last().unwrap() + cluster.len());
+        }
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("input-state", cx);
+            window.input(&text, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.press("end", cx);
+            for offset in boundaries.iter().rev().skip(1) {
+                window.press("left", cx);
+                assert_eq!(
+                    updates.read(cx).input.read(cx).selected_range(),
+                    *offset..*offset
+                );
+            }
+            for offset in boundaries.iter().skip(1) {
+                window.press("right", cx);
+                assert_eq!(
+                    updates.read(cx).input.read(cx).selected_range(),
+                    *offset..*offset
+                );
+            }
+            window.press("shift-left", cx);
+            assert_eq!(
+                updates.read(cx).input.read(cx).selected_range(),
+                boundaries[4]..boundaries[5]
+            );
+            window.press("backspace", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(updates.read(cx).drafts["new"].body, clusters[..4].concat());
+            window.press("secondary-z", cx);
+            assert_eq!(updates.read(cx).drafts["new"].body, text);
+            window.press("home", cx);
+            window.press("delete", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(updates.read(cx).drafts["new"].body, clusters[1..].concat());
+            window.press("secondary-z", cx);
+            window.click("updates-formatting", cx);
+            window.resize(size(px(120.), px(700.)));
+            window.bounds_changed(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let input = window.find("input-state").bounds();
+            let mut lines = Vec::new();
+            updates.update(cx, |view, cx| {
+                use gpui_kit::EntityInputHandler;
+                for offset in &boundaries {
+                    let utf16 = text[..*offset].encode_utf16().count();
+                    let caret = view
+                        .bounds_for_range(utf16..utf16, input, window, cx)
+                        .unwrap();
+                    if !lines.contains(&caret.center().y) {
+                        lines.push(caret.center().y);
+                    }
+                }
+            });
+            assert!(
+                lines.len() > 1,
+                "the narrow native paragraph must wrap between whole graphemes"
+            );
+            for y in lines {
+                for x in [1., 12., 30., 60., 90.] {
+                    window.click_at("input-state", point(px(x), y - input.top()), cx);
+                    let range = updates.read(cx).input.read(cx).selected_range();
+                    assert!(
+                        boundaries.contains(&range.start) && boundaries.contains(&range.end),
+                        "pointer produced a partial grapheme: {range:?}"
+                    );
+                }
+            }
+            assert_eq!(updates.read(cx).drafts["new"].body, text);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rich_editor_native_protocol_spans_document_and_blank_body_clicks(cx: &mut TestAppContext) {
+        use gpui_kit::EntityInputHandler;
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.replace_editor_value("a😀\nbeta\n終", window, cx)
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("input-state").value(), Some("a😀\nbeta\n終"));
+            updates.update(cx, |view, cx| {
+                let mut adjusted = None;
+                assert_eq!(
+                    view.text_for_range(0..100, &mut adjusted, window, cx)
+                        .as_deref(),
+                    Some("a😀\nbeta\n終")
+                );
+                assert_eq!(adjusted, Some(0..10));
+                assert_eq!(view.text_length_utf16(window, cx), Some(10));
+                view.set_selected_text_range(2..6, window, cx);
+                assert_eq!(
+                    view.selected_text_range(false, window, cx).unwrap().range,
+                    1..6
+                );
+                assert_eq!(
+                    view.selection_bounds_for_range(1..6, Default::default(), window, cx)
+                        .len(),
+                    2
+                );
+                view.replace_text_in_range(None, "X", window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<p>aXta</p><p>終</p>"
+            );
+            window.render_frame(cx);
+            let bounds = window.find("input-state").bounds();
+            window.click_at(
+                "input-state",
+                point(bounds.size.width - px(2.), bounds.size.height - px(2.)),
+                cx,
+            );
+            updates.update(cx, |view, cx| {
+                assert_eq!(
+                    view.selected_text_range(false, window, cx).unwrap().range,
+                    6..6
+                );
+                let mut adjusted = None;
+                assert_eq!(
+                    view.text_for_range(5..6, &mut adjusted, window, cx)
+                        .as_deref(),
+                    Some("終")
+                );
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rich_editor_ime_preedit_commits_in_place_before_changing_paragraph(cx: &mut TestAppContext) {
+        use gpui_kit::EntityInputHandler;
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.replace_editor_value("aaaa tail\nNext", window, cx);
+                view.set_selected_text_range(0..4, window, cx);
+                view.format(MarkKind::Bold, window, cx);
+                view.set_selected_text_range(2..2, window, cx);
+                view.replace_and_mark_text_in_range(None, "漢", Some(1..1), window, cx);
+                assert_eq!(view.marked_text_range(window, cx), Some(2..3));
+                assert_eq!(view.document_value("new", cx), "aa漢aa tail\nNext");
+                assert_eq!(view.drafts["new"].body, "aaaa tail");
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("input-state").value(),
+                Some("aa漢aa tail\nNext")
+            );
+            window.press("enter", cx);
+            updates.update(cx, |view, cx| {
+                assert_eq!(view.marked_text_range(window, cx), Some(2..3));
+                assert_eq!(
+                    view.drafts["new"].document.as_ref().unwrap().blocks().len(),
+                    2
+                );
+                assert!(
+                    view.bounds_for_range(3..3, Default::default(), window, cx)
+                        .unwrap()
+                        .left()
+                        > view
+                            .bounds_for_range(2..2, Default::default(), window, cx)
+                            .unwrap()
+                            .left()
+                );
+                let last = *view.drafts["new"]
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .blocks()
+                    .last()
+                    .map(|(id, _)| id)
+                    .unwrap();
+                view.select_document_position(
+                    editor::Position {
+                        block: last,
+                        offset: 4,
+                    },
+                    false,
+                    window,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<p><strong>aa漢aa</strong> tail</p><p>Next</p>"
+            );
+            updates.update(cx, |view, cx| view.restore_history(false, window, cx));
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<p><strong>aaaa</strong> tail</p><p>Next</p>"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rich_editor_sizes_share_native_caret_pointer_and_selection_geometry(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(
+                Updates::composer_control_id("input-state", &updates.read(cx).editor),
+                cx,
+            );
+            window.input("Small Huge", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.press("home", cx);
+            for _ in 0..5 {
+                window.press("shift-right", cx);
+            }
+            window.click(
+                Updates::composer_control_id("updates-format-size", &updates.read(cx).editor),
+                cx,
+            );
+            let choice = window.find_by_label("Small");
+            window.click(choice.path().last().unwrap().clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.press("end", cx);
+            for _ in 0..4 {
+                window.press("shift-left", cx);
+            }
+            window.click(
+                Updates::composer_control_id("updates-format-size", &updates.read(cx).editor),
+                cx,
+            );
+            let choice = window.find_by_label("Huge");
+            window.click(choice.path().last().unwrap().clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let (small, huge) = updates.update(cx, |view, cx| {
+                use gpui_kit::EntityInputHandler;
+                let bounds = view.editor_geometry.as_ref().unwrap().bounds;
+                (
+                    view.bounds_for_range(0..1, bounds, window, cx).unwrap(),
+                    view.bounds_for_range(6..7, bounds, window, cx).unwrap(),
+                )
+            });
+            assert_eq!(small.size.height, px(18.));
+            assert_eq!(huge.size.height, px(42.));
+            let bounds = window
+                .find(Updates::composer_control_id(
+                    "input-state",
+                    &updates.read(cx).editor,
+                ))
+                .bounds();
+            window.click_at(
+                "input-state",
+                point(
+                    small.left() - bounds.left() + px(1.),
+                    small.center().y - bounds.top(),
+                ),
+                cx,
+            );
+            assert!(updates.read(cx).input.read(cx).selected_range().start <= 1);
+            window.drag(
+                small.origin,
+                point(huge.left() + px(25.), huge.center().y),
+                cx,
+            );
+            let range = updates.read(cx).input.read(cx).selected_range();
+            assert_eq!(range.start, 0);
+            assert!(range.end >= 7);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rich_editor_cross_block_selection_replaces_formats_and_undoes_without_flattening(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(
+                Updates::composer_control_id("input-state", &updates.read(cx).editor),
+                cx,
+            );
+            window.input("First", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.press("enter", cx);
+            window.input("Second", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.press("enter", cx);
+            window.input("Last", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.press("secondary-home", cx);
+            window.press("shift-down", cx);
+            window.press("shift-end", cx);
+            window.click(
+                Updates::composer_control_id("updates-format-bold", &updates.read(cx).editor),
+                cx,
+            );
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<p><strong>First</strong></p><p><strong>Second</strong></p><p>Last</p>"
+            );
+            window.input("Replacement", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<p><strong>Replacement</strong></p><p>Last</p>"
+            );
+            window.press("secondary-z", cx);
+            assert!(
+                updates.read(cx).drafts["new"]
+                    .source()
+                    .contains("<strong>Second</strong>")
+            );
+            window.press("secondary-a", cx);
+            window.press("backspace", cx);
+            assert_eq!(updates.read(cx).drafts["new"].source(), "<p></p>");
+            window.press("secondary-z", cx);
+            assert!(
+                updates.read(cx).drafts["new"]
+                    .source()
+                    .ends_with("<p>Last</p>")
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rich_editor_attachment_is_inserted_at_caret_resized_removed_and_restored_by_undo(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, _| {
+                view.session = Session::unavailable().with_file_picker(|_, _| {
+                    Box::pin(async {
+                        Ok(Some(vec![crate::session::SelectedFile::new(
+                            "picture.png".into(),
+                            PNG.len() as u64,
+                            || Box::pin(async { Ok(PNG.to_vec()) }),
+                        )]))
+                    })
+                })
+            });
+            window.render_frame(cx);
+            window.click(
+                Updates::composer_control_id("input-state", &updates.read(cx).editor),
+                cx,
+            );
+            window.input("before after", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.press("home", cx);
+            for _ in 0..6 {
+                window.press("right", cx);
+            }
+            window.click(
+                Updates::composer_control_id("updates-attach", &updates.read(cx).editor),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let id = updates.read(cx).drafts["new"].attachments[0].id;
+            let source = updates.read(cx).drafts["new"].source();
+            assert!(source.starts_with("<p>before</p><img "), "{source}");
+            assert!(source.ends_with("<p> after</p>"));
+            let handle = format!("updates-resize-media-{id}");
+            let image = format!("updates-media-image-{id}");
+            let before = window.find(image.clone()).bounds();
+            assert!((before.size.width - before.size.height).abs() <= px(1.));
+            assert!(window.find(handle.clone()).visible());
+            for _ in 0..40 {
+                if window.find(handle.clone()).focused() == Some(true) {
+                    break;
+                }
+                window.press("tab", cx);
+            }
+            assert_eq!(window.find(handle.clone()).focused(), Some(true));
+            window.press("left", cx);
+            assert!(
+                updates.read(cx).drafts["new"]
+                    .source()
+                    .contains("width=\"460\"")
+            );
+            let resized = window.find(image.clone()).bounds();
+            assert!((resized.size.width - resized.size.height).abs() <= px(1.));
+            assert_eq!(before.size.height - resized.size.height, px(20.));
+            let start = window.find(handle.clone()).bounds().center();
+            window.drag(start, start - point(px(100.), px(0.)), cx);
+            let resized = window.find(image.clone()).bounds();
+            assert_eq!(resized.size.width, px(360.));
+            assert!(
+                (window.find(handle.clone()).bounds().bottom() - resized.bottom() - px(5.)).abs()
+                    <= px(1.)
+            );
+            window.resize(size(px(340.), px(700.)));
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+            let displayed = window.find(image.clone()).bounds().size.width;
+            assert!(
+                displayed < px(360.),
+                "the test must exercise a model width clamped by the phone-sized composer"
+            );
+            let start = window.find(handle.clone()).bounds().center();
+            for (phase, position) in [
+                (gpui_kit::TouchPhase::Started, start),
+                (gpui_kit::TouchPhase::Moved, start - point(px(50.), px(0.))),
+                (gpui_kit::TouchPhase::Ended, start - point(px(50.), px(0.))),
+            ] {
+                window.dispatch_event(
+                    gpui_kit::PlatformInput::Touch(gpui_kit::TouchEvent {
+                        id: gpui_kit::TouchId(7),
+                        phase,
+                        position,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                window.render_frame(cx);
+            }
+            let touched = window.find(image).bounds();
+            assert!(
+                (touched.size.width - (displayed - px(50.))).abs() <= px(1.),
+                "touch resize must begin at displayed width"
+            );
+            assert!(
+                (window.find(handle).bounds().bottom() - touched.bottom() - px(5.)).abs() <= px(1.)
+            );
+            assert!(updates.read(cx).media_resizing.is_none());
+            window.click(format!("updates-remove-file-{id}"), cx);
+            assert!(updates.read(cx).drafts["new"].attachments.is_empty());
+            window.click(
+                Updates::composer_control_id("input-state", &updates.read(cx).editor),
+                cx,
+            );
+            window.press("secondary-z", cx);
+            assert_eq!(updates.read(cx).drafts["new"].attachments[0].id, id);
+            assert!(
+                updates.read(cx).drafts["new"].attachments[0]
+                    .selected
+                    .is_some()
+            );
+            let saved = serde_json::to_string(&updates.read(cx).drafts["new"]).unwrap();
+            assert!(!saved.contains("selected") && !saved.contains("image/png"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn composer_undo_redo_restores_text_formatting_structure_and_caret(cx: &mut TestAppContext) {
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(
+                Updates::composer_control_id("input-state", &updates.read(cx).editor),
+                cx,
+            );
+            window.input("First", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.press("secondary-a", cx);
+            window.click(
+                Updates::composer_control_id("updates-format-bold", &updates.read(cx).editor),
+                cx,
+            );
+            window.click(
+                Updates::composer_control_id("updates-format-bullet", &updates.read(cx).editor),
+                cx,
+            );
+            window.press("end", cx);
+            window.press("enter", cx);
+            window.input("Second", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<ul><li><p><strong>First</strong></p></li><li><p>Second</p></li></ul><p></p>"
+            );
+            window.press("secondary-z", cx);
+            assert_eq!(
+                window
+                    .find(Updates::composer_control_id(
+                        "input-state",
+                        &updates.read(cx).editor
+                    ))
+                    .value(),
+                Some("First\n\n")
+            );
+            window.press("secondary-z", cx);
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<ul><li><p><strong>First</strong></p></li></ul><p></p>"
+            );
+            assert_eq!(updates.read(cx).input.read(cx).selected_range(), 5..5);
+            window.press("secondary-z", cx);
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<p><strong>First</strong></p>"
+            );
+            window.press("secondary-z", cx);
+            assert_eq!(updates.read(cx).drafts["new"].source(), "<p>First</p>");
+            window.press("secondary-shift-z", cx);
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<p><strong>First</strong></p>"
+            );
+            window.press("secondary-z", cx);
+            let mut uppercase =
+                gpui_kit::Keystroke::parse_with_os("secondary-shift-z", cx.platform_info().os)
+                    .unwrap();
+            uppercase.key = "Z".into();
+            window.dispatch_event(
+                gpui_kit::PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                    keystroke: uppercase,
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            assert_eq!(
+                updates.read(cx).drafts["new"].source(),
+                "<p><strong>First</strong></p>"
+            );
+            window.press("secondary-y", cx);
+            window.press("secondary-y", cx);
+            window.press("secondary-y", cx);
+            assert!(updates.read(cx).drafts["new"].source().contains("Second"));
+            window.press("secondary-z", cx);
+            window.input("Replacement", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.press("secondary-y", cx);
+            let source = updates.read(cx).drafts["new"].source();
+            assert!(source.contains("Replacement"));
+            assert!(!source.contains("Second"));
         })
         .unwrap();
     }
@@ -3582,13 +7453,19 @@ mod tests {
         let (window, updates) = visit(cx);
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            window.click("input-state", cx);
+            window.click(
+                Updates::composer_control_id("input-state", &updates.read(cx).editor),
+                cx,
+            );
             window.input("First", cx);
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
-            window.click("updates-format-bullet", cx);
+            window.click(
+                Updates::composer_control_id("updates-format-bullet", &updates.read(cx).editor),
+                cx,
+            );
             window.press("end", cx);
             window.press("enter", cx);
             window.input("Second", cx);
@@ -3599,11 +7476,17 @@ mod tests {
             let source = updates.read(cx).drafts["new"].source();
             assert_eq!(
                 source,
-                "<ul><li><p>First</p></li><li><p>Second</p></li></ul>"
+                "<ul><li><p>First</p></li><li><p>Second</p></li></ul><p></p>"
             );
-            window.click("updates-format-ordered", cx);
+            window.click(
+                Updates::composer_control_id("updates-format-ordered", &updates.read(cx).editor),
+                cx,
+            );
             assert!(updates.read(cx).drafts["new"].source().starts_with("<ol>"));
-            window.click("updates-format-checklist", cx);
+            window.click(
+                Updates::composer_control_id("updates-format-checklist", &updates.read(cx).editor),
+                cx,
+            );
             let active = updates.read(cx).drafts["new"]
                 .document
                 .as_ref()
@@ -3640,7 +7523,15 @@ mod tests {
             assert_eq!(recovered.source(), source);
             let next = draft.document.as_ref().unwrap().next(false).unwrap();
             window.click(format!("updates-block-{next}"), cx);
-            assert_eq!(window.find("input-state").focused(), Some(true));
+            assert_eq!(
+                window
+                    .find(Updates::composer_control_id(
+                        "input-state",
+                        &updates.read(cx).editor
+                    ))
+                    .focused(),
+                Some(true)
+            );
             window.input("Single click", cx);
         })
         .unwrap();
@@ -3654,13 +7545,190 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn native_composer_mentions_use_atomic_references_and_keyboard_selection(
+    fn mention_picker_uses_exact_server_targets_and_retains_ineligible_existing_atoms(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        let team = format!("team:{}", Uuid::from_u128(45));
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, _| {
+                view.page.as_mut().unwrap().mention_targets = vec![
+                    PostMentionTarget {
+                        id: team.clone(),
+                        label: "Support".into(),
+                        kind: "team".into(),
+                        can_mention: true,
+                    },
+                    PostMentionTarget {
+                        id: "monday:team:5".into(),
+                        label: "Support old".into(),
+                        kind: "imported_team".into(),
+                        can_mention: true,
+                    },
+                    PostMentionTarget {
+                        id: Uuid::from_u128(46).to_string(),
+                        label: "Support restricted".into(),
+                        kind: "person".into(),
+                        can_mention: false,
+                    },
+                ];
+            });
+            window.render_frame(cx);
+            window.click("input-state", cx);
+            window.input("@Su", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(
+                updates
+                    .read(cx)
+                    .mention_candidates()
+                    .iter()
+                    .map(|target| target.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec![team.as_str()]
+            );
+            window.click(format!("updates-mention-{team}"), cx);
+            assert_eq!(updates.read(cx).drafts["new"].body, "@Support ");
+            assert_eq!(updates.read(cx).drafts["new"].mentions[0].id, team);
+            let source = updates.read(cx).drafts["new"].source();
+            assert!(source.contains("data-label=\"Support\""));
+            updates.update(cx, |view, _| {
+                view.page.as_mut().unwrap().mention_targets.clear()
+            });
+            let state = updates.read(cx);
+            assert_eq!(state.drafts["new"].source(), source);
+            let recovered: Draft =
+                serde_json::from_str(&serde_json::to_string(&state.drafts["new"]).unwrap())
+                    .unwrap();
+            assert_eq!(recovered.mentions[0].id, team);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn saved_display_uses_canonical_html_while_editor_and_native_sources_keep_their_conditions(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        let post = ConversationPost {
+            id: Uuid::from_u128(81),
+            parent_id: None,
+            author_id: Uuid::from_u128(3),
+            author_name: "Alice".into(),
+            body: "<p>**once**</p>".into(),
+            body_format: "editor".into(),
+            html: Some("<p><strong>once</strong></p>".into()),
+            mention_ids: Vec::new(),
+            files: Vec::new(),
+            created_at: "2026-12-12T00:00:00Z".into(),
+            edited: false,
+            pinned: false,
+            can_edit: true,
+            reactions: Vec::new(),
+        };
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, _| {
+                view.page.as_mut().unwrap().posts.push(post.clone());
+                view.page.as_mut().unwrap().total_count = 1;
+            });
+            window.render_frame(cx);
+            assert!(
+                gpui_kit::base::test_support::texts(window)
+                    .iter()
+                    .any(|text| text.text() == "once" && text.visible())
+            );
+            updates.update(cx, |view, cx| {
+                view.open_editor(Some(post.clone()), None, window, cx)
+            });
+            assert_eq!(
+                updates.read(cx).drafts[&updates.read(cx).editor].source(),
+                post.body
+            );
+            assert_eq!(updates.read(cx).input.read(cx).value().as_ref(), "**once**");
+            let mut legacy = post.clone();
+            legacy.id = Uuid::from_u128(82);
+            legacy.body = "**once** **literal**".into();
+            legacy.body_format = "markdown".into();
+            legacy.html = Some("<p><strong>once</strong> **literal**</p>".into());
+            updates.update(cx, |view, cx| {
+                view.page.as_mut().unwrap().posts.push(legacy.clone());
+                view.open_editor(Some(legacy), None, window, cx);
+            });
+            let state = updates.read(cx);
+            let draft = &state.drafts[&state.editor];
+            assert_eq!(draft.body, "once **literal**");
+            assert_eq!(draft.accepted_format.as_deref(), Some("editor"));
+            assert!(
+                draft
+                    .marks
+                    .iter()
+                    .any(|mark| mark.kind == MarkKind::AcceptedText)
+            );
+            window.render_frame(cx);
+            window.click(
+                Updates::composer_control_id("input-state", &updates.read(cx).editor),
+                cx,
+            );
+            window.press("end", cx);
+            window.input(" new", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            let state = updates.read(cx);
+            let draft = &state.drafts[&state.editor];
+            let inserted = draft.body.find(" new").unwrap();
+            assert!(
+                !draft
+                    .marks
+                    .iter()
+                    .any(|mark| mark.kind == MarkKind::AcceptedText && mark.end > inserted)
+            );
+            let mut native = post.clone();
+            native.id = Uuid::from_u128(83);
+            native.body = "**native**".into();
+            native.body_format = "markdown".into();
+            native.html = Some("<p><strong>native</strong></p>".into());
+            updates.update(cx, |view, cx| {
+                view.desktop = false;
+                view.rich_mobile = false;
+                view.page.as_mut().unwrap().posts.push(native.clone());
+                view.open_editor(Some(native), None, window, cx);
+            });
+            let state = updates.read(cx);
+            let draft = &state.drafts[&state.editor];
+            assert_eq!(draft.body, "**native**");
+            assert!(!draft.rich);
+            assert!(draft.document.is_none());
+            assert_eq!(draft.accepted_format.as_deref(), Some("markdown"));
+            updates.update(cx, |view, cx| view.enter_rich(window, cx));
+            let state = updates.read(cx);
+            let draft = &state.drafts[&state.editor];
+            assert_eq!(draft.body, "native");
+            assert_eq!(draft.accepted_format.as_deref(), Some("editor"));
+            assert!(
+                draft
+                    .marks
+                    .iter()
+                    .any(|mark| mark.kind == MarkKind::AcceptedText)
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rich_composer_mentions_use_atomic_references_and_keyboard_selection(
         cx: &mut TestAppContext,
     ) {
         let (window, updates) = visit(cx);
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            window.click("input-state", cx);
+            window.click(
+                Updates::composer_control_id("input-state", &updates.read(cx).editor),
+                cx,
+            );
             window.input("@Al", cx);
         })
         .unwrap();
@@ -3679,32 +7747,59 @@ mod tests {
         cx.update_window(window, |_, window, cx| {
             let state = updates.read(cx);
             assert_eq!(state.input.read(cx).tokens().len(), 1);
-            assert_eq!(state.drafts["new"].mentions[0].id, Uuid::from_u128(3));
+            assert_eq!(
+                state.drafts["new"].mentions[0].id,
+                Uuid::from_u128(3).to_string()
+            );
             assert!(
                 state.drafts["new"]
                     .source()
                     .contains("data-id=\"00000000-0000-0000-0000-000000000003\"")
             );
-            assert_eq!(window.find("input-state").value(), Some("@Alice"));
+            assert_eq!(
+                window
+                    .find(Updates::composer_control_id(
+                        "input-state",
+                        &updates.read(cx).editor
+                    ))
+                    .value(),
+                Some("@Alice ")
+            );
+            window.press("left", cx);
+            assert_eq!(updates.read(cx).input.read(cx).selected_range(), 6..6);
+            window.press("left", cx);
+            assert_eq!(updates.read(cx).input.read(cx).selected_range(), 0..0);
+            window.press("right", cx);
+            assert_eq!(updates.read(cx).input.read(cx).selected_range(), 6..6);
+            window.press("shift-left", cx);
+            assert_eq!(updates.read(cx).input.read(cx).selected_range(), 0..6);
             window.press("backspace", cx);
         })
         .unwrap();
         cx.run_until_parked();
-        cx.update_window(window, |_, _, cx| {
+        cx.update_window(window, |_, window, cx| {
             let state = updates.read(cx);
-            assert!(state.drafts["new"].body.is_empty());
+            assert_eq!(state.drafts["new"].body, " ");
             assert!(
                 state.drafts["new"].mentions.is_empty(),
                 "deleting a mention removes its notification target with the whole token"
             );
+            window.press("secondary-z", cx);
+            window.press("end", cx);
+            window.press("left", cx);
+            window.press("backspace", cx);
+            assert_eq!(updates.read(cx).drafts["new"].body, "@ ");
+            assert!(updates.read(cx).drafts["new"].mentions.is_empty());
+            assert_eq!(updates.read(cx).input.read(cx).selected_range(), 1..1);
+            window.press("secondary-z", cx);
+            assert_eq!(updates.read(cx).drafts["new"].body, "@Alice ");
+            assert_eq!(updates.read(cx).input.read(cx).selected_range(), 6..6);
         })
         .unwrap();
     }
 
     #[gpui_kit::test]
-    fn native_composer_reopens_html_as_native_marks_and_preserves_accepted_source(
-        cx: &mut TestAppContext,
-    ) {
+    fn rich_legacy_html_edit_preserves_accepted_text_provenance(cx: &mut TestAppContext) {
         let (window, updates) = visit(cx);
         let source = "<p><strong>A &amp; B</strong> &#x1f600;</p>";
         cx.update_window(window, |_, window, cx| {
@@ -3715,6 +7810,7 @@ mod tests {
                     author_id: Uuid::from_u128(3),
                     author_name: "Alice".into(),
                     body: source.into(),
+                    html: None,
                     body_format: "html".into(),
                     mention_ids: Vec::new(),
                     files: Vec::new(),
@@ -3729,21 +7825,32 @@ mod tests {
                 view.open_editor(Some(post), None, window, cx);
             });
             window.render_frame(cx);
-            assert_eq!(window.find("input-state").value(), Some("A & B 😀"));
+            assert_eq!(
+                window
+                    .find(Updates::composer_control_id(
+                        "input-state",
+                        &updates.read(cx).editor
+                    ))
+                    .value(),
+                Some("A & B 😀")
+            );
             let state = updates.read(cx);
             let draft = &state.drafts[&state.editor];
             assert_eq!(
                 draft.source(),
-                source,
-                "opening/cancelling an accepted document must never normalize its authoring source"
+                composer::accepted_editor_html(source),
+                "legacy rendered HTML enters editor format with protected old text"
             );
-            assert_eq!(draft.accepted_format.as_deref(), Some("html"));
+            assert_eq!(draft.accepted_format.as_deref(), Some("editor"));
             assert_eq!(
                 state.input.read(cx).decorations()[0].style.font_weight,
                 Some(FontWeight::BOLD)
             );
             window.press("secondary-a", cx);
-            window.click("updates-format-link", cx);
+            window.click(
+                Updates::composer_control_id("updates-format-link", &updates.read(cx).editor),
+                cx,
+            );
             window.input("javascript:alert(1)", cx);
             window.click("updates-link-insert", cx);
         })
@@ -3752,7 +7859,10 @@ mod tests {
         cx.update_window(window, |_, _, cx| {
             let state = updates.read(cx);
             assert!(state.error.as_deref().unwrap().contains("https://"));
-            assert_eq!(state.drafts[&state.editor].source(), source);
+            assert_eq!(
+                state.drafts[&state.editor].source(),
+                composer::accepted_editor_html(source)
+            );
         })
         .unwrap();
     }
@@ -3780,6 +7890,7 @@ mod tests {
                     author_id: Uuid::from_u128(3),
                     author_name: "Alice".into(),
                     body: source.into(),
+                    html: None,
                     body_format: "html".into(),
                     mention_ids: Vec::new(),
                     files: Vec::new(),
@@ -3803,25 +7914,58 @@ mod tests {
             });
             window.render_frame(cx);
             assert!(window.find("updates-document").visible());
-            assert_eq!(window.find("input-state").value(), Some("A & B"));
-            assert_ne!(window.find("updates-formatting").disabled(), Some(true));
-            assert_ne!(window.find("updates-attach").disabled(), Some(true));
-            window.click("updates-attach", cx);
+            assert_eq!(
+                window
+                    .find(Updates::composer_control_id(
+                        "input-state",
+                        &updates.read(cx).editor
+                    ))
+                    .value(),
+                Some("A & B")
+            );
+            assert_ne!(
+                window
+                    .find(Updates::composer_control_id(
+                        "updates-formatting",
+                        &updates.read(cx).editor
+                    ))
+                    .disabled(),
+                Some(true)
+            );
+            assert_ne!(
+                window
+                    .find(Updates::composer_control_id(
+                        "updates-attach",
+                        &updates.read(cx).editor
+                    ))
+                    .disabled(),
+                Some(true)
+            );
+            window.click(
+                Updates::composer_control_id("updates-attach", &updates.read(cx).editor),
+                cx,
+            );
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             let state = updates.read(cx);
             let draft = &state.drafts[&state.editor];
-            assert_eq!(draft.source(), source);
-            assert_eq!(draft.accepted_format.as_deref(), Some("html"));
+            let attached_source = draft.source();
+            assert!(attached_source.starts_with("<table><tr><td>"));
+            assert!(attached_source.contains("data-reference-attachment"));
+            assert!(attached_source.contains("A &amp; B"));
+            assert_eq!(draft.accepted_format, None);
             assert_eq!(draft.attachments[0].name, "extra.txt");
             let saved = serde_json::to_string(draft).unwrap();
             let recovered: Draft = serde_json::from_str(&saved).unwrap();
-            assert_eq!(recovered.source(), source);
-            assert_eq!(recovered.accepted_format.as_deref(), Some("html"));
+            assert_eq!(recovered.source(), attached_source);
+            assert_eq!(recovered.accepted_format, None);
             assert!(recovered.attachments[0].selected.is_none());
-            window.click("input-state", cx);
+            window.click(
+                Updates::composer_control_id("input-state", &updates.read(cx).editor),
+                cx,
+            );
             window.press("secondary-a", cx);
             window.input("Edited cell", cx);
         })
@@ -3833,20 +7977,27 @@ mod tests {
             assert!(
                 draft
                     .source()
-                    .contains("<table><tr><td><p>Edited cell</p></td></tr></table>")
+                    .contains("<table><tr><td><p>Edited cell</p></td></tr></table><p></p>")
             );
             let recovered: Draft =
                 serde_json::from_str(&serde_json::to_string(draft).unwrap()).unwrap();
             assert_eq!(recovered.source(), draft.source());
-            window.click("updates-cancel", cx);
+            window.click(
+                Updates::composer_control_id("updates-cancel", &updates.read(cx).editor),
+                cx,
+            );
         })
         .unwrap();
         cx.update_window(window, |_, _, cx| {
             let state = updates.read(cx);
-            assert!(!state.expanded);
+            assert_eq!(state.editor, "new");
+            assert!(
+                state.expanded,
+                "cancelling an edit preserves the independently expanded root composer"
+            );
             assert_eq!(
                 state.drafts[&format!("edit-{}", Uuid::from_u128(9))].source(),
-                "<table><tr><td><p>Edited cell</p></td></tr></table>"
+                "<table><tr><td><p>Edited cell</p></td></tr></table><p></p>"
             );
         })
         .unwrap();

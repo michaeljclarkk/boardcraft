@@ -156,6 +156,7 @@ pub(crate) fn initials(name: &str) -> String {
 /// The reference shows the transport's message; this port reads one typed error.
 pub(crate) fn reason(error: &EditError) -> &'static str {
     match error {
+        EditError::PostContent(reason) => reason.message(),
         EditError::SessionRejected => "Your session has ended.",
         EditError::PermissionDenied => "This is no longer available.",
         EditError::Missing => "This is no longer available.",

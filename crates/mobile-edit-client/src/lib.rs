@@ -18,7 +18,8 @@ mod directory;
 mod files;
 pub use conversations::{
     ChangePost, ConversationPage, ConversationPost, MAX_POST_ATTACHMENTS, POST_ATTACHMENTS_LIMIT,
-    POST_BODY_LIMIT, POST_PAGE_SIZE, PostAction, PostAttachment, PostReaction, SavePost,
+    POST_BODY_LIMIT, POST_PAGE_SIZE, PostAction, PostAttachment, PostContentError,
+    PostMentionTarget, PostReaction, SavePost,
 };
 pub mod gql;
 pub use files::{
@@ -44,7 +45,9 @@ mod table_command;
 mod table_contract;
 mod views;
 mod workspace;
-pub use activity::ActivityEntry;
+pub use activity::{
+    ActivityEntry, CapturedActivityEntry, CapturedActivityPage, captured_activity_path,
+};
 pub use archive::{ArchiveRead, ArchivedGroup, ArchivedItem, RecoveryColumn, RecoveryRequest};
 pub use automation::{
     AutomationAction, AutomationActionGroup, AutomationActionKind, AutomationCatalog,
@@ -163,6 +166,8 @@ pub struct NameEdit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EditError {
+    PostContent(PostContentError),
+    IncomingItemEmailNotConfigured,
     SessionRejected,
     PermissionDenied,
     AccessUnavailable,
@@ -215,10 +220,14 @@ impl EditError {
     /// Decode one typed validation code, shared by HTTP bodies and GraphQL
     /// error extensions.
     pub fn from_code(code: &str) -> Self {
+        if let Some(reason) = PostContentError::from_code(code) {
+            return Self::PostContent(reason);
+        }
         if let Some(reason) = ViewValidation::from_code(code) {
             return Self::ViewValidation(reason);
         }
         match code {
+            "incoming_item_email_not_configured" => Self::IncomingItemEmailNotConfigured,
             "number_format" => Self::NumberFormat,
             "number_inexact" => Self::NumberInexact,
             "date_clock" => Self::DateClock,

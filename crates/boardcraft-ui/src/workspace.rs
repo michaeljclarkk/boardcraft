@@ -36,7 +36,7 @@ use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window,
-    base::Disableable,
+    base::{Disableable, ElementExt},
     component::{
         ActiveTheme, Sizable, WindowExt,
         button::{Button, ButtonVariants},
@@ -270,7 +270,6 @@ pub trait WorkspaceTransport {
     fn notifications(&self) -> WorkspaceFuture<NotificationInbox>;
     fn notification_action(&self, action: NotificationAction) -> WorkspaceFuture<()>;
     fn mark_seen(&self, ids: Vec<Uuid>) -> WorkspaceFuture<()>;
-    fn activity(&self, board: Uuid, item: Uuid) -> WorkspaceFuture<Vec<ActivityEntry>>;
     fn board_activity(&self, _: Uuid, _: i64, _: i64) -> WorkspaceFuture<Vec<ActivityEntry>> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -324,6 +323,17 @@ struct ProfileTitleStorage {
     writing: bool,
 }
 
+// The phone's item Search overlays the existing item; Back reveals that same
+// retained rich pane and its drafts, even after visiting a search result.
+struct ItemSearchOrigin {
+    destination: Option<BoardDestination>,
+    table: Option<Entity<Table>>,
+    screen: Entity<ItemScreen>,
+    events: Vec<Subscription>,
+    return_to_my_work: bool,
+    return_to_inbox: Option<(Uuid, Uuid)>,
+}
+
 pub struct Workspace {
     session: Session,
     services: Rc<dyn WorkspaceTransport>,
@@ -368,6 +378,7 @@ pub struct Workspace {
     home_scroll: gpui_kit::ScrollHandle,
     quick_search: Option<Entity<QuickSearch>>,
     quick_search_return: bool,
+    item_search_origin: Option<ItemSearchOrigin>,
     global_search: Entity<GlobalSearch>,
     global_search_open: bool,
     global_search_return: bool,
@@ -585,6 +596,7 @@ impl Workspace {
             home_scroll: gpui_kit::ScrollHandle::new(),
             quick_search,
             quick_search_return: false,
+            item_search_origin: None,
             global_search,
             global_search_open: false,
             global_search_return: false,
@@ -989,6 +1001,8 @@ impl Workspace {
             &screen,
             window,
             |view, _, event: &ItemScreenEvent, window, cx| match event {
+                ItemScreenEvent::PaneResized => cx.notify(),
+                ItemScreenEvent::OpenSearch => view.open_item_search(window, cx),
                 ItemScreenEvent::Close | ItemScreenEvent::ClosePane => {
                     if matches!(view.page, Page::Item)
                         || (view.linked_item_open
@@ -1005,9 +1019,6 @@ impl Workspace {
                             view.back(window, cx);
                         }
                     }
-                }
-                ItemScreenEvent::OpenActivity { board, item, title } => {
-                    view.open_activity(*board, Some(*item), title.clone(), window, cx)
                 }
                 ItemScreenEvent::ExtractionSaved { board, cell } => {
                     if let Some(table) = &view.table {
@@ -1344,6 +1355,7 @@ impl Workspace {
         }
         self.generation += 1;
         self.quick_search_return = false;
+        self.item_search_origin = None;
         self.return_to_my_work = false;
         self.mobile_browse = None;
         self.pending = false;
@@ -1485,6 +1497,9 @@ impl Workspace {
         let Some(search) = self.quick_search.clone() else {
             return;
         };
+        if !self.quick_search_return && !matches!(self.page, Page::Item) {
+            self.item_search_origin = None;
+        }
         self.generation += 1;
         self.requests.clear();
         self.pending = false;
@@ -1511,6 +1526,24 @@ impl Workspace {
         });
         cx.emit(WorkspaceEvent::BoardChanged(None));
         cx.notify();
+    }
+
+    fn open_item_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.presentation.is_touch() || !matches!(self.page, Page::Item) || self.is_busy(cx) {
+            return;
+        }
+        let Some(screen) = self.item_screen.take() else {
+            return;
+        };
+        self.item_search_origin = Some(ItemSearchOrigin {
+            destination: self.destination,
+            table: self.table.take(),
+            screen,
+            events: std::mem::take(&mut self.item_events),
+            return_to_my_work: self.return_to_my_work,
+            return_to_inbox: self.return_to_inbox,
+        });
+        self.open_quick_search(window, cx);
     }
 
     fn open_search_result(
@@ -2647,6 +2680,23 @@ impl Workspace {
             if let Some(search) = &self.quick_search {
                 search.update(cx, |search, cx| search.deactivate(window, cx));
             }
+            if let Some(origin) = self.item_search_origin.take() {
+                self.destination = origin.destination;
+                self.table = origin.table;
+                self.item_screen = Some(origin.screen.clone());
+                self.item_events = origin.events;
+                self.return_to_my_work = origin.return_to_my_work;
+                self.return_to_inbox = origin.return_to_inbox;
+                self.quick_search_return = false;
+                self.linked_item_open = false;
+                self.page = Page::Item;
+                origin
+                    .screen
+                    .update(cx, |screen, cx| screen.resume_from_search(window, cx));
+                cx.emit(WorkspaceEvent::BoardChanged(self.destination));
+                cx.notify();
+                return true;
+            }
             self.open_home(cx);
             return true;
         }
@@ -3019,6 +3069,19 @@ impl Workspace {
         if self.is_busy(cx) {
             return;
         }
+        if let Some(item) = item {
+            if self.presentation.is_touch() {
+                self.open_item(board, item, title, window, cx);
+            } else {
+                self.open_linked_item(board, item, title, window, cx);
+            }
+            if let Some(screen) = &self.item_screen {
+                if screen.read(cx).board() == board && screen.read(cx).item() == item {
+                    screen.update(cx, |screen, cx| screen.open_activity(window, cx));
+                }
+            }
+            return;
+        }
         if !self
             .activity_target
             .as_ref()
@@ -3035,10 +3098,7 @@ impl Workspace {
         self.activity_loading = false;
         self.activity_complete = false;
         self.activity_target = Some((board, item, title));
-        let work = match item {
-            Some(item) => self.services.activity(board, item),
-            None => self.services.board_activity(board, 0, 200),
-        };
+        let work = self.services.board_activity(board, 0, 200);
         self.requests
             .push(cx.spawn_in(window, async move |view, cx| {
                 let result = work.await;
@@ -3372,15 +3432,35 @@ impl Render for Workspace {
                         )
                         .children(self.table.clone())
                         .children(self.item_screen.as_ref().map(|screen| {
+                            let available = screen.read(cx).pane_available();
+                            let owner = screen.downgrade();
                             div()
                                 .absolute()
                                 .right_0()
                                 .top_0()
                                 .bottom_0()
                                 .w_full()
-                                .max_w(px(700.))
-                                .occlude()
-                                .child(screen.clone())
+                                .on_prepaint(move |bounds, _, cx| {
+                                    if available.replace(bounds.size.width) != bounds.size.width {
+                                        cx.defer(move |cx| {
+                                            let _ = owner.update(cx, |_, cx| {
+                                                cx.emit(ItemScreenEvent::PaneResized);
+                                                cx.notify();
+                                            });
+                                        });
+                                    }
+                                })
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .right_0()
+                                        .top_0()
+                                        .bottom_0()
+                                        .w(screen.read(cx).pane_width(window))
+                                        .max_w_full()
+                                        .occlude()
+                                        .child(screen.clone()),
+                                )
                         }));
                 }
             }

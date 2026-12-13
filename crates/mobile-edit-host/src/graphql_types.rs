@@ -2198,6 +2198,34 @@ pub(crate) struct GqlActivityEntry {
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "CapturedActivityEntry")]
+pub(crate) struct GqlCapturedActivityEntry {
+    pub id: String,
+    pub actor_name: String,
+    pub occurred_at: Option<String>,
+    pub local_date: Option<String>,
+    pub local_time: Option<String>,
+    pub description: String,
+    pub column_name: String,
+    pub previous_value: String,
+    pub current_value: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "CapturedActivityPage")]
+pub(crate) struct GqlCapturedActivityPage {
+    pub board_id: Uuid,
+    pub item_id: Uuid,
+    pub offset: i32,
+    pub search: String,
+    pub entries: Vec<GqlCapturedActivityEntry>,
+    pub has_more: bool,
+    pub total_count: i32,
+    pub captured_at: Option<String>,
+    pub notice: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "DirectoryUser")]
 pub(crate) struct GqlDirectoryUser {
     pub id: Uuid,

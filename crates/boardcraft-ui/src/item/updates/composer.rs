@@ -4,7 +4,6 @@ use gpui_kit::component::Colorize;
 use gpui_kit::{FontStyle, FontWeight, HighlightStyle, StrikethroughStyle, UnderlineStyle, px};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
-use uuid::Uuid;
 
 struct AuthoringFonts(bool);
 impl gpui_kit::Global for AuthoringFonts {}
@@ -49,6 +48,91 @@ pub(super) fn fonts_ready(cx: &gpui_kit::App) -> bool {
         .is_some_and(|fonts| fonts.0)
 }
 
+pub(super) fn literal_document(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .split('\n')
+        .map(|line| format!("<p>{}</p>", escape(line)))
+        .collect()
+}
+
+/// Canonical legacy display HTML is already rendered. Mark its text provenance
+/// before editing, matching acceptedEditorHtml without changing saved display.
+pub(super) fn accepted_editor_html(source: &str) -> String {
+    let mut result = String::new();
+    let mut stack: Vec<(String, bool)> = Vec::new();
+    let mut rest = source;
+    while !rest.is_empty() {
+        let open = rest.find('<').unwrap_or(rest.len());
+        let text = &rest[..open];
+        if !text.is_empty() && !stack.iter().any(|(_, protected)| *protected) {
+            result.push_str("<span data-type=\"acceptedText\">");
+            result.push_str(text);
+            result.push_str("</span>");
+        } else {
+            result.push_str(text);
+        }
+        rest = &rest[open..];
+        if rest.is_empty() {
+            break;
+        }
+        let mut quote = None;
+        let end = rest.char_indices().find_map(|(index, ch)| {
+            if matches!(ch, '\'' | '"') {
+                if quote == Some(ch) {
+                    quote = None;
+                } else if quote.is_none() {
+                    quote = Some(ch);
+                }
+            }
+            (ch == '>' && quote.is_none()).then_some(index)
+        });
+        let Some(end) = end else {
+            result.push_str(rest);
+            break;
+        };
+        let tag = &rest[1..end];
+        result.push_str(&rest[..=end]);
+        rest = &rest[end + 1..];
+        let name = tag
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        if let Some(closing) = name.strip_prefix('/') {
+            if let Some(index) = stack.iter().rposition(|(name, _)| name == closing) {
+                stack.truncate(index);
+            }
+        } else if !tag.ends_with('/')
+            && !matches!(
+                name.as_str(),
+                "br" | "hr"
+                    | "img"
+                    | "input"
+                    | "col"
+                    | "wbr"
+                    | "source"
+                    | "meta"
+                    | "link"
+                    | "area"
+                    | "base"
+                    | "embed"
+                    | "param"
+                    | "track"
+            )
+        {
+            let protected = matches!(name.as_str(), "pre" | "code" | "a")
+                || matches!(
+                    attribute(tag, "data-type"),
+                    Some("mention" | "acceptedText")
+                );
+            stack.push((name, protected));
+        }
+    }
+    result
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum MarkKind {
     Bold,
@@ -59,6 +143,7 @@ pub(super) enum MarkKind {
     Color(String),
     Size(u8),
     Link(String),
+    AcceptedText,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,11 +157,169 @@ pub(super) struct Mark {
 pub(super) struct Mention {
     pub start: usize,
     pub end: usize,
-    pub id: Uuid,
+    pub id: String,
     pub label: String,
 }
 
+/// Native composer associations follow editable text, not atomic chips.
+/// Removed associations are pruned; typing the same name later cannot tag it.
+pub(super) fn native_mentions(text: &str, records: &[Mention]) -> Vec<Mention> {
+    let name_character = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '+');
+    let mut unique = Vec::<&Mention>::new();
+    for record in records {
+        if !record.id.is_empty()
+            && record.label.len() > 1
+            && !unique
+                .iter()
+                .any(|old| old.id == record.id && old.label == record.label)
+        {
+            unique.push(record);
+        }
+    }
+    let mut claimed = vec![false; unique.len()];
+    let mut result = Vec::new();
+    let mut offset = 0;
+    while offset < text.len() {
+        let ch = text[offset..].chars().next().unwrap();
+        if ch != '@'
+            || text[..offset]
+                .chars()
+                .next_back()
+                .is_some_and(name_character)
+        {
+            offset += ch.len_utf8();
+            continue;
+        }
+        let candidate = unique
+            .iter()
+            .enumerate()
+            .filter(|(index, record)| {
+                !claimed[*index]
+                    && text[offset..].starts_with(&record.label)
+                    && !text[offset + record.label.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(name_character)
+            })
+            .max_by_key(|(index, record)| (record.label.len(), std::cmp::Reverse(*index)));
+        if let Some((index, record)) = candidate {
+            claimed[index] = true;
+            let end = offset + record.label.len();
+            result.push(Mention {
+                start: offset,
+                end,
+                id: record.id.clone(),
+                label: record.label.clone(),
+            });
+            offset = end;
+        } else {
+            offset += 1;
+        }
+    }
+    result
+}
+
+pub(super) fn native_query(text: &str, cursor: usize) -> Option<(usize, String)> {
+    let mut cursor = cursor.min(text.len());
+    while !text.is_char_boundary(cursor) {
+        cursor -= 1;
+    }
+    let anchor = |value: &str| {
+        value
+            .char_indices()
+            .rev()
+            .take_while(|(_, ch)| !ch.is_whitespace())
+            .find_map(|(offset, ch)| (ch == '@').then_some(offset))
+    };
+    let start = anchor(&text[..cursor]).or_else(|| {
+        text.chars()
+            .next_back()
+            .filter(|ch| !ch.is_whitespace())
+            .and_then(|_| anchor(text))
+    })?;
+    if text[..start]
+        .chars()
+        .next_back()
+        .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '+'))
+    {
+        return None;
+    }
+    let query = text[start + 1..]
+        .split(char::is_whitespace)
+        .next()
+        .unwrap_or("")
+        .to_owned();
+    Some((start, query))
+}
+
+pub(super) fn native_source(
+    text: &str,
+    mentions: &[Mention],
+    plain: bool,
+    mut name: impl FnMut(&str) -> Option<String>,
+) -> Option<String> {
+    let mut source = String::new();
+    let mut cursor = 0;
+    let append = |source: &mut String, value: &str| {
+        if plain {
+            source.push_str(&escape(value).replace('\n', "<br>"));
+        } else {
+            source.push_str(value);
+        }
+    };
+    for mention in native_mentions(text, mentions) {
+        append(&mut source, text.get(cursor..mention.start)?);
+        let label = name(&mention.id)?;
+        source.push_str(&format!(
+            "<span data-type=\"mention\" data-id=\"{}\">@{}</span>",
+            escape(&mention.id),
+            escape(&label)
+        ));
+        cursor = mention.end;
+    }
+    append(&mut source, text.get(cursor..)?);
+    Some(if plain {
+        format!("<p>{source}</p>")
+    } else {
+        source
+    })
+}
+
+pub(super) fn fragment(
+    text: &str,
+    marks: &[Mark],
+    mentions: &[Mention],
+    range: Range<usize>,
+) -> String {
+    let marks: Vec<_> = marks
+        .iter()
+        .filter_map(|mark| {
+            let start = mark.start.max(range.start);
+            let end = mark.end.min(range.end);
+            (start < end).then(|| Mark {
+                start: start - range.start,
+                end: end - range.start,
+                kind: mark.kind.clone(),
+            })
+        })
+        .collect();
+    let mentions: Vec<_> = mentions
+        .iter()
+        .filter(|mention| mention.start >= range.start && mention.end <= range.end)
+        .map(|mention| Mention {
+            start: mention.start - range.start,
+            end: mention.end - range.start,
+            ..mention.clone()
+        })
+        .collect();
+    let source = html(&text[range], &marks, &mentions);
+    source[3..source.len() - 4].to_owned()
+}
+
 impl MarkKind {
+    pub fn accepts_new_text(&self) -> bool {
+        !matches!(self, Self::AcceptedText)
+    }
     pub fn style(&self, accent: gpui_kit::Hsla, muted: gpui_kit::Hsla) -> HighlightStyle {
         match self {
             Self::Bold => HighlightStyle {
@@ -119,9 +362,9 @@ impl MarkKind {
                 color: gpui_kit::Hsla::parse_hex(value).ok(),
                 ..Default::default()
             },
-            // Native Input decorations currently support face/color only. The
-            // inline size remains structural and renders in the saved document.
-            Self::Size(_) => HighlightStyle::default(),
+            // Kit's logical text engine has no size decoration. The shared
+            // paragraph element shapes sized runs and supplies their geometry.
+            Self::Size(_) | Self::AcceptedText => HighlightStyle::default(),
         }
     }
 
@@ -138,6 +381,7 @@ impl MarkKind {
             ),
             Self::Size(size) => (format!("<span style=\"font-size:{size}px\">"), "</span>"),
             Self::Link(url) => (format!("<a href=\"{}\">", escape(url)), "</a>"),
+            Self::AcceptedText => ("<span data-type=\"acceptedText\">".into(), "</span>"),
         }
     }
 }
@@ -182,8 +426,8 @@ pub(super) fn html(text: &str, marks: &[Mark], mentions: &[Mention]) -> String {
             }
             if let Some(mention) = mention {
                 result.push_str(&format!(
-                    "<span data-type=\"mention\" data-id=\"{}\">",
-                    mention.id
+                    "<span data-type=\"mention\" data-id=\"{}\" data-label=\"{}\" data-mention-suggestion-char=\"@\" class=\"mention\">",
+                    escape(&mention.id), escape(mention.label.strip_prefix('@').unwrap_or(&mention.label))
                 ));
             }
             open_mention = identity;
@@ -271,13 +515,31 @@ pub(super) fn compact(marks: &mut Vec<Mark>) {
 
 pub(super) fn adjust(marks: &mut Vec<Mark>, edited: Range<usize>, inserted: usize) {
     let delta = inserted as isize - edited.len() as isize;
-    marks.retain_mut(|mark| {
+    let mut adjusted = Vec::new();
+    for mut mark in marks.drain(..) {
         if mark.end <= edited.start {
-            return true;
+            adjusted.push(mark);
+            continue;
         }
         if mark.start >= edited.end {
             mark.start = mark.start.saturating_add_signed(delta);
             mark.end = mark.end.saturating_add_signed(delta);
+        } else if mark.kind == MarkKind::AcceptedText {
+            if mark.start < edited.start {
+                adjusted.push(Mark {
+                    start: mark.start,
+                    end: edited.start,
+                    kind: MarkKind::AcceptedText,
+                });
+            }
+            if mark.end > edited.end {
+                adjusted.push(Mark {
+                    start: edited.start + inserted,
+                    end: mark.end.saturating_add_signed(delta),
+                    kind: MarkKind::AcceptedText,
+                });
+            }
+            continue;
         } else {
             mark.start = mark.start.min(edited.start);
             mark.end = if mark.end >= edited.end {
@@ -286,11 +548,15 @@ pub(super) fn adjust(marks: &mut Vec<Mark>, edited: Range<usize>, inserted: usiz
                 edited.start + inserted
             };
         }
-        mark.start < mark.end
-    });
+        if mark.start < mark.end {
+            adjusted.push(mark);
+        }
+    }
+    *marks = adjusted;
+    compact(marks);
 }
 
-fn unescape(text: &str) -> String {
+pub(super) fn unescape(text: &str) -> String {
     let mut result = String::new();
     let mut rest = text;
     while let Some(start) = rest.find('&') {
@@ -347,7 +613,7 @@ pub(super) fn from_html(source: &str) -> (String, Vec<Mark>, Vec<Mention>) {
     let mut text = String::new();
     let mut marks = Vec::new();
     let mut mentions = Vec::new();
-    let mut stack: Vec<(String, usize, Vec<MarkKind>, Option<Uuid>)> = Vec::new();
+    let mut stack: Vec<(String, usize, Vec<MarkKind>, Option<String>)> = Vec::new();
     let mut rest = source;
     while !rest.is_empty() {
         let Some(open) = rest.find('<') else {
@@ -427,6 +693,9 @@ pub(super) fn from_html(source: &str) -> (String, Vec<Mark>, Vec<Mention>) {
                 .collect(),
             _ => Vec::new(),
         };
+        if name == "span" && attribute(tag, "data-type") == Some("acceptedText") {
+            kinds.push(MarkKind::AcceptedText);
+        }
         if name == "span" {
             for style in attribute(tag, "style").unwrap_or("").split(';') {
                 if let Some((key, value)) = style.split_once(':') {
@@ -450,7 +719,11 @@ pub(super) fn from_html(source: &str) -> (String, Vec<Mark>, Vec<Mention>) {
             }
         }
         let mention = (attribute(tag, "data-type") == Some("mention"))
-            .then(|| attribute(tag, "data-id").and_then(|value| value.parse().ok()))
+            .then(|| {
+                attribute(tag, "data-id")
+                    .filter(|value| !value.is_empty())
+                    .map(unescape)
+            })
             .flatten();
         if !tag.ends_with('/') {
             stack.push((name, text.len(), kinds, mention));
@@ -470,6 +743,138 @@ pub(super) fn safe_link(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
+    #[test]
+    fn native_query_uses_full_anchor_run_when_platform_caret_lags() {
+        assert_eq!(native_query("@Alice", 0), Some((0, "Alice".into())));
+        assert_eq!(
+            native_query("Text @Alice tail", 7),
+            Some((5, "Alice".into()))
+        );
+        assert_eq!(native_query("Text @Équipe", 8), Some((5, "Équipe".into())));
+        assert_eq!(native_query("mail@Alice", 10), None);
+        assert_eq!(native_query("@Alice ", 7), None);
+        assert_eq!(native_query("(@Alice)", 8), Some((1, "Alice)".into())));
+    }
+    #[test]
+    fn native_mentions_are_editable_whole_names_claimed_once_and_never_recreated() {
+        let record = |id: &str, label: &str| Mention {
+            start: 0,
+            end: label.len(),
+            id: id.into(),
+            label: label.into(),
+        };
+        let records = vec![record("person", "@Alex"), record("team:5", "@Alex Team")];
+        let live = native_mentions("@Alex Team, @Alex @Alex mail@Alex @Alex.more", &records);
+        assert_eq!(
+            live.iter()
+                .map(|m| (m.id.as_str(), m.start, m.end))
+                .collect::<Vec<_>>(),
+            vec![("team:5", 0, 10), ("person", 12, 17)]
+        );
+        let removed = native_mentions("@Aex", &[record("person", "@Alex")]);
+        assert!(removed.is_empty());
+        assert!(native_mentions("@Alex", &removed).is_empty());
+        let unicode = native_mentions(
+            "(\u{e9}@Alex) @\u{c9}quipe",
+            &[record("team:6", "@\u{c9}quipe")],
+        );
+        assert_eq!(unicode[0].label, "@\u{c9}quipe");
+        let aliases = vec![
+            record("person", "@Alex (person)"),
+            record("team:5", "@Alex (team:5)"),
+        ];
+        assert_eq!(
+            native_mentions("@Alex (team:5) @Alex (person)", &aliases).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn native_save_canonicalizes_only_surviving_associations_and_keeps_markdown_raw() {
+        let text = "**raw** @Alex (team:5) <literal>\nnext";
+        let records = vec![Mention {
+            start: 8,
+            end: 22,
+            id: "team:5".into(),
+            label: "@Alex (team:5)".into(),
+        }];
+        let canonical = |id: &str| (id == "team:5").then(|| "Alex & Team".to_owned());
+        let markdown = native_source(text, &records, false, canonical).unwrap();
+        assert_eq!(
+            markdown,
+            "**raw** <span data-type=\"mention\" data-id=\"team:5\">@Alex &amp; Team</span> <literal>\nnext"
+        );
+        let plain = native_source(text, &records, true, canonical).unwrap();
+        assert!(plain.starts_with("<p>**raw** <span"));
+        assert!(plain.ends_with(" &lt;literal&gt;<br>next</p>"));
+        assert!(native_source(text, &records, false, |_| None).is_none());
+        assert_eq!(
+            native_source("@Aex", &records, false, |_| None).as_deref(),
+            Some("@Aex")
+        );
+    }
+    #[test]
+    fn legacy_display_text_provenance_preserves_styles_and_excludes_new_characters() {
+        let source = "<p>**old** <strong>bold</strong> <code>**code**</code> <a href=\"https://example.test\">link</a></p>";
+        let protected = accepted_editor_html(source);
+        assert!(protected.contains("<span data-type=\"acceptedText\">**old** </span>"));
+        assert!(
+            protected.contains("<strong><span data-type=\"acceptedText\">bold</span></strong>")
+        );
+        assert!(protected.contains("<code>**code**</code>"));
+        assert!(protected.contains("<a href=\"https://example.test\">link</a>"));
+        let (mut text, mut marks, mentions) = from_html(&protected);
+        adjust(&mut marks, 3..3, 3);
+        text.insert_str(3, "new");
+        assert!(
+            !marks
+                .iter()
+                .any(|mark| mark.kind == MarkKind::AcceptedText && mark.start < 6 && mark.end > 3)
+        );
+        assert!(marks.iter().any(|mark| mark.kind == MarkKind::Bold));
+        let encoded = html(&text, &marks, &mentions);
+        let (recovered, restored, _) = from_html(&encoded);
+        assert_eq!(recovered, text);
+        for (offset, _) in text.char_indices() {
+            assert_eq!(
+                marks.iter().any(|mark| mark.kind == MarkKind::AcceptedText
+                    && mark.start <= offset
+                    && offset < mark.end),
+                restored
+                    .iter()
+                    .any(|mark| mark.kind == MarkKind::AcceptedText
+                        && mark.start <= offset
+                        && offset < mark.end)
+            );
+        }
+        assert!(restored.iter().any(|mark| mark.kind == MarkKind::Bold));
+        assert!(!MarkKind::AcceptedText.accepts_new_text());
+    }
+
+    #[test]
+    fn mention_string_identities_and_legacy_uuid_journals_remain_exact() {
+        let legacy =
+            r#"{"start":0,"end":6,"id":"00000000-0000-0000-0000-000000000005","label":"@Alice"}"#;
+        let mention: Mention = serde_json::from_str(legacy).unwrap();
+        assert_eq!(mention.id, Uuid::from_u128(5).to_string());
+        for id in [
+            "team:00000000-0000-0000-0000-000000000005",
+            "pal",
+            "monday:team:5",
+            "old\"&id",
+        ] {
+            let mentions = vec![Mention {
+                start: 0,
+                end: 8,
+                id: id.into(),
+                label: "@Support".into(),
+            }];
+            let source = html("@Support", &[], &mentions);
+            assert!(source.contains("data-label=\"Support\""));
+            assert_eq!(from_html(&source).2[0].id, id);
+        }
+    }
     #[test]
     fn changing_size_replaces_only_the_selected_interval_and_repeating_it_keeps_the_size() {
         let mut marks = vec![Mark {
@@ -517,7 +922,7 @@ mod tests {
         let mentions = vec![Mention {
             start: 3,
             end: 9,
-            id: Uuid::from_u128(5),
+            id: Uuid::from_u128(5).to_string(),
             label: "@Alice".into(),
         }];
         let source = html(body, &marks, &mentions);

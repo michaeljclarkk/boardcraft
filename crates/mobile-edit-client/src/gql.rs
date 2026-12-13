@@ -479,6 +479,10 @@ fn build(
             &[("boardId", "UUID!"), ("viewId", "UUID!"), ("input", "String!")], &[],
             Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?})),
         ),
+        ("POST", ["navigation", "conversations", board, item, "email"]) => call(
+            "issueItemUpdateEmailAddress", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!")], &[],
+            Some(json!({"boardId":board,"itemId":item})),
+        ),
         ("GET", ["navigation", "conversations", board, item]) => call(
             "itemConversation", "query", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("offset", "Int!")], &[],
             Some(json!({"boardId":board,"itemId":item,"offset":query.int("offset", 0)?})),
@@ -638,6 +642,11 @@ fn build(
         ("GET", ["navigation", "events", "items", board, item]) => {
             item_read(board, item, "mainTableItem")
         }
+        ("GET", ["navigation", "captured-activity", board, item]) => call(
+            "capturedItemActivity", "query",
+            &[("boardId","UUID!"),("itemId","UUID!"),("offset","Int!"),("search","String!")], &[],
+            Some(json!({"boardId":board,"itemId":item,"offset":query.int("offset",0)?,"search":query.get("search").unwrap_or_default()})),
+        ),
         ("GET", ["navigation", "activity", board]) => call(
             "boardActivity",
             "query",
@@ -1389,7 +1398,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "users" => Some("{id username email role active teams}"),
         "boardFileColumn" | "itemFiles" => Some(FILE_PAGE),
         "itemConversation" | "saveItemPost" | "changeItemPost" => Some(
-            "{boardId itemId itemRevision totalCount offset hasMore canWrite posts{id parentId authorId authorName body bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned canEdit reactions{kind count selected}}}",
+            "{boardId itemId itemRevision totalCount offset hasMore canWrite mentionTargets{id label kind canMention} posts{id parentId authorId authorName body html bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned canEdit reactions{kind count selected}}}",
         ),
         "submitBoardForm" => Some(
             "{submissionId boardId viewId itemId formRevision successTitle successMessage submitAgain}",
@@ -1402,6 +1411,9 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "automationHistory" => Some(AUTOMATION_HISTORY),
         "notificationInbox" => Some(INBOX),
         "markNotificationRead" => Some(NOTIFICATION),
+        "capturedItemActivity" => Some(
+            "{boardId itemId offset search hasMore totalCount capturedAt notice entries{id actorName occurredAt localDate localTime description columnName previousValue currentValue}}",
+        ),
         "itemActivity" | "boardActivity" => Some(ACTIVITY),
         "connectionPreview" => Some(CONNECTION_PREVIEW),
         "connectionBoards" => Some("{items{id name workspaceName} hasMore}"),

@@ -825,6 +825,22 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0081_update_composer.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (81)", &[])?;
     }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=82", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0082_post_rendered_content.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (82)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=83", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!(
+            "../migrations/0083_item_captured_activity.sql"
+        ))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (83)", &[])?;
+    }
     tx.commit()
 }
 

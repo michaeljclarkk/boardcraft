@@ -59,6 +59,8 @@ type ApiResult<E = u16> = Result<(Vec<u8>, Option<ReadMetadata>), E>;
 
 #[derive(Clone)]
 enum ApiError {
+    PostContent(boardcraft_board::store::conversations::content::RenderError),
+    IncomingItemEmailNotConfigured,
     Status(u16),
     ConnectionTextConfirmation,
     DependencyCycle,
@@ -109,6 +111,10 @@ impl ApiError {
     /// HTTP and GraphQL report the same pair; only the envelope differs.
     pub(crate) fn wire(&self) -> (u16, Option<&'static str>) {
         match self {
+            Self::PostContent(error) => (422, Some(error.code())),
+            Self::IncomingItemEmailNotConfigured => {
+                (503, Some("incoming_item_email_not_configured"))
+            }
             Self::Status(status) => (*status, None),
             Self::ConnectionTextConfirmation => (422, Some("preserve_connection_text")),
             Self::DependencyCycle => (422, Some("dependency_cycle")),
@@ -683,6 +689,9 @@ fn operation(
             directory::route(db, req, &path, actor())
                 .expect("directory route")
                 .map_err(ApiError::from)
+        }
+        _ if navigation && path.starts_with("/navigation/captured-activity/") => {
+            activity::read_captured_as(db, req, &path, actor()).map_err(ApiError::from)
         }
         _ if navigation && path.starts_with("/navigation/activity/") => {
             activity::read_as(db, req, &path, actor()).map_err(ApiError::from)

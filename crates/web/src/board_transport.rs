@@ -721,6 +721,42 @@ impl BoardTransport for BrowserSessionTransport {
         let s = self.clone();
         Box::pin(async move { session::save_board_form(&s.binding, b, &i, &s.executor).await })
     }
+    fn item_update_email(&self, b: Uuid, i: Uuid) -> BoardFuture<String> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(
+                &s.binding,
+                "POST",
+                &format!("/navigation/conversations/{b}/{i}/email"),
+                None,
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn captured_item_activity(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        offset: u32,
+        search: String,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::CapturedActivityPage> {
+        let s = self.clone();
+        Box::pin(async move {
+            let page: boardcraft_mobile_edit_client::CapturedActivityPage =
+                session::navigation_request(
+                    &s.binding,
+                    "GET",
+                    &boardcraft_mobile_edit_client::captured_activity_path(
+                        board, item, offset, &search,
+                    ),
+                    None,
+                    &s.executor,
+                )
+                .await?;
+            page.checked(board, item, offset, &search)
+        })
+    }
     fn read_conversation(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<ConversationPage> {
         let s = self.clone();
         Box::pin(async move {
@@ -1467,30 +1503,6 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             )
             .await
             .map(drop)
-        })
-    }
-    fn activity(
-        &self,
-        board: Uuid,
-        item: Uuid,
-    ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<ActivityEntry>> {
-        let s = self.clone();
-        Box::pin(async move {
-            let entries: Vec<ActivityEntry> = session::navigation_request(
-                &s.binding,
-                "GET",
-                &format!("/navigation/activity/{board}/{item}"),
-                None,
-                &s.executor,
-            )
-            .await?;
-            if entries
-                .iter()
-                .any(|entry| entry.id.is_nil() || entry.board_id != board || entry.item_id != item)
-            {
-                return Err(EditError::HostFault);
-            }
-            Ok(entries)
         })
     }
     fn board_activity(

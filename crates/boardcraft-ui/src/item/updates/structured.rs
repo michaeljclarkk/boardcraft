@@ -10,6 +10,110 @@ pub(super) struct Document {
     pub active: Uuid,
 }
 
+pub(super) struct ClipboardSlice {
+    pub text: String,
+    pub html: String,
+}
+
+fn clipboard_context(tag: &str, attrs: &str) -> Option<(&'static str, serde_json::Value)> {
+    let source = format!("{tag}{attrs}");
+    let attr = |name| composer::attribute(&source, name);
+    let default = serde_json::Value::Null;
+    Some(match tag {
+        "ul" if attr("data-type") == Some("taskList") => ("taskList", default),
+        "ul" => ("bulletList", default),
+        "ol" => {
+            let start = attr("start")
+                .and_then(|n| n.parse::<i64>().ok())
+                .unwrap_or(1);
+            let kind = attr("type");
+            (
+                "orderedList",
+                if start == 1 && kind.is_none() {
+                    default
+                } else {
+                    serde_json::json!({"start":start,"type":kind})
+                },
+            )
+        }
+        "li" if attr("data-type") == Some("taskItem") => (
+            "taskItem",
+            if attr("data-checked").is_some_and(|checked| checked.is_empty() || checked == "true") {
+                serde_json::json!({"checked":true})
+            } else {
+                default
+            },
+        ),
+        "li" => ("listItem", default),
+        "blockquote" => ("blockquote", default),
+        "table" => ("table", default),
+        "tr" => ("tableRow", default),
+        "td" | "th" => {
+            let colspan = attr("colspan")
+                .and_then(|n| n.parse::<u32>().ok())
+                .unwrap_or(1);
+            let rowspan = attr("rowspan")
+                .and_then(|n| n.parse::<u32>().ok())
+                .unwrap_or(1);
+            let widths = attr("colwidth").map(|value| {
+                value
+                    .split(',')
+                    .filter_map(|n| n.parse::<u32>().ok())
+                    .collect::<Vec<_>>()
+            });
+            (
+                if tag == "th" {
+                    "tableHeader"
+                } else {
+                    "tableCell"
+                },
+                if colspan == 1 && rowspan == 1 && widths.is_none() {
+                    default
+                } else {
+                    serde_json::json!({"colspan":colspan,"rowspan":rowspan,"colwidth":widths})
+                },
+            )
+        }
+        _ => return None,
+    })
+}
+
+fn clipboard_html(node: &Node) -> String {
+    match node {
+        Node::Container {
+            tag,
+            attrs,
+            children,
+        } => {
+            let inner = children.iter().map(clipboard_html).collect::<String>();
+            if tag == "table" {
+                format!("<table{attrs}><tbody>{inner}</tbody></table>")
+            } else if tag == "li"
+                && composer::attribute(&format!("li{attrs}"), "data-type") == Some("taskItem")
+            {
+                let checked =
+                    if composer::attribute(&format!("li{attrs}"), "data-checked") == Some("true") {
+                        " checked=\"checked\""
+                    } else {
+                        ""
+                    };
+                format!(
+                    "<li{attrs}><label contenteditable=\"false\"><input type=\"checkbox\"{checked}><span></span></label><div>{inner}</div></li>"
+                )
+            } else {
+                format!("<{tag}{attrs}>{inner}</{tag}>")
+            }
+        }
+        Node::Text {
+            tag, attrs, inner, ..
+        } => {
+            let tag = if tag == "div" { "p" } else { tag };
+            format!("<{tag}{attrs}>{inner}</{tag}>")
+        }
+        Node::Atom(source) => source.clone(),
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum Node {
     Text {
@@ -92,6 +196,750 @@ impl Node {
 }
 
 impl Document {
+    pub fn native_display(source: &str) -> String {
+        fn inline(inner: &str, header: bool, pre: bool) -> String {
+            let (text, marks, mentions) = composer::from_html(inner);
+            let mut value = String::new();
+            let mut offsets = std::collections::BTreeMap::new();
+            for (offset, ch) in text.char_indices() {
+                offsets.insert(offset, value.len());
+                let ch = if ch == '\u{a0}' { ' ' } else { ch };
+                if pre || !matches!(ch, ' ' | '\t' | '\r' | '\n' | '\u{c}' | '\u{b}') {
+                    value.push(ch);
+                } else if !value.is_empty() && !value.ends_with(' ') {
+                    value.push(' ');
+                }
+            }
+            if !pre {
+                while value.ends_with(' ') {
+                    value.pop();
+                }
+            }
+            offsets.insert(text.len(), value.len());
+            let at = |offset| {
+                offsets
+                    .get(&offset)
+                    .copied()
+                    .unwrap_or(value.len())
+                    .min(value.len())
+            };
+            let mut marks = marks
+                .into_iter()
+                .filter(|mark| {
+                    matches!(
+                        mark.kind,
+                        composer::MarkKind::Bold
+                            | composer::MarkKind::Italic
+                            | composer::MarkKind::Underline
+                            | composer::MarkKind::Strike
+                            | composer::MarkKind::Code
+                            | composer::MarkKind::Link(_)
+                    )
+                })
+                .filter_map(|mark| {
+                    let start = at(mark.start);
+                    let end = at(mark.end);
+                    (start < end).then(|| composer::Mark {
+                        start,
+                        end,
+                        kind: mark.kind,
+                    })
+                })
+                .collect::<Vec<_>>();
+            if header && !value.is_empty() {
+                marks.push(composer::Mark {
+                    start: 0,
+                    end: value.len(),
+                    kind: composer::MarkKind::Bold,
+                });
+            }
+            let mentions = mentions
+                .into_iter()
+                .filter_map(|mention| {
+                    let start = at(mention.start);
+                    let end = at(mention.end);
+                    (start < end).then(|| composer::Mention {
+                        start,
+                        end,
+                        label: value[start..end].to_owned(),
+                        ..mention
+                    })
+                })
+                .collect::<Vec<_>>();
+            let html = composer::html(&value, &marks, &mentions);
+            html[3..html.len() - 4].to_owned()
+        }
+        fn render(node: &Node, prefix: Option<&str>, header: bool) -> String {
+            match node {
+                Node::Text { tag, inner, .. } => {
+                    let kind = if matches!(tag.as_str(), "h1" | "h2" | "h3" | "pre") {
+                        tag.as_str()
+                    } else {
+                        "p"
+                    };
+                    let content = inline(inner, header, tag == "pre");
+                    format!(
+                        "<{kind}>{}{content}</{kind}>",
+                        prefix.map(composer::escape).unwrap_or_default()
+                    )
+                }
+                Node::Container {
+                    tag,
+                    attrs,
+                    children,
+                } if matches!(tag.as_str(), "ul" | "ol") => {
+                    let start = composer::attribute(&format!("ol{attrs}"), "start")
+                        .and_then(|n| n.parse::<i64>().ok())
+                        .unwrap_or(1);
+                    let task =
+                        composer::attribute(&format!("ul{attrs}"), "data-type") == Some("taskList");
+                    if task {
+                        format!(
+                            "<ul data-type=\"taskList\">{}</ul>",
+                            children
+                                .iter()
+                                .map(|child| render(child, None, header))
+                                .collect::<String>()
+                        )
+                    } else {
+                        children
+                            .iter()
+                            .enumerate()
+                            .map(|(index, child)| {
+                                render(
+                                    child,
+                                    Some(&if tag == "ol" {
+                                        format!("{}.  ", start + index as i64)
+                                    } else {
+                                        "•  ".into()
+                                    }),
+                                    header,
+                                )
+                            })
+                            .collect()
+                    }
+                }
+                Node::Container {
+                    tag,
+                    attrs,
+                    children,
+                } if tag == "li" => {
+                    let content = children
+                        .iter()
+                        .enumerate()
+                        .map(|(index, child)| {
+                            render(child, if index == 0 { prefix } else { None }, header)
+                        })
+                        .collect::<String>();
+                    if composer::attribute(&format!("li{attrs}"), "data-type") == Some("taskItem") {
+                        format!(
+                            "<li data-type=\"taskItem\" data-checked=\"{}\">{content}</li>",
+                            composer::attribute(&format!("li{attrs}"), "data-checked")
+                                == Some("true")
+                        )
+                    } else {
+                        content
+                    }
+                }
+                Node::Container { tag, children, .. } if tag == "tr" => {
+                    let cells = children
+                        .iter()
+                        .map(|cell| {
+                            let bold = matches!(cell,Node::Container{tag,..}if tag=="th");
+                            let source = cell.source(None);
+                            inline(&source, bold, false)
+                        })
+                        .collect::<Vec<_>>();
+                    format!("<p>{}</p>", cells.join(" · "))
+                }
+                Node::Container { tag, children, .. } => {
+                    let inner = children
+                        .iter()
+                        .map(|child| render(child, prefix, header))
+                        .collect::<String>();
+                    if tag == "blockquote" {
+                        format!("<blockquote>{inner}</blockquote>")
+                    } else {
+                        inner
+                    }
+                }
+                Node::Atom(source) if source.trim_start().starts_with("<hr") => "<hr>".into(),
+                Node::Atom(_) => String::new(),
+            }
+        }
+        Self::new(source)
+            .nodes
+            .iter()
+            .map(|node| render(node, None, false))
+            .collect()
+    }
+    pub fn clipboard_slice(
+        &self,
+        start: (Uuid, usize),
+        end: (Uuid, usize),
+    ) -> Option<ClipboardSlice> {
+        let blocks = self.blocks();
+        let first = blocks.iter().position(|(id, _)| *id == start.0)?;
+        let last = blocks.iter().position(|(id, _)| *id == end.0)?;
+        if (first, start.1) >= (last, end.1) {
+            return None;
+        }
+        let mut text = Vec::new();
+        let mut started = false;
+        let mut finished = false;
+        fn clip(
+            node: &Node,
+            blocks: &[(Uuid, usize)],
+            first: usize,
+            last: usize,
+            start: (Uuid, usize),
+            end: (Uuid, usize),
+            started: &mut bool,
+            finished: &mut bool,
+            text: &mut Vec<String>,
+        ) -> Option<Node> {
+            match node {
+                Node::Text {
+                    id,
+                    tag,
+                    attrs,
+                    inner,
+                } => {
+                    let index = blocks.iter().position(|(key, _)| key == id)?;
+                    if index < first || index > last {
+                        return None;
+                    }
+                    let (value, marks, mentions) = composer::from_html(inner);
+                    let range = (if index == first { start.1 } else { 0 })..if index == last {
+                        end.1
+                    } else {
+                        value.len()
+                    };
+                    let selected = value.get(range.clone())?;
+                    text.push(selected.to_owned());
+                    *started = true;
+                    *finished = index == last;
+                    Some(Node::Text {
+                        id: *id,
+                        tag: tag.clone(),
+                        attrs: attrs.clone(),
+                        inner: composer::fragment(&value, &marks, &mentions, range),
+                    })
+                }
+                Node::Container {
+                    tag,
+                    attrs,
+                    children,
+                } => {
+                    let children = children
+                        .iter()
+                        .filter_map(|child| {
+                            clip(
+                                child, blocks, first, last, start, end, started, finished, text,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    (!children.is_empty()).then(|| Node::Container {
+                        tag: tag.clone(),
+                        attrs: attrs.clone(),
+                        children,
+                    })
+                }
+                Node::Atom(source) => (*started && !*finished).then(|| Node::Atom(source.clone())),
+            }
+        }
+        let mut nodes = self
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                clip(
+                    node,
+                    &blocks,
+                    first,
+                    last,
+                    start,
+                    end,
+                    &mut started,
+                    &mut finished,
+                    &mut text,
+                )
+            })
+            .collect::<Vec<_>>();
+        fn depth(node: &Node, key: Uuid, level: usize) -> Option<usize> {
+            match node {
+                Node::Text { id, .. } if *id == key => Some(level + 1),
+                Node::Container { tag, children, .. } => children.iter().find_map(|child| {
+                    depth(
+                        child,
+                        key,
+                        level + usize::from(!matches!(tag.as_str(), "tbody" | "thead" | "tfoot")),
+                    )
+                }),
+                _ => None,
+            }
+        }
+        fn flatten_dom(nodes: Vec<Node>) -> Vec<Node> {
+            nodes
+                .into_iter()
+                .flat_map(|node| match node {
+                    Node::Container {
+                        tag,
+                        attrs,
+                        children,
+                    } => {
+                        let children = flatten_dom(children);
+                        if matches!(tag.as_str(), "tbody" | "thead" | "tfoot") {
+                            children
+                        } else {
+                            vec![Node::Container {
+                                tag,
+                                attrs,
+                                children,
+                            }]
+                        }
+                    }
+                    other => vec![other],
+                })
+                .collect()
+        }
+        nodes = flatten_dom(nodes);
+        let mut open_start = self.nodes.iter().find_map(|node| depth(node, start.0, 0))?;
+        let mut open_end = self.nodes.iter().find_map(|node| depth(node, end.0, 0))?;
+        let mut context = Vec::<serde_json::Value>::new();
+        while open_start > 1 && open_end > 1 && nodes.len() == 1 {
+            let Node::Container {
+                tag,
+                attrs,
+                children,
+            } = &nodes[0]
+            else {
+                break;
+            };
+            if children.len() != 1 {
+                break;
+            }
+            let Some((name, attributes)) = clipboard_context(tag, attrs) else {
+                break;
+            };
+            context.push(name.into());
+            context.push(attributes);
+            nodes = children.clone();
+            open_start -= 1;
+            open_end -= 1;
+        }
+        let mut html = nodes.iter().map(clipboard_html).collect::<String>();
+        let first_tag = html
+            .strip_prefix('<')?
+            .split(|ch: char| ch.is_whitespace() || ch == '>')
+            .next()?;
+        let wrappers: &[&str] = match first_tag {
+            "td" | "th" => &["table", "tbody", "tr"],
+            "tr" => &["table", "tbody"],
+            "tbody" | "thead" | "tfoot" | "colgroup" => &["table"],
+            "col" => &["table", "colgroup"],
+            _ => &[],
+        };
+        for tag in wrappers.iter().rev() {
+            html = format!("<{tag}>{html}</{tag}>");
+        }
+        let slice = format!(
+            "{open_start} {open_end}{} {}",
+            if wrappers.is_empty() {
+                String::new()
+            } else {
+                format!(" -{}", wrappers.len())
+            },
+            serde_json::to_string(&context).ok()?
+        );
+        let mut quote = None;
+        let end = html.char_indices().find_map(|(index, ch)| {
+            if matches!(ch, '\'' | '"') {
+                if quote == Some(ch) {
+                    quote = None;
+                } else if quote.is_none() {
+                    quote = Some(ch);
+                }
+            }
+            (ch == '>' && quote.is_none()).then_some(index)
+        })?;
+        html.insert_str(
+            end,
+            &format!(" data-pm-slice=\"{}\"", composer::escape(&slice)),
+        );
+        Some(ClipboardSlice {
+            text: text.join("\n\n"),
+            html,
+        })
+    }
+    pub fn finish_transaction(&mut self) {
+        if !matches!(self.nodes.last(), Some(Node::Text { tag, .. }) if tag == "p") {
+            self.nodes.push(Node::paragraph(String::new()));
+        }
+    }
+    /// Insert a clipboard slice into the active block. Inline ends join the
+    /// surrounding paragraph; lists/tables remain native document containers.
+    pub fn paste(&mut self, range: std::ops::Range<usize>, source: &str) -> Option<usize> {
+        let (text, marks, mentions) = self.active_content();
+        if range.start > range.end
+            || !text.is_char_boundary(range.start)
+            || !text.is_char_boundary(range.end)
+        {
+            return None;
+        }
+        let left = composer::fragment(&text, &marks, &mentions, 0..range.start);
+        let right = composer::fragment(&text, &marks, &mentions, range.end..text.len());
+        let mut inserted = parse(source);
+        if inserted.is_empty() {
+            return Some(range.start);
+        }
+        let mut caret_block = inserted.iter().rev().find_map(last_block);
+        let mut caret = caret_block
+            .and_then(|id| inserted.iter().find_map(|node| node.find(id)))
+            .and_then(|node| match node {
+                Node::Text { inner, .. } => Some(composer::from_html(inner).0.len()),
+                _ => None,
+            })
+            .unwrap_or(0);
+        let merge_left = matches!(inserted.first(), Some(Node::Text{tag,..}) if tag=="p");
+        let merge_right = matches!(inserted.last(), Some(Node::Text{tag,..}) if tag=="p");
+        if merge_left {
+            if let Some(Node::Text { id, inner, .. }) = inserted.first_mut() {
+                if Some(*id) == caret_block {
+                    caret += range.start;
+                }
+                *inner = format!("{left}{inner}");
+            }
+        } else if !left.is_empty() {
+            inserted.insert(0, Node::paragraph(left));
+        }
+        if merge_right {
+            if let Some(Node::Text { inner, .. }) = inserted.last_mut() {
+                inner.push_str(&right);
+            }
+        } else if !right.is_empty() || caret_block.is_none() {
+            let paragraph = Node::paragraph(right);
+            if caret_block.is_none() {
+                caret_block = paragraph.first();
+                caret = 0;
+            }
+            inserted.push(paragraph);
+        }
+        fn replace(
+            nodes: &mut Vec<Node>,
+            active: Uuid,
+            replacement: &mut Option<Vec<Node>>,
+        ) -> bool {
+            for index in 0..nodes.len() {
+                match &mut nodes[index] {
+                    Node::Text { id, .. } if *id == active => {
+                        nodes.splice(index..index + 1, replacement.take().unwrap());
+                        return true;
+                    }
+                    Node::Container { children, .. } => {
+                        if replace(children, active, replacement) {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        if replace(&mut self.nodes, self.active, &mut Some(inserted)) {
+            self.active = caret_block?;
+            self.finish_transaction();
+            Some(caret)
+        } else {
+            None
+        }
+    }
+
+    pub fn insert_media(&mut self, left: String, right: String, source: String) {
+        fn insert(
+            nodes: &mut Vec<Node>,
+            active: Uuid,
+            left: &str,
+            right: &str,
+            source: &str,
+        ) -> Option<Uuid> {
+            for index in 0..nodes.len() {
+                match &mut nodes[index] {
+                    Node::Text { id, inner, .. } if *id == active => {
+                        *inner = left.to_owned();
+                        let paragraph = Node::paragraph(right.to_owned());
+                        let next = paragraph.first().unwrap();
+                        nodes.splice(
+                            index + 1..index + 1,
+                            [Node::Atom(source.to_owned()), paragraph],
+                        );
+                        return Some(next);
+                    }
+                    Node::Container { children, .. } => {
+                        if let Some(next) = insert(children, active, left, right, source) {
+                            return Some(next);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        if let Some(next) = insert(&mut self.nodes, self.active, &left, &right, &source) {
+            self.active = next;
+        }
+    }
+
+    pub fn media_ids(&self) -> Vec<Uuid> {
+        fn walk(nodes: &[Node], ids: &mut Vec<Uuid>) {
+            for node in nodes {
+                match node {
+                    Node::Atom(source) => {
+                        if let Some(id) = composer::attribute(source, "data-reference-attachment")
+                            .and_then(|id| id.parse().ok())
+                        {
+                            ids.push(id);
+                        }
+                    }
+                    Node::Container { children, .. } => walk(children, ids),
+                    _ => {}
+                }
+            }
+        }
+        let mut ids = Vec::new();
+        walk(&self.nodes, &mut ids);
+        ids
+    }
+
+    pub fn media_width(&mut self, id: Uuid, width: u16) -> bool {
+        fn walk(nodes: &mut [Node], id: Uuid, width: u16) -> bool {
+            for node in nodes {
+                match node {
+                    Node::Atom(source)
+                        if composer::attribute(source, "data-reference-attachment")
+                            .is_some_and(|value| value == id.to_string()) =>
+                    {
+                        let Some(start) = source.find("<img") else {
+                            return false;
+                        };
+                        let Some(end) = tag_end(&source[start..]).map(|end| start + end) else {
+                            return false;
+                        };
+                        let attrs = set_attribute(
+                            &source[start + 4..end],
+                            "width",
+                            &width.clamp(160, 1200).to_string(),
+                        );
+                        source.replace_range(start + 4..end, &attrs);
+                        return true;
+                    }
+                    Node::Container { children, .. } => {
+                        if walk(children, id, width) {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        walk(&mut self.nodes, id, width)
+    }
+
+    pub fn remove_media(&mut self, id: Uuid) -> bool {
+        fn walk(nodes: &mut Vec<Node>, id: Uuid) -> bool {
+            if let Some(index)=nodes.iter().position(|node|matches!(node,Node::Atom(source) if composer::attribute(source,"data-reference-attachment").is_some_and(|value|value==id.to_string()))) {
+                nodes.remove(index);return true;
+            }
+            for node in nodes {
+                if let Node::Container { children, .. } = node {
+                    if walk(children, id) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        walk(&mut self.nodes, id)
+    }
+
+    pub fn blocks(&self) -> Vec<(Uuid, usize)> {
+        fn walk(nodes: &[Node], blocks: &mut Vec<(Uuid, usize)>) {
+            for node in nodes {
+                match node {
+                    Node::Text { id, inner, .. } => {
+                        blocks.push((*id, composer::from_html(inner).0.len()))
+                    }
+                    Node::Container { children, .. } => walk(children, blocks),
+                    Node::Atom(_) => {}
+                }
+            }
+        }
+        let mut blocks = Vec::new();
+        walk(&self.nodes, &mut blocks);
+        blocks
+    }
+
+    pub fn content(
+        &self,
+        id: Uuid,
+    ) -> Option<(String, Vec<composer::Mark>, Vec<composer::Mention>)> {
+        let Node::Text { inner, .. } = self.nodes.iter().find_map(|node| node.find(id))? else {
+            return None;
+        };
+        Some(composer::from_html(inner))
+    }
+
+    pub fn marks_across(
+        &self,
+        start: (Uuid, usize),
+        end: (Uuid, usize),
+    ) -> Vec<composer::MarkKind> {
+        let Some((left, marks, _)) = self.content(start.0) else {
+            return Vec::new();
+        };
+        if start.1 >= left.len() {
+            return Vec::new();
+        }
+        let Some((_, right, _)) = self.content(end.0) else {
+            return Vec::new();
+        };
+        marks
+            .into_iter()
+            .filter(|mark| {
+                mark.start <= start.1 && mark.end > start.1 && mark.kind.accepts_new_text()
+            })
+            .filter(|mark| {
+                !matches!(mark.kind, composer::MarkKind::Link(_))
+                    || right.iter().any(|other| {
+                        other.start <= end.1 && other.end > end.1 && other.kind == mark.kind
+                    })
+            })
+            .map(|mark| mark.kind)
+            .collect()
+    }
+
+    pub fn replace_blocks(
+        &mut self,
+        start: (Uuid, usize),
+        end: (Uuid, usize),
+        text: &str,
+        insertion_marks: &[composer::MarkKind],
+    ) -> bool {
+        let blocks = self.blocks();
+        let Some(first) = blocks.iter().position(|(id, _)| *id == start.0) else {
+            return false;
+        };
+        let Some(last) = blocks.iter().position(|(id, _)| *id == end.0) else {
+            return false;
+        };
+        if first > last || first == last && start.1 > end.1 {
+            return false;
+        }
+        let Some((left, marks, mentions)) = self.content(start.0) else {
+            return false;
+        };
+        let Some((right, right_marks, right_mentions)) = self.content(end.0) else {
+            return false;
+        };
+        if !left.is_char_boundary(start.1) || !right.is_char_boundary(end.1) {
+            return false;
+        }
+        let suffix = start.1 + text.len();
+        let mut result_marks: Vec<_> = marks
+            .into_iter()
+            .filter_map(|mut mark| {
+                mark.end = mark.end.min(start.1);
+                (mark.start < mark.end).then_some(mark)
+            })
+            .collect();
+        if !text.is_empty() {
+            result_marks.extend(
+                insertion_marks
+                    .iter()
+                    .filter(|kind| kind.accepts_new_text())
+                    .cloned()
+                    .map(|kind| composer::Mark {
+                        start: start.1,
+                        end: suffix,
+                        kind,
+                    }),
+            );
+        }
+        result_marks.extend(right_marks.into_iter().filter_map(|mark| {
+            let from = mark.start.max(end.1);
+            let to = mark.end;
+            (from < to).then(|| composer::Mark {
+                start: suffix + from - end.1,
+                end: suffix + to - end.1,
+                kind: mark.kind,
+            })
+        }));
+        let mut result_mentions: Vec<_> = mentions
+            .into_iter()
+            .filter(|mention| mention.end <= start.1)
+            .collect();
+        result_mentions.extend(
+            right_mentions
+                .into_iter()
+                .filter(|mention| mention.start >= end.1)
+                .map(|mention| composer::Mention {
+                    start: suffix + mention.start - end.1,
+                    end: suffix + mention.end - end.1,
+                    ..mention
+                }),
+        );
+        let combined = format!("{}{}{}", &left[..start.1], text, &right[end.1..]);
+        let source = composer::html(&combined, &result_marks, &result_mentions);
+        let source = source[3..source.len() - 4].to_owned();
+        fn replace(
+            nodes: &mut Vec<Node>,
+            start: Uuid,
+            end: Uuid,
+            source: &str,
+            deleting: &mut bool,
+            finished: &mut bool,
+        ) {
+            nodes.retain_mut(|node| match node {
+                Node::Text { id, inner, .. } if *id == start => {
+                    *inner = source.to_owned();
+                    *deleting = start != end;
+                    *finished = start == end;
+                    true
+                }
+                Node::Text { id, .. } if *id == end && *deleting => {
+                    *deleting = false;
+                    *finished = true;
+                    false
+                }
+                Node::Container { tag, children, .. } => {
+                    if tag == "table"
+                        && *deleting
+                        && !children.iter().any(|node| node.find(end).is_some())
+                    {
+                        return false;
+                    }
+                    replace(children, start, end, source, deleting, finished);
+                    if children.is_empty() && matches!(tag.as_str(), "td" | "th") {
+                        children.push(Node::paragraph(String::new()));
+                    }
+                    !children.is_empty()
+                }
+                _ => !*deleting,
+            });
+        }
+        let mut deleting = false;
+        let mut finished = false;
+        replace(
+            &mut self.nodes,
+            start.0,
+            end.0,
+            &source,
+            &mut deleting,
+            &mut finished,
+        );
+        self.active = start.0;
+        finished
+    }
     pub fn new(source: &str) -> Self {
         let mut nodes = parse(source);
         let active = nodes.iter().find_map(Node::first).unwrap_or_else(|| {
@@ -932,6 +1780,192 @@ impl Document {
     }
 }
 
+fn last_block(node: &Node) -> Option<Uuid> {
+    match node {
+        Node::Text { id, .. } => Some(*id),
+        Node::Container { children, .. } => children.iter().rev().find_map(last_block),
+        _ => None,
+    }
+}
+
+/// Clipboard HTML is imported through the editor's schema, never retained as
+/// arbitrary accepted HTML. External image URLs and executable attributes have
+/// no native editor representation.
+pub(super) fn paste_html(source: &str) -> String {
+    let mut result = String::new();
+    let mut rest = source;
+    while !rest.is_empty() {
+        let Some(open) = rest.find('<') else {
+            result.push_str(rest);
+            break;
+        };
+        result.push_str(&rest[..open]);
+        rest = &rest[open..];
+        let Some(end) = tag_end(rest) else {
+            result.push_str(&composer::escape(rest));
+            break;
+        };
+        let header = &rest[1..end];
+        let token = header
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        let closing = token.starts_with('/');
+        let name = token.trim_start_matches('/');
+        if !closing
+            && matches!(
+                name,
+                "script" | "style" | "iframe" | "object" | "svg" | "math" | "template"
+            )
+        {
+            rest = matching_close(rest, end + 1, name).map_or("", |(_, end)| &rest[end..]);
+            continue;
+        }
+        if matches!(
+            name,
+            "p" | "h1"
+                | "h2"
+                | "h3"
+                | "pre"
+                | "blockquote"
+                | "ul"
+                | "ol"
+                | "li"
+                | "table"
+                | "tbody"
+                | "thead"
+                | "tr"
+                | "td"
+                | "th"
+                | "hr"
+                | "span"
+                | "strong"
+                | "b"
+                | "em"
+                | "i"
+                | "u"
+                | "s"
+                | "del"
+                | "strike"
+                | "code"
+                | "a"
+                | "br"
+                | "div"
+                | "img"
+        ) {
+            let attrs = html_attributes(&header[token.len()..]);
+            let attachment = attrs
+                .iter()
+                .find(|(key, _)| key == "data-reference-attachment")
+                .and_then(|(_, value)| value.parse::<Uuid>().ok());
+            if name != "img" || attachment.is_some() {
+                result.push('<');
+                if closing {
+                    result.push('/');
+                }
+                result.push_str(name);
+                if !closing {
+                    for (key, value) in attrs {
+                        let allowed = match key.as_str() {
+                            "href" => {
+                                name == "a"
+                                    && (composer::safe_link(&value)
+                                        || attachment.is_some() && value == "#")
+                            }
+                            "data-reference-attachment" => {
+                                matches!(name, "a" | "img") && attachment.is_some()
+                            }
+                            "alt" | "width" => name == "img" && attachment.is_some(),
+                            "data-type" => {
+                                matches!(value.as_str(), "mention" | "taskList" | "taskItem")
+                            }
+                            "data-id" => name == "span" && !value.is_empty(),
+                            "data-label" | "data-mention-suggestion-char" => name == "span",
+                            "class" => name == "span" && value == "mention",
+                            "data-checked" => {
+                                name == "li" && matches!(value.as_str(), "true" | "false")
+                            }
+                            "dir" => matches!(value.as_str(), "ltr" | "rtl" | "auto"),
+                            "start" => name == "ol" && value.parse::<i64>().is_ok(),
+                            "colspan" | "rowspan" | "colwidth" => {
+                                matches!(name, "td" | "th")
+                                    && value.chars().all(|ch| ch.is_ascii_digit() || ch == ',')
+                            }
+                            "style" => true,
+                            _ => false,
+                        };
+                        if allowed {
+                            let value = if key == "style" {
+                                value
+                                    .split(';')
+                                    .filter_map(|style| {
+                                        let (name, value) = style.split_once(':')?;
+                                        let name = name.trim().to_ascii_lowercase();
+                                        let value = value.trim();
+                                        (matches!(
+                                            name.as_str(),
+                                            "color"
+                                                | "font-size"
+                                                | "font-weight"
+                                                | "font-style"
+                                                | "text-decoration"
+                                                | "text-align"
+                                                | "direction"
+                                        ) && !value.contains(['<', '>', '"', '\'', '(', ')'])
+                                            && !value.to_ascii_lowercase().contains("url"))
+                                        .then(|| format!("{name}:{value}"))
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(";")
+                            } else {
+                                value
+                            };
+                            result.push_str(&format!(" {key}=\"{}\"", composer::escape(&value)));
+                        }
+                    }
+                }
+                result.push('>');
+            }
+        }
+        rest = &rest[end + 1..];
+    }
+    result
+}
+
+fn html_attributes(mut source: &str) -> Vec<(String, String)> {
+    let mut attrs = Vec::new();
+    while !source.trim_start().is_empty() {
+        source = source.trim_start();
+        let end = source
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, '=' | '/'))
+            .unwrap_or(source.len());
+        if end == 0 {
+            break;
+        }
+        let key = source[..end].to_ascii_lowercase();
+        source = source[end..].trim_start();
+        if !source.starts_with('=') {
+            continue;
+        }
+        source = source[1..].trim_start();
+        let value;
+        if let Some(quote) = source.chars().next().filter(|ch| matches!(ch, '\'' | '"')) {
+            source = &source[1..];
+            let end = source.find(quote).unwrap_or(source.len());
+            value = composer::unescape(&source[..end]);
+            source = source.get(end + 1..).unwrap_or("");
+        } else {
+            let end = source.find(char::is_whitespace).unwrap_or(source.len());
+            value = composer::unescape(&source[..end]);
+            source = &source[end..];
+        }
+        attrs.push((key, value));
+    }
+    attrs
+}
+
 fn remove_attribute(attrs: &str, key: &str) -> String {
     let mut result = attrs.to_owned();
     for quote in ['"', '\''] {
@@ -1171,6 +2205,83 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_slice_preserves_open_context_marks_mentions_and_plain_block_separators() {
+        let document = Document::new(
+            "<blockquote><ol start=\"3\"><li><p><strong>Before</strong> <span data-type=\"mention\" data-id=\"team:5\">@Team</span></p><p><span style=\"font-size:28px\">After</span></p></li></ol></blockquote>",
+        );
+        let blocks = document.blocks();
+        let slice = document
+            .clipboard_slice((blocks[0].0, 2), (blocks[1].0, 3))
+            .unwrap();
+        assert_eq!(slice.text, "fore @Team\n\nAft");
+        assert!(slice.html.contains("<strong>fore</strong>"));
+        assert!(slice.html.contains("data-id=\"team:5\""));
+        assert!(slice.html.contains("font-size:28px"));
+        let header = slice.html.split('>').next().unwrap();
+        assert!(header.contains("data-pm-slice=\"2 2 "));
+        assert!(header.contains("&quot;blockquote&quot;"));
+        assert!(header.contains("&quot;orderedList&quot;"));
+        assert!(header.contains("&quot;start&quot;:3"));
+        assert!(slice.html.contains("<p><strong>fore</strong>"));
+        let imported = paste_html(&slice.html);
+        assert!(imported.contains("data-id=\"team:5\""));
+        assert!(!imported.contains("data-pm-slice"));
+        assert!(
+            document
+                .clipboard_slice((blocks[0].0, 2), (blocks[0].0, 2))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn clipboard_slice_keeps_table_wrappers_for_cross_cell_content() {
+        let document = Document::new(
+            "<table><tbody><tr><th><p>Head</p></th><td colspan=\"2\"><p>Value</p></td></tr></tbody></table>",
+        );
+        let blocks = document.blocks();
+        let slice = document
+            .clipboard_slice((blocks[0].0, 1), (blocks[1].0, 3))
+            .unwrap();
+        assert_eq!(slice.text, "ead\n\nVal");
+        assert!(slice.html.starts_with("<table data-pm-slice=\"3 3 -2 "));
+        assert!(slice.html.contains(
+            "<tbody><tr><th><p>ead</p></th><td colspan=\"2\"><p>Val</p></td></tr></tbody>"
+        ));
+    }
+
+    #[test]
+    fn native_display_projects_bounded_typography_and_flattens_table_cells() {
+        let projected = Document::native_display(
+            "<h1>Title</h1><p>  Normal <span style=\"font-size:28px;color:#ff0000\"><strong>Huge</strong></span>  </p><table><tr><th><p>A</p></th><td><p>B</p></td></tr></table><img data-reference-attachment=\"file\"><ul><li><p>First</p></li></ul>",
+        );
+        assert!(projected.contains("<h1>Title</h1>"));
+        assert!(projected.contains("<p>Normal <strong>Huge</strong></p>"));
+        assert!(projected.contains("<strong>A</strong> · B"));
+        assert!(projected.contains("•  First"));
+        assert!(!projected.contains("font-size"));
+        assert!(!projected.contains("color:"));
+        assert!(!projected.contains("<table"));
+        assert!(!projected.contains("<img"));
+    }
+
+    #[test]
+    fn clipboard_html_imports_schema_content_without_remote_sources_or_executable_nodes() {
+        let source = "<p onclick='bad()'><strong>Safe</strong><script>bad()</script><img src='https://remote.invalid/image.png'><span style='font-size:28px;color:#ff0000;background-image:url(bad)'>Huge</span></p><table><tr><td colspan='2' onmouseover='bad()'><p>Cell</p></td></tr></table>";
+        let imported = paste_html(source);
+        assert_eq!(
+            imported,
+            "<p><strong>Safe</strong><span style=\"font-size:28px;color:#ff0000\">Huge</span></p><table><tr><td colspan=\"2\"><p>Cell</p></td></tr></table>"
+        );
+        let mut document = Document::new("<p><em>BeforeAfter</em></p>");
+        let caret = document.paste(6..6, &imported).unwrap();
+        assert_eq!(caret, 4);
+        let source = saved(&document);
+        assert!(source.starts_with("<p><em>Before</em><strong>Safe</strong>"));
+        assert!(source.ends_with("</table><p><em>After</em></p>"));
+        assert!(source.contains("<td colspan=\"2\"><p>Cell</p></td>"));
+    }
+
+    #[test]
     fn leading_inline_fragment_never_absorbs_following_tables_and_lists() {
         for lead in [
             "<strong>Lead</strong>",
@@ -1370,7 +2481,10 @@ mod tests {
         assert!(saved(&document).contains(
             "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"true\">"
         ));
-        assert_eq!(document.active_content().2[0].id, Uuid::from_u128(3));
+        assert_eq!(
+            document.active_content().2[0].id,
+            Uuid::from_u128(3).to_string()
+        );
         assert!(document.indent_list(true));
         assert_eq!(saved(&document), source);
     }

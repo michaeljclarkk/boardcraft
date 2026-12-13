@@ -500,8 +500,8 @@ mod tests {
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
     use boardcraft_mobile_edit_client::{
-        ActivityEntry, BoardRecord, DirectoryUser, EditError, NotificationInbox, QuickSearchKind,
-        QuickSearchPage, QuickSearchRow,
+        BoardRecord, DirectoryUser, EditError, NotificationInbox, QuickSearchKind, QuickSearchPage,
+        QuickSearchRow,
     };
     use gpui_kit::{
         AppContext, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size,
@@ -562,10 +562,6 @@ mod tests {
         }
 
         fn mark_seen(&self, _: Vec<Uuid>) -> WorkspaceFuture<()> {
-            unimplemented!()
-        }
-
-        fn activity(&self, _: Uuid, _: Uuid) -> WorkspaceFuture<Vec<ActivityEntry>> {
             unimplemented!()
         }
 
