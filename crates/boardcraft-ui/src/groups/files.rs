@@ -520,6 +520,7 @@ enum PdfFailure {
 struct Preview {
     file: FileEntry,
     state: PreviewState,
+    original: Option<Arc<Vec<u8>>>,
 }
 
 fn normalize_content_type(value: &str) -> String {
@@ -1089,6 +1090,8 @@ fn format_zoom(zoom: f32) -> String {
 pub(crate) enum FilesEvent {
     Changed,
     AccessLost(EditError),
+    RemoveFailed(EditError),
+    PreviewClosed,
 }
 impl EventEmitter<FilesEvent> for FilesCell {}
 
@@ -1119,6 +1122,16 @@ pub(crate) struct FilesCell {
     page: Option<FilePage>,
     preview: Option<Preview>,
     zoom: f32,
+    native_pan: Point<Pixels>,
+    native_pan_start: Option<(Point<Pixels>, Point<Pixels>)>,
+    native_pinch_start: Option<f32>,
+    native_image_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    native_opening: bool,
+    native_open_request: Option<Task<()>>,
+    native_open_leases: Vec<Box<dyn std::any::Any>>,
+    native_fallback: String,
+    native_safe_top: Pixels,
+    native_safe_bottom: Pixels,
     pdf_password: Entity<InputState>,
     pdf_search: Entity<InputState>,
     /// Extracted glyph text and positions; `None` until the background device runs.
@@ -1319,6 +1332,16 @@ impl FilesCell {
             page: None,
             preview: None,
             zoom: 1.,
+            native_pan: Point::default(),
+            native_pan_start: None,
+            native_pinch_start: None,
+            native_image_bounds: Rc::new(std::cell::Cell::new(Bounds::default())),
+            native_opening: false,
+            native_open_request: None,
+            native_open_leases: Vec::new(),
+            native_fallback: String::new(),
+            native_safe_top: px(0.),
+            native_safe_bottom: px(0.),
             pdf_password,
             pdf_search,
             pdf_text: None,
@@ -1393,6 +1416,16 @@ impl FilesCell {
         self.presentation = presentation;
         self.editable = editable;
         self.blocked = blocked;
+        cx.notify();
+    }
+    pub(crate) fn set_preview_safe_area(
+        &mut self,
+        top: Pixels,
+        bottom: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        self.native_safe_top = top.max(px(0.));
+        self.native_safe_bottom = bottom.max(px(0.));
         cx.notify();
     }
     pub(super) fn pending(&self) -> bool {
@@ -1488,21 +1521,524 @@ impl FilesCell {
     /// Open the shared preview dialog directly for one file. The Files manager is
     /// not shown first, so item Files, update and search surfaces reuse the exact
     /// same renderer, zoom, PDF, media and Download behaviour as the board cell.
-    pub(crate) fn open_file(&mut self, file: Uuid, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_file(&mut self, file: &FileEntry, w: &mut Window, cx: &mut Context<Self>) {
         if self.open || self.blocked || !self.available {
             return;
         }
         self.open = true;
         self.standalone = true;
-        self.pending_preview = Some(file);
+        self.pending_preview = Some(file.id);
         self.offset = 0;
-        self.preview = None;
+        self.preview = Some(Preview {
+            file: file.clone(),
+            state: PreviewState::Loading,
+            original: None,
+        });
         self.error = None;
         self.reset_pdf_view(w, cx);
         self.reset_video_surfaces();
         self.load(w, cx);
-        self.show_dialog(w, cx);
+        if self.presentation.is_touch() {
+            self.focus.focus(w, cx);
+            w.dismiss_virtual_keyboard();
+        } else {
+            self.show_dialog(w, cx);
+        }
         cx.notify();
+    }
+    pub(crate) fn native_preview_open(&self) -> bool {
+        self.open && self.standalone && self.presentation.is_touch()
+    }
+
+    pub(crate) fn close_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open = false;
+        self.standalone = false;
+        self.pending_preview = None;
+        self.preview = None;
+        self.request = None;
+        self.reader = None;
+        self.loading = false;
+        self.work = Work::Idle;
+        self.generation = self.generation.wrapping_add(1);
+        self.media_epoch = self.media_epoch.wrapping_add(1);
+        self.audio_request = None;
+        self.video_request = None;
+        self.native_open_request = None;
+        self.native_opening = false;
+        self.native_open_leases.clear();
+        self.native_fallback.clear();
+        self.reset_native_zoom();
+        self.reset_pdf_view(w, cx);
+        self.reset_video_surfaces();
+        cx.emit(FilesEvent::PreviewClosed);
+        cx.notify();
+    }
+
+    fn reset_native_zoom(&mut self) {
+        self.zoom = 1.;
+        self.native_pan = Point::default();
+        self.native_pan_start = None;
+        self.native_pinch_start = None;
+    }
+
+    fn pan_native_image(&mut self, position: Point<Pixels>) {
+        let Some((start, pan)) = self.native_pan_start else {
+            return;
+        };
+        let bounds = self.native_image_bounds.get();
+        let x = bounds.size.width * (self.zoom - 1.) / 2.;
+        let y = bounds.size.height * (self.zoom - 1.) / 2.;
+        self.native_pan = point(
+            (pan.x + position.x - start.x).clamp(-x, x),
+            (pan.y + position.y - start.y).clamp(-y, y),
+        );
+    }
+
+    fn native_image(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(Preview {
+            state: PreviewState::Image(image),
+            ..
+        }) = &self.preview
+        else {
+            return div().into_any_element();
+        };
+        let bounds = self.native_image_bounds.clone();
+        let owner = cx.entity();
+        let gestures = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                let touch = owner.clone();
+                window.on_mouse_event(
+                    move |event: &gpui_kit::TouchDragEvent, phase, window, cx| {
+                        if !phase.bubble() {
+                            return;
+                        }
+                        touch.update(cx, |cell, cx| {
+                            if !cell.native_preview_open() || cell.zoom <= 1. {
+                                return;
+                            }
+                            match event.phase {
+                                TouchPhase::Started
+                                    if hitbox.is_hovered(window) && !window.default_prevented() =>
+                                {
+                                    cell.native_pan_start =
+                                        Some((event.start_position, cell.native_pan));
+                                }
+                                TouchPhase::Moved if cell.native_pan_start.is_some() => {
+                                    cell.pan_native_image(event.position)
+                                }
+                                TouchPhase::Ended | TouchPhase::Cancelled => {
+                                    cell.native_pan_start = None;
+                                }
+                                _ => return,
+                            }
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            cx.notify();
+                        });
+                    },
+                );
+                let motion = owner.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase.bubble() && event.dragging() {
+                        motion.update(cx, |cell, cx| {
+                            if cell.native_preview_open()
+                                && cell.zoom > 1.
+                                && cell.native_pan_start.is_some()
+                            {
+                                cell.pan_native_image(event.position);
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+                let release = owner.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase.bubble() && event.button == MouseButton::Left {
+                        release.update(cx, |cell, _| cell.native_pan_start = None);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+        div()
+            .id("native-file-preview-picture")
+            .test_support()
+            .relative()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .on_prepaint(move |value, _, _| bounds.set(value))
+            .on_click(cx.listener(|cell, event: &gpui_kit::ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    if cell.zoom > 1. {
+                        cell.reset_native_zoom();
+                    } else {
+                        cell.zoom = 2.5;
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_pinch(cx.listener(|cell, event: &gpui_kit::PinchEvent, w, cx| {
+                match event.phase {
+                    TouchPhase::Started => cell.native_pinch_start = Some(cell.zoom),
+                    TouchPhase::Moved => cell.zoom = (cell.zoom * (1. + event.delta)).clamp(1., 5.),
+                    TouchPhase::Cancelled => {
+                        cell.zoom = cell.native_pinch_start.take().unwrap_or(cell.zoom);
+                    }
+                    TouchPhase::Ended => {
+                        cell.native_pinch_start = None;
+                    }
+                }
+                if cell.zoom <= 1. {
+                    cell.native_pan = Point::default();
+                }
+                w.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|cell, event: &MouseDownEvent, _, _| {
+                    if cell.zoom > 1. {
+                        cell.native_pan_start = Some((event.position, cell.native_pan));
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|cell, event: &MouseMoveEvent, _, cx| {
+                if event.dragging() && cell.zoom > 1. {
+                    cell.pan_native_image(event.position);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|cell, _, _, _| {
+                    cell.native_pan_start = None;
+                }),
+            )
+            .child(
+                img(image.source())
+                    .object_fit(ObjectFit::Contain)
+                    .id("column-file-preview-image")
+                    .test_support()
+                    .flex_shrink_0()
+                    .w(gpui_kit::relative(self.zoom))
+                    .h(gpui_kit::relative(self.zoom))
+                    .relative()
+                    .left(self.native_pan.x)
+                    .top(self.native_pan.y),
+            )
+            .child(gestures)
+            .into_any_element()
+    }
+
+    fn native_open_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.native_opening || !self.native_preview_open() {
+            return;
+        }
+        let Some(preview) = &self.preview else {
+            return;
+        };
+        let Some(bytes) = &preview.original else {
+            return;
+        };
+        let id = preview.file.id;
+        let file_name = preview.file.name.clone();
+        let download = session::FileDownload::new(
+            file_name.clone(),
+            preview.file.content_type.clone(),
+            bytes.as_ref().clone(),
+        );
+        let opened = self.binding.open_file(download);
+        let epoch = self.media_epoch;
+        self.native_opening = true;
+        self.native_fallback = "Choose an app. If you cancel, you can try again.".into();
+        self.native_open_request = Some(cx.spawn_in(w, async move |owner, cx| {
+            let result = opened.await;
+            let _ = owner.update_in(cx, |cell, _, cx| {
+                if !cell.native_preview_open()
+                    || cell.media_epoch != epoch
+                    || !cell
+                        .preview
+                        .as_ref()
+                        .is_some_and(|preview| preview.file.id == id)
+                {
+                    return;
+                }
+                cell.native_open_request = None;
+                cell.native_opening = false;
+                match result {
+                    Ok(Some(lease)) => {
+                        cell.native_open_leases.push(lease);
+                        cell.native_fallback =
+                            "If the file did not open or you cancelled, you can try again.".into();
+                    }
+                    Ok(None) => {
+                        cell.native_fallback =
+                            format!("No app on this device can open {file_name}.")
+                    }
+                    Err(error) => cell.native_fallback = error,
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(crate) fn native_preview_overlay(
+        &self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !self.native_preview_open() {
+            return div().into_any_element();
+        }
+        let preview = self.preview.as_ref();
+        let name = preview
+            .map(|preview| preview.file.name.clone())
+            .or_else(|| {
+                self.pending_preview.and_then(|id| {
+                    self.page
+                        .as_ref()?
+                        .files
+                        .iter()
+                        .find(|file| file.id == id)
+                        .map(|file| file.name.clone())
+                })
+            })
+            .unwrap_or_else(|| self.name.clone());
+        let image = preview.is_some_and(|preview| matches!(preview.state, PreviewState::Image(_)));
+        let original = preview.is_some_and(|preview| preview.original.is_some());
+        let loading = self.loading || self.work == Work::Preview;
+        let visible = w.fully_visible_bounds();
+        let viewport = w.viewport_size();
+        let mut footer = div()
+            .id("native-file-preview-footer")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(8.))
+            .bg(gpui_kit::rgba(0x000000cc));
+        let fallback = if !self.native_fallback.is_empty() {
+            self.native_fallback.clone()
+        } else if preview.is_some_and(|preview| matches!(preview.state, PreviewState::Text(_))) {
+            "Raw text · original file unchanged".into()
+        } else {
+            String::new()
+        };
+        footer = footer.child(
+            div()
+                .id("native-file-preview-fallback")
+                .test_support()
+                .aria_label(fallback.clone())
+                .text_size(px(12.))
+                .text_color(cx.theme().muted_foreground)
+                .child(fallback),
+        );
+        footer = footer.child(
+            div()
+                .flex()
+                .justify_center()
+                .gap(px(8.))
+                .when(image, |row| {
+                    row.child(
+                        Button::new("native-file-preview-reset")
+                            .label("Reset zoom")
+                            .h(px(44.))
+                            .rounded(px(22.))
+                            .on_click(cx.listener(|cell, _, _, cx| {
+                                cell.reset_native_zoom();
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when(original && self.binding.has_file_opener(), |row| {
+                    row.child(
+                        Button::new("native-file-preview-open")
+                            .label("Open in another app")
+                            .h(px(44.))
+                            .rounded(px(22.))
+                            .disabled(self.native_opening)
+                            .on_click(cx.listener(|cell, _, w, cx| cell.native_open_file(w, cx))),
+                    )
+                }),
+        );
+        let content = if image {
+            self.native_image(cx)
+        } else if let Some(Preview {
+            state: PreviewState::Text(text),
+            ..
+        }) = preview
+        {
+            div()
+                .id("column-file-preview-text")
+                .test_support()
+                .size_full()
+                .overflow_x_hidden()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .id("native-file-preview-raw")
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .my(px(16.))
+                        .p(px(16.))
+                        // Android's text backend resolves registered family names,
+                        // rather than CSS's generic `monospace` alias. This is the
+                        // system face used by the source viewer's native WebView.
+                        .font_family(if cfg!(target_os = "android") {
+                            "Droid Sans Mono"
+                        } else {
+                            "monospace"
+                        })
+                        .text_size(px(16.))
+                        .whitespace_normal()
+                        .text_color(gpui_kit::rgb(0xf0f1f5))
+                        .child(text.clone().test_text(text.clone())),
+                )
+                .into_any_element()
+        } else {
+            let note = self
+                .error
+                .clone()
+                .map(|error| format!("The file could not be opened. {error}"))
+                .or_else(|| {
+                    preview.and_then(|preview| match &preview.state {
+                        PreviewState::Note(note) => Some(note.clone()),
+                        _ => None,
+                    })
+                })
+                .unwrap_or_default();
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(16.))
+                        .p(px(24.))
+                        .max_w(px(360.))
+                        .when(loading, |body| {
+                            body.child(gpui_kit::component::spinner::Spinner::new())
+                        })
+                        .child(
+                            div()
+                                .id("native-file-preview-message")
+                                .test_support()
+                                .aria_label(note.clone())
+                                .text_center()
+                                .text_size(px(15.))
+                                .child(note),
+                        )
+                        .when(self.error.is_some(), |body| {
+                            body.child(
+                                Button::new("native-file-preview-retry")
+                                    .label("Retry")
+                                    .h(px(44.))
+                                    .rounded(px(22.))
+                                    .on_click(cx.listener(|cell, _, w, cx| {
+                                        if let Some(id) = cell
+                                            .preview
+                                            .as_ref()
+                                            .map(|preview| preview.file.id)
+                                            .or(cell.pending_preview)
+                                        {
+                                            if cell.page.as_ref().is_some_and(|page| {
+                                                page.files.iter().any(|file| file.id == id)
+                                            }) {
+                                                cell.preview(id, w, cx);
+                                            } else {
+                                                cell.load(w, cx);
+                                            }
+                                        } else {
+                                            cell.load(w, cx);
+                                        }
+                                    })),
+                            )
+                        }),
+                )
+                .into_any_element()
+        };
+        let surface = div()
+            .id("native-file-preview")
+            .test_support()
+            .occlude()
+            .size_full()
+            .flex()
+            .flex_col()
+            .pt(self.native_safe_top.max(visible.top()))
+            .pb(self
+                .native_safe_bottom
+                .max(viewport.height - visible.bottom()))
+            .pl(visible.left())
+            .pr(viewport.width - visible.right())
+            .bg(gpui_kit::rgb(0x000000))
+            .text_color(cx.theme().foreground)
+            .child(
+                div()
+                    .id("native-file-preview-header")
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(16.))
+                    .py(px(8.))
+                    .bg(gpui_kit::rgba(0x000000cc))
+                    .child(
+                        div()
+                            .id("native-file-preview-name")
+                            .test_support()
+                            .aria_label(name.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_ellipsis_middle()
+                            .text_size(px(14.))
+                            .child(name),
+                    )
+                    .child(
+                        Button::new("native-file-preview-close")
+                            .label("Close")
+                            .h(px(44.))
+                            .rounded(px(22.))
+                            .on_click(cx.listener(|cell, _, w, cx| {
+                                w.prevent_default();
+                                cx.stop_propagation();
+                                cell.close_preview(w, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(content),
+            )
+            .child(footer);
+        let close = cx.weak_entity();
+        gpui_kit::base::Dialog::new(cx)
+            .focus_handle(self.focus.clone())
+            .accessibility_label("File viewer")
+            .close_on_backdrop_press(false)
+            .on_ok(|_, _, _| false)
+            .request_close(move |_, w, cx| {
+                let _ = close.update(cx, |cell, cx| cell.close_preview(w, cx));
+            })
+            .popup(surface)
+            .into_any_element()
     }
     fn show_dialog(&self, w: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
@@ -1579,6 +2115,10 @@ impl FilesCell {
         if !self.open {
             return false;
         }
+        if self.native_preview_open() {
+            self.close_preview(w, cx);
+            return true;
+        }
         if self.pending() {
             return true;
         }
@@ -1626,6 +2166,9 @@ impl FilesCell {
             return;
         }
         self.loading = true;
+        if self.native_preview_open() {
+            self.error = None;
+        }
         self.generation += 1;
         let generation = self.generation;
         let (binding, board, column, item, offset, executor) = (
@@ -1827,6 +2370,34 @@ impl FilesCell {
         }));
         cx.notify();
     }
+    /// The native item tile menu invokes the same removal operation as the
+    /// Files manager, using its accepted item-gallery page for admission.
+    pub(crate) fn remove_from_item(
+        &mut self,
+        page: FilePage,
+        id: Uuid,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.column.is_some()
+            || page.column_id.is_some()
+            || page.column_revision.is_some()
+            || page.board_id != self.board
+            || page.item_id != self.item
+            || self.pending()
+            || !page
+                .files
+                .iter()
+                .any(|file| file.id == id && file.post_id.is_none() && file.can_remove)
+        {
+            return;
+        }
+        self.offset = page.offset;
+        self.count = page.total_count;
+        self.page = Some(page);
+        self.remove(id, w, cx);
+    }
+
     fn remove(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
         if self.pending()
             || !self.editable
@@ -1893,7 +2464,10 @@ impl FilesCell {
                 cell.work = Work::Idle;
                 match result {
                     Ok(()) => cx.emit(FilesEvent::Changed),
-                    Err(error) => cell.fail(error, cx),
+                    Err(error) => {
+                        cell.fail(error, cx);
+                        cx.emit(FilesEvent::RemoveFailed(error));
+                    }
                 }
                 match refreshed {
                     Ok(page) => {
@@ -1922,6 +2496,13 @@ impl FilesCell {
         };
         self.error = None;
         self.zoom = 1.;
+        self.native_pan = Point::default();
+        self.native_pan_start = None;
+        self.native_pinch_start = None;
+        self.native_open_request = None;
+        self.native_opening = false;
+        self.native_open_leases.clear();
+        self.native_fallback.clear();
         self.audio_scrub = false;
         self.audio_request = None;
         self.video_request = None;
@@ -1932,9 +2513,16 @@ impl FilesCell {
             .update(cx, |slider, cx| slider.set_value(0f32, w, cx));
         self.audio_volume
             .update(cx, |slider, cx| slider.set_value(1f32, w, cx));
-        let kind = match preview_plan(&file.content_type, &file.name, file.size) {
+        let native = self.native_preview_open();
+        let plan = if native {
+            LoadPlan::Read(preview_kind(&file.content_type, &file.name))
+        } else {
+            preview_plan(&file.content_type, &file.name, file.size)
+        };
+        let kind = match plan {
             LoadPlan::Note(note) => {
                 self.preview = Some(Preview {
+                    original: None,
                     file,
                     state: PreviewState::Note(note.into()),
                 });
@@ -1948,6 +2536,7 @@ impl FilesCell {
         let ext = extension(&file.name);
         let video_name = file.name.clone();
         self.preview = Some(Preview {
+            original: None,
             file,
             state: PreviewState::Loading,
         });
@@ -1967,6 +2556,46 @@ impl FilesCell {
                 }
                 None => session::read_item_file(&binding, board, item, id, &executor).await,
             };
+            if native {
+                let mut original = None;
+                let mut problem = None;
+                let state = match bytes {
+                    Ok(bytes) if bytes.is_empty() => { problem = Some("This file is empty.".into()); PreviewState::Note(String::new()) }
+                    Ok(bytes) if bytes.len() > 50 * 1024 * 1024 => {
+                        problem = Some("This file exceeds the phone's 50 MiB preview limit.".into()); PreviewState::Note(String::new())
+                    }
+                    Ok(bytes) => {
+                        let bytes = Arc::new(bytes);
+                        original = Some(bytes.clone());
+                        if kind == PreviewKind::Image || content_type == "application/octet-stream" && matches!(ext.as_str(), "png"|"jpg"|"jpeg"|"gif"|"webp"|"bmp"|"avif") {
+                            match still_preview_image(&binding, &content_type, bytes.as_ref().clone(), svg.clone(), &executor).await {
+                                Some(image) => PreviewState::Image(PreviewImage::Raster(image)),
+                                None => { problem = Some("This image could not be displayed. Open it in another app.".into()); PreviewState::Note(String::new()) }
+                            }
+                        } else if kind == PreviewKind::Text && bytes.len() as u64 <= TEXT_PREVIEW_BYTES {
+                            match String::from_utf8(bytes.as_ref().clone()) {
+                                Ok(text) => PreviewState::Text(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned()),
+                                Err(_) => { problem = Some("This file is not valid UTF-8 text. Open it in another app.".into()); PreviewState::Note(String::new()) }
+                            }
+                        } else {
+                            PreviewState::Note(match kind {
+                                PreviewKind::Pdf => "PDF preview is unavailable in this phone's web viewer. Open the PDF in another app.",
+                                PreviewKind::Text => "This text file exceeds the 1 MiB text-preview limit. Open it in another app.",
+                                _ => "A preview is unavailable for this format. Open the file in another app.",
+                            }.into())
+                        }
+                    }
+                    Err(error) => { problem = Some(crate::home::reason(&error).to_owned()); PreviewState::Note(String::new()) }
+                };
+                let _ = cell.update_in(cx, |cell, _, cx| {
+                    if !cell.native_preview_open() || !cell.preview.as_ref().is_some_and(|preview| preview.file.id == id) { return; }
+                    cell.work = Work::Idle;
+                    cell.error = problem;
+                    if let Some(preview) = cell.preview.as_mut() { preview.state = state; preview.original = original; }
+                    cx.notify();
+                });
+                return;
+            }
             let rendered = match bytes {
                 Ok(bytes) if kind == PreviewKind::Pdf => {
                     let bytes = Arc::new(bytes);
@@ -5792,6 +6421,97 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn files_native_fullscreen_image_uses_source_zoom_pan_reset_and_close_while_busy(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::InputEvent as _;
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| table.accept_columns(snapshot(), w, cx));
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            cell.update(cx, |cell, cx| {
+                cell.presentation = UiPresentation::Mobile;
+                cell.open = true;
+                cell.standalone = true;
+                cell.focus.focus(w, cx);
+                cell.preview = Some(Preview {
+                    file: page_of("photo.png", PNG_1X1.len() as u64, "image/png").files[0].clone(),
+                    state: loaded_preview(
+                        PreviewKind::Image,
+                        "image/png",
+                        PNG_1X1.to_vec(),
+                        cx.svg_renderer(),
+                    ),
+                    original: Some(Arc::new(PNG_1X1.to_vec())),
+                });
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("native-file-preview").bounds().size,
+                w.viewport_size()
+            );
+            assert!(w.find("native-file-preview-close").visible());
+            assert!(w.try_find("column-file-preview-zoom-in").is_none());
+            w.click_with_options(
+                "native-file-preview-picture",
+                gpui_kit::test::ClickOptions::new().with_count(2),
+                cx,
+            );
+            w.render_frame(cx);
+            assert_eq!(cell.read(cx).zoom, 2.5);
+            let bounds = w.find("native-file-preview-picture").bounds();
+            w.drag(
+                bounds.center(),
+                bounds.center() + point(px(5000.), px(5000.)),
+                cx,
+            );
+            w.render_frame(cx);
+            assert_eq!(cell.read(cx).native_pan.x, bounds.size.width * 0.75);
+            assert_eq!(cell.read(cx).native_pan.y, bounds.size.height * 0.75);
+            let center = bounds.center();
+            for (phase, delta) in [(TouchPhase::Started, 0.), (TouchPhase::Moved, 9.)] {
+                w.dispatch_event(
+                    gpui_kit::PinchEvent {
+                        position: center,
+                        phase,
+                        delta,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            }
+            assert_eq!(cell.read(cx).zoom, 5.);
+            w.dispatch_event(
+                gpui_kit::PinchEvent {
+                    position: center,
+                    phase: TouchPhase::Cancelled,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            assert_eq!(cell.read(cx).zoom, 2.5);
+            w.click("native-file-preview-reset", cx);
+            assert_eq!(cell.read(cx).zoom, 1.);
+            assert_eq!(cell.read(cx).native_pan, Point::default());
+            cell.update(cx, |cell, cx| {
+                cell.work = Work::Preview;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.click("native-file-preview-close", cx);
+            w.render_frame(cx);
+            assert!(!cell.read(cx).native_preview_open());
+            assert!(cell.read(cx).preview.is_none());
+            assert!(w.try_find("native-file-preview").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn files_preview_shows_the_oversize_note_without_reading(cx: &mut TestAppContext) {
         let (window, table) = super::super::columns::tests::visit(cx);
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -6216,6 +6936,7 @@ mod tests {
                     let file = page.files[0].clone();
                     cell.page = Some(page);
                     cell.preview = Some(Preview {
+                        original: None,
                         file,
                         state: PreviewState::Pdf(Arc::new(PdfPreview::new(
                             $bytes.clone(),
@@ -6402,6 +7123,7 @@ mod tests {
                 let file = page.files[0].clone();
                 cell.page = Some(page);
                 cell.preview = Some(Preview {
+                    original: None,
                     file,
                     state: PreviewState::Pdf(Arc::new(PdfPreview::new(
                         bytes.clone(),
@@ -6467,6 +7189,7 @@ mod tests {
                 let file = page.files[0].clone();
                 cell.page = Some(page);
                 cell.preview = Some(Preview {
+                    original: None,
                     file,
                     state: PreviewState::Pdf(Arc::new(PdfPreview::new(
                         bytes.clone(),
@@ -6666,6 +7389,7 @@ mod tests {
                 let file = page.files[0].clone();
                 cell.page = Some(page);
                 cell.preview = Some(Preview {
+                    original: None,
                     file,
                     state: PreviewState::Image(PreviewImage::Encoded(image.clone())),
                 });
@@ -6941,6 +7665,7 @@ mod tests {
                 let file = page.files[0].clone();
                 cell.page = Some(page);
                 cell.preview = Some(Preview {
+                    original: None,
                     file,
                     state: PreviewState::Video(Arc::new(VideoSession::new(
                         clip,
@@ -7040,6 +7765,7 @@ mod tests {
                 let file = page.files[0].clone();
                 cell.page = Some(page);
                 cell.preview = Some(Preview {
+                    original: None,
                     file,
                     state: PreviewState::Video(Arc::new(VideoSession::new(
                         clip,
@@ -7093,6 +7819,7 @@ mod tests {
                 let file = page.files[0].clone();
                 cell.page = Some(page);
                 cell.preview = Some(Preview {
+                    original: None,
                     file,
                     state: PreviewState::Video(Arc::new(VideoSession::new(
                         clip,
@@ -7152,6 +7879,7 @@ mod tests {
                 video.fail("h264: malformed slice".into());
                 cell.page = Some(page);
                 cell.preview = Some(Preview {
+                    original: None,
                     file,
                     state: PreviewState::Video(Arc::new(video)),
                 });
@@ -7211,6 +7939,7 @@ mod tests {
                 let file = page.files[0].clone();
                 cell.page = Some(page);
                 cell.preview = Some(Preview {
+                    original: None,
                     file,
                     state: PreviewState::Archive(Arc::new(
                         archive_preview(ARCHIVE_SAMPLE).expect("the fixture lists"),
@@ -7247,6 +7976,7 @@ mod tests {
                 let file = page.files[0].clone();
                 cell.page = Some(page);
                 cell.preview = Some(Preview {
+                    original: None,
                     file,
                     state: PreviewState::Document(Arc::new(
                         document_lines(WORD_SAMPLE).expect("the fixture reads"),
@@ -7286,6 +8016,7 @@ mod tests {
                 let clip = AudioClip::new(1_000, 1, vec![0.; 2_000]).expect("clip");
                 cell.page = Some(page);
                 cell.preview = Some(Preview {
+                    original: None,
                     file,
                     state: PreviewState::Audio(Arc::new(AudioSession::new(
                         clip,
@@ -7327,6 +8058,9 @@ mod tests {
 
 impl Render for FilesCell {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.native_preview_open() {
+            return self.native_preview_overlay(w, cx);
+        }
         let label = format!("{} for {}: {} files", self.title, self.name, self.count);
         let column = self.column.map_or_else(
             || format!("item-{}", self.item),
@@ -7380,6 +8114,7 @@ impl Render for FilesCell {
             .w_full()
             .h_full()
             .child(button)
+            .into_any_element()
     }
 }
 
@@ -7456,6 +8191,11 @@ impl Table {
                                 table.refresh_text_board(w, cx);
                             }
                             FilesEvent::AccessLost(error) => cx.emit(AccessLost(*error)),
+                            FilesEvent::RemoveFailed(_) => cx.notify(),
+                            FilesEvent::PreviewClosed => {
+                                table.focus.focus(w, cx);
+                                cx.notify();
+                            }
                         }
                         cx.notify();
                     },

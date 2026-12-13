@@ -80,6 +80,270 @@ fn payload(reply: &Value, field: &str) -> Value {
 }
 
 #[test]
+fn item_gallery_upload_without_files_column_replays_and_checks_browser_access() {
+    use boardcraft_mobile_edit_client::{EditClient, EditError, UploadItemFile};
+    let f = Fixture::start();
+    let owner = f.seed_account("gallery-owner", "password", Role::Owner);
+    f.set_creator(owner);
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Gallery',0,true,true)", &[&workspace,&owner]).unwrap();
+    db.execute("UPDATE board_policies SET workspace_id=$2,name='Gallery',position=0,kind='main' WHERE board_id=$1", &[&f.board,&workspace]).unwrap();
+    let native =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "gallery-owner", "password").unwrap();
+    let client = EditClient::with_bearer(native.port, token.encoded()).unwrap();
+    let upload = UploadItemFile::new(
+        Uuid::new_v4(),
+        "a+b &😀.txt".into(),
+        b"gallery bytes".to_vec(),
+        1,
+    );
+    let accepted = client.upload_item_file(f.board, FIRST, &upload).unwrap();
+    assert_eq!(accepted.name, upload.name);
+    assert_eq!(accepted.post_id, None);
+    assert_eq!(
+        client.upload_item_file(f.board, FIRST, &upload).unwrap(),
+        accepted
+    );
+    assert_eq!(
+        client.read_item_file(f.board, FIRST, upload.id).unwrap(),
+        upload.content
+    );
+    let page = client.read_item_files(f.board, FIRST, 0).unwrap();
+    assert_eq!((page.total_count, page.item_revision), (1, 2));
+    let mut changed = upload.clone();
+    changed.content.push(1);
+    assert_eq!(
+        client.upload_item_file(f.board, FIRST, &changed),
+        Err(EditError::Conflict)
+    );
+    let stale = UploadItemFile::new(Uuid::new_v4(), "stale.txt".into(), vec![1], 1);
+    assert_eq!(
+        client.upload_item_file(f.board, FIRST, &stale),
+        Err(EditError::Conflict)
+    );
+    assert!(client.read_item_file(f.board, SECOND, upload.id).is_err());
+    let web = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let origin = format!("http://127.0.0.1:{}", web.port);
+    let login = send(
+        web.port,
+        "POST",
+        "/web/api/session",
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"gallery-owner","password":"password"}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let browser_upload = UploadItemFile::new(
+        Uuid::new_v4(),
+        "browser.txt".into(),
+        b"browser bytes".to_vec(),
+        2,
+    );
+    let path = format!("/web/api{}", browser_upload.path(f.board, FIRST));
+    assert_eq!(
+        send(
+            web.port,
+            "POST",
+            &path,
+            &[("Content-Type", "application/octet-stream")],
+            "browser bytes"
+        )
+        .status,
+        403
+    );
+    let fields = [
+        ("Origin", origin.as_str()),
+        ("Cookie", cookie),
+        ("Boardcraft-Web", binding.as_str()),
+        ("Content-Type", "application/octet-stream"),
+    ];
+    let reply = send(web.port, "POST", &path, &fields, "browser bytes");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        send(web.port, "POST", &path, &fields, "browser bytes").status,
+        200
+    );
+    let no_columns: i64 = db
+        .query_one(
+            "SELECT count(*) FROM board_columns WHERE board_id=$1 AND kind='files'",
+            &[&f.board],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(no_columns, 0);
+    db.execute("UPDATE accounts SET role='viewer' WHERE id=$1", &[&owner])
+        .unwrap();
+    assert_eq!(
+        client.upload_item_file(f.board, FIRST, &upload),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        send(web.port, "POST", &path, &fields, "browser bytes").status,
+        403
+    );
+    assert_eq!(
+        client
+            .read_item_files(f.board, FIRST, 0)
+            .unwrap()
+            .total_count,
+        2
+    );
+}
+
+#[test]
+fn linked_update_opens_off_page_roots_and_only_the_requested_reply_in_each_transport() {
+    use boardcraft_mobile_edit_client::{EditClient, EditError, LinkedUpdate, gql};
+    let f = Fixture::with_titles(["Linked item", "Other item"]);
+    let owner = f.seed_account("linked-owner", "password", Role::Owner);
+    let viewer = f.seed_account("linked-viewer", "password", Role::Viewer);
+    f.set_creator(owner);
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Linked updates',0,true,true)", &[&workspace,&owner]).unwrap();
+    db.execute("UPDATE board_policies SET workspace_id=$2,name='Linked updates',position=0,kind='main' WHERE board_id=$1", &[&f.board,&workspace]).unwrap();
+    let root = Uuid::new_v4();
+    let reply = Uuid::new_v4();
+    let sibling = Uuid::new_v4();
+    db.execute("INSERT INTO item_updates(id,board_id,item_id,author_id,body,created_at) VALUES($1,$2,$3,$4,'Off-page root','2000-01-01T00:00:00Z')", &[&root,&f.board,&FIRST,&owner]).unwrap();
+    for id in [reply, sibling] {
+        db.execute("INSERT INTO item_updates(id,board_id,item_id,parent_id,author_id,body) VALUES($1,$2,$3,$4,$5,'Reply')", &[&id,&f.board,&FIRST,&root,&owner]).unwrap();
+    }
+    for _ in 0..100 {
+        db.execute("INSERT INTO item_updates(id,board_id,item_id,author_id,body) VALUES($1,$2,$3,$4,'Newer root')", &[&Uuid::new_v4(),&f.board,&FIRST,&owner]).unwrap();
+    }
+    // Metadata is bounded independently of content and of the ordinary feed's page.
+    for _ in 0..201 {
+        db.execute("INSERT INTO column_files(id,board_id,item_id,owner_id,name,size,content_type,content,post_id) VALUES($1,$2,$3,$4,'linked.txt',1,'application/octet-stream',$5,$6)", &[&Uuid::new_v4(),&f.board,&FIRST,&owner,&vec![42u8],&reply]).unwrap();
+    }
+    let native =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "linked-owner", "password").unwrap();
+    let client = EditClient::with_bearer(native.port, token.encoded()).unwrap();
+    let first_page = client.read_conversation(f.board, FIRST, 0).unwrap();
+    assert!(first_page.has_more && !first_page.posts.iter().any(|post| post.id == root));
+    let linked_root = client.read_linked_update(f.board, FIRST, root).unwrap();
+    assert_eq!(
+        linked_root
+            .posts
+            .iter()
+            .map(|post| post.id)
+            .collect::<Vec<_>>(),
+        vec![root]
+    );
+    let linked = client.read_linked_update(f.board, FIRST, reply).unwrap();
+    assert_eq!(
+        linked.posts.iter().map(|post| post.id).collect::<Vec<_>>(),
+        vec![root, reply]
+    );
+    assert_eq!(
+        linked
+            .posts
+            .iter()
+            .map(|post| post.files.len())
+            .sum::<usize>(),
+        200
+    );
+    assert!(linked.posts[1].files.iter().all(|file| !file.can_remove));
+    assert_eq!(
+        client.read_linked_update(f.board, SECOND, reply),
+        Err(EditError::Missing)
+    );
+    let viewer_token = sign_in(&f.schema.config, "linked-viewer", "password").unwrap();
+    let reader = EditClient::with_bearer(native.port, viewer_token.encoded()).unwrap();
+    assert!(
+        reader
+            .read_linked_update(f.board, FIRST, reply)
+            .unwrap()
+            .posts
+            .iter()
+            .all(|post| !post.can_edit)
+    );
+    let web = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let origin = format!("http://127.0.0.1:{}", web.port);
+    let login = send(
+        web.port,
+        "POST",
+        "/web/api/session",
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"linked-owner","password":"password"}).to_string(),
+    );
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let call = gql::translate(
+        "GET",
+        &format!(
+            "/navigation/conversations/{}/{FIRST}/linked?post_id={reply}",
+            f.board
+        ),
+        None,
+    )
+    .unwrap();
+    let body = json!({"query":call.document,"variables":call.variables}).to_string();
+    let accepted = send(
+        web.port,
+        "POST",
+        "/web/api/graphql",
+        &[
+            ("Origin", &origin),
+            ("Cookie", cookie),
+            ("Boardcraft-Web", &binding),
+        ],
+        &body,
+    );
+    let (browser, _) = gql::decode::<LinkedUpdate>(&call, &json_body(&accepted)).unwrap();
+    assert_eq!(browser.checked(f.board, FIRST, reply).unwrap(), linked);
+    assert_ne!(
+        send(
+            web.port,
+            "POST",
+            "/web/api/graphql",
+            &[("Origin", &origin)],
+            &body
+        )
+        .status,
+        200
+    );
+    db.execute(
+        "UPDATE item_updates SET source_id='monday:historical' WHERE id=$1",
+        &[&reply],
+    )
+    .unwrap();
+    assert!(
+        !client
+            .read_linked_update(f.board, FIRST, reply)
+            .unwrap()
+            .posts[1]
+            .can_edit
+    );
+    db.execute("UPDATE item_updates SET deleted=true WHERE id=$1", &[&root])
+        .unwrap();
+    assert_eq!(
+        client.read_linked_update(f.board, FIRST, reply),
+        Err(EditError::Missing)
+    );
+    db.execute(
+        "UPDATE item_updates SET deleted=false WHERE id=$1",
+        &[&root],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_items SET parent_item_id=$2 WHERE id=$1",
+        &[&FIRST, &SECOND],
+    )
+    .unwrap();
+    db.execute("UPDATE board_items SET state=1 WHERE id=$1", &[&SECOND])
+        .unwrap();
+    assert_eq!(
+        client.read_linked_update(f.board, FIRST, reply),
+        Err(EditError::Missing)
+    );
+    assert_ne!(viewer, owner);
+}
+
+#[test]
 fn item_conversations_native_browser_replay_permissions_and_revision_recovery() {
     use boardcraft_mobile_edit_client::{
         ChangePost, ConversationPage, EditClient, EditError, PostAction, PostAttachment, SavePost,
@@ -216,6 +480,17 @@ fn item_conversations_native_browser_replay_permissions_and_revision_recovery() 
         }],
     };
     let accepted = client.save_post(f.board, FIRST, &input).unwrap();
+    let gallery = client.read_item_files(f.board, FIRST, 0).unwrap();
+    assert!(gallery.files.iter().all(|file| !file.can_remove));
+    assert_eq!(
+        client.remove_item_file(
+            f.board,
+            FIRST,
+            input.attachments[0].id,
+            gallery.item_revision
+        ),
+        Err(EditError::InvalidDraft)
+    );
     assert_eq!((accepted.total_count, accepted.item_revision), (1, 2));
     assert_eq!(accepted.posts[0].author_name, "post-owner");
     assert_eq!(accepted.posts[0].mention_ids, [mentioned.to_string()]);

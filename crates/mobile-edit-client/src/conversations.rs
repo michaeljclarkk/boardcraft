@@ -118,11 +118,96 @@ pub struct PostMentionTarget {
     pub can_mention: bool,
 }
 
+/// The linked update and, for a reply, its root. Ordinary feed paging stays separate.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedUpdate {
+    pub board_id: Uuid,
+    pub item_id: Uuid,
+    pub item_revision: i64,
+    pub target_post_id: Uuid,
+    pub posts: Vec<ConversationPost>,
+}
+
+impl LinkedUpdate {
+    pub fn checked(self, board: Uuid, item: Uuid, target: Uuid) -> Result<Self, crate::EditError> {
+        use std::collections::HashSet;
+        let roots = self
+            .posts
+            .iter()
+            .filter(|post| post.parent_id.is_none())
+            .map(|post| post.id)
+            .collect::<HashSet<_>>();
+        let target_post = self.posts.iter().find(|post| post.id == target);
+        let shape = target_post.is_some_and(|post| match post.parent_id {
+            None => self.posts.len() == 1,
+            Some(root) => {
+                self.posts.len() == 2
+                    && self.posts[0].id == root
+                    && self.posts[0].parent_id.is_none()
+                    && self.posts[1].id == target
+            }
+        });
+        if board.is_nil()
+            || item.is_nil()
+            || target.is_nil()
+            || self.board_id != board
+            || self.item_id != item
+            || self.target_post_id != target
+            || self.item_revision < 1
+            || roots.len() != 1
+            || !shape
+            || self
+                .posts
+                .iter()
+                .map(|post| post.files.len())
+                .sum::<usize>()
+                > 200
+            || invalid_posts(&self.posts, &roots)
+        {
+            Err(crate::EditError::Transport)
+        } else {
+            Ok(self)
+        }
+    }
+}
+
+fn invalid_posts(posts: &[ConversationPost], roots: &std::collections::HashSet<Uuid>) -> bool {
+    use std::collections::HashSet;
+    let mut ids = HashSet::new();
+    posts.iter().any(|p| {
+        p.id.is_nil()
+            || p.author_id.is_nil()
+            || !matches!(p.body_format.as_str(), "markdown" | "html" | "editor")
+            || {
+                let mut mentions = HashSet::new();
+                p.mention_ids
+                    .iter()
+                    .any(|id| id.is_empty() || !mentions.insert(id))
+            }
+            || {
+                let mut files = HashSet::new();
+                p.files.iter().any(|file| {
+                    file.post_id != Some(p.id)
+                        || !files.insert(file.id)
+                        || file.clone().checked().is_err()
+                })
+            }
+            || !ids.insert(p.id)
+            || p.parent_id
+                .is_some_and(|parent| !roots.contains(&parent) || parent == p.id)
+            || {
+                let mut kinds = HashSet::new();
+                p.reactions
+                    .iter()
+                    .any(|r| r.kind.is_empty() || r.count == 0 || !kinds.insert(&r.kind))
+            }
+    })
+}
+
 impl ConversationPage {
     /// Reject a response for another record or an inconsistent page before it reaches the UI.
     pub fn checked(self, board: Uuid, item: Uuid, offset: u32) -> Result<Self, crate::EditError> {
         use std::collections::HashSet;
-        let mut ids = HashSet::new();
         let roots: HashSet<_> = self
             .posts
             .iter()
@@ -151,34 +236,7 @@ impl ConversationPage {
             || roots.len() != expected
             || self.has_more
                 != (u64::from(offset) + u64::from(POST_PAGE_SIZE) < u64::from(self.total_count))
-            || self.posts.iter().any(|p| {
-                p.id.is_nil()
-                    || p.author_id.is_nil()
-                    || !matches!(p.body_format.as_str(), "markdown" | "html" | "editor")
-                    || {
-                        let mut mentions = HashSet::new();
-                        p.mention_ids
-                            .iter()
-                            .any(|id| id.is_empty() || !mentions.insert(id))
-                    }
-                    || {
-                        let mut files = HashSet::new();
-                        p.files.iter().any(|file| {
-                            file.post_id != Some(p.id)
-                                || !files.insert(file.id)
-                                || file.clone().checked().is_err()
-                        })
-                    }
-                    || !ids.insert(p.id)
-                    || p.parent_id
-                        .is_some_and(|parent| !roots.contains(&parent) || parent == p.id)
-                    || {
-                        let mut kinds = HashSet::new();
-                        p.reactions
-                            .iter()
-                            .any(|r| r.kind.is_empty() || r.count == 0 || !kinds.insert(&r.kind))
-                    }
-            });
+            || invalid_posts(&self.posts, &roots);
         if invalid {
             Err(crate::EditError::Transport)
         } else {
@@ -260,6 +318,22 @@ pub struct ChangePost {
 
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
+    pub fn read_linked_update(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        post: Uuid,
+    ) -> Result<LinkedUpdate, crate::EditError> {
+        if board.is_nil() || item.is_nil() || post.is_nil() {
+            return Err(crate::EditError::InvalidDraft);
+        }
+        let (linked, _): (LinkedUpdate, _) = self.gql_as(
+            "GET",
+            &format!("/navigation/conversations/{board}/{item}/linked?post_id={post}"),
+            None,
+        )?;
+        linked.checked(board, item, post)
+    }
     pub fn item_update_email(&self, board: Uuid, item: Uuid) -> Result<String, crate::EditError> {
         let (address, _): (String, _) = self.gql_as(
             "POST",
@@ -313,6 +387,66 @@ impl crate::EditClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_update_rejects_wrong_context_and_unbounded_or_orphan_reply_results() {
+        let board = Uuid::from_u128(1);
+        let item = Uuid::from_u128(2);
+        let root = ConversationPost {
+            id: Uuid::from_u128(3),
+            parent_id: None,
+            author_id: Uuid::from_u128(4),
+            author_name: "Author".into(),
+            body: "Root".into(),
+            html: None,
+            body_format: "markdown".into(),
+            mention_ids: vec![],
+            files: vec![],
+            created_at: "2026-12-13T00:00:00Z".into(),
+            edited: false,
+            pinned: false,
+            can_edit: true,
+            reactions: vec![],
+        };
+        let mut reply = root.clone();
+        reply.id = Uuid::from_u128(5);
+        reply.parent_id = Some(root.id);
+        reply.body = "Linked reply".into();
+        let linked = LinkedUpdate {
+            board_id: board,
+            item_id: item,
+            item_revision: 1,
+            target_post_id: reply.id,
+            posts: vec![root.clone(), reply.clone()],
+        };
+        assert!(linked.clone().checked(board, item, reply.id).is_ok());
+        assert_eq!(
+            linked.clone().checked(board, Uuid::from_u128(6), reply.id),
+            Err(crate::EditError::Transport)
+        );
+        let mut invalid = linked.clone();
+        invalid.posts.remove(0);
+        assert_eq!(
+            invalid.checked(board, item, reply.id),
+            Err(crate::EditError::Transport)
+        );
+        let mut invalid = linked;
+        let mut sibling = reply.clone();
+        sibling.id = Uuid::from_u128(7);
+        invalid.posts.push(sibling);
+        assert_eq!(
+            invalid.checked(board, item, reply.id),
+            Err(crate::EditError::Transport)
+        );
+        let root_link = LinkedUpdate {
+            board_id: board,
+            item_id: item,
+            item_revision: 1,
+            target_post_id: root.id,
+            posts: vec![root.clone()],
+        };
+        assert!(root_link.checked(board, item, root.id).is_ok());
+    }
 
     #[test]
     fn composer_validation_keeps_reference_file_limits_and_rejects_ambiguous_mentions() {

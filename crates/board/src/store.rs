@@ -38,8 +38,9 @@ pub use columns::{
     ExtractionSettings, run_extraction, save_extracted_value,
 };
 pub use files::{
-    FileEntry, FileError, FilePage, RemoveColumnFile, UploadColumnFile, read_file, read_files,
-    read_item_file, read_item_files, remove_file, remove_item_file, upload_file,
+    FileEntry, FileError, FilePage, RemoveColumnFile, UploadColumnFile, UploadItemFile, read_file,
+    read_files, read_item_file, read_item_files, remove_file, remove_item_file, upload_file,
+    upload_item_file,
 };
 pub use status_defaults::{
     StatusDefaultLabel, StatusDefaults, StatusDefaultsError, read_status_defaults,

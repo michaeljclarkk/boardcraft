@@ -479,6 +479,10 @@ fn build(
             &[("boardId", "UUID!"), ("viewId", "UUID!"), ("input", "String!")], &[],
             Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?})),
         ),
+        ("GET", ["navigation", "conversations", board, item, "linked"]) => call(
+            "linkedUpdate", "query", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("postId", "UUID!")], &[],
+            Some(json!({"boardId":board,"itemId":item,"postId":query.required("post_id")?})),
+        ),
         ("POST", ["navigation", "conversations", board, item, "email"]) => call(
             "issueItemUpdateEmailAddress", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!")], &[],
             Some(json!({"boardId":board,"itemId":item})),
@@ -1397,6 +1401,9 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "saveStatusLabel" => Some(STATUS_CHOICE),
         "users" => Some("{id username email role active teams}"),
         "boardFileColumn" | "itemFiles" => Some(FILE_PAGE),
+        "linkedUpdate" => Some(
+            "{boardId itemId itemRevision targetPostId posts{id parentId authorId authorName body html bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned canEdit reactions{kind count selected}}}",
+        ),
         "itemConversation" | "saveItemPost" | "changeItemPost" => Some(
             "{boardId itemId itemRevision totalCount offset hasMore canWrite mentionTargets{id label kind canMention} posts{id parentId authorId authorName body html bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned canEdit reactions{kind count selected}}}",
         ),

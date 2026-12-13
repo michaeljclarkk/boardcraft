@@ -1,0 +1,100 @@
+diff --git a/src/wgpu_context.rs b/src/wgpu_context.rs
+index da14d12..2fe5d94 100644
+--- a/src/wgpu_context.rs
++++ b/src/wgpu_context.rs
+@@ -435,6 +435,13 @@ impl WgpuContext {
+         Ok(PreparedWebGraphics { context, surface })
+     }
+ 
++    fn needs_webgl_instance_data(backend: wgpu::Backend, limits: &wgpu::Limits) -> bool {
++        backend == wgpu::Backend::Gl
++            && (cfg!(target_family = "wasm")
++                || limits.max_storage_buffers_per_shader_stage == 0
++                || limits.max_compute_workgroups_per_dimension == 0)
++    }
++
+     async fn create_device(
+         adapter: &wgpu::Adapter,
+     ) -> anyhow::Result<(wgpu::Device, wgpu::Queue, bool, TextureFormat)> {
+@@ -453,20 +460,16 @@ impl WgpuContext {
+         }
+ 
+         let color_atlas_texture_format = Self::select_color_texture_format(adapter)?;
+-        #[cfg(target_family = "wasm")]
+-        let required_limits = if adapter.get_info().backend == wgpu::Backend::Gl {
+-            wgpu::Limits::downlevel_webgl2_defaults()
+-                .using_resolution(adapter.limits())
+-                .using_alignment(adapter.limits())
+-        } else {
+-            wgpu::Limits::downlevel_defaults()
+-                .using_resolution(adapter.limits())
+-                .using_alignment(adapter.limits())
+-        };
+-        #[cfg(not(target_family = "wasm"))]
+-        let required_limits = wgpu::Limits::downlevel_defaults()
+-            .using_resolution(adapter.limits())
+-            .using_alignment(adapter.limits());
++        let required_limits =
++            if Self::needs_webgl_instance_data(adapter.get_info().backend, &adapter.limits()) {
++                wgpu::Limits::downlevel_webgl2_defaults()
++                    .using_resolution(adapter.limits())
++                    .using_alignment(adapter.limits())
++            } else {
++                wgpu::Limits::downlevel_defaults()
++                    .using_resolution(adapter.limits())
++                    .using_alignment(adapter.limits())
++            };
+ 
+         let (device, queue) = adapter
+             .request_device(&wgpu::DeviceDescriptor {
+@@ -739,7 +742,7 @@ impl WgpuContext {
+     }
+ 
+     pub fn uses_webgl_instance_data(&self) -> bool {
+-        matches!(self.backend, WgpuBackend::Gl) && cfg!(target_family = "wasm")
++        Self::needs_webgl_instance_data(self.adapter.get_info().backend, &self.adapter.limits())
+     }
+ 
+     pub fn supports_dual_source_blending(&self) -> bool {
+@@ -781,7 +784,40 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{DeviceErrorState, parse_pci_id};
++    use super::{DeviceErrorState, WgpuContext, parse_pci_id};
++
++    #[test]
++    fn texture_instance_transport_follows_gl_capabilities() {
++        let native = wgpu::Limits::downlevel_defaults();
++        let gles3 = wgpu::Limits::downlevel_webgl2_defaults();
++        assert!(WgpuContext::needs_webgl_instance_data(
++            wgpu::Backend::Gl,
++            &gles3
++        ));
++        assert_eq!(
++            WgpuContext::needs_webgl_instance_data(wgpu::Backend::Gl, &native),
++            cfg!(target_family = "wasm")
++        );
++        for backend in [
++            wgpu::Backend::Vulkan,
++            wgpu::Backend::Dx12,
++            wgpu::Backend::Metal,
++        ] {
++            assert!(!WgpuContext::needs_webgl_instance_data(backend, &gles3));
++        }
++        let mut without_compute = native.clone();
++        without_compute.max_compute_workgroups_per_dimension = 0;
++        assert!(WgpuContext::needs_webgl_instance_data(
++            wgpu::Backend::Gl,
++            &without_compute
++        ));
++        let mut without_storage = native;
++        without_storage.max_storage_buffers_per_shader_stage = 0;
++        assert!(WgpuContext::needs_webgl_instance_data(
++            wgpu::Backend::Gl,
++            &without_storage
++        ));
++    }
+ 
+     #[test]
+     fn device_errors_are_observed_independently() {

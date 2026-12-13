@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="332" height="200" viewBox="0 0 332 200">
+  <title>Files illustration</title>
+  <desc>Original vector based on the reference app. An approximation of the observed source empty-state anatomy, not a recovered source asset.</desc>
+  <path fill="#7d91ff" opacity=".2" d="M164 20C111 17 80 53 83 111c2 42 32 67 77 69 46 3 78-18 82-62 5-52-19-94-78-98Z"/>
+  <g transform="rotate(-18 124 74)">
+    <rect x="103" y="50" width="43" height="47" rx="7" fill="#02723b"/>
+    <path fill="#fff" d="M115 61h16l5 6v18h-21Z"/>
+    <path fill="none" stroke="#02723b" stroke-width="2" d="m120 70 10 10m0-10-10 10"/>
+  </g>
+  <g transform="rotate(16 200 74)">
+    <rect x="179" y="51" width="43" height="46" rx="7" fill="#00325a"/>
+    <path fill="#31a8ff" d="M190 63h11c10 0 10 14 0 14h-5v9h-6Zm6 5v4h5c3 0 3-4 0-4Z"/>
+  </g>
+  <rect x="111" y="109" width="43" height="43" rx="7" fill="#ffd02f"/>
+  <path fill="none" stroke="#050038" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="m121 121 5 19 7-15 7 15 4-19"/>
+  <rect x="173" y="109" width="43" height="43" rx="7" fill="#00cc6f"/>
+  <circle cx="185" cy="124" r="4" fill="#fff"/>
+  <path fill="#fff" d="m181 141 7-9 5 3 6-10 9 16Z"/>
+  <path fill="#fc906a" d="m40 81 23-8 14-20c3-4 7-2 6 2l-5 11 13-14c3-3 6-1 4 3l-8 12 17-13c4-3 7-1 4 3L94 71l13-4c4-1 6 2 3 5L91 88c-5 5-11 6-19 5l-25 8Z"/>
+  <path fill="#e38272" d="m67 77 10 8 13-7 20-8c3-1 4 2 1 4L91 89c-8 5-16 6-23 3Z"/>
+  <path fill="#e7edf6" d="m35 80 12-4c6 0 12 18 9 23l-13 4Z"/>
+  <path fill="#6464d4" d="M2 85 35 77c6 3 14 24 10 31l-32 8C2 119-1 98 2 85Z"/>
+  <path fill="#c96a78" d="m288 79-24-8-13-19c-2-4-6-3-5 2l5 12-15-14c-4-4-7-1-4 3l10 12-18-11c-5-3-8 0-4 3l17 14-15-3c-5-1-6 2-2 5l17 12c7 6 13 7 20 6l25 8Z"/>
+  <path fill="#b75d70" d="m257 77-10 8-14-7-16-6c-4-1-5 2-1 4l21 13c7 5 15 6 22 2Z"/>
+  <path fill="#fff" d="m284 77-11-3c-6 1-12 18-9 23l13 5Z"/>
+  <path fill="#3597c8" d="m331 85-46-11c-6 2-14 23-10 29l40 10 13-10Z"/>
+</svg>

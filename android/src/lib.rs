@@ -2,6 +2,7 @@
 
 mod clipboard;
 mod connection;
+mod file_opener;
 mod file_picker;
 mod file_saver;
 mod login;
@@ -202,6 +203,10 @@ impl BoardView {
                 Session::new(transport.clone())
                     .with_file_picker(file_picker::pick)
                     .with_file_saver(|_, download| file_saver::save(download))
+                    .with_file_opener({
+                        let executor = cx.background_executor().clone();
+                        move |download| file_opener::open(download, &executor)
+                    })
                     .with_virtual_keyboard_request(gpui_mobile::show_keyboard)
                     .with_text_clipboard_writer(clipboard::write)
                     .with_rich_clipboard_writer(clipboard::write_rich)

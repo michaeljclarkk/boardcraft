@@ -3,6 +3,7 @@ use crate::{
     process::{self, SHORT, checked, text},
 };
 use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -16,6 +17,96 @@ const DEFAULT_SIGNING_KEY: &str = ".private/boardcraft-phone-debug.p12";
 // `android` is deliberately conventional and is not a production secret.
 const SIGNING_ALIAS: &str = "fixture";
 const SIGNING_PASSWORD: &str = "android";
+
+// Official AndroidX bytecode only; no application-authored Java or product UI.
+const FILE_PROVIDER_AAR: &str =
+    "https://dl.google.com/dl/android/maven2/androidx/core/core/1.17.0/core-1.17.0.aar";
+const FILE_PROVIDER_SHA256: &str =
+    "e1bd22bbcf5cee3a992dedb7d2d3c3b31c9f761c01e56d00ea443c8aaa981182";
+
+fn file_provider_dex(
+    work: &Path,
+    tools: &Path,
+    platform: &Path,
+    payload: &Path,
+) -> Result<PathBuf> {
+    let directory = work.join("androidx-fileprovider");
+    fs::create_dir(&directory)?;
+    let archive = directory.join("core-1.17.0.aar");
+    checked(
+        Command::new("curl")
+            .args([
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--location",
+                "--proto",
+                "=https",
+                "--output",
+            ])
+            .arg(&archive)
+            .arg(FILE_PROVIDER_AAR),
+        SHORT,
+    )?;
+    ensure!(
+        format!("{:x}", Sha256::digest(fs::read(&archive)?)) == FILE_PROVIDER_SHA256,
+        "Official AndroidX Core archive checksum mismatch"
+    );
+    checked(
+        Command::new(process::tool("JAVA_HOME", "bin/jar.exe", "jar"))
+            .current_dir(&directory)
+            .arg("xf")
+            .arg(&archive)
+            .args(["classes.jar", "META-INF/androidx/core/core/LICENSE.txt"]),
+        SHORT,
+    )?;
+    let notices = payload.join("assets/notices");
+    fs::create_dir_all(&notices)?;
+    fs::copy(
+        directory.join("META-INF/androidx/core/core/LICENSE.txt"),
+        notices.join("androidx-core-1.17.0-LICENSE.txt"),
+    )?;
+    // Retain the standard provider and its reachable helpers only. Importing
+    // all of Core would introduce unrelated Kotlin/lifecycle dependencies.
+    // Its public class/method names must remain stable for the manifest/JNI.
+    let rules = directory.join("fileprovider.pro");
+    fs::write(
+        &rules,
+        concat!(
+            "-keep,allowoptimization class androidx.core.content.FileProvider { *; }\n",
+            "-dontwarn androidx.annotation.**\n",
+            "-dontwarn org.jspecify.annotations.**\n",
+            "-dontwarn kotlin.Metadata\n",
+        ),
+    )?;
+    let output = directory.join("dex");
+    fs::create_dir(&output)?;
+    checked(
+        Command::new(process::tool("JAVA_HOME", "bin/java.exe", "java"))
+            .arg("-cp")
+            .arg(tools.join("lib/d8.jar"))
+            .args([
+                "com.android.tools.r8.R8",
+                "--release",
+                "--min-api",
+                "29",
+                "--lib",
+            ])
+            .arg(platform)
+            .arg("--pg-conf")
+            .arg(rules)
+            .arg("--output")
+            .arg(&output)
+            .arg(directory.join("classes.jar")),
+        SHORT,
+    )?;
+    let dex = output.join("classes.dex");
+    ensure!(
+        dex.is_file(),
+        "AndroidX FileProvider bytecode was not produced"
+    );
+    Ok(dex)
+}
 
 pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
     ensure!(
@@ -89,13 +180,15 @@ pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
     let mut bytecode = Vec::new();
     class_files(&classes, &mut bytecode)?;
     ensure!(!bytecode.is_empty(), "no upstream IME bytecode produced");
+    let provider_dex = file_provider_dex(work.path(), &tools, &platform, &payload)?;
     checked(
         Command::new(tools.join("d8.bat"))
             .args(["--min-api", "29", "--lib"])
             .arg(&platform)
             .arg("--output")
             .arg(&payload)
-            .args(bytecode),
+            .args(bytecode)
+            .arg(provider_dex),
         SHORT,
     )?;
     let unsigned = work.path().join("unsigned.apk");

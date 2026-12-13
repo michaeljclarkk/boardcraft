@@ -20,8 +20,9 @@ use boardcraft_mobile_edit_client::{
     SaveMapView, SaveMyWorkPreferences, SaveProfileTitle, SaveStatusDefaults, SaveVisualView,
     SavedItem, SavedStatusLabel, SavedView, SetBoardAccess, SetBoardFolder, SetBoardTemplate,
     SetColumnState, StatusCell, StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels,
-    StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFacets,
-    ViewFacetsQuery, ViewFilters, ViewPrincipal, VisualQuery, VisualReport, WorkspaceDetails,
+    StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile, UploadItemFile,
+    ViewFacets, ViewFacetsQuery, ViewFilters, ViewPrincipal, VisualQuery, VisualReport,
+    WorkspaceDetails,
 };
 use boardcraft_mobile_edit_client::{
     ChangeTimeSession, ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -584,6 +585,7 @@ impl NativeSessionTransport {
             .or_else(|| key.strip_prefix("form-draft:"))
             .or_else(|| key.strip_prefix("form-response:"))
             .or_else(|| key.strip_prefix("conversation:"))
+            .or_else(|| key.strip_prefix("item-files:"))
         {
             (suffix, 3)
         } else if let Some(suffix) = key
@@ -1203,6 +1205,14 @@ impl BoardTransport for NativeSessionTransport {
     ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
         self.request(move |c| c.read_conversation(b, i, o))
     }
+    fn read_linked_update(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        p: Uuid,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::LinkedUpdate> {
+        self.request(move |c| c.read_linked_update(b, i, p))
+    }
     fn item_update_email(&self, b: Uuid, i: Uuid) -> BoardFuture<String> {
         self.request(move |c| c.item_update_email(b, i))
     }
@@ -1224,6 +1234,9 @@ impl BoardTransport for NativeSessionTransport {
     }
     fn read_item_files(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<FilePage> {
         self.request(move |client| client.read_item_files(b, i, o))
+    }
+    fn upload_item_file(&self, b: Uuid, i: Uuid, input: UploadItemFile) -> BoardFuture<FileEntry> {
+        self.request(move |client| client.upload_item_file(b, i, &input))
     }
     fn read_item_file(&self, b: Uuid, i: Uuid, f: Uuid) -> BoardFuture<Vec<u8>> {
         self.request(move |client| client.read_item_file(b, i, f))
@@ -1984,6 +1997,41 @@ mod tests {
         assert!(transport.draft_file("conversation:../draft").is_err());
         assert!(update_draft(&conversation_file, Some(changed_conversation), None).unwrap());
         assert_eq!(read_draft(&conversation_file).unwrap(), None);
+
+        let item_files_key = format!("item-files:{actor}:{board}:{item}");
+        let item_files_file = transport.draft_file(&item_files_key).unwrap();
+        let pending_file =
+            serde_json::json!({"pending":[{"name":"retained.txt","content":[97]}],"revision":8})
+                .to_string();
+        assert!(update_draft(&item_files_file, None, Some(pending_file.clone())).unwrap());
+        assert_eq!(
+            read_draft(&transport.draft_file(&item_files_key).unwrap()).unwrap(),
+            Some(pending_file.clone())
+        );
+        assert_ne!(item_files_file, conversation_file);
+        for other in [
+            format!("item-files:{}:{board}:{item}", Uuid::new_v4()),
+            format!("item-files:{actor}:{}:{item}", Uuid::new_v4()),
+            format!("item-files:{actor}:{board}:{}", Uuid::new_v4()),
+        ] {
+            let other_file = transport.draft_file(&other).unwrap();
+            assert_ne!(other_file, item_files_file);
+            assert_eq!(read_draft(&other_file).unwrap(), None);
+        }
+        for invalid in [
+            format!("item-files:{actor}:{board}"),
+            format!("item-files:{actor}:{board}:{item}:extra"),
+            "item-files:../draft".into(),
+        ] {
+            assert!(transport.draft_file(&invalid).is_err());
+        }
+        assert!(!update_draft(&item_files_file, Some("stale".into()), None).unwrap());
+        assert_eq!(
+            read_draft(&item_files_file).unwrap(),
+            Some(pending_file.clone())
+        );
+        assert!(update_draft(&item_files_file, Some(pending_file), None).unwrap());
+        assert_eq!(read_draft(&item_files_file).unwrap(), None);
 
         let form_draft_key = format!("form-draft:{actor}:{board}:{view}");
         let table_key = format!("table-view:{actor}:{board}:{view}");

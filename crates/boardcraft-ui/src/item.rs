@@ -3,9 +3,10 @@
 use crate::groups::files::{FilesCell, FilesEvent};
 use crate::presentation::UiPresentation;
 use crate::session::Session;
+use crate::workspace::{ItemPanelFocus, ItemPanelTab};
 use boardcraft_mobile_edit_client::{
     CellValue, ColumnKind, ConnectionPreview, FileEntry, FilePage, NameEdit, SavedItem,
-    UploadColumnFile,
+    UploadItemFile,
 };
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
@@ -23,7 +24,12 @@ use gpui_kit::{
     prelude::FluentBuilder,
     px,
 };
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use serde::{Deserialize, Serialize};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 use uuid::Uuid;
 
 mod activity;
@@ -36,34 +42,49 @@ pub(crate) const UPDATES_EMPTY_BODY: &str =
 pub(crate) const FILES_EMPTY_TITLE: &str = "There are no files in this item";
 pub(crate) const FILES_EMPTY_BODY: &str =
     "You can upload files to a file columns or through an update. All files will be shown in here";
-const FILES_EMPTY_ILLUSTRATION: &str = r###"<svg xmlns="http://www.w3.org/2000/svg" width="332" height="200" viewBox="0 0 332 200">
-  <title>Files illustration</title>
-  <desc>Original vector based on the reference app. An approximation of the observed source empty-state anatomy, not a recovered source asset.</desc>
-  <path fill="#7d91ff" opacity=".2" d="M164 20C111 17 80 53 83 111c2 42 32 67 77 69 46 3 78-18 82-62 5-52-19-94-78-98Z"/>
-  <g transform="rotate(-18 124 74)">
-    <rect x="103" y="50" width="43" height="47" rx="7" fill="#02723b"/>
-    <path fill="#fff" d="M115 61h16l5 6v18h-21Z"/>
-    <path fill="none" stroke="#02723b" stroke-width="2" d="m120 70 10 10m0-10-10 10"/>
-  </g>
-  <g transform="rotate(16 200 74)">
-    <rect x="179" y="51" width="43" height="46" rx="7" fill="#00325a"/>
-    <path fill="#31a8ff" d="M190 63h11c10 0 10 14 0 14h-5v9h-6Zm6 5v4h5c3 0 3-4 0-4Z"/>
-  </g>
-  <rect x="111" y="109" width="43" height="43" rx="7" fill="#ffd02f"/>
-  <path fill="none" stroke="#050038" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="m121 121 5 19 7-15 7 15 4-19"/>
-  <rect x="173" y="109" width="43" height="43" rx="7" fill="#00cc6f"/>
-  <circle cx="185" cy="124" r="4" fill="#fff"/>
-  <path fill="#fff" d="m181 141 7-9 5 3 6-10 9 16Z"/>
-  <path fill="#fc906a" d="m40 81 23-8 14-20c3-4 7-2 6 2l-5 11 13-14c3-3 6-1 4 3l-8 12 17-13c4-3 7-1 4 3L94 71l13-4c4-1 6 2 3 5L91 88c-5 5-11 6-19 5l-25 8Z"/>
-  <path fill="#e38272" d="m67 77 10 8 13-7 20-8c3-1 4 2 1 4L91 89c-8 5-16 6-23 3Z"/>
-  <path fill="#e7edf6" d="m35 80 12-4c6 0 12 18 9 23l-13 4Z"/>
-  <path fill="#6464d4" d="M2 85 35 77c6 3 14 24 10 31l-32 8C2 119-1 98 2 85Z"/>
-  <path fill="#c96a78" d="m288 79-24-8-13-19c-2-4-6-3-5 2l5 12-15-14c-4-4-7-1-4 3l10 12-18-11c-5-3-8 0-4 3l17 14-15-3c-5-1-6 2-2 5l17 12c7 6 13 7 20 6l25 8Z"/>
-  <path fill="#b75d70" d="m257 77-10 8-14-7-16-6c-4-1-5 2-1 4l21 13c7 5 15 6 22 2Z"/>
-  <path fill="#fff" d="m284 77-11-3c-6 1-12 18-9 23l13 5Z"/>
-  <path fill="#3597c8" d="m331 85-46-11c-6 2-14 23-10 29l40 10 13-10Z"/>
-</svg>
-"###;
+const FILES_EMPTY_ILLUSTRATION: &str = include_str!("../assets/files_empty.svg");
+
+fn native_file_kind(name: &str) -> &'static str {
+    match name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "bmp" | "svg" | "tif" | "tiff") => {
+            "Image"
+        }
+        Some("mp4" | "mov" | "webm" | "mkv" | "avi") => "Video",
+        Some("mp3" | "wav" | "m4a" | "ogg" | "aac") => "Audio",
+        Some("pdf") => "PDF",
+        Some("doc" | "docx" | "txt" | "rtf" | "odt") => "Document",
+        Some("xls" | "xlsx" | "csv") => "Spreadsheet",
+        _ => "File",
+    }
+}
+
+fn native_file_detail(file: &FileEntry) -> String {
+    let size = if file.size >= 1024 * 1024 {
+        format!("{:.1}MB", file.size as f64 / (1024. * 1024.))
+    } else if file.size >= 1024 {
+        format!("{:.0}KB", file.size as f64 / 1024.)
+    } else {
+        format!("{}B", file.size)
+    };
+    format!("{} • {size}", native_file_kind(&file.name))
+}
+
+fn native_file_is_image(file: &FileEntry) -> bool {
+    matches!(
+        file.content_type.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "image/avif"
+    ) || file.content_type == "application/octet-stream"
+        && file.name.rsplit_once('.').is_some_and(|(_, extension)| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif"
+            )
+        })
+}
 pub(crate) const ITEM_CARD_MESSAGE: &str =
     "This view is currently unavailable in mobile go to desktop to view";
 
@@ -148,6 +169,7 @@ impl ItemTab {
 pub(crate) enum ItemScreenEvent {
     PaneResized,
     OpenSearch,
+    LocationChanged(ItemPanelFocus),
     ExtractionSaved {
         board: Uuid,
         cell: boardcraft_mobile_edit_client::TypedCell,
@@ -426,6 +448,25 @@ struct ItemFileGroup {
     error: Option<SharedString>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct PendingItemFile {
+    id: Uuid,
+    name: String,
+    #[serde(skip)]
+    selected: Option<crate::session::SelectedFile>,
+    #[serde(skip)]
+    content: Option<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct FileDraftJournal {
+    loaded: bool,
+    stored: Option<String>,
+    wanted: Option<String>,
+    writing: bool,
+    failed: bool,
+}
+
 pub struct ItemScreen {
     session: Session,
     board: Uuid,
@@ -457,15 +498,24 @@ pub struct ItemScreen {
     pane_resize_drag: Option<(Pixels, Pixels)>,
     rich_tab: ItemTab,
     rich_entry_tab: ItemTab,
+    panel_focus: ItemPanelFocus,
+    pending_target: Option<ItemPanelFocus>,
+    linked_return_tab: Option<ItemTab>,
     files_empty_image: Option<std::sync::Arc<gpui_kit::RenderImage>>,
     desktop_close_label: &'static str,
     files: Vec<ItemFileGroup>,
     files_loaded: bool,
     files_request: Option<Task<()>>,
+    files_failed_offset: Option<u32>,
     file_error: Option<SharedString>,
     file_upload: Option<Task<()>>,
     uploading: bool,
+    pending_files: Vec<PendingItemFile>,
+    file_draft_key: Option<String>,
+    file_journal: Rc<RefCell<FileDraftJournal>>,
     file_previews: HashMap<Uuid, Entity<FilesCell>>,
+    file_thumbnails: HashMap<Uuid, Option<gpui_kit::ImageSource>>,
+    file_thumbnail_tasks: HashMap<Uuid, Task<()>>,
     file_subscriptions: Vec<Subscription>,
     work_column: Option<Uuid>,
     request: Option<Task<()>>,
@@ -521,6 +571,7 @@ impl ItemScreen {
                         screen.rich_tab = ItemTab::Updates;
                         screen.select_tab(ItemTab::Updates, window, cx);
                     }
+                    updates::UpdatesEvent::CloseLinked => screen.close_linked_update(window, cx),
                 },
             );
         let mut screen = Self {
@@ -554,6 +605,9 @@ impl ItemScreen {
             pane_resize_drag: None,
             rich_tab: ItemTab::Updates,
             rich_entry_tab: ItemTab::Updates,
+            panel_focus: ItemPanelFocus::default(),
+            pending_target: None,
+            linked_return_tab: None,
             files_empty_image: cx
                 .svg_renderer()
                 .parse_svg(FILES_EMPTY_ILLUSTRATION.as_bytes())
@@ -567,10 +621,16 @@ impl ItemScreen {
             files: Vec::new(),
             files_loaded: false,
             files_request: None,
+            files_failed_offset: None,
             file_error: None,
             file_upload: None,
             uploading: false,
+            pending_files: Vec::new(),
+            file_draft_key: None,
+            file_journal: Rc::new(RefCell::new(FileDraftJournal::default())),
             file_previews: HashMap::new(),
+            file_thumbnails: HashMap::new(),
+            file_thumbnail_tasks: HashMap::new(),
             file_subscriptions: Vec::new(),
             work_column: None,
             request: None,
@@ -717,6 +777,109 @@ impl ItemScreen {
         cx.notify();
     }
 
+    pub(crate) fn item_id(&self) -> Uuid {
+        self.item
+    }
+
+    pub(crate) fn open_target(
+        &mut self,
+        focus: ItemPanelFocus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.panel_focus = focus;
+        self.linked_return_tab = None;
+        if self.preview.is_none() {
+            self.pending_target = Some(focus);
+            return;
+        }
+        self.apply_target(focus, window, cx);
+    }
+
+    fn apply_target(&mut self, focus: ItemPanelFocus, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = if focus.post_id.is_some() {
+            ItemTab::Updates
+        } else {
+            match focus.tab.unwrap_or_default() {
+                ItemPanelTab::Updates => ItemTab::Updates,
+                ItemPanelTab::Files => ItemTab::Files,
+                ItemPanelTab::Activity => ItemTab::Activity,
+            }
+        };
+        self.select_panel_tab(tab, window, cx);
+        self.updates.update(cx, |updates, cx| {
+            if let Some(post) = focus.post_id {
+                if !self.desktop {
+                    updates.open_rich_panel(window, cx);
+                }
+                updates.open_linked_update(post, window, cx);
+            } else {
+                updates.clear_linked_update(cx);
+            }
+        });
+    }
+
+    fn choose_panel_tab(&mut self, tab: ItemTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.linked_return_tab = None;
+        self.panel_focus = ItemPanelFocus {
+            post_id: None,
+            tab: match tab {
+                ItemTab::Files => Some(ItemPanelTab::Files),
+                ItemTab::Updates => Some(ItemPanelTab::Updates),
+                ItemTab::Activity => Some(ItemPanelTab::Activity),
+                _ => None,
+            },
+        };
+        self.updates
+            .update(cx, |updates, cx| updates.clear_linked_update(cx));
+        self.focus.focus(window, cx);
+        self.select_panel_tab(tab, window, cx);
+        cx.emit(ItemScreenEvent::LocationChanged(self.panel_focus));
+    }
+
+    fn select_panel_tab(&mut self, tab: ItemTab, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.desktop && self.updates.read(cx).rich_composing() {
+            let entering = self.rich_tab != tab;
+            self.rich_tab = tab;
+            if tab == ItemTab::Files {
+                self.load_files(window, cx);
+            } else if tab == ItemTab::Activity && entering {
+                self.activity
+                    .update(cx, |activity, cx| activity.activate(window, cx));
+            } else if tab == ItemTab::Updates {
+                self.updates
+                    .update(cx, |updates, cx| updates.activate(window, cx));
+            }
+            cx.notify();
+        } else {
+            self.select_tab(tab, window, cx);
+        }
+    }
+
+    fn go_to_file_update(&mut self, post: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.linked_return_tab = Some(ItemTab::Files);
+        self.panel_focus = ItemPanelFocus {
+            post_id: Some(post),
+            tab: None,
+        };
+        self.focus.focus(window, cx);
+        self.apply_target(self.panel_focus, window, cx);
+        cx.emit(ItemScreenEvent::LocationChanged(self.panel_focus));
+    }
+
+    fn close_linked_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.updates
+            .update(cx, |updates, cx| updates.clear_linked_update(cx));
+        let tab = self.linked_return_tab.take().unwrap_or(ItemTab::Updates);
+        self.focus.focus(window, cx);
+        self.select_panel_tab(tab, window, cx);
+        self.panel_focus = ItemPanelFocus {
+            post_id: None,
+            tab: (tab == ItemTab::Files).then_some(ItemPanelTab::Files),
+        };
+        cx.emit(ItemScreenEvent::LocationChanged(ItemPanelFocus::default()));
+    }
+
     pub(crate) fn show_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.select_tab(ItemTab::Updates, window, cx);
     }
@@ -742,6 +905,16 @@ impl ItemScreen {
     }
 
     pub(crate) fn dismiss_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(cell) = self
+            .file_previews
+            .values()
+            .find(|cell| cell.read(cx).native_preview_open())
+            .cloned()
+        {
+            cell.update(cx, |cell, cx| cell.close_preview(window, cx));
+            self.focus.focus(window, cx);
+            return true;
+        }
         if self.updates.read(cx).rich_composing() {
             if self.rich_tab != self.rich_entry_tab {
                 self.rich_tab = self.rich_entry_tab;
@@ -776,53 +949,131 @@ impl ItemScreen {
         true
     }
 
-    fn files_columns(&self) -> Vec<(Uuid, String)> {
-        let Some(preview) = &self.preview else {
-            return Vec::new();
-        };
-        preview
-            .columns
-            .columns
-            .iter()
-            .filter(|column| column.kind == ColumnKind::Files)
-            .map(|column| (column.id, column.title.clone()))
-            .collect()
+    fn load_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_files_page(0, window, cx);
     }
 
-    fn load_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn load_files_page(&mut self, offset: u32, window: &mut Window, cx: &mut Context<Self>) {
         if self.files_request.is_some() {
             return;
         }
-        self.files = vec![ItemFileGroup {
-            title: "Files".into(),
-            page: None,
-            error: None,
-        }];
-        self.files_loaded = false;
+        if offset == 0 {
+            self.files = vec![ItemFileGroup {
+                title: "Files".into(),
+                page: None,
+                error: None,
+            }];
+            self.files_loaded = false;
+        } else if let Some(group) = self.files.first_mut() {
+            group.error = None;
+        }
+        self.files_failed_offset = None;
         let (session, board, item) = (self.session.clone(), self.board, self.item);
         let executor = cx.background_executor().clone();
         self.files_request = Some(cx.spawn_in(window, async move |screen, cx| {
-            let result = crate::session::read_item_files(&session, board, item, 0, &executor).await;
-            let _ = screen.update_in(cx, |screen, _, cx| {
+            let result =
+                crate::session::read_item_files(&session, board, item, offset, &executor).await;
+            let _ = screen.update_in(cx, |screen, window, cx| {
                 screen.files_request = None;
                 if let Some(group) = screen.files.first_mut() {
                     match result {
-                        Ok(page) => group.page = Some(page),
+                        Ok(mut page) => {
+                            if offset > 0
+                                && let Some(previous) = &group.page
+                            {
+                                let mut files = previous.files.clone();
+                                for file in page.files {
+                                    if let Some(accepted) =
+                                        files.iter_mut().find(|accepted| accepted.id == file.id)
+                                    {
+                                        *accepted = file;
+                                    } else {
+                                        files.push(file);
+                                    }
+                                }
+                                page.files = files;
+                            }
+                            group.page = Some(page);
+                        }
                         Err(error) => {
-                            group.error = Some(crate::home::reason(&error).to_owned().into())
+                            group.error = Some(crate::home::reason(&error).to_owned().into());
+                            screen.files_failed_offset = Some(offset);
                         }
                     }
                 }
                 screen.files_loaded = true;
+                screen.load_file_thumbnails(window, cx);
                 cx.notify();
             });
         }));
         cx.notify();
     }
 
-    fn open_file_preview(&mut self, file: &FileEntry, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(preview) = &self.preview else {
+    fn load_file_thumbnails(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.desktop || self.updates.read(cx).rich_composing() {
             return;
+        }
+        let files = self
+            .files
+            .iter()
+            .filter_map(|group| group.page.as_ref())
+            .flat_map(|page| page.files.iter())
+            .cloned()
+            .collect::<Vec<_>>();
+        self.file_thumbnails
+            .retain(|id, _| files.iter().any(|file| file.id == *id));
+        self.file_thumbnail_tasks
+            .retain(|id, _| files.iter().any(|file| file.id == *id));
+        for file in files {
+            if !native_file_is_image(&file) || self.file_thumbnails.contains_key(&file.id) {
+                continue;
+            }
+            let id = file.id;
+            self.file_thumbnails.insert(id, None);
+            let (session, board, item) = (self.session.clone(), self.board, self.item);
+            let executor = cx.background_executor().clone();
+            let svg = cx.svg_renderer().clone();
+            self.file_thumbnail_tasks.insert(
+                id,
+                cx.spawn_in(window, async move |owner, cx| {
+                    let image =
+                        match crate::session::read_item_file(&session, board, item, id, &executor)
+                            .await
+                        {
+                            Ok(bytes) => crate::groups::files::attachment_image(
+                                &session,
+                                if file.content_type == "application/octet-stream" {
+                                    ""
+                                } else {
+                                    &file.content_type
+                                },
+                                bytes,
+                                svg,
+                                &executor,
+                            )
+                            .await
+                            .map(|(image, _)| image),
+                            Err(_) => None,
+                        };
+                    let _ = owner.update_in(cx, |screen, _, cx| {
+                        if screen.file_thumbnails.contains_key(&id) {
+                            screen.file_thumbnails.insert(id, image);
+                        }
+                        screen.file_thumbnail_tasks.remove(&id);
+                        cx.notify();
+                    });
+                }),
+            );
+        }
+    }
+
+    fn file_preview_cell(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<FilesCell>> {
+        let Some(preview) = &self.preview else {
+            return None;
         };
         let cell = if let Some(cell) = self.file_previews.get(&self.item) {
             cell.clone()
@@ -841,7 +1092,8 @@ impl ItemScreen {
                 )
             });
             cell.update(cx, |cell, cx| {
-                cell.configure(self.presentation, preview.can_edit, false, cx)
+                cell.configure(self.presentation, preview.can_edit, false, cx);
+                cell.set_preview_safe_area(self.safe_top, self.safe_bottom, cx);
             });
             self.file_subscriptions.push(cx.subscribe_in(
                 &cell,
@@ -854,98 +1106,344 @@ impl ItemScreen {
                     FilesEvent::AccessLost(error) => {
                         screen.file_error = Some(crate::home::reason(error).to_owned().into());
                     }
+                    FilesEvent::RemoveFailed(error) => {
+                        screen.file_error = Some(crate::home::reason(error).to_owned().into());
+                        cx.notify();
+                    }
+                    FilesEvent::PreviewClosed => {
+                        screen.focus.focus(window, cx);
+                        cx.notify();
+                    }
                 },
             ));
+            self.file_subscriptions
+                .push(cx.observe(&cell, |_, _, cx| cx.notify()));
             self.file_previews.insert(self.item, cell.clone());
             cell
         };
-        let id = file.id;
-        cell.update(cx, |cell, cx| cell.open_file(id, window, cx));
+        cell.update(cx, |cell, cx| {
+            cell.configure(self.presentation, preview.can_edit, false, cx);
+            cell.set_preview_safe_area(self.safe_top, self.safe_bottom, cx);
+        });
+        Some(cell)
     }
 
-    fn upload_to_column(&mut self, column: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if self.uploading {
+    fn open_file_preview(&mut self, file: &FileEntry, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(cell) = self.file_preview_cell(window, cx) {
+            cell.update(cx, |cell, cx| cell.open_file(file, window, cx));
+            cx.notify();
+        }
+    }
+
+    fn open_file_options(&mut self, file: FileEntry, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = cx.weak_entity();
+        let can_delete = file.post_id.is_none()
+            && file.can_remove
+            && self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.can_edit);
+        window.open_sheet_at(Placement::Bottom, cx, move |sheet, _, _| {
+            let open = owner.clone();
+            let remove = owner.clone();
+            let file_open = file.clone();
+            let file_remove = file.clone();
+            sheet.title(file.name.clone()).size(px(if can_delete || file.post_id.is_some() { 280. } else { 220. }))
+                .rounded(px(24.)).overlay_closable(true)
+                .child(div().flex().flex_col().gap(px(8.)).pb(px(24.))
+                    .child(Button::new(SharedString::from(format!("mobile-item-file-menu-open-{}", file.id)))
+                        .label("Open").h(px(44.)).w_full().on_click(move |_, window, cx| {
+                            window.close_sheet(cx);
+                            let _ = open.update(cx, |screen, cx| screen.open_file_preview(&file_open, window, cx));
+                        }))
+                    .when(file.post_id.is_some(), |actions| actions.child(
+                        Button::new(SharedString::from(format!("mobile-item-file-menu-readonly-{}", file.id)))
+                            .label("Why this file is read-only").h(px(44.)).w_full().on_click(|_, window, cx| {
+                                window.close_sheet(cx);
+                                window.open_alert_dialog(cx, |alert, _, _| alert.title("File is read-only")
+                                    .child(div().id("mobile-item-file-readonly-reason").test_support()
+                                        .aria_label("This attachment belongs to an update. Delete its source update to remove it.")
+                                        .child("This attachment belongs to an update. Delete its source update to remove it.")));
+                            })))
+                    .when(can_delete, |actions| actions.child(
+                        Button::new(SharedString::from(format!("mobile-item-file-menu-delete-{}", file.id)))
+                            .danger().label("Delete file").h(px(44.)).w_full().on_click(move |_, window, cx| {
+                                window.close_sheet(cx);
+                                let _ = remove.update(cx, |screen, cx| screen.confirm_remove_file(file_remove.clone(), window, cx));
+                            })))
+                    .child(Button::new(SharedString::from(format!("mobile-item-file-menu-cancel-{}", file.id)))
+                        .label("Cancel").h(px(44.)).w_full().on_click(|_, window, cx| window.close_sheet(cx))))
+        });
+    }
+
+    fn confirm_remove_file(
+        &mut self,
+        file: FileEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if file.post_id.is_some()
+            || !file.can_remove
+            || !self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.can_edit)
+        {
             return;
         }
-        let Some(preview) = &self.preview else {
+        let owner = cx.weak_entity();
+        let native = !self.desktop && !self.updates.read(cx).rich_composing();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let owner = owner.clone();
+            let id = file.id;
+            let title = if native { "Delete file?" } else { "Delete this file?" };
+            alert.title(div().id("item-file-delete-confirmation").test_support().aria_label(title).child(title)).confirm().ok_text("Delete").cancel_text("Cancel")
+                .when(native, |alert| alert.child(format!("Delete “{}”? The server will remove it and queue its stored content for cleanup.", file.name)))
+                .on_ok(move |_, window, cx| {
+                    let _ = owner.update(cx, |screen, cx| {
+                        if !screen.preview.as_ref().is_some_and(|preview| preview.can_edit) { return; }
+                        let page = screen.files.iter().filter_map(|group| group.page.as_ref())
+                            .find(|page| page.files.iter().any(|file| file.id == id && file.post_id.is_none() && file.can_remove)).cloned();
+                        if let Some(page) = page {
+                            screen.file_error = None;
+                            if let Some(cell) = screen.file_preview_cell(window, cx) {
+                                cell.update(cx, |cell, cx| cell.remove_from_item(page, id, window, cx));
+                            }
+                        }
+                    });
+                    true
+                })
+        });
+    }
+
+    fn load_file_draft(&mut self, actor: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let key = format!("item-files:{actor}:{}:{}", self.board, self.item);
+        if self.file_draft_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.pending_files.clear();
+        self.file_upload = None;
+        self.uploading = false;
+        self.file_draft_key = Some(key.clone());
+        self.file_journal = Rc::new(RefCell::new(FileDraftJournal::default()));
+        self.file_thumbnails.clear();
+        self.file_thumbnail_tasks.clear();
+        let session = self.session.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let loaded = session.read_cell_draft(key.clone()).await;
+            let _ = owner.update_in(cx, |screen, _, cx| {
+                if screen.file_draft_key.as_ref() != Some(&key) {
+                    return;
+                }
+                screen.file_journal.borrow_mut().loaded = true;
+                match loaded {
+                    Ok(saved) => {
+                        if let Some(saved) = &saved {
+                            if let Ok(files) = serde_json::from_str::<Vec<PendingItemFile>>(saved) {
+                                screen.pending_files = files
+                                    .into_iter()
+                                    .filter(|file| !file.id.is_nil() && !file.name.is_empty())
+                                    .collect();
+                            }
+                        }
+                        screen.file_journal.borrow_mut().stored = saved;
+                        screen.persist_file_draft(cx);
+                    }
+                    Err(()) => screen.file_journal.borrow_mut().failed = true,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn persist_file_draft(&self, cx: &mut Context<Self>) {
+        let Some(key) = self.file_draft_key.clone() else {
             return;
         };
-        if !preview.can_edit {
+        let wanted = (!self.pending_files.is_empty())
+            .then(|| serde_json::to_string(&self.pending_files).ok())
+            .flatten();
+        {
+            let mut journal = self.file_journal.borrow_mut();
+            journal.wanted = wanted;
+            if !journal.loaded
+                || journal.writing
+                || journal.failed
+                || journal.wanted == journal.stored
+            {
+                return;
+            }
+            journal.writing = true;
+        }
+        let (session, journal) = (self.session.clone(), self.file_journal.clone());
+        // Complete metadata writes even if the item pane closes meanwhile.
+        cx.spawn(async move |owner, cx| {
+            loop {
+                let (expected, wanted) = {
+                    let mut journal = journal.borrow_mut();
+                    if journal.wanted == journal.stored {
+                        journal.writing = false;
+                        break;
+                    }
+                    (journal.stored.clone(), journal.wanted.clone())
+                };
+                let result = session
+                    .update_cell_draft(key.clone(), expected, wanted.clone())
+                    .await;
+                let mut journal = journal.borrow_mut();
+                if result == Ok(true) {
+                    journal.stored = wanted;
+                } else {
+                    journal.failed = true;
+                    journal.writing = false;
+                    break;
+                }
+            }
+            let _ = owner.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    fn upload_to_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.uploading
+            || !self.file_journal.borrow().loaded
+            || !self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.can_edit)
+        {
             return;
         }
-        let picked = self.session.pick_column_files(cx);
+        let picked = self.session.pick_item_file(cx);
         self.uploading = true;
         self.file_error = None;
+        self.file_upload = Some(
+            cx.spawn_in(window, async move |screen, cx| match picked.await {
+                Ok(Some(files)) if !files.is_empty() => {
+                    let _ = screen.update_in(cx, |screen, window, cx| {
+                        screen.file_upload = None;
+                        screen.uploading = false;
+                        let mut previous = std::mem::take(&mut screen.pending_files);
+                        screen.pending_files = files
+                            .into_iter()
+                            .map(|selected| {
+                                let id = previous
+                                    .iter()
+                                    .position(|file| file.name == selected.name())
+                                    .map(|index| previous.remove(index).id)
+                                    .unwrap_or_else(Uuid::new_v4);
+                                PendingItemFile {
+                                    id,
+                                    name: selected.name().to_owned(),
+                                    selected: Some(selected),
+                                    content: None,
+                                }
+                            })
+                            .collect();
+                        screen.persist_file_draft(cx);
+                        screen.retry_item_upload(window, cx);
+                    });
+                }
+                result => {
+                    let _ = screen.update_in(cx, |screen, _, cx| {
+                        screen.uploading = false;
+                        screen.file_upload = None;
+                        screen.file_error = result.err().map(SharedString::from);
+                        cx.notify();
+                    });
+                }
+            }),
+        );
+        cx.notify();
+    }
+
+    fn retry_item_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.uploading
+            || self.pending_files.is_empty()
+            || !self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.can_edit)
+        {
+            return;
+        }
+        self.uploading = true;
+        self.file_error = None;
+        let pending = self.pending_files.clone();
         let (session, board, item) = (self.session.clone(), self.board, self.item);
         let executor = cx.background_executor().clone();
         self.file_upload = Some(cx.spawn_in(window, async move |screen, cx| {
-            let picked = picked.await;
             let mut failure = None;
-            match picked {
-                Ok(Some(files)) => {
-                    for selected in files {
-                        if selected.size() > boardcraft_mobile_edit_client::MAXIMUM_FILE_BYTES {
-                            failure = Some(format!(
-                                "{} exceeds the 10 MiB file limit.",
-                                selected.name()
-                            ));
-                            break;
-                        }
-                        let bytes = match selected.read().await {
-                            Ok(bytes) if bytes.len() as u64 == selected.size() => bytes,
-                            Ok(_) => {
-                                failure = Some(
-                                    "A selected file changed while it was read. Reselect it."
-                                        .to_owned(),
-                                );
-                                break;
-                            }
-                            Err(error) => {
-                                failure = Some(error);
-                                break;
-                            }
-                        };
-                        let current = match crate::session::read_files(
-                            &session, board, column, item, 0, &executor,
-                        )
-                        .await
-                        {
-                            Ok(current) => current,
-                            Err(error) => {
-                                failure = Some(crate::home::reason(&error).to_owned());
-                                break;
-                            }
-                        };
-                        let input = UploadColumnFile::new(
-                            Uuid::new_v4(),
-                            selected.name().to_owned(),
-                            bytes,
-                            current.item_revision,
-                            match current.column_revision {
-                                Some(revision) => revision,
-                                None => {
-                                    failure = Some(
-                                        crate::home::reason(
-                                            &boardcraft_mobile_edit_client::EditError::Transport,
-                                        )
-                                        .to_owned(),
-                                    );
-                                    break;
-                                }
-                            },
-                        );
-                        if let Err(error) = crate::session::upload_file(
-                            &session, board, column, item, input, &executor,
-                        )
-                        .await
-                        {
-                            failure = Some(crate::home::reason(&error).to_owned());
-                            break;
-                        }
-                    }
+            for pending in pending {
+                let Some(selected) = pending.selected else {
+                    failure = Some("Select the file again to resume this upload.".to_owned());
+                    break;
+                };
+                if selected.size() > boardcraft_mobile_edit_client::MAXIMUM_FILE_BYTES {
+                    failure = Some(format!(
+                        "{} exceeds the 10 MiB file limit.",
+                        selected.name()
+                    ));
+                    break;
                 }
-                Ok(None) => {}
-                Err(error) => failure = Some(error),
+                let bytes = match pending.content {
+                    Some(bytes) => bytes,
+                    None => match selected.read().await {
+                        Ok(bytes) if bytes.len() as u64 == selected.size() => bytes,
+                        Ok(_) => {
+                            failure = Some(
+                                "A selected file changed while it was read. Reselect it."
+                                    .to_owned(),
+                            );
+                            break;
+                        }
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
+                        }
+                    },
+                };
+                // Keep the exact bytes and operation ID for an explicit retry.
+                let retained = bytes.clone();
+                let _ = screen.update_in(cx, |screen, _, cx| {
+                    if let Some(file) = screen
+                        .pending_files
+                        .iter_mut()
+                        .find(|file| file.id == pending.id)
+                    {
+                        file.content = Some(retained);
+                    }
+                    cx.notify();
+                });
+                let current = match crate::session::read_item_files(
+                    &session, board, item, 0, &executor,
+                )
+                .await
+                {
+                    Ok(current) => current,
+                    Err(error) => {
+                        failure = Some(crate::home::reason(&error).to_owned());
+                        break;
+                    }
+                };
+                let input = UploadItemFile::new(
+                    pending.id,
+                    selected.name().to_owned(),
+                    bytes,
+                    current.item_revision,
+                );
+                if let Err(error) =
+                    crate::session::upload_item_file(&session, board, item, input, &executor).await
+                {
+                    failure = Some(crate::home::reason(&error).to_owned());
+                    break;
+                }
+                let _ = screen.update_in(cx, |screen, _, cx| {
+                    screen.pending_files.retain(|file| file.id != pending.id);
+                    screen.persist_file_draft(cx);
+                    cx.notify();
+                });
             }
             let _ = screen.update_in(cx, |screen, window, cx| {
                 screen.uploading = false;
@@ -959,6 +1457,63 @@ impl ItemScreen {
         cx.notify();
     }
 
+    fn pending_file_controls(&self, can_edit: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.desktop && !self.updates.read(cx).rich_composing() {
+            return None;
+        }
+        let file = self.pending_files.first()?;
+        let reselect = file.selected.is_none();
+        Some(
+            div()
+                .id("item-files-pending")
+                .test_support()
+                .aria_label(SharedString::from(file.name.clone()))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(file.name.clone())
+                .when(reselect, |row| {
+                    row.child("Select the file again to resume this upload.")
+                })
+                .when(self.file_journal.borrow().failed, |row| {
+                    row.child("Keep this item open; upload recovery could not be saved.")
+                })
+                .child(
+                    Button::new("item-files-retry-upload")
+                        .small()
+                        .ghost()
+                        .label(if reselect {
+                            "Select file"
+                        } else {
+                            "Retry upload"
+                        })
+                        .disabled(self.uploading || !can_edit)
+                        .on_click(cx.listener(move |screen, _, window, cx| {
+                            if reselect {
+                                screen.upload_to_item(window, cx)
+                            } else {
+                                screen.retry_item_upload(window, cx)
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("item-files-cancel-upload")
+                        .small()
+                        .ghost()
+                        .label("Cancel")
+                        .disabled(self.uploading)
+                        .on_click(cx.listener(|screen, _, _, cx| {
+                            screen.pending_files.clear();
+                            screen.file_error = None;
+                            screen.persist_file_draft(cx);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(crate) fn set_desktop_close_label(&mut self, label: &'static str, cx: &mut Context<Self>) {
         self.desktop_close_label = label;
         cx.notify();
@@ -967,6 +1522,9 @@ impl ItemScreen {
     pub(crate) fn set_safe_area(&mut self, top: Pixels, bottom: Pixels, cx: &mut Context<Self>) {
         self.safe_top = top;
         self.safe_bottom = bottom;
+        for cell in self.file_previews.values() {
+            cell.update(cx, |cell, cx| cell.set_preview_safe_area(top, bottom, cx));
+        }
         cx.notify();
     }
 
@@ -1001,6 +1559,7 @@ impl ItemScreen {
                 match result {
                     Ok(preview) => {
                         let actor = preview.columns.actor_id;
+                        screen.load_file_draft(actor, window, cx);
                         screen.updates.update(cx, |updates, cx| {
                             updates.set_actor(actor, window, cx);
                             updates.set_context(preview.item_name.clone(), preview.board_name.clone(), preview.people.clone(), cx);
@@ -1013,6 +1572,9 @@ impl ItemScreen {
                         screen.preview = Some(preview);
                         screen.message = SharedString::default();
                         screen.failed = false;
+                        if let Some(target) = screen.pending_target.take() {
+                            screen.apply_target(target, window, cx);
+                        }
                         if matches!(screen.tab, ItemTab::Files) {
                             screen.load_files(window, cx);
                         } else if matches!(screen.tab, ItemTab::Updates) || !screen.desktop {
@@ -1679,6 +2241,212 @@ impl ItemScreen {
         list.into_any_element()
     }
 
+    fn native_file_tile(&self, file: &FileEntry, cx: &mut Context<Self>) -> AnyElement {
+        let id = file.id;
+        let thumbnail_file = file.clone();
+        let name_file = file.clone();
+        let options_file = file.clone();
+        let image = self
+            .file_thumbnails
+            .get(&id)
+            .and_then(|image| image.as_ref())
+            .cloned();
+        let preview = div()
+            .id(SharedString::from(format!("mobile-item-file-open-{id}")))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(file.name.clone())
+            .w(px(166.))
+            .h(px(112.))
+            .overflow_hidden()
+            .on_click(cx.listener(move |screen, _, window, cx| {
+                screen.open_file_preview(&thumbnail_file, window, cx)
+            }))
+            .child(if native_file_is_image(file) {
+                div()
+                    .size_full()
+                    .children(image.map(|image| {
+                        use gpui_kit::StyledImage;
+                        gpui_kit::img(image)
+                            .w(px(166.))
+                            .h(px(112.))
+                            .object_fit(gpui_kit::ObjectFit::Cover)
+                    }))
+                    .into_any_element()
+            } else {
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(24.))
+                    .text_color(cx.theme().muted_foreground)
+                    .bg(cx.theme().muted)
+                    .child(native_file_kind(&file.name))
+                    .into_any_element()
+            });
+        div()
+            .id(SharedString::from(format!("mobile-item-file-entry-{id}")))
+            .test_support()
+            .aria_label(file.name.clone())
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .w(px(168.))
+            .h(px(168.))
+            .mr(px(8.))
+            .mb(px(16.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(px(16.))
+            .bg(cx.theme().background)
+            .overflow_hidden()
+            .child(preview)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(54.))
+                    .pl(px(9.))
+                    .pr(px(4.))
+                    .pb(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("mobile-item-file-name-{id}")))
+                                    .test_support()
+                                    .role(Role::Button)
+                                    .aria_label(file.name.clone())
+                                    .h(px(28.))
+                                    .flex()
+                                    .items_center()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_size(px(13.))
+                                    .text_color(cx.theme().foreground)
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .truncate()
+                                            .text_ellipsis_middle()
+                                            .child(file.name.clone()),
+                                    )
+                                    .on_click(cx.listener(move |screen, _, window, cx| {
+                                        screen.open_file_preview(&name_file, window, cx)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("mobile-item-file-detail-{id}")))
+                                    .test_support()
+                                    .aria_label(native_file_detail(file))
+                                    .h(px(20.))
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(native_file_detail(file)),
+                            ),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("mobile-item-file-options-{id}")))
+                            .ghost()
+                            .label("⋯")
+                            .accessibility_label(format!("Options for {}", file.name))
+                            .w(px(44.))
+                            .h(px(44.))
+                            .p_0()
+                            .text_size(px(18.))
+                            .text_color(cx.theme().muted_foreground)
+                            .on_click(cx.listener(move |screen, _, window, cx| {
+                                screen.open_file_options(options_file.clone(), window, cx)
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn native_files_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut body = div()
+            .id("mobile-item-files")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(px(4.));
+        let mut tiles = div()
+            .id("mobile-item-file-tiles")
+            .test_support()
+            .flex()
+            .flex_wrap()
+            .items_start();
+        for file in self
+            .files
+            .iter()
+            .filter_map(|group| group.page.as_ref())
+            .flat_map(|page| &page.files)
+        {
+            tiles = tiles.child(self.native_file_tile(file, cx));
+        }
+        body = body.child(tiles);
+        for group in &self.files {
+            if let Some(error) = &group.error {
+                body = body
+                    .child(
+                        div()
+                            .id("mobile-item-file-error")
+                            .test_support()
+                            .role(Role::Alert)
+                            .text_size(px(13.))
+                            .my(px(6.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(error.clone()),
+                    )
+                    .child(
+                        Button::new("mobile-item-files-retry")
+                            .label(format!("Retry — {}", group.title))
+                            .h(px(44.))
+                            .w_full()
+                            .my(px(4.))
+                            .rounded(px(20.))
+                            .on_click(
+                                cx.listener(|screen, _, window, cx| screen.load_files(window, cx)),
+                            ),
+                    );
+            }
+        }
+        if self.files_request.is_some() {
+            body = body.child(
+                div()
+                    .id("mobile-item-files-loading")
+                    .test_support()
+                    .role(Role::Status)
+                    .text_size(px(13.))
+                    .my(px(6.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Loading files…"),
+            );
+        }
+        if let Some(error) = &self.file_error {
+            body = body.child(
+                div()
+                    .id("mobile-item-files-error")
+                    .test_support()
+                    .role(Role::Alert)
+                    .aria_label(error.clone())
+                    .text_size(px(13.))
+                    .my(px(6.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(error.clone()),
+            );
+        }
+        body.into_any_element()
+    }
+
     fn files_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(preview) = &self.preview else {
             return div().into_any_element();
@@ -1690,9 +2458,8 @@ impl ItemScreen {
             .filter_map(|group| group.page.as_ref().map(|page| page.total_count))
             .sum();
         if self.files_loaded && total == 0 && self.files.iter().all(|group| group.error.is_none()) {
-            let first = self.files_columns().first().map(|(column, _)| *column);
             if self.desktop || self.updates.read(cx).rich_composing() {
-                let disabled = !can_edit || first.is_none() || self.uploading;
+                let disabled = !can_edit || self.uploading;
                 let limit = boardcraft_mobile_edit_client::MAXIMUM_FILE_BYTES / 1024 / 1024;
                 let description: SharedString =
                     format!("Upload files from your computer · up to {limit} MiB").into();
@@ -1711,6 +2478,7 @@ impl ItemScreen {
                             .text_color(cx.theme().danger)
                             .child(error.clone())
                     }))
+                    .children(self.pending_file_controls(can_edit, cx))
                     .child(
                         div().flex().mt(px(10.)).mb(px(16.)).child(
                             Button::new("item-files-upload")
@@ -1721,9 +2489,7 @@ impl ItemScreen {
                                 .label("Upload file")
                                 .disabled(disabled)
                                 .on_click(cx.listener(move |screen, _, window, cx| {
-                                    if let Some(column) = first {
-                                        screen.upload_to_column(column, window, cx);
-                                    }
+                                    screen.upload_to_item(window, cx);
                                 })),
                         ),
                     )
@@ -1772,9 +2538,7 @@ impl ItemScreen {
                                     .label("Add file")
                                     .disabled(disabled)
                                     .on_click(cx.listener(move |screen, _, window, cx| {
-                                        if let Some(column) = first {
-                                            screen.upload_to_column(column, window, cx);
-                                        }
+                                        screen.upload_to_item(window, cx);
                                     })),
                             ),
                     )
@@ -1787,7 +2551,8 @@ impl ItemScreen {
                 .flex_col()
                 .items_center()
                 .gap(px(8.))
-                .py(px(40.))
+                .pt(px(24.))
+                .pb(px(40.))
                 .px(px(8.))
                 .children(self.file_error.as_ref().map(|error| {
                     div()
@@ -1799,6 +2564,7 @@ impl ItemScreen {
                         .text_color(cx.theme().danger)
                         .child(error.clone())
                 }))
+                .children(self.pending_file_controls(can_edit, cx))
                 .children(
                     (!self.desktop && !self.updates.read(cx).rich_composing())
                         .then(|| self.files_empty_image.as_ref())
@@ -1834,130 +2600,86 @@ impl ItemScreen {
                         .text_center()
                         .child(FILES_EMPTY_BODY),
                 )
-                .when(can_edit && first.is_some(), |body| {
-                    let column = first.unwrap();
-                    body.child(
-                        Button::new("mobile-item-files-add")
-                            .label("Upload file")
-                            .on_click(cx.listener(move |screen, _, window, cx| {
-                                screen.upload_to_column(column, window, cx)
-                            })),
-                    )
-                })
                 .into_any_element();
+        }
+        if !self.desktop && !self.updates.read(cx).rich_composing() {
+            return self.native_files_body(cx);
         }
         let mut body = div()
             .id("mobile-item-files")
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(16.));
+            .children(self.pending_file_controls(can_edit, cx))
+            .child(
+                div().flex().mt(px(10.)).mb(px(16.)).child(
+                    Button::new("item-files-upload")
+                        .primary()
+                        .small()
+                        .h(px(32.))
+                        .icon(gpui_kit::assets::IconName::Paperclip)
+                        .label("Upload file")
+                        .disabled(!can_edit || self.uploading)
+                        .on_click(
+                            cx.listener(|screen, _, window, cx| screen.upload_to_item(window, cx)),
+                        ),
+                ),
+            );
         if let Some(error) = &self.file_error {
             body = body.child(
                 div()
                     .id("mobile-item-files-error")
                     .role(Role::Alert)
                     .test_support()
+                    .aria_label(error.clone())
                     .text_size(px(13.))
                     .text_color(cx.theme().danger)
                     .child(error.clone()),
             );
         }
-        let upload_column = self.files_columns().first().map(|(column, _)| *column);
         for group in &self.files {
-            let column = self.item;
-            let title = group.title.clone();
             let page = group.page.as_ref();
-            let count = page.map_or(0, |page| page.total_count);
-            let detail = if count == 1 {
-                "1 file".to_owned()
-            } else {
-                format!("{count} files")
-            };
-            body = body.child(
-                div()
-                    .id(SharedString::from(format!("mobile-item-file-{column}")))
-                    .test_support()
-                    .aria_label(SharedString::from(if page.is_some() {
-                        format!("{title} · {detail}")
-                    } else {
-                        title.clone()
-                    }))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(13.))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(if page.is_some() {
-                                format!("{title} · {detail}")
-                            } else {
-                                title.clone()
-                            }),
-                    )
-                    .when(can_edit && upload_column.is_some(), |header| {
-                        let column = upload_column.unwrap();
-                        header.child(
-                            Button::new(SharedString::from(format!(
-                                "mobile-item-files-add-{column}"
-                            )))
-                            .small()
-                            .label("Upload file")
-                            .disabled(self.uploading)
-                            .on_click(cx.listener(
-                                move |screen, _, window, cx| {
-                                    screen.upload_to_column(column, window, cx)
-                                },
-                            )),
-                        )
-                    }),
-            );
             if let Some(error) = &group.error {
                 body = body.child(
                     div()
-                        .id(SharedString::from(format!(
-                            "mobile-item-file-error-{column}"
-                        )))
+                        .id("item-files-page-error")
                         .role(Role::Alert)
                         .test_support()
+                        .aria_label(error.clone())
                         .text_size(px(13.))
                         .text_color(cx.theme().danger)
                         .child(error.clone())
                         .child(
                             Button::new("mobile-item-files-retry")
-                                .ghost()
+                                .text()
                                 .label("Retry")
+                                .disabled(self.files_request.is_some())
                                 .on_click(cx.listener(|screen, _, window, cx| {
-                                    screen.load_files(window, cx)
+                                    screen.load_files_page(
+                                        screen.files_failed_offset.unwrap_or(0),
+                                        window,
+                                        cx,
+                                    )
                                 })),
                         ),
                 );
-                continue;
             }
             let Some(page) = page else {
-                body = body.child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Loading files…"),
-                );
+                if group.error.is_none() {
+                    body = body.child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Loading files…"),
+                    );
+                }
                 continue;
             };
-            if page.files.is_empty() {
-                body = body.child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child("No files in this item."),
-                );
-            }
             for file in &page.files {
-                let file = file.clone();
-                let file_for_open = file.clone();
                 let id = file.id;
+                let file_for_open = file.clone();
+                let file_for_remove = file.clone();
+                let name = file.name.clone();
                 let source = if file.post_id.is_some() {
                     "Update source"
                 } else {
@@ -1969,38 +2691,116 @@ impl ItemScreen {
                         .test_support()
                         .flex()
                         .items_center()
-                        .gap(px(10.))
-                        .p(px(10.))
+                        .gap(px(16.))
+                        .p(px(14.))
+                        .my(px(10.))
                         .border_1()
                         .border_color(cx.theme().border)
-                        .rounded(px(8.))
+                        .rounded(px(6.))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("item-file-icon-{id}")))
+                                .test_support()
+                                .size(px(28.))
+                                .flex_shrink_0()
+                                .text_color(cx.theme().link)
+                                .child(Icon::new(gpui_kit::assets::IconName::File).size(px(28.))),
+                        )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .gap(px(2.))
                                 .child(
                                     Button::new(SharedString::from(format!(
                                         "mobile-item-file-open-{id}"
                                     )))
-                                    .ghost()
-                                    .label(file.name.clone())
+                                    .text()
+                                    .h_auto()
+                                    .min_h_0()
+                                    .min_w_0()
+                                    .p_0()
+                                    .justify_start()
+                                    .text_size(px(14.))
+                                    .line_height(px(20.))
+                                    .text_color(gpui_kit::rgb(0x1565c0))
+                                    .accessibility_label(name.clone())
+                                    .child(
+                                        div().min_w_0().whitespace_normal().text_left().child(name),
+                                    )
                                     .on_click(cx.listener(move |screen, _, window, cx| {
                                         screen.open_file_preview(&file_for_open, window, cx)
                                     })),
                                 )
                                 .child(
                                     div()
+                                        .id(SharedString::from(format!("item-file-detail-{id}")))
+                                        .test_support()
+                                        .mt(px(6.))
                                         .text_size(px(12.))
+                                        .line_height(px(12.))
                                         .text_color(cx.theme().muted_foreground)
                                         .child(format!(
                                             "{} · {source} · V1",
                                             crate::groups::files::format_file_size(file.size)
                                         )),
                                 ),
+                        )
+                        .when_some(file.post_id, |row, post| {
+                            row.child(
+                                Button::new(SharedString::from(format!(
+                                    "item-file-go-update-{id}"
+                                )))
+                                .text()
+                                .h_auto()
+                                .min_h_0()
+                                .p_0()
+                                .text_color(gpui_kit::rgb(0x1565c0))
+                                .label("Go to update")
+                                .on_click(cx.listener(
+                                    move |screen, _, window, cx| {
+                                        screen.go_to_file_update(post, window, cx)
+                                    },
+                                )),
+                            )
+                        })
+                        .when(
+                            file.post_id.is_none() && file.can_remove && can_edit,
+                            |row| {
+                                row.child(
+                                    Button::new(SharedString::from(format!(
+                                        "item-file-delete-{id}"
+                                    )))
+                                    .text()
+                                    .size(px(18.))
+                                    .p_0()
+                                    .text_color(gpui_kit::rgb(0x1565c0))
+                                    .icon(gpui_kit::assets::IconName::Close)
+                                    .accessibility_label(format!("Delete {}", file.name))
+                                    .tooltip(format!("Delete {}", file.name))
+                                    .on_click(cx.listener(move |screen, _, window, cx| {
+                                        screen.confirm_remove_file(
+                                            file_for_remove.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                    })),
+                                )
+                            },
                         ),
+                );
+            }
+            if page.has_more && group.error.is_none() {
+                let offset = page.offset + boardcraft_mobile_edit_client::FILE_PAGE_SIZE;
+                body = body.child(
+                    Button::new("item-files-more")
+                        .text()
+                        .label("Load more files")
+                        .disabled(self.files_request.is_some())
+                        .on_click(cx.listener(move |screen, _, window, cx| {
+                            screen.load_files_page(offset, window, cx)
+                        })),
                 );
             }
         }
@@ -2123,19 +2923,7 @@ impl ItemScreen {
                 })
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.scroll.set_offset(Default::default());
-                    if rich_mobile {
-                        let entering = view.rich_tab != kind;
-                        view.rich_tab = kind;
-                        if kind == ItemTab::Files {
-                            view.load_files(window, cx);
-                        } else if kind == ItemTab::Activity && entering {
-                            view.activity
-                                .update(cx, |activity, cx| activity.activate(window, cx));
-                        }
-                        cx.notify();
-                    } else {
-                        view.select_tab(kind, window, cx);
-                    }
+                    view.choose_panel_tab(kind, window, cx);
                 }));
             div()
                 .relative()
@@ -2399,8 +3187,18 @@ impl Render for ItemScreen {
                 })
                 .into_any_element();
         }
+        let native_previews = self
+            .file_previews
+            .values()
+            .filter(|cell| cell.read(cx).native_preview_open())
+            .cloned()
+            .collect::<Vec<_>>();
         if self.updates.read(cx).rich_composing() {
-            return self.mobile_rich_item(cx).into_any_element();
+            return div()
+                .size_full()
+                .child(self.mobile_rich_item(cx))
+                .children(native_previews)
+                .into_any_element();
         }
         if self.updates.read(cx).composing() {
             return div()
@@ -2414,6 +3212,7 @@ impl Render for ItemScreen {
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
                 .child(self.updates.clone())
+                .children(native_previews)
                 .into_any_element();
         }
         let title = self.current_title();
@@ -2526,7 +3325,7 @@ impl Render for ItemScreen {
                     .on_click(cx.listener(move |screen, _, window, cx| {
                         if screen.tab != tab {
                             screen.scroll.set_offset(Default::default());
-                            screen.select_tab(tab, window, cx);
+                            screen.choose_panel_tab(tab, window, cx);
                         }
                     })),
             );
@@ -2686,6 +3485,7 @@ impl Render for ItemScreen {
                         ),
                 )
             })
+            .children(native_previews)
             .into_any_element()
     }
 }
@@ -2726,7 +3526,29 @@ mod tests {
         calls: Rc<Cell<usize>>,
         email_calls: Rc<Cell<usize>>,
         files: Rc<RefCell<Vec<FileEntry>>>,
+        file_offsets: Rc<RefCell<Vec<u32>>>,
+        file_page_results:
+            Rc<RefCell<VecDeque<Result<FilePage, boardcraft_mobile_edit_client::EditError>>>>,
+        file_reads: Rc<RefCell<Vec<Uuid>>>,
+        file_contents: Rc<RefCell<HashMap<Uuid, Vec<u8>>>>,
+        file_read_gate: Rc<RefCell<Option<futures::channel::oneshot::Receiver<()>>>>,
+        removed_files: Rc<RefCell<Vec<(Uuid, i64)>>>,
+        fail_remove: Rc<Cell<bool>>,
+        uploaded_files: Rc<RefCell<Vec<UploadItemFile>>>,
+        upload_results: Rc<RefCell<VecDeque<Result<(), boardcraft_mobile_edit_client::EditError>>>>,
         conversation: Rc<RefCell<boardcraft_mobile_edit_client::ConversationPage>>,
+        linked_results: Rc<
+            RefCell<
+                VecDeque<
+                    Result<
+                        boardcraft_mobile_edit_client::LinkedUpdate,
+                        boardcraft_mobile_edit_client::EditError,
+                    >,
+                >,
+            >,
+        >,
+        linked_reads: Rc<RefCell<Vec<Uuid>>>,
+        linked_gate: Rc<RefCell<Option<futures::channel::oneshot::Receiver<()>>>>,
         fail_post: Rc<Cell<bool>>,
         posted: Rc<RefCell<Vec<boardcraft_mobile_edit_client::SavePost>>>,
         drafts: Rc<RefCell<HashMap<String, String>>>,
@@ -2754,6 +3576,15 @@ mod tests {
                 calls: Rc::new(Cell::new(0)),
                 email_calls: Rc::new(Cell::new(0)),
                 files: Rc::new(RefCell::new(Vec::new())),
+                file_offsets: Rc::new(RefCell::new(Vec::new())),
+                file_page_results: Rc::new(RefCell::new(VecDeque::new())),
+                file_reads: Rc::new(RefCell::new(Vec::new())),
+                file_contents: Rc::new(RefCell::new(HashMap::new())),
+                file_read_gate: Rc::new(RefCell::new(None)),
+                removed_files: Rc::new(RefCell::new(Vec::new())),
+                fail_remove: Rc::new(Cell::new(false)),
+                uploaded_files: Rc::new(RefCell::new(Vec::new())),
+                upload_results: Rc::new(RefCell::new(VecDeque::new())),
                 conversation: Rc::new(RefCell::new(
                     boardcraft_mobile_edit_client::ConversationPage {
                         board_id: Uuid::from_u128(BOARD),
@@ -2768,6 +3599,9 @@ mod tests {
                     },
                 )),
                 fail_post: Rc::new(Cell::new(false)),
+                linked_results: Rc::new(RefCell::new(VecDeque::new())),
+                linked_reads: Rc::new(RefCell::new(Vec::new())),
+                linked_gate: Rc::new(RefCell::new(None)),
                 posted: Rc::new(RefCell::new(Vec::new())),
                 drafts: Rc::new(RefCell::new(HashMap::new())),
                 draft_gate: Rc::new(RefCell::new(None)),
@@ -2868,6 +3702,26 @@ mod tests {
         ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
             let page = self.conversation.borrow().clone();
             Box::pin(async move { Ok(page) })
+        }
+        fn read_linked_update(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            post: Uuid,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::LinkedUpdate> {
+            self.linked_reads.borrow_mut().push(post);
+            let result = self
+                .linked_results
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or(Err(boardcraft_mobile_edit_client::EditError::Missing));
+            let gate = self.linked_gate.borrow_mut().take();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    let _ = gate.await;
+                }
+                result
+            })
         }
         fn save_post(
             &self,
@@ -3080,21 +3934,87 @@ mod tests {
             unavailable()
         }
         fn read_item_files(&self, board: Uuid, item: Uuid, offset: u32) -> BoardFuture<FilePage> {
+            self.file_offsets.borrow_mut().push(offset);
+            if let Some(result) = self.file_page_results.borrow_mut().pop_front() {
+                return Box::pin(async move { result });
+            }
             let files = self.files.borrow().clone();
+            let revision = self.name.borrow().revision;
             Box::pin(async move {
                 Ok(FilePage::new_item(
                     board,
                     item,
-                    1,
+                    revision,
                     files.len() as u64,
-                    files,
-                    false,
+                    files
+                        .iter()
+                        .skip(offset as usize)
+                        .take(50)
+                        .cloned()
+                        .collect(),
+                    files.len() > offset as usize + 50,
                     offset,
                 ))
             })
         }
-        fn read_item_file(&self, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<Vec<u8>> {
-            Box::pin(async { Ok(b"form attachment".to_vec()) })
+        fn read_item_file(&self, _: Uuid, _: Uuid, file: Uuid) -> BoardFuture<Vec<u8>> {
+            self.file_reads.borrow_mut().push(file);
+            let content = self
+                .file_contents
+                .borrow()
+                .get(&file)
+                .cloned()
+                .unwrap_or_else(|| b"form attachment".to_vec());
+            let gate = self.file_read_gate.borrow_mut().take();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    let _ = gate.await;
+                }
+                Ok(content)
+            })
+        }
+        fn remove_item_file(&self, _: Uuid, _: Uuid, file: Uuid, revision: i64) -> BoardFuture<()> {
+            self.removed_files.borrow_mut().push((file, revision));
+            let failed = self.fail_remove.get();
+            let files = self.files.clone();
+            Box::pin(async move {
+                if failed {
+                    return Err(boardcraft_mobile_edit_client::EditError::Conflict);
+                }
+                files.borrow_mut().retain(|entry| entry.id != file);
+                Ok(())
+            })
+        }
+        fn upload_item_file(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            input: UploadItemFile,
+        ) -> BoardFuture<FileEntry> {
+            self.uploaded_files.borrow_mut().push(input.clone());
+            let result = self
+                .upload_results
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or(Ok(()));
+            let files = self.files.clone();
+            let name = self.name.clone();
+            Box::pin(async move {
+                result?;
+                let file = FileEntry::new(
+                    input.id,
+                    input.name,
+                    input.content.len() as u64,
+                    "application/octet-stream".into(),
+                    Uuid::from_u128(900),
+                    "2026-12-13T00:00:00Z".into(),
+                    None,
+                    true,
+                );
+                files.borrow_mut().push(file.clone());
+                name.borrow_mut().revision += 1;
+                Ok(file)
+            })
         }
         fn upload_file(
             &self,
@@ -3353,6 +4273,7 @@ mod tests {
                 Some(FILES_EMPTY_BODY)
             );
             assert!(window.try_find("item-files-upload").is_none());
+            assert!(window.try_find("mobile-item-files-add").is_none());
             screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
             window.click("desktop-item-files", cx);
         })
@@ -3395,8 +4316,8 @@ mod tests {
                 cx.notify();
             });
             window.render_frame(cx);
-            assert_eq!(window.find("item-files-upload").disabled(), Some(true));
-            assert_eq!(window.find("mobile-item-files-add").disabled(), Some(true));
+            assert_ne!(window.find("item-files-upload").disabled(), Some(true));
+            assert_ne!(window.find("mobile-item-files-add").disabled(), Some(true));
         })
         .unwrap();
     }
@@ -3464,6 +4385,289 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn item_gallery_upload_without_column_retains_bytes_and_id_for_explicit_retry(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let mut read = snapshot();
+        read.columns
+            .columns
+            .retain(|column| column.kind != ColumnKind::Files);
+        let fixture = Fixture::new([Ok(read)]);
+        fixture.upload_results.borrow_mut().extend([
+            Err(boardcraft_mobile_edit_client::EditError::Transport),
+            Ok(()),
+        ]);
+        let reads = Rc::new(Cell::new(0));
+        let observed = reads.clone();
+        *fixture.picked_files.borrow_mut() = Some(vec![crate::session::SelectedFile::new(
+            "gallery.txt".into(),
+            3,
+            move || {
+                observed.set(observed.get() + 1);
+                Box::pin(async { Ok(vec![1, 2, 3]) })
+            },
+        )]);
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.click("desktop-item-files", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("item-files-upload", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(reads.get(), 1);
+        assert_eq!(fixture.uploaded_files.borrow().len(), 1);
+        assert!(fixture.files.borrow().is_empty());
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("item-files-pending").label(),
+                Some("gallery.txt")
+            );
+            assert!(!screen.read(cx).uploading);
+            window.click("item-files-retry-upload", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(reads.get(), 1, "retry uses the original bytes");
+        let calls = fixture.uploaded_files.borrow();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].id, calls[1].id);
+        assert_eq!(calls[0].content, calls[1].content);
+        assert_eq!(fixture.files.borrow().len(), 1);
+        assert!(
+            fixture.posted.borrow().is_empty(),
+            "gallery upload does not create an update"
+        );
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(screen.read(cx).pending_files.is_empty());
+            assert!(window.try_find("item-files-pending").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn item_gallery_partial_upload_retries_only_remaining_file_and_cancel_keeps_accepted_file(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        fixture.upload_results.borrow_mut().extend([
+            Ok(()),
+            Err(boardcraft_mobile_edit_client::EditError::Conflict),
+            Err(boardcraft_mobile_edit_client::EditError::Transport),
+        ]);
+        *fixture.picked_files.borrow_mut() = Some(
+            ["first.txt", "second.txt"]
+                .into_iter()
+                .map(|name| {
+                    crate::session::SelectedFile::new(name.into(), 3, || {
+                        Box::pin(async { Ok(vec![1, 2, 3]) })
+                    })
+                })
+                .collect(),
+        );
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.click("desktop-item-files", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-files-add", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.files.borrow().len(), 1);
+        assert_eq!(fixture.uploaded_files.borrow()[0].item_revision, 1);
+        assert_eq!(fixture.uploaded_files.borrow()[1].item_revision, 2);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("item-files-pending").label(),
+                Some("second.txt")
+            );
+            window.click("item-files-retry-upload", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let calls = fixture.uploaded_files.borrow();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[1].id, calls[2].id);
+        assert_ne!(calls[0].id, calls[2].id);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("item-files-cancel-upload", cx);
+            window.render_frame(cx);
+            assert!(screen.read(cx).pending_files.is_empty());
+            assert!(screen.read(cx).file_error.is_none());
+            assert!(window.try_find("item-files-pending").is_none());
+        })
+        .unwrap();
+        assert_eq!(fixture.files.borrow().len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn item_gallery_reopens_metadata_without_reading_bytes_and_reselects_same_operation(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([
+            Ok(snapshot()),
+            Ok(snapshot()),
+            Ok(snapshot()),
+            Ok(snapshot()),
+        ]);
+        fixture
+            .upload_results
+            .borrow_mut()
+            .push_back(Err(boardcraft_mobile_edit_client::EditError::Transport));
+        *fixture.picked_files.borrow_mut() = Some(vec![crate::session::SelectedFile::new(
+            "resume.txt".into(),
+            3,
+            || Box::pin(async { Ok(vec![6, 7, 8]) }),
+        )]);
+        let (first, first_screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(first, |_, window, cx| {
+            first_screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.click("desktop-item-files", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(first, |_, window, cx| {
+            window.click("mobile-item-files-add", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let original = fixture.uploaded_files.borrow()[0].id;
+        let stored = fixture
+            .drafts
+            .borrow()
+            .values()
+            .find(|value| value.contains("resume.txt"))
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&stored).unwrap(),
+            serde_json::json!([
+                {"id": original, "name": "resume.txt"}
+            ])
+        );
+        let reads = Rc::new(Cell::new(0));
+        let observed = reads.clone();
+        *fixture.picked_files.borrow_mut() = Some(vec![crate::session::SelectedFile::new(
+            "resume.txt".into(),
+            3,
+            move || {
+                observed.set(observed.get() + 1);
+                Box::pin(async { Ok(vec![6, 7, 8]) })
+            },
+        )]);
+        let (second, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(second, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.click("desktop-item-files", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            fixture.uploaded_files.borrow().len(),
+            1,
+            "restoring metadata never submits"
+        );
+        assert_eq!(reads.get(), 0, "restoring metadata never reads a file");
+        cx.update_window(second, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(screen.read(cx).pending_files[0].selected.is_none());
+            window.click("item-files-retry-upload", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(reads.get(), 1);
+        assert_eq!(fixture.uploaded_files.borrow()[1].id, original);
+        assert!(
+            !fixture
+                .drafts
+                .borrow()
+                .values()
+                .any(|value| value.contains("resume.txt"))
+        );
+    }
+
+    #[gpui_kit::test]
+    fn item_gallery_restored_selection_is_account_scoped_and_new_filename_gets_new_id(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot()), Ok(snapshot())]);
+        let old = Uuid::from_u128(777);
+        let key = format!(
+            "item-files:{}:{}:{}",
+            Uuid::from_u128(900),
+            Uuid::from_u128(BOARD),
+            Uuid::from_u128(ITEM)
+        );
+        fixture.drafts.borrow_mut().insert(
+            key,
+            serde_json::json!([{"id":old,"name":"original.txt"}]).to_string(),
+        );
+        let foreign_key = format!(
+            "item-files:{}:{}:{}",
+            Uuid::from_u128(901),
+            Uuid::from_u128(BOARD),
+            Uuid::from_u128(ITEM)
+        );
+        fixture
+            .drafts
+            .borrow_mut()
+            .insert(foreign_key.clone(), "foreign draft".into());
+        *fixture.picked_files.borrow_mut() = Some(vec![crate::session::SelectedFile::new(
+            "replacement.txt".into(),
+            3,
+            || Box::pin(async { Ok(vec![1, 2, 3]) }),
+        )]);
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.click("desktop-item-files", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("item-files-pending").label(),
+                Some("original.txt")
+            );
+            window.click("item-files-retry-upload", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_ne!(fixture.uploaded_files.borrow()[0].id, old);
+        assert_eq!(fixture.uploaded_files.borrow()[0].name, "replacement.txt");
+        assert_eq!(
+            fixture
+                .drafts
+                .borrow()
+                .get(&foreign_key)
+                .map(String::as_str),
+            Some("foreign draft")
+        );
+    }
+
+    #[gpui_kit::test]
     fn form_attachment_without_a_column_opens_the_existing_item_file_preview(
         cx: &mut TestAppContext,
     ) {
@@ -3499,9 +4703,9 @@ mod tests {
             assert!(window.try_find("mobile-item-files-empty").is_none());
             assert_eq!(
                 window
-                    .find(format!("mobile-item-file-{}", Uuid::from_u128(ITEM)))
+                    .find(format!("mobile-item-file-entry-{file}"))
                     .label(),
-                Some("Files · 1 file")
+                Some("response.txt")
             );
             window.click(format!("mobile-item-file-open-{file}"), cx);
         })
@@ -3518,13 +4722,21 @@ mod tests {
                         && text.visible()),
                 "preview={:?}, content={:?}, painted={:?}",
                 preview.bounds(),
-                window.find("column-file-preview-content").bounds(),
+                window.find("native-file-preview").bounds(),
                 gpui_kit::base::test_support::texts(window)
                     .iter()
                     .filter(|text| text.path().starts_with(preview.path()))
                     .collect::<Vec<_>>()
             );
-            assert!(window.find("column-file-preview-download").visible());
+            assert!(window.find("native-file-preview-close").visible());
+            assert_eq!(
+                window.find("native-file-preview-name").label(),
+                Some("response.txt")
+            );
+            assert_eq!(
+                window.find("native-file-preview-fallback").label(),
+                Some("Raw text · original file unchanged")
+            );
             window.press("escape", cx);
             window.render_frame(cx);
             assert!(window.try_find("column-file-preview-text").is_none());
@@ -3532,6 +4744,1070 @@ mod tests {
                 window
                     .find(format!("mobile-item-file-open-{file}"))
                     .visible()
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rich_files_gallery_matches_rows_and_shared_delete_confirmation(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot()), Ok(snapshot())]);
+        for (id, name, post, can_remove) in [
+            (941, "notes.txt", None, true),
+            (942, "source.txt", Some(Uuid::from_u128(950)), true),
+            (943, "readonly.txt", None, false),
+        ] {
+            fixture.files.borrow_mut().push(FileEntry::new(
+                Uuid::from_u128(id),
+                name.into(),
+                65,
+                "text/plain".into(),
+                Uuid::from_u128(900),
+                "2026-12-13T00:00:00Z".into(),
+                post,
+                can_remove,
+            ));
+        }
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.click("desktop-item-files", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let id = Uuid::from_u128(941);
+            let row = window.find(format!("mobile-item-file-entry-{id}")).bounds();
+            let icon = window.find(format!("item-file-icon-{id}")).bounds();
+            let upload = window.find("item-files-upload").bounds();
+            assert_eq!(row.size.height, px(68.));
+            assert_eq!(icon.size, size(px(28.), px(28.)));
+            assert_eq!(icon.left() - row.left(), px(15.));
+            assert_eq!(upload.left(), row.left());
+            assert!(upload.bottom() < row.top());
+            assert!(
+                window
+                    .try_find(format!("mobile-item-file-{}", Uuid::from_u128(ITEM)))
+                    .is_none()
+            );
+            assert!(
+                window
+                    .find(format!("item-file-go-update-{}", Uuid::from_u128(942)))
+                    .visible()
+            );
+            assert!(
+                window
+                    .try_find(format!("item-file-delete-{}", Uuid::from_u128(942)))
+                    .is_none()
+            );
+            assert!(
+                window
+                    .try_find(format!("item-file-delete-{}", Uuid::from_u128(943)))
+                    .is_none()
+            );
+            window.click(format!("item-file-delete-{id}"), cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("item-file-delete-confirmation").label(),
+                Some("Delete this file?")
+            );
+            window.click("cancel", cx);
+        })
+        .unwrap();
+        assert!(fixture.removed_files.borrow().is_empty());
+        cx.update_window(window, |_, window, cx| {
+            window.click(format!("item-file-delete-{}", Uuid::from_u128(941)), cx);
+            window.click("ok", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            fixture.removed_files.borrow().as_slice(),
+            &[(Uuid::from_u128(941), 1)]
+        );
+        assert_eq!(fixture.files.borrow().len(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn rich_files_gallery_appends_pages_and_retries_failed_offset_without_losing_rows(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        for id in 1..=52 {
+            fixture.files.borrow_mut().push(FileEntry::new(
+                Uuid::from_u128(id),
+                format!("file-{id}.txt"),
+                1,
+                "text/plain".into(),
+                Uuid::from_u128(900),
+                "2026-12-13T00:00:00Z".into(),
+                None,
+                false,
+            ));
+        }
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.click("desktop-item-files", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        fixture
+            .file_page_results
+            .borrow_mut()
+            .push_back(Err(boardcraft_mobile_edit_client::EditError::Transport));
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, _| {
+                screen
+                    .scroll
+                    .set_offset(gpui_kit::point(px(0.), px(-100000.)))
+            });
+            window.render_frame(cx);
+            window.click("item-files-more", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, _| screen.scroll.set_offset(Default::default()));
+            window.render_frame(cx);
+            assert_eq!(
+                screen.read(cx).files[0].page.as_ref().unwrap().files.len(),
+                50
+            );
+            assert!(window.find("item-files-page-error").visible());
+            window.click("mobile-item-files-retry", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.file_offsets.borrow().as_slice(), &[0, 50, 50]);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let page = screen.read(cx).files[0].page.as_ref().unwrap();
+            assert_eq!(page.files.len(), 52);
+            assert_eq!(
+                page.files
+                    .iter()
+                    .map(|file| file.id)
+                    .collect::<std::collections::HashSet<_>>()
+                    .len(),
+                52
+            );
+            assert!(window.try_find("item-files-more").is_none());
+            assert!(window.try_find("item-files-page-error").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn gallery_go_to_update_retries_bounded_read_preserves_draft_and_returns_to_files(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let root = Uuid::from_u128(960);
+        let target = Uuid::from_u128(961);
+        let file = Uuid::from_u128(962);
+        let post = |id, parent_id, body: &str| boardcraft_mobile_edit_client::ConversationPost {
+            id,
+            parent_id,
+            author_id: Uuid::from_u128(900),
+            author_name: "Review Team".into(),
+            body: body.into(),
+            html: None,
+            body_format: "markdown".into(),
+            mention_ids: Vec::new(),
+            files: Vec::new(),
+            created_at: "2026-12-13T00:00:00Z".into(),
+            edited: false,
+            pinned: false,
+            can_edit: true,
+            reactions: Vec::new(),
+        };
+        fixture.conversation.borrow_mut().total_count = 101;
+        fixture.conversation.borrow_mut().has_more = true;
+        let linked = boardcraft_mobile_edit_client::LinkedUpdate {
+            board_id: Uuid::from_u128(BOARD),
+            item_id: Uuid::from_u128(ITEM),
+            item_revision: 1,
+            target_post_id: target,
+            posts: vec![
+                post(root, None, "Earlier root"),
+                post(target, Some(root), "Requested reply"),
+            ],
+        };
+        fixture.linked_results.borrow_mut().extend([
+            Err(boardcraft_mobile_edit_client::EditError::Transport),
+            Ok(linked),
+        ]);
+        fixture.files.borrow_mut().push(FileEntry::new(
+            file,
+            "reply.txt".into(),
+            65,
+            "text/plain".into(),
+            Uuid::from_u128(900),
+            "2026-12-13T00:00:00Z".into(),
+            Some(target),
+            false,
+        ));
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.click("desktop-item-updates", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("updates-write", cx);
+            window.click("input-state", cx);
+            window.input("Keep this draft while opening its source", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let drafts = fixture.drafts.borrow().clone();
+        cx.update_window(window, |_, window, cx| {
+            window.click("desktop-item-files", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click(format!("item-file-go-update-{file}"), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let (release, wait) = futures::channel::oneshot::channel();
+        *fixture.linked_gate.borrow_mut() = Some(wait);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find("updates-linked-state")
+                    .label()
+                    .unwrap()
+                    .starts_with("This update cannot be opened here.")
+            );
+            window.click("updates-linked-retry", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("updates-linked-state").label(),
+                Some("Loading linked update…")
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.linked_reads.borrow().as_slice(), &[target, target]);
+        release.send(()).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("updates-linked-state").label(),
+                Some("Linked update")
+            );
+            assert!(window.find(format!("update-{root}")).visible());
+            assert_eq!(
+                window.find(format!("update-{target}")).label(),
+                Some("Linked reply")
+            );
+            assert_eq!(
+                window.find(format!("update-{target}")).focused(),
+                Some(true)
+            );
+            assert_eq!(
+                window.find("input-state").value(),
+                Some("Keep this draft while opening its source")
+            );
+            window.scroll(
+                "updates-scroll",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(100000.))),
+                cx,
+            );
+            assert_eq!(screen.read(cx).linked_return_tab, Some(ItemTab::Files));
+            assert!(window.find("updates-linked-back").visible());
+            window.click("updates-linked-back", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(screen.read(cx).tab, ItemTab::Files);
+            assert!(
+                window
+                    .find(format!("mobile-item-file-entry-{file}"))
+                    .visible()
+            );
+        })
+        .unwrap();
+        assert_eq!(*fixture.drafts.borrow(), drafts);
+        assert!(fixture.posted.borrow().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn linked_update_stale_snapshot_requires_explicit_retry_before_showing_target(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        fixture.conversation.borrow_mut().item_revision = 2;
+        let target = Uuid::from_u128(970);
+        let post = boardcraft_mobile_edit_client::ConversationPost {
+            id: target,
+            parent_id: None,
+            author_id: Uuid::from_u128(900),
+            author_name: "Review Team".into(),
+            body: "Current linked update".into(),
+            html: None,
+            body_format: "markdown".into(),
+            mention_ids: Vec::new(),
+            files: Vec::new(),
+            created_at: "2026-12-13T00:00:00Z".into(),
+            edited: false,
+            pinned: false,
+            can_edit: true,
+            reactions: Vec::new(),
+        };
+        let linked = boardcraft_mobile_edit_client::LinkedUpdate {
+            board_id: Uuid::from_u128(BOARD),
+            item_id: Uuid::from_u128(ITEM),
+            item_revision: 1,
+            target_post_id: target,
+            posts: vec![post],
+        };
+        fixture.linked_results.borrow_mut().extend([
+            Ok(linked.clone()),
+            Ok(boardcraft_mobile_edit_client::LinkedUpdate {
+                item_revision: 2,
+                ..linked
+            }),
+        ]);
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| {
+                screen.use_desktop_drawer(cx);
+                screen.open_target(
+                    ItemPanelFocus {
+                        post_id: Some(target),
+                        tab: None,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.linked_reads.borrow().as_slice(), &[target]);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find("updates-linked-state")
+                    .label()
+                    .unwrap()
+                    .starts_with("This update cannot be opened here.")
+            );
+            assert!(window.try_find("updates-linked-show").is_none());
+            assert!(window.try_find(format!("update-{target}")).is_none());
+            window.click("updates-linked-retry", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.linked_reads.borrow().as_slice(), &[target, target]);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("updates-linked-state").label(),
+                Some("Linked update")
+            );
+            assert!(window.find(format!("update-{target}")).visible());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn linked_target_cancelled_by_tab_never_reopens_after_late_response(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let target = Uuid::from_u128(971);
+        let (release, wait) = futures::channel::oneshot::channel();
+        *fixture.linked_gate.borrow_mut() = Some(wait);
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| {
+                screen.use_desktop_drawer(cx);
+                screen.open_target(
+                    ItemPanelFocus {
+                        post_id: Some(target),
+                        tab: None,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("updates-linked-state").label(),
+                Some("Loading linked update…")
+            );
+            window.click("desktop-item-files", cx);
+        })
+        .unwrap();
+        let _ = release.send(());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(screen.read(cx).tab, ItemTab::Files);
+            assert_eq!(
+                screen.read(cx).panel_focus,
+                ItemPanelFocus {
+                    post_id: None,
+                    tab: Some(ItemPanelTab::Files)
+                }
+            );
+            assert!(window.try_find("updates-linked-state").is_none());
+            window.click("desktop-item-updates", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("updates-linked-state").is_none());
+        })
+        .unwrap();
+        assert_eq!(fixture.linked_reads.borrow().as_slice(), &[target]);
+    }
+
+    #[gpui_kit::test]
+    fn native_files_tiles_match_phone_geometry_wrap_and_keep_desktop_list(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        for (index, name, bytes) in [
+            (1, "notes.txt", 1536),
+            (2, "report.pdf", 2 * 1024 * 1024),
+            (3, "archive.zip", 4),
+        ] {
+            fixture.files.borrow_mut().push(FileEntry::new(
+                Uuid::from_u128(index),
+                name.into(),
+                bytes,
+                "application/octet-stream".into(),
+                Uuid::from_u128(900),
+                "2026-12-13T00:00:00Z".into(),
+                None,
+                true,
+            ));
+        }
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-files", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let tiles = (1..=3)
+                .map(|id| {
+                    window
+                        .find(SharedString::from(format!(
+                            "mobile-item-file-entry-{}",
+                            Uuid::from_u128(id)
+                        )))
+                        .bounds()
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                tiles
+                    .iter()
+                    .all(|tile| tile.size == size(px(168.), px(168.)))
+            );
+            assert_eq!(tiles[0].top(), tiles[1].top());
+            assert_eq!(tiles[1].left() - tiles[0].left(), px(176.));
+            assert_eq!(tiles[2].top() - tiles[0].top(), px(184.));
+            assert_eq!(
+                window
+                    .find(SharedString::from(format!(
+                        "mobile-item-file-open-{}",
+                        Uuid::from_u128(1)
+                    )))
+                    .bounds()
+                    .size,
+                size(px(166.), px(112.))
+            );
+            assert_eq!(
+                window
+                    .find(SharedString::from(format!(
+                        "mobile-item-file-options-{}",
+                        Uuid::from_u128(1)
+                    )))
+                    .bounds()
+                    .size,
+                size(px(44.), px(44.))
+            );
+            assert_eq!(
+                window
+                    .find(SharedString::from(format!(
+                        "mobile-item-file-detail-{}",
+                        Uuid::from_u128(1)
+                    )))
+                    .label(),
+                Some("Document • 2KB")
+            );
+            assert!(
+                window
+                    .try_find(SharedString::from(format!(
+                        "mobile-item-file-{}",
+                        Uuid::from_u128(ITEM)
+                    )))
+                    .is_none()
+            );
+        })
+        .unwrap();
+        // Source margins belong to every tile, including the last tile in a
+        // row. At 348px two 176px outer tiles must wrap, despite 344px being
+        // enough for two 168px tiles separated by a container gap.
+        cx.simulate_window_resize(window, size(px(380.), px(820.)));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("mobile-item-file-tiles").bounds().size.width,
+                px(348.)
+            );
+            let first = window
+                .find(SharedString::from(format!(
+                    "mobile-item-file-entry-{}",
+                    Uuid::from_u128(1)
+                )))
+                .bounds();
+            let second = window
+                .find(SharedString::from(format!(
+                    "mobile-item-file-entry-{}",
+                    Uuid::from_u128(2)
+                )))
+                .bounds();
+            assert_eq!(first.left(), second.left());
+            assert_eq!(second.top() - first.top(), px(184.));
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.click("desktop-item-files", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let entry = window
+                .find(SharedString::from(format!(
+                    "mobile-item-file-entry-{}",
+                    Uuid::from_u128(1)
+                )))
+                .bounds();
+            assert!(entry.size.height < px(100.) && entry.size.width > px(168.));
+            assert!(window.try_find("mobile-item-file-tiles").is_none());
+            assert!(
+                window
+                    .try_find(SharedString::from(format!(
+                        "mobile-item-file-options-{}",
+                        Uuid::from_u128(1)
+                    )))
+                    .is_none()
+            );
+        })
+        .unwrap();
+        assert!(
+            fixture.file_reads.borrow().is_empty(),
+            "generic tiles never fetch file contents"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn native_files_options_protect_source_updates_confirm_delete_and_show_failure(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot()), Ok(snapshot()), Ok(snapshot())]);
+        let post = Uuid::from_u128(811);
+        let gallery = Uuid::from_u128(812);
+        fixture.files.borrow_mut().extend([
+            FileEntry::new(
+                post,
+                "update.txt".into(),
+                15,
+                "application/octet-stream".into(),
+                Uuid::from_u128(900),
+                "2026-12-13T00:00:00Z".into(),
+                Some(Uuid::from_u128(99)),
+                true,
+            ),
+            FileEntry::new(
+                gallery,
+                "gallery.txt".into(),
+                15,
+                "application/octet-stream".into(),
+                Uuid::from_u128(900),
+                "2026-12-13T00:00:00Z".into(),
+                None,
+                true,
+            ),
+        ]);
+        let (window, _) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-files", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click(
+                SharedString::from(format!("mobile-item-file-options-{post}")),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find(SharedString::from(format!(
+                        "mobile-item-file-menu-open-{post}"
+                    )))
+                    .visible()
+            );
+            assert!(
+                window
+                    .try_find(SharedString::from(format!(
+                        "mobile-item-file-menu-delete-{post}"
+                    )))
+                    .is_none()
+            );
+            window.click(
+                SharedString::from(format!("mobile-item-file-menu-readonly-{post}")),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("mobile-item-file-readonly-reason").label(),
+                Some(
+                    "This attachment belongs to an update. Delete its source update to remove it."
+                )
+            );
+            window.press("escape", cx);
+            window.render_frame(cx);
+            window.click(
+                SharedString::from(format!("mobile-item-file-options-{gallery}")),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(SharedString::from(format!(
+                        "mobile-item-file-menu-readonly-{gallery}"
+                    )))
+                    .is_none()
+            );
+            window.click(
+                SharedString::from(format!("mobile-item-file-menu-delete-{gallery}")),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(
+                fixture.removed_files.borrow().is_empty(),
+                "the destructive option must confirm before transport"
+            );
+            window.click("cancel", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(fixture.removed_files.borrow().is_empty());
+        fixture.fail_remove.set(true);
+        cx.update_window(window, |_, window, cx| {
+            window.click(
+                SharedString::from(format!("mobile-item-file-options-{gallery}")),
+                cx,
+            );
+            window.render_frame(cx);
+            window.click(
+                SharedString::from(format!("mobile-item-file-menu-delete-{gallery}")),
+                cx,
+            );
+            window.render_frame(cx);
+            window.click("ok", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.removed_files.borrow().as_slice(), &[(gallery, 1)]);
+        assert_eq!(fixture.files.borrow().len(), 2);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("mobile-item-files-error").label(),
+                Some(crate::home::reason(
+                    &boardcraft_mobile_edit_client::EditError::Conflict
+                ))
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn native_files_thumbnails_read_only_images_once_and_preview_closes_to_tiles(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let image = Uuid::from_u128(821);
+        // The image decoder's existing PNG path is exercised by the real thumbnail request.
+        let png = vec![
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 100, 96,
+            248, 95, 15, 0, 2, 135, 1, 128, 235, 71, 186, 146, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+            96, 130,
+        ];
+        fixture
+            .file_contents
+            .borrow_mut()
+            .insert(image, png.clone());
+        fixture.files.borrow_mut().push(FileEntry::new(
+            image,
+            "pixel.png".into(),
+            png.len() as u64,
+            "image/png".into(),
+            Uuid::from_u128(900),
+            "2026-12-13T00:00:00Z".into(),
+            None,
+            false,
+        ));
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-files", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.file_reads.borrow().as_slice(), &[image]);
+        cx.update_window(window, |_, window, cx| {
+            assert!(
+                screen
+                    .read(cx)
+                    .file_thumbnails
+                    .get(&image)
+                    .is_some_and(Option::is_some)
+            );
+            window.click("mobile-item-tab-columns", cx);
+            window.click("mobile-item-tab-files", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.file_reads.borrow().as_slice(), &[image]);
+        cx.update_window(window, |_, window, cx| {
+            window.click(
+                SharedString::from(format!("mobile-item-file-open-{image}")),
+                cx,
+            )
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("native-file-preview-reset").visible());
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("native-file-preview").is_none());
+            assert!(
+                window
+                    .find(SharedString::from(format!(
+                        "mobile-item-file-options-{image}"
+                    )))
+                    .visible()
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn native_file_viewer_respects_item_safe_area_and_close_stays_tappable(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::InputEvent as _;
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let file = Uuid::from_u128(830);
+        let bytes = b"Native safe area".to_vec();
+        fixture
+            .file_contents
+            .borrow_mut()
+            .insert(file, bytes.clone());
+        fixture.files.borrow_mut().push(FileEntry::new(
+            file,
+            "safe-area.txt".into(),
+            bytes.len() as u64,
+            "text/plain".into(),
+            Uuid::from_u128(900),
+            "2026-12-13T00:00:00Z".into(),
+            None,
+            false,
+        ));
+        let (window, screen) = visit(cx, fixture);
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| screen.set_safe_area(px(24.), px(32.), cx));
+            window.click("mobile-item-tab-files", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click(format!("mobile-item-file-open-{file}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let header = window.find("native-file-preview-header").bounds();
+            let close = window.find("native-file-preview-close").bounds();
+            let name = window.find("native-file-preview-name").bounds();
+            let footer = window.find("native-file-preview-footer").bounds();
+            assert_eq!(header.top(), px(24.));
+            assert_eq!(close.top(), px(32.));
+            assert_eq!(close.size.height, px(44.));
+            assert!(name.top() >= header.top());
+            assert!(name.bottom() <= header.bottom());
+            assert_eq!(footer.bottom(), window.viewport_size().height - px(32.));
+            // Insets may change while the retained fullscreen viewer is open.
+            screen.update(cx, |screen, cx| screen.set_safe_area(px(30.), px(40.), cx));
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("native-file-preview-header").bounds().top(),
+                px(30.)
+            );
+            assert_eq!(
+                window.find("native-file-preview-footer").bounds().bottom(),
+                window.viewport_size().height - px(40.)
+            );
+            let close_position = window.find("native-file-preview-close").bounds().center();
+            assert!(
+                window
+                    .find("mobile-item-more")
+                    .bounds()
+                    .contains(&close_position),
+                "the underlying item options button occupies the same tap position"
+            );
+            let touch = gpui_kit::TouchEvent {
+                id: gpui_kit::TouchId(71),
+                phase: gpui_kit::TouchPhase::Started,
+                position: close_position,
+                force: None,
+                timestamp: None,
+                predicted_position: None,
+            };
+            window.dispatch_event(touch.clone().to_platform_input(), cx);
+            window.dispatch_event(
+                gpui_kit::TouchEvent {
+                    phase: gpui_kit::TouchPhase::Ended,
+                    ..touch
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(window.try_find("native-file-preview").is_none());
+            assert!(
+                !window.has_active_sheet(cx),
+                "Close must consume the tap before removing its modal surface"
+            );
+            assert!(
+                window
+                    .find(format!("mobile-item-file-open-{file}"))
+                    .visible()
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn native_file_viewer_keeps_original_bytes_for_open_retries_and_releases_lease_on_back(
+        cx: &mut TestAppContext,
+    ) {
+        struct Lease(Rc<Cell<usize>>);
+        impl Drop for Lease {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let id = Uuid::from_u128(831);
+        let original = b"\xef\xbb\xbfOne\nTwo".to_vec();
+        fixture
+            .file_contents
+            .borrow_mut()
+            .insert(id, original.clone());
+        fixture.files.borrow_mut().push(FileEntry::new(
+            id,
+            "original.txt".into(),
+            original.len() as u64,
+            "application/octet-stream".into(),
+            Uuid::from_u128(900),
+            "2026-12-13T00:00:00Z".into(),
+            None,
+            false,
+        ));
+        let opened = Rc::new(RefCell::new(Vec::<Vec<u8>>::new()));
+        let dropped = Rc::new(Cell::new(0));
+        let requests = opened.clone();
+        let released = dropped.clone();
+        let session = Session::new(Rc::new(fixture.clone())).with_file_opener(move |download| {
+            requests.borrow_mut().push(download.bytes().to_vec());
+            let attempt = requests.borrow().len();
+            let released = released.clone();
+            Box::pin(async move {
+                match attempt {
+                    1 => Ok(None),
+                    2 => Err("The file could not be opened in another app.".into()),
+                    _ => Ok(Some(Box::new(Lease(released)) as Box<dyn std::any::Any>)),
+                }
+            })
+        });
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, _| screen.session = session);
+            window.click("mobile-item-tab-files", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click(
+                SharedString::from(format!("mobile-item-file-open-{id}")),
+                cx,
+            )
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("native-file-preview-name").label(),
+                Some("original.txt")
+            );
+            let text = window.find("column-file-preview-text");
+            assert!(
+                gpui_kit::base::test_support::texts(window)
+                    .iter()
+                    .any(|record| record.path().starts_with(text.path())
+                        && record.text() == "One\nTwo")
+            );
+            assert!(window.try_find("column-file-preview-download").is_none());
+            window.click("native-file-preview-open", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("native-file-preview-fallback").label(),
+                Some("No app on this device can open original.txt.")
+            );
+            window.click("native-file-preview-open", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("native-file-preview-fallback").label(),
+                Some("The file could not be opened in another app.")
+            );
+            window.click("native-file-preview-open", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(dropped.get(), 0);
+        assert_eq!(
+            opened.borrow().as_slice(),
+            &[original.clone(), original.clone(), original]
+        );
+        assert_eq!(
+            fixture.file_reads.borrow().as_slice(),
+            &[id],
+            "Open retries reuse the accepted original bytes"
+        );
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| assert!(screen.dismiss_updates(window, cx)));
+            window.render_frame(cx);
+            assert!(window.try_find("native-file-preview").is_none());
+            assert!(
+                window
+                    .find(SharedString::from(format!("mobile-item-file-options-{id}")))
+                    .visible()
+            );
+        })
+        .unwrap();
+        assert_eq!(dropped.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn native_file_viewer_close_cancels_delayed_read_and_never_reopens_after_response(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let id = Uuid::from_u128(832);
+        fixture.files.borrow_mut().push(FileEntry::new(
+            id,
+            "delayed.txt".into(),
+            15,
+            "application/octet-stream".into(),
+            Uuid::from_u128(900),
+            "2026-12-13T00:00:00Z".into(),
+            None,
+            false,
+        ));
+        let (send, receive) = futures::channel::oneshot::channel();
+        *fixture.file_read_gate.borrow_mut() = Some(receive);
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-files", cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click(
+                SharedString::from(format!("mobile-item-file-open-{id}")),
+                cx,
+            )
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.file_reads.borrow().as_slice(), &[id]);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("native-file-preview-close").visible());
+            assert!(window.try_find("column-file-preview-text").is_none());
+            window.click("native-file-preview-close", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(
+            send.send(()).is_err(),
+            "Close cancels the pending read future"
+        );
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("native-file-preview").is_none());
+            assert!(
+                !screen.read(cx).file_previews[&Uuid::from_u128(ITEM)]
+                    .read(cx)
+                    .native_preview_open()
             );
         })
         .unwrap();
@@ -3833,11 +6109,15 @@ mod tests {
                 Some(UPDATES_EMPTY_BODY)
             );
             window.click("mobile-item-tab-files", cx);
+            assert!(window.find("mobile-item-files-loading").visible());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
             assert_eq!(
-                window
-                    .find(format!("mobile-item-file-{}", Uuid::from_u128(ITEM)))
-                    .label(),
-                Some("Files")
+                window.find("mobile-item-files-title").label(),
+                Some(FILES_EMPTY_TITLE)
             );
             window.click("mobile-item-tab-item-card", cx);
             assert_eq!(
@@ -5278,6 +7558,7 @@ mod tests {
                 let label = match event {
                     ItemScreenEvent::PaneResized => "resize",
                     ItemScreenEvent::OpenSearch => "search",
+                    ItemScreenEvent::LocationChanged(_) => return,
                     ItemScreenEvent::ExtractionSaved { .. } => "extraction-saved",
                     ItemScreenEvent::Close | ItemScreenEvent::ClosePane => "close",
                 };

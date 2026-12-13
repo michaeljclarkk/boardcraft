@@ -35,6 +35,14 @@ const CORE: Source = Source {
     patch: include_bytes!("../patches/gpui-pre.patch"),
 };
 
+const RENDERER: Source = Source {
+    name: "gpui-pre-wgpu-0.3.14",
+    directory: "gpui-pre-wgpu-0.3.14",
+    checksum: "2bbfee2ae183cf4bf5b1ee3a73f2b8fd726f0b78861b0c950308f6e9d0a33f2c",
+    tree: "72597bb8bc25d79e0cde1722d52345600e81aeccfc367ce225726a1826ceab19",
+    patch: include_bytes!("../patches/gpui-pre-wgpu.patch"),
+};
+
 fn cached(home: &Path, archive_name: &str) -> Result<Option<PathBuf>> {
     let dirs = match home.join("registry/cache").read_dir() {
         Ok(dirs) => dirs,
@@ -67,7 +75,8 @@ pub(crate) fn prepare(root: &Path, cargo_home: Option<&Path>) -> Result<()> {
 }
 
 pub(crate) fn prepare_core(root: &Path, cargo_home: Option<&Path>) -> Result<()> {
-    prepare_source(root, cargo_home, &CORE)
+    prepare_source(root, cargo_home, &CORE)?;
+    prepare_source(root, cargo_home, &RENDERER)
 }
 
 fn prepare_source(root: &Path, cargo_home: Option<&Path>, recipe: &Source) -> Result<()> {
@@ -209,7 +218,7 @@ mod tests {
         prepare(d.path(), None)?;
         prepare(d.path(), None)?;
         let deps = d.path().join("crates/web/.deps");
-        assert_eq!(deps.read_dir()?.count(), 2);
+        assert_eq!(deps.read_dir()?.count(), 3);
         let bad = deps.join("gpui-pre-web/extra.rs");
         fs::write(&bad, "outside the recipe")?;
         assert!(prepare(d.path(), None).is_err());

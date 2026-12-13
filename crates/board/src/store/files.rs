@@ -109,6 +109,24 @@ impl UploadColumnFile {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct UploadItemFile {
+    pub id: Uuid,
+    pub name: String,
+    pub content: Vec<u8>,
+    pub item_revision: i64,
+}
+impl UploadItemFile {
+    pub fn new(id: Uuid, name: String, content: Vec<u8>, item_revision: i64) -> Self {
+        Self {
+            id,
+            name,
+            content,
+            item_revision,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct RemoveColumnFile {
@@ -289,6 +307,55 @@ pub fn read_item_file(
     item_context(db, board, item)?;
     Ok(db.query_opt("SELECT content FROM column_files WHERE board_id=$1 AND item_id=$2 AND id=$3 AND NOT deleted",&[&board.as_uuid(),&item.as_uuid(),&file])?.ok_or(FileError::Missing)?.get(0))
 }
+/// Upload directly to the item's gallery, retaining the same identity across retries.
+pub fn upload_item_file(
+    db: &mut Transaction<'_>,
+    board: BoardId,
+    item: ItemId,
+    actor: Uuid,
+    input: &UploadItemFile,
+) -> Result<FileEntry, FileError> {
+    if actor.is_nil() || input.item_revision < 1 {
+        return Err(FileError::Invalid);
+    }
+    let name = prepare_form_file(input.id, &input.name, &input.content)?;
+    let revision = item_context(db, board, item)?;
+    db.query_one(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+        &[&input.id.to_string()],
+    )?;
+    if let Some(row) = db.query_opt(&format!("SELECT {METADATA},board_id,item_id,column_id,deleted,content,original_column_id FROM column_files WHERE id=$1"), &[&input.id])? {
+        if row.get::<_, Uuid>(4) != actor || row.get::<_, Uuid>(7) != board.as_uuid()
+            || row.get::<_, Uuid>(8) != item.as_uuid() || row.get::<_, Option<Uuid>>(9).is_some()
+            || row.get::<_, bool>(10) || row.get::<_, Option<Uuid>>(6).is_some()
+            || row.get::<_, String>(1) != name || row.get::<_, Vec<u8>>(11) != input.content
+            || row.get::<_, Option<Uuid>>(12).is_some() { return Err(FileError::Conflict); }
+        return Ok(entry(&row));
+    }
+    if revision != input.item_revision {
+        return Err(FileError::Conflict);
+    }
+    attach_form_file(
+        db,
+        board,
+        item,
+        None,
+        actor,
+        input.id,
+        &name,
+        &input.content,
+    )?;
+    db.execute(
+        "UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2",
+        &[&board.as_uuid(), &item.as_uuid()],
+    )?;
+    let row = db.query_one(
+        &format!("SELECT {METADATA} FROM column_files WHERE id=$1"),
+        &[&input.id],
+    )?;
+    Ok(entry(&row))
+}
+
 pub fn remove_item_file(
     db: &mut Transaction<'_>,
     board: BoardId,
@@ -305,6 +372,9 @@ pub fn remove_item_file(
     }
     if row.get::<_, bool>(1) {
         return Ok(());
+    }
+    if row.get::<_, Option<Uuid>>(2).is_some() {
+        return Err(FileError::Invalid);
     }
     if revision != expected {
         return Err(FileError::Conflict);

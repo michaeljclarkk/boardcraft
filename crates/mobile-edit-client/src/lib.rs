@@ -17,13 +17,14 @@ mod conversations;
 mod directory;
 mod files;
 pub use conversations::{
-    ChangePost, ConversationPage, ConversationPost, MAX_POST_ATTACHMENTS, POST_ATTACHMENTS_LIMIT,
-    POST_BODY_LIMIT, POST_PAGE_SIZE, PostAction, PostAttachment, PostContentError,
-    PostMentionTarget, PostReaction, SavePost,
+    ChangePost, ConversationPage, ConversationPost, LinkedUpdate, MAX_POST_ATTACHMENTS,
+    POST_ATTACHMENTS_LIMIT, POST_BODY_LIMIT, POST_PAGE_SIZE, PostAction, PostAttachment,
+    PostContentError, PostMentionTarget, PostReaction, SavePost,
 };
 pub mod gql;
 pub use files::{
     FILE_PAGE_SIZE, FileEntry, FilePage, MAXIMUM_FILE_BYTES, RemoveColumnFile, UploadColumnFile,
+    UploadItemFile,
 };
 mod connections;
 mod global_search;

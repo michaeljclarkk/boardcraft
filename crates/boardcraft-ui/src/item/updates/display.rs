@@ -709,20 +709,6 @@ fn container(tag: &str, children: Vec<AnyElement>, cx: &App) -> AnyElement {
     } else {
         view.flex_col()
     };
-    if matches!(tag, "td" | "th") {
-        view = view
-            .flex_1()
-            .flex_basis(px(0.))
-            .min_h(px(34.))
-            .p_1()
-            .border_1()
-            .border_color(cx.theme().border);
-    }
-    if tag == "th" {
-        view = view
-            .font_weight(gpui_kit::FontWeight::BOLD)
-            .bg(cx.theme().muted);
-    }
     if tag == "blockquote" {
         view = view.border_l_2().border_color(cx.theme().border).pl_3();
     }
@@ -822,6 +808,20 @@ impl Updates {
                 attrs,
                 children,
             } => {
+                if tag == "table" {
+                    let layout = structured::table_layout(children);
+                    let mut row = None;
+                    let content = layout
+                        .cells
+                        .iter()
+                        .map(|cell| {
+                            builder.separator = if row == Some(cell.row) { "\t" } else { "\n" };
+                            row = Some(cell.row);
+                            self.accepted_node(cell.node, post, native, header, builder, cx)
+                        })
+                        .collect();
+                    return super::table_surface(&layout, content, cx);
+                }
                 if matches!(tag.as_str(), "ul" | "ol") {
                     let task = composer::attribute(&format!("{tag}{attrs}"), "data-type")
                         == Some("taskList");
@@ -1162,6 +1162,53 @@ mod tests {
             assert_eq!(cells[0].top(), cells[2].top());
             assert!(cells[3].top() - cells[0].top() >= px(34.));
             assert!(cells[6].top() - cells[3].top() >= px(34.));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn accepted_merged_table_columns_align_with_the_following_three_cell_row(
+        cx: &mut TestAppContext,
+    ) {
+        let window = visit(
+            "<table><tbody><tr><th colspan=\"2\"><p>A</p></th><th><p>B</p></th></tr><tr><td><p>C</p></td><td><p>D</p></td><td><p>E</p></td></tr></tbody></table>",
+            cx,
+        );
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let cells = (0..5)
+                .map(|index| {
+                    window
+                        .find(SharedString::from(format!(
+                            "accepted-probe-paragraph-{index}"
+                        )))
+                        .bounds()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(cells[0].left(), cells[2].left());
+            assert_eq!(cells[1].left(), cells[4].left());
+            let unit = cells[3].left() - cells[2].left();
+            assert!((cells[1].left() - cells[0].left() - unit * 2.).abs() < px(1.));
+            assert!(cells[2].top() > cells[0].top());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn accepted_rowspan_and_fixed_column_widths_share_table_placement(cx: &mut TestAppContext) {
+        let window = visit(
+            "<table><tbody><tr><td rowspan=\"2\" colwidth=\"120\"><p>A</p></td><td colwidth=\"240\"><p>B</p></td></tr><tr><td><p>C</p></td></tr></tbody></table>",
+            cx,
+        );
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let a = window.find("accepted-probe-paragraph-0").bounds();
+            let b = window.find("accepted-probe-paragraph-1").bounds();
+            let c = window.find("accepted-probe-paragraph-2").bounds();
+            assert!((b.left() - a.left() - px(120.)).abs() < px(1.));
+            assert_eq!(b.left(), c.left());
+            assert!((b.size.width - a.size.width - px(120.)).abs() < px(1.));
+            assert!(c.top() > b.top());
         })
         .unwrap();
     }

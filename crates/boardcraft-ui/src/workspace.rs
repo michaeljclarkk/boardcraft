@@ -281,12 +281,27 @@ pub trait WorkspaceTransport {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ItemPanelTab {
+    #[default]
+    Updates,
+    Files,
+    Activity,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ItemPanelFocus {
+    pub post_id: Option<Uuid>,
+    pub tab: Option<ItemPanelTab>,
+}
+
 #[derive(Clone, Debug)]
 pub enum WorkspaceEvent {
     BoardChanged(Option<BoardDestination>),
     LinkedItemChanged {
         destination: BoardDestination,
         item: Option<Uuid>,
+        focus: ItemPanelFocus,
     },
     MyWorkOpened,
     LogOut,
@@ -313,7 +328,11 @@ enum Page {
 
 enum PendingItem {
     Row(Uuid),
-    Linked { item: Uuid, title: String },
+    Linked {
+        item: Uuid,
+        title: String,
+        focus: ItemPanelFocus,
+    },
 }
 
 struct ProfileTitleStorage {
@@ -901,7 +920,14 @@ impl Workspace {
             .destination
             .filter(|destination| destination.board_id == board)
             .unwrap_or_else(|| BoardDestination::board(board));
-        self.navigate_linked_item(destination, item, title, window, cx);
+        self.navigate_linked_item(
+            destination,
+            item,
+            title,
+            ItemPanelFocus::default(),
+            window,
+            cx,
+        );
     }
 
     pub fn open_linked_item_address(
@@ -911,7 +937,35 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.navigate_linked_item(destination, item, String::new(), window, cx);
+        self.open_board_item(destination, item, window, cx);
+    }
+
+    pub fn open_board_item(
+        &mut self,
+        destination: BoardDestination,
+        item: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_board_item_target(destination, item, ItemPanelFocus::default(), window, cx);
+    }
+
+    pub fn open_board_item_target(
+        &mut self,
+        destination: BoardDestination,
+        item: Uuid,
+        focus: ItemPanelFocus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.destination == Some(destination)
+            && let Some(screen) = &self.item_screen
+            && screen.read(cx).item_id() == item
+        {
+            screen.update(cx, |screen, cx| screen.open_target(focus, window, cx));
+            return;
+        }
+        self.navigate_linked_item(destination, item, String::new(), focus, window, cx);
     }
 
     fn navigate_linked_item(
@@ -919,15 +973,16 @@ impl Workspace {
         destination: BoardDestination,
         item: Uuid,
         title: String,
+        focus: ItemPanelFocus,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if matches!(self.page, Page::Board) && self.destination == Some(destination) {
             self.return_to_my_work = false;
             self.global_search_return = false;
-            self.show_linked_item(destination, item, title, window, cx);
+            self.show_linked_item(destination, item, title, focus, window, cx);
         } else if matches!(self.page, Page::Loading) && self.destination == Some(destination) {
-            self.pending_item = Some(PendingItem::Linked { item, title });
+            self.pending_item = Some(PendingItem::Linked { item, title, focus });
         } else {
             if matches!(self.pending_item, Some(PendingItem::Linked { .. })) {
                 self.pending = false;
@@ -939,7 +994,7 @@ impl Workspace {
             self.global_search_return = false;
             self.navigate_to_target(
                 Some(destination),
-                Some(PendingItem::Linked { item, title }),
+                Some(PendingItem::Linked { item, title, focus }),
                 window,
                 cx,
             );
@@ -951,6 +1006,7 @@ impl Workspace {
         destination: BoardDestination,
         item: Uuid,
         title: String,
+        focus: ItemPanelFocus,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -966,9 +1022,13 @@ impl Workspace {
             }
         }
         self.linked_item_open = true;
+        if let Some(screen) = &self.item_screen {
+            screen.update(cx, |screen, cx| screen.open_target(focus, w, cx));
+        }
         cx.emit(WorkspaceEvent::LinkedItemChanged {
             destination,
             item: Some(item),
+            focus,
         });
     }
 
@@ -984,6 +1044,7 @@ impl Workspace {
             cx.emit(WorkspaceEvent::LinkedItemChanged {
                 destination,
                 item: None,
+                focus: ItemPanelFocus::default(),
             });
         }
         cx.notify();
@@ -1023,6 +1084,17 @@ impl Workspace {
             |view, _, event: &ItemScreenEvent, window, cx| match event {
                 ItemScreenEvent::PaneResized => cx.notify(),
                 ItemScreenEvent::OpenSearch => view.open_item_search(window, cx),
+                ItemScreenEvent::LocationChanged(focus) => {
+                    if let Some(destination) = view.destination
+                        && let Some(screen) = &view.item_screen
+                    {
+                        cx.emit(WorkspaceEvent::LinkedItemChanged {
+                            destination,
+                            item: Some(screen.read(cx).item_id()),
+                            focus: *focus,
+                        });
+                    }
+                }
                 ItemScreenEvent::Close | ItemScreenEvent::ClosePane => {
                     if matches!(view.page, Page::Item)
                         || (view.linked_item_open
@@ -1321,11 +1393,12 @@ impl Workspace {
                                 view.open_item_import(w, cx);
                             }
                             match view.pending_item.take() {
-                                Some(PendingItem::Linked { item, title }) => {
+                                Some(PendingItem::Linked { item, title, focus }) => {
                                     view.show_linked_item(
                                         view.destination.expect("selected board"),
                                         item,
                                         title,
+                                        focus,
                                         w,
                                         cx,
                                     );

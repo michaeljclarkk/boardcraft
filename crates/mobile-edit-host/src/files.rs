@@ -23,9 +23,10 @@ pub(super) fn route(
     req: &mut dyn crate::wire::WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
+    hub: &crate::realtime::Hub,
 ) -> ApiResult<ApiError> {
     if path.starts_with("/navigation/item-files/") {
-        return item_route(db, req, path, actor);
+        return item_route(db, req, path, actor, hub);
     }
     let actor = actor?;
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
@@ -158,6 +159,14 @@ pub(super) fn route(
         }
     };
     tx.commit().map_err(|_| 503u16)?;
+    if req.method() != &Method::Get {
+        hub.publish_board(
+            db,
+            boardcraft_mobile_edit_client::ChangeKind::CellChanged,
+            board.as_uuid(),
+            item.as_uuid(),
+        );
+    }
     Ok((body, None))
 }
 fn item_route(
@@ -165,6 +174,7 @@ fn item_route(
     req: &mut dyn crate::wire::WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
+    hub: &crate::realtime::Hub,
 ) -> ApiResult<ApiError> {
     let actor = actor?;
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
@@ -180,7 +190,13 @@ fn item_route(
     let item = parts[1].parse().ok().and_then(ItemId::new).ok_or(404u16)?;
     let file = parts
         .get(2)
-        .map(|value| value.parse::<Uuid>().map_err(|_| 404u16))
+        .map(|value| {
+            value
+                .parse::<Uuid>()
+                .ok()
+                .filter(|id| !id.is_nil())
+                .ok_or(404u16)
+        })
         .transpose()?;
     let mut tx = db.transaction().map_err(|_| 503u16)?;
     let account = actor.resolve(&mut tx)?;
@@ -206,7 +222,7 @@ fn item_route(
                 page.total_count,
                 page.files
                     .into_iter()
-                    .map(|file| entry(file, account.id, owner, grant))
+                    .map(|file| item_entry(file, account.id, owner, grant))
                     .collect(),
                 page.has_more,
                 page.offset,
@@ -215,6 +231,38 @@ fn item_route(
         }
         (Method::Get, Some(file)) if query.is_empty() => {
             store::read_item_file(&mut tx, board, item, file).map_err(error)?
+        }
+        (Method::Post, Some(file)) => {
+            let (revision, name) = item_upload_query(query)?;
+            if req
+                .headers()
+                .iter()
+                .filter(|header| header.field.equiv("Content-Type"))
+                .count()
+                != 1
+                || !req.headers().iter().any(|header| {
+                    header.field.equiv("Content-Type")
+                        && header.value.as_str() == "application/octet-stream"
+                })
+            {
+                return Err(415.into());
+            }
+            if req
+                .body_length()
+                .is_some_and(|size| size as u64 > MAXIMUM_FILE_BYTES)
+            {
+                return Err(422.into());
+            }
+            let bytes = req
+                .read_limited(MAXIMUM_FILE_BYTES + 1)
+                .map_err(|status| if status == 413 { 422 } else { status })?;
+            if bytes.len() as u64 > MAXIMUM_FILE_BYTES {
+                return Err(422.into());
+            }
+            let input = store::UploadItemFile::new(file, name, bytes, revision);
+            let file =
+                store::upload_item_file(&mut tx, board, item, account.id, &input).map_err(error)?;
+            serde_json::to_vec(&entry(file, account.id, owner, grant)).map_err(|_| 503u16)?
         }
         (Method::Delete, Some(file)) if query.is_empty() => {
             #[derive(serde::Deserialize)]
@@ -239,6 +287,14 @@ fn item_route(
         _ => return Err(404.into()),
     };
     tx.commit().map_err(|_| 503u16)?;
+    if req.method() != &Method::Get {
+        hub.publish_board(
+            db,
+            boardcraft_mobile_edit_client::ChangeKind::CellChanged,
+            board.as_uuid(),
+            item.as_uuid(),
+        );
+    }
     Ok((body, None))
 }
 
@@ -259,6 +315,15 @@ pub(super) fn entry(
         file.post_id,
         can_remove,
     )
+}
+pub(super) fn item_entry(
+    file: store::FileEntry,
+    actor: Uuid,
+    is_owner: bool,
+    can_write: bool,
+) -> FileEntry {
+    let can_remove = can_write && file.post_id.is_none();
+    entry(file, actor, is_owner, can_remove)
 }
 fn offset(query: &str) -> Result<u32, u16> {
     if query.is_empty() {
@@ -304,6 +369,31 @@ fn upload_query(query: &str) -> Result<(i64, i64, String), u16> {
         name.ok_or(400u16)?,
     ))
 }
+fn item_upload_query(query: &str) -> Result<(i64, String), u16> {
+    let mut revision = None;
+    let mut name = None;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').ok_or(400u16)?;
+        match key {
+            "item_revision" if revision.is_none() => {
+                revision = Some(value.parse::<i64>().map_err(|_| 400u16)?)
+            }
+            "name" if name.is_none() => {
+                name = Some(
+                    percent_encoding::percent_decode_str(value)
+                        .decode_utf8()
+                        .map_err(|_| 400u16)?
+                        .into_owned(),
+                )
+            }
+            _ => return Err(400),
+        }
+    }
+    Ok((
+        revision.filter(|revision| *revision > 0).ok_or(422u16)?,
+        name.ok_or(400u16)?,
+    ))
+}
 fn error(error: store::FileError) -> ApiError {
     match error {
         store::FileError::Missing => 404.into(),
@@ -322,6 +412,13 @@ mod tests {
     use super::*;
     #[test]
     fn file_queries_are_strict_and_reads_cannot_smuggle_write_parameters() {
+        assert_eq!(
+            item_upload_query("item_revision=2&name=a%2Bb%20%26"),
+            Ok((2, "a+b &".into()))
+        );
+        assert!(item_upload_query("item_revision=0&name=a").is_err());
+        assert!(item_upload_query("item_revision=2&name=a&column_revision=1").is_err());
+        assert!(item_upload_query("item_revision=2&name=a&name=b").is_err());
         assert_eq!(offset("offset=50"), Ok(50));
         assert!(offset("offset=1").is_err());
         assert!(offset("offset=0&item_revision=1").is_err());

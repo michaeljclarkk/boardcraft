@@ -6,7 +6,7 @@ use boardcraft_mobile_edit_client::{
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
     session::{DateFieldOrder, ExternalUrlTarget, Session},
-    workspace::{BoardDestination, Workspace, WorkspaceEvent},
+    workspace::{BoardDestination, ItemPanelFocus, ItemPanelTab, Workspace, WorkspaceEvent},
 };
 use gpui_kit::{component::button::Button, *};
 use std::rc::Rc;
@@ -203,8 +203,12 @@ impl Shell {
                             BrowserAddress::Board(board) => {
                                 view.navigate_history(Some(board), w, cx)
                             }
-                            BrowserAddress::LinkedItem(destination, item) => {
-                                view.open_linked_item_address(destination, item, w, cx)
+                            BrowserAddress::LinkedItem(destination, item, focus) => {
+                                view.open_board_item_target(destination, item, focus, w, cx)
+                            }
+                            BrowserAddress::Unavailable(destination) => {
+                                view.navigate_history(Some(destination), w, cx);
+                                view.set_message(UNAVAILABLE_ITEM_TAB.into(), cx);
                             }
                             BrowserAddress::Home => view.navigate_history(None, w, cx),
                         });
@@ -355,7 +359,9 @@ impl Shell {
         };
         let address = browser_address();
         let destination = match address {
-            BrowserAddress::Board(board) | BrowserAddress::LinkedItem(board, _) => Some(board),
+            BrowserAddress::Board(board)
+            | BrowserAddress::LinkedItem(board, _, _)
+            | BrowserAddress::Unavailable(board) => Some(board),
             BrowserAddress::Home | BrowserAddress::MyWork => None,
         };
         let workspace = cx.new(|cx| {
@@ -373,36 +379,50 @@ impl Shell {
             .push(cx.subscribe_in(&workspace, w, |shell, _, event, w, cx| {
                 match event {
                     WorkspaceEvent::BoardChanged(destination) => {
+                        if matches!((browser_address(), destination),
+                            (BrowserAddress::Unavailable(current), Some(next))
+                                if current.board_id == next.board_id)
+                        {
+                            return;
+                        }
                         let path = destination
                             .map_or_else(|| "/web/".to_owned(), BoardDestination::web_path);
                         if matches!((browser_address(), destination),
                             (BrowserAddress::Board(current), Some(next))
                                 if current.board_id == next.board_id && current.view_id.is_none()
                                     && next.view_id.is_some())
-                            && let Some(history) = web_sys::window().and_then(|window| window.history().ok())
                         {
-                            let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
+                            replace_address(&path);
                         } else {
                             push_address(&path);
                         }
                     }
-                    WorkspaceEvent::LinkedItemChanged { destination, item } => {
+                    WorkspaceEvent::LinkedItemChanged { destination, item, focus } => {
                         if let Some(item) = item {
-                            let path = format!("{}/pulses/{item}", destination.web_path());
-                            if matches!(browser_address(), BrowserAddress::LinkedItem(current, current_item)
-                                if current.board_id == destination.board_id && current.view_id.is_none()
-                                    && destination.view_id.is_some() && current_item == *item)
-                                && let Some(history) = web_sys::window().and_then(|window| window.history().ok())
-                            {
-                                let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
-                            } else {
-                                push_address(&path);
+                            if browser_address() == BrowserAddress::LinkedItem(*destination, *item, *focus) {
+                                return;
                             }
-                        } else if matches!(browser_address(), BrowserAddress::LinkedItem(current, _) if current == *destination)
-                            && let Some(history) = web_sys::window().and_then(|window| window.history().ok())
+                            if *focus == ItemPanelFocus::default()
+                                && matches!(browser_address(), BrowserAddress::LinkedItem(current, current_item, current_focus)
+                                    if current.board_id == destination.board_id && current_item == *item
+                                        && current_focus.post_id.is_some())
+                            {
+                                close_update_address(*destination, *item);
+                                return;
+                            }
+                            let path = item_address(*destination, *item, *focus);
+                            if matches!(browser_address(), BrowserAddress::LinkedItem(current, current_item, current_focus)
+                                if current.board_id == destination.board_id && current.view_id.is_none()
+                                    && destination.view_id.is_some() && current_item == *item && current_focus == *focus)
+                            {
+                                replace_address(&path);
+                            } else {
+                                push_item_address(*destination, *item, *focus);
+                            }
+                        } else if matches!(browser_address(), BrowserAddress::LinkedItem(current, _, _) if current == *destination)
                         {
                             let path = destination.web_path();
-                            let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
+                            replace_address(&path);
                         }
                     }
                     WorkspaceEvent::MyWorkOpened => push_address(MY_WORK_WEB_PATH),
@@ -431,9 +451,14 @@ impl Shell {
             BrowserAddress::MyWork => {
                 workspace.update(cx, |view, cx| view.open_my_work(w, cx));
             }
-            BrowserAddress::LinkedItem(destination, item) => {
+            BrowserAddress::LinkedItem(destination, item, focus) => {
                 workspace.update(cx, |view, cx| {
-                    view.open_linked_item_address(destination, item, w, cx)
+                    view.open_board_item_target(destination, item, focus, w, cx)
+                });
+            }
+            BrowserAddress::Unavailable(_) => {
+                workspace.update(cx, |view, cx| {
+                    view.set_message(UNAVAILABLE_ITEM_TAB.into(), cx)
                 });
             }
             BrowserAddress::Board(_) | BrowserAddress::Home => (),
@@ -514,11 +539,14 @@ impl Shell {
         cx.notify();
     }
 }
-#[derive(Clone, Copy)]
+const UNAVAILABLE_ITEM_TAB: &str = "This item tab is unavailable. Open the item to continue.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BrowserAddress {
     Home,
     Board(BoardDestination),
-    LinkedItem(BoardDestination, Uuid),
+    LinkedItem(BoardDestination, Uuid, ItemPanelFocus),
+    Unavailable(BoardDestination),
     MyWork,
 }
 
@@ -526,31 +554,197 @@ fn browser_address() -> BrowserAddress {
     let Some(path) = web_sys::window().and_then(|window| window.location().pathname().ok()) else {
         return BrowserAddress::Home;
     };
+    let search = web_sys::window()
+        .and_then(|window| window.location().search().ok())
+        .unwrap_or_default();
+    parse_browser_address(&path, &search)
+}
+
+fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
     if path == MY_WORK_WEB_PATH {
         return BrowserAddress::MyWork;
     }
-    if let Some((board_path, item)) = path.rsplit_once("/pulses/") {
-        if let Some(destination) = BoardDestination::parse_web_path(board_path)
-            && let Ok(id) = Uuid::parse_str(item)
-            && !id.is_nil()
-            && id.to_string() == item
-        {
-            return BrowserAddress::LinkedItem(destination, id);
+    if let Some((board_path, item_path)) = path.rsplit_once("/pulses/") {
+        if let Some(destination) = BoardDestination::parse_web_path(board_path) {
+            let (item, post) = item_path
+                .split_once("/updates/")
+                .map_or((item_path, None), |(item, post)| (item, Some(post)));
+            let Some(item) = address_uuid(item) else {
+                return BrowserAddress::Home;
+            };
+            let post_id = match post {
+                Some(post) => match address_uuid(post) {
+                    Some(post) => Some(post),
+                    None => return BrowserAddress::Home,
+                },
+                None => None,
+            };
+            let tab = item_tab(search);
+            if tab.is_err() || (post_id.is_some() && tab != Ok(None)) {
+                return BrowserAddress::Unavailable(destination);
+            }
+            return BrowserAddress::LinkedItem(
+                destination,
+                item,
+                ItemPanelFocus {
+                    post_id,
+                    tab: tab.unwrap_or_default(),
+                },
+            );
         }
         return BrowserAddress::Home;
     }
-    BoardDestination::parse_web_path(&path).map_or(BrowserAddress::Home, BrowserAddress::Board)
+    BoardDestination::parse_web_path(path).map_or(BrowserAddress::Home, |destination| {
+        if item_tab(search) != Ok(None) {
+            BrowserAddress::Unavailable(destination)
+        } else {
+            BrowserAddress::Board(destination)
+        }
+    })
+}
+
+fn address_uuid(value: &str) -> Option<Uuid> {
+    let id = Uuid::parse_str(value).ok()?;
+    (!id.is_nil() && id.to_string().eq_ignore_ascii_case(value)).then_some(id)
+}
+
+fn item_tab(search: &str) -> Result<Option<ItemPanelTab>, ()> {
+    // URLSearchParams.get chooses the first value and percent-decodes it.
+    // Form decoding here avoids needing another browser feature or dependency.
+    for pair in search.trim_start_matches('?').split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if decode_query_component(key).as_deref() != Some("itemTab") {
+            continue;
+        }
+        return match decode_query_component(value).as_deref() {
+            Some("updates") => Ok(Some(ItemPanelTab::Updates)),
+            Some("files") => Ok(Some(ItemPanelTab::Files)),
+            Some("activity") => Ok(Some(ItemPanelTab::Activity)),
+            _ => Err(()),
+        };
+    }
+    Ok(None)
+}
+
+fn decode_query_component(value: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut input = value.bytes();
+    while let Some(byte) = input.next() {
+        bytes.push(match byte {
+            b'+' => b' ',
+            b'%' => {
+                let high = (input.next()? as char).to_digit(16)?;
+                let low = (input.next()? as char).to_digit(16)?;
+                (high * 16 + low) as u8
+            }
+            byte => byte,
+        });
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn item_address(destination: BoardDestination, item: Uuid, focus: ItemPanelFocus) -> String {
+    let mut path = format!("{}/pulses/{item}", destination.web_path());
+    if let Some(post) = focus.post_id {
+        path.push_str(&format!("/updates/{post}"));
+    } else if let Some(tab) = focus.tab {
+        path.push_str(match tab {
+            ItemPanelTab::Updates => "?itemTab=updates",
+            ItemPanelTab::Files => "?itemTab=files",
+            ItemPanelTab::Activity => "?itemTab=activity",
+        });
+    }
+    path
+}
+
+fn current_address(window: &web_sys::Window) -> String {
+    format!(
+        "{}{}",
+        window.location().pathname().unwrap_or_default(),
+        window.location().search().unwrap_or_default()
+    )
+}
+
+fn history_state(history: &web_sys::History) -> serde_json::Value {
+    history
+        .state()
+        .ok()
+        .and_then(|state| web_sys::js_sys::JSON::stringify(&state).ok())
+        .and_then(|json| json.as_string())
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+fn state_value(path: &str, update_parent: Option<&str>) -> JsValue {
+    let state = serde_json::json!({"boardcraft": {
+        "path": path,
+        "updateParent": update_parent,
+    }});
+    web_sys::js_sys::JSON::parse(&state.to_string()).unwrap_or(JsValue::NULL)
+}
+
+fn replace_address(path: &str) {
+    let Some(history) = web_sys::window().and_then(|window| window.history().ok()) else {
+        return;
+    };
+    let state = history_state(&history);
+    let parent = path
+        .contains("/updates/")
+        .then(|| state["boardcraft"]["updateParent"].as_str())
+        .flatten();
+    let _ = history.replace_state_with_url(&state_value(path, parent), "", Some(path));
+}
+
+fn push_item_address(destination: BoardDestination, item: Uuid, focus: ItemPanelFocus) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let path = item_address(destination, item, focus);
+    let current = current_address(&window);
+    if current == path && window.location().hash().unwrap_or_default().is_empty() {
+        return;
+    }
+    let update_parent = (focus.post_id.is_some()
+        && matches!(browser_address(), BrowserAddress::LinkedItem(previous, previous_item, previous_focus)
+            if previous.board_id == destination.board_id && previous_item == item
+                && previous_focus.post_id.is_none()))
+    .then_some(current.as_str());
+    if let Ok(history) = window.history() {
+        let _ = history.push_state_with_url(&state_value(&path, update_parent), "", Some(&path));
+    }
+}
+
+fn close_update_address(destination: BoardDestination, item: Uuid) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    if let Ok(history) = window.history() {
+        let state = history_state(&history);
+        let own_entry =
+            state["boardcraft"]["path"].as_str() == Some(current_address(&window).as_str());
+        let parent = state["boardcraft"]["updateParent"].as_str().filter(|parent| {
+            let (path, search) = parent.split_once('?').unwrap_or((parent, ""));
+            matches!(parse_browser_address(path, search), BrowserAddress::LinkedItem(previous, previous_item, previous_focus)
+                if previous.board_id == destination.board_id && previous_item == item
+                    && previous_focus.post_id.is_none())
+        });
+        if own_entry && parent.is_some() && history.back().is_ok() {
+            return;
+        }
+    }
+    replace_address(&item_address(destination, item, ItemPanelFocus::default()));
 }
 
 fn push_address(path: &str) {
     let Some(window) = web_sys::window() else {
         return;
     };
-    if window.location().pathname().as_deref() == Ok(path) {
+    if current_address(&window) == path && window.location().hash().unwrap_or_default().is_empty() {
         return;
     }
     if let Ok(history) = window.history() {
-        let _ = history.push_state_with_url(&JsValue::NULL, "", Some(path));
+        let _ = history.push_state_with_url(&state_value(path, None), "", Some(path));
     }
 }
 impl Render for Shell {

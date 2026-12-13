@@ -771,6 +771,20 @@ impl BoardTransport for BrowserSessionTransport {
             page.checked(b, i, o)
         })
     }
+    fn read_linked_update(&self, b: Uuid, i: Uuid, p: Uuid) -> BoardFuture<LinkedUpdate> {
+        let s = self.clone();
+        Box::pin(async move {
+            let linked: LinkedUpdate = session::navigation_request(
+                &s.binding,
+                "GET",
+                &format!("/navigation/conversations/{b}/{i}/linked?post_id={p}"),
+                None,
+                &s.executor,
+            )
+            .await?;
+            linked.checked(b, i, p)
+        })
+    }
     fn save_post(&self, b: Uuid, i: Uuid, p: SavePost) -> BoardFuture<ConversationPage> {
         let s = self.clone();
         Box::pin(async move {
@@ -804,6 +818,12 @@ impl BoardTransport for BrowserSessionTransport {
     fn read_item_files(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<FilePage> {
         let s = self.clone();
         Box::pin(async move { session::read_item_files(&s.binding, b, i, o, &s.executor).await })
+    }
+    fn upload_item_file(&self, b: Uuid, i: Uuid, input: UploadItemFile) -> BoardFuture<FileEntry> {
+        let s = self.clone();
+        Box::pin(
+            async move { session::upload_item_file(&s.binding, b, i, &input, &s.executor).await },
+        )
     }
     fn read_item_file(&self, b: Uuid, i: Uuid, f: Uuid) -> BoardFuture<Vec<u8>> {
         let s = self.clone();

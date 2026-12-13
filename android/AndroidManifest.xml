@@ -2,6 +2,12 @@
     package="dev.boardcraft.kitfixture" android:versionCode="2" android:versionName="0.1-dev2">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
+    </queries>
     <application android:label="Boardcraft"
         android:icon="@mipmap/boardcraft"
         android:debuggable="true" android:extractNativeLibs="true"
@@ -23,5 +29,11 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name="dev.gpui.mobile.GpuiPickerActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="dev.boardcraft.kitfixture.fileprovider"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/boardcraft_file_paths" />
+        </provider>
     </application>
 </manifest>

@@ -53,6 +53,10 @@ pub struct Page {
     pub posts: Vec<Post>,
     pub mention_targets: Vec<MentionTarget>,
 }
+pub struct Linked {
+    pub item_revision: i64,
+    pub posts: Vec<Post>,
+}
 #[derive(Clone, Debug)]
 pub struct MentionTarget {
     pub id: String,
@@ -163,22 +167,72 @@ pub fn read(
     actor: Uuid,
     offset: u32,
 ) -> Result<Page, ConversationError> {
+    read_inner(db, board, item, actor, offset, None)
+}
+
+/// Read just one linked update and its root, without walking ordinary feed pages.
+pub fn read_linked(
+    db: &mut Transaction<'_>,
+    board: BoardId,
+    item: ItemId,
+    actor: Uuid,
+    post: Uuid,
+) -> Result<Linked, ConversationError> {
+    if post.is_nil() {
+        return Err(ConversationError::Invalid);
+    }
+    let page = read_inner(db, board, item, actor, 0, Some(post))?;
+    Ok(Linked {
+        item_revision: page.item_revision,
+        posts: page.posts,
+    })
+}
+
+fn read_inner(
+    db: &mut Transaction<'_>,
+    board: BoardId,
+    item: ItemId,
+    actor: Uuid,
+    offset: u32,
+    linked: Option<Uuid>,
+) -> Result<Page, ConversationError> {
     if offset > 100_000 || !offset.is_multiple_of(PAGE_SIZE) {
         return Err(ConversationError::Invalid);
     }
     let revision = context(db, board, item)?;
-    let total: i64 = db.query_one("SELECT count(*) FROM item_updates WHERE board_id=$1 AND item_id=$2 AND parent_id IS NULL AND NOT deleted",
+    let (total, roots): (i64, Vec<Uuid>) = if let Some(target) = linked {
+        // Navigation links must also reject an inactive parent of a subitem.
+        db.query_opt(
+            "SELECT i.id FROM board_items i WHERE i.board_id=$1 AND i.id=$2
+            AND (i.parent_item_id IS NULL OR EXISTS(SELECT 1 FROM board_items p
+                JOIN board_groups g ON (g.board_id,g.id)=(p.board_id,p.group_id)
+                WHERE p.board_id=i.board_id AND p.id=i.parent_item_id AND p.state=0 AND g.active))",
+            &[&board.as_uuid(), &item.as_uuid()],
+        )?
+        .ok_or(ConversationError::Missing)?;
+        let target_row = db.query_opt("SELECT parent_id FROM item_updates WHERE board_id=$1 AND item_id=$2 AND id=$3 AND NOT deleted",
+            &[&board.as_uuid(), &item.as_uuid(), &target])?.ok_or(ConversationError::Missing)?;
+        let root = target_row.get::<_, Option<Uuid>>(0).unwrap_or(target);
+        db.query_opt("SELECT id FROM item_updates WHERE board_id=$1 AND item_id=$2 AND id=$3 AND parent_id IS NULL AND NOT deleted",
+            &[&board.as_uuid(), &item.as_uuid(), &root])?.ok_or(ConversationError::Missing)?;
+        (1, vec![root])
+    } else {
+        let total: i64 = db.query_one("SELECT count(*) FROM item_updates WHERE board_id=$1 AND item_id=$2 AND parent_id IS NULL AND NOT deleted",
         &[&board.as_uuid(),&item.as_uuid()])?.get(0);
-    let roots: Vec<Uuid> = db.query("SELECT id FROM item_updates WHERE board_id=$1 AND item_id=$2 AND parent_id IS NULL AND NOT deleted
+        let roots: Vec<Uuid> = db.query("SELECT id FROM item_updates WHERE board_id=$1 AND item_id=$2 AND parent_id IS NULL AND NOT deleted
         ORDER BY pinned DESC,created_at DESC,id LIMIT 100 OFFSET $3", &[&board.as_uuid(),&item.as_uuid(),&i64::from(offset)])?
         .iter().map(|row| row.get(0)).collect();
+        (total, roots)
+    };
     let rows = db.query("SELECT id,parent_id,author_id,body,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),edited,pinned,
         source_id IS NOT NULL AND source_id NOT LIKE 'scheduled:%',body_format,mention_ids,rendered_html FROM item_updates
         WHERE board_id=$1 AND item_id=$2 AND NOT deleted AND (id=ANY($3) OR parent_id=ANY($3))
-        ORDER BY COALESCE(parent_id,id),parent_id NULLS FIRST,created_at,id", &[&board.as_uuid(),&item.as_uuid(),&roots])?;
+        AND ($4::uuid IS NULL OR id=ANY($3) OR id=$4)
+        ORDER BY COALESCE(parent_id,id),parent_id NULLS FIRST,created_at,id", &[&board.as_uuid(),&item.as_uuid(),&roots,&linked])?;
     let ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
     let reactions = db.query("SELECT post_id,kind,count(*)::bigint,bool_or(account_id=$2) FROM item_update_reactions WHERE post_id=ANY($1) GROUP BY post_id,kind ORDER BY kind", &[&ids,&actor])?;
-    let files = db.query("SELECT id,name,size,content_type,owner_id,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),post_id FROM column_files WHERE board_id=$1 AND item_id=$2 AND post_id=ANY($3) AND NOT deleted ORDER BY created_at,id", &[&board.as_uuid(),&item.as_uuid(),&ids])?;
+    let file_limit = if linked.is_some() { 200_i64 } else { i64::MAX };
+    let files = db.query("SELECT id,name,size,content_type,owner_id,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),post_id FROM column_files WHERE board_id=$1 AND item_id=$2 AND post_id=ANY($3) AND NOT deleted ORDER BY created_at,id LIMIT $4", &[&board.as_uuid(),&item.as_uuid(),&ids,&file_limit])?;
     let posts = rows
         .iter()
         .map(|row| {

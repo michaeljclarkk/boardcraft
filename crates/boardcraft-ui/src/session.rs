@@ -9,8 +9,8 @@ use boardcraft_mobile_edit_client::{
     SaveAutomationRule, SaveDropdownOptions, SaveMapView, SaveStatusDefaults, SaveVisualView,
     SavedItem, SavedStatusLabel, SavedView, SetColumnState, StatusCell, StatusDefaults, StatusEdit,
     StatusLabelEdit, StatusLabels, StatusTable, TableCommand, TableWindow, TimeSessionOutcome,
-    TrackedHistory, TypedCell, UploadColumnFile, UserPresentation, UserTimeFormat, ViewFacets,
-    ViewFacetsQuery, ViewFilters, ViewPrincipal, VisualQuery, VisualReport,
+    TrackedHistory, TypedCell, UploadColumnFile, UploadItemFile, UserPresentation, UserTimeFormat,
+    ViewFacets, ViewFacetsQuery, ViewFilters, ViewPrincipal, VisualQuery, VisualReport,
 };
 pub use boardcraft_mobile_edit_client::{ColumnSaveError, ExtractionError};
 use boardcraft_mobile_edit_client::{
@@ -76,6 +76,9 @@ pub struct FilePickOptions {
 /// The shell writes one accepted file where the person chooses. A cancelled
 /// save dialog is `Ok(())`; only a real failure carries copy for the banner.
 pub type FileSaveFuture = LocalBoxFuture<'static, Result<(), String>>;
+/// A launched external viewer retains an opaque OS cache lease until the
+/// shared preview closes. `None` means no installed app can open the file.
+pub type FileOpenFuture = LocalBoxFuture<'static, Result<Option<Box<dyn std::any::Any>>, String>>;
 /// The shell decodes one still picture to straight-alpha RGBA8. The browser
 /// supplies its own AVIF decoder here; native shells leave it unset and the
 /// shared preview uses the pure-Rust decoder.
@@ -324,6 +327,14 @@ pub trait BoardTransport: AutomationTransport {
     fn item_update_email(&self, _: Uuid, _: Uuid) -> BoardFuture<String> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn read_linked_update(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::LinkedUpdate> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn save_post(
         &self,
         _: Uuid,
@@ -341,6 +352,9 @@ pub trait BoardTransport: AutomationTransport {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn read_item_files(&self, _: Uuid, _: Uuid, _: u32) -> BoardFuture<FilePage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn upload_item_file(&self, _: Uuid, _: Uuid, _: UploadItemFile) -> BoardFuture<FileEntry> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn read_item_file(&self, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<Vec<u8>> {
@@ -621,6 +635,7 @@ pub struct Session {
     external_url_launcher: Option<Rc<ExternalUrlLauncher>>,
     file_picker: Option<Rc<FilePicker>>,
     file_saver: Option<Rc<FileSaver>>,
+    file_opener: Option<Rc<FileOpener>>,
     virtual_keyboard_request: Option<Rc<dyn Fn()>>,
     text_clipboard_writer: Option<Rc<TextClipboardWriter>>,
     async_text_clipboard_writer: Option<Rc<AsyncTextClipboardWriter>>,
@@ -654,6 +669,7 @@ type ExternalUrlOpener = dyn Fn(&str, ExternalUrlTarget);
 type ExternalUrlLauncher = dyn Fn(String) -> LocalBoxFuture<'static, Result<bool, ()>>;
 type FilePicker = dyn Fn(FilePickOptions, &mut gpui_kit::App) -> FilePickFuture;
 type FileSaver = dyn Fn(&mut gpui_kit::App, FileDownload) -> FileSaveFuture;
+type FileOpener = dyn Fn(FileDownload) -> FileOpenFuture;
 type TextClipboardWriter = dyn Fn(&str) -> bool;
 type AsyncTextClipboardWriter = dyn Fn(String) -> LocalBoxFuture<'static, bool>;
 type RichClipboardReader = dyn Fn() -> Option<ClipboardPaste>;
@@ -969,6 +985,7 @@ impl Session {
             external_url_launcher: None,
             file_picker: None,
             file_saver: None,
+            file_opener: None,
             virtual_keyboard_request: None,
             text_clipboard_writer: None,
             async_text_clipboard_writer: None,
@@ -1068,6 +1085,15 @@ impl Session {
             cx,
         )
     }
+    pub(crate) fn pick_item_file(&self, cx: &mut gpui_kit::App) -> FilePickFuture {
+        self.pick_files(
+            FilePickOptions {
+                multiple: false,
+                accepted_mime_types: &[],
+            },
+            cx,
+        )
+    }
     pub(crate) fn pick_signature_file(&self, cx: &mut gpui_kit::App) -> FilePickFuture {
         self.pick_files(
             FilePickOptions {
@@ -1091,6 +1117,27 @@ impl Session {
     ) -> Self {
         self.file_saver = Some(Rc::new(save));
         self
+    }
+
+    /// Supplies the OS's external-file chooser. The shared preview owns the
+    /// command and retains the returned cache lease for its lifetime.
+    pub fn with_file_opener(
+        mut self,
+        open: impl Fn(FileDownload) -> FileOpenFuture + 'static,
+    ) -> Self {
+        self.file_opener = Some(Rc::new(open));
+        self
+    }
+
+    pub(crate) fn has_file_opener(&self) -> bool {
+        self.file_opener.is_some()
+    }
+
+    pub(crate) fn open_file(&self, download: FileDownload) -> FileOpenFuture {
+        match &self.file_opener {
+            Some(open) => open(download),
+            None => Box::pin(async { Err("Opening files is unavailable on this device.".into()) }),
+        }
     }
     pub(crate) fn export_selection(&self, board: Uuid, ids: Vec<Uuid>) -> SelectionExportFuture {
         self.transport.export_selection(board, ids)
@@ -1828,6 +1875,19 @@ pub(crate) async fn read_conversation(
         .read_conversation(board, item, offset)
         .await
 }
+pub(crate) async fn read_linked_update(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    post: Uuid,
+    _: &BackgroundExecutor,
+) -> Result<boardcraft_mobile_edit_client::LinkedUpdate, EditError> {
+    binding
+        .transport
+        .read_linked_update(board, item, post)
+        .await
+}
+
 pub(crate) async fn save_post(
     binding: &Session,
     board: Uuid,
@@ -1863,6 +1923,19 @@ pub(crate) async fn read_item_file(
     _: &BackgroundExecutor,
 ) -> Result<Vec<u8>, EditError> {
     binding.transport.read_item_file(board, item, file).await
+}
+pub(crate) async fn upload_item_file(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    input: UploadItemFile,
+    _: &BackgroundExecutor,
+) -> Result<FileEntry, EditError> {
+    binding
+        .write_item(board, item, move |transport| {
+            transport.upload_item_file(board, item, input)
+        })
+        .await
 }
 pub(crate) async fn remove_item_file(
     binding: &Session,
@@ -2223,6 +2296,14 @@ impl BoardTransport for FileFixtureTransport {
     fn item_update_email(&self, b: Uuid, i: Uuid) -> BoardFuture<String> {
         self.fallback.item_update_email(b, i)
     }
+    fn read_linked_update(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        post: Uuid,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::LinkedUpdate> {
+        self.fallback.read_linked_update(b, i, post)
+    }
     fn save_post(
         &self,
         b: Uuid,
@@ -2241,6 +2322,9 @@ impl BoardTransport for FileFixtureTransport {
     }
     fn read_item_files(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<FilePage> {
         self.fallback.read_item_files(b, i, o)
+    }
+    fn upload_item_file(&self, b: Uuid, i: Uuid, input: UploadItemFile) -> BoardFuture<FileEntry> {
+        self.fallback.upload_item_file(b, i, input)
     }
     fn read_item_file(&self, b: Uuid, i: Uuid, f: Uuid) -> BoardFuture<Vec<u8>> {
         self.fallback.read_item_file(b, i, f)
@@ -2481,6 +2565,15 @@ mod write_tests {
                 }
             );
             assert!(matches!(files.now_or_never(), Some(Ok(None))));
+            let item_file = session.pick_item_file(cx);
+            assert_eq!(
+                calls.borrow()[2],
+                FilePickOptions {
+                    multiple: false,
+                    accepted_mime_types: &[]
+                }
+            );
+            assert!(matches!(item_file.now_or_never(), Some(Ok(None))));
         });
     }
 

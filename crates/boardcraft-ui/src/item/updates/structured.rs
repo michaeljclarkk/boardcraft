@@ -15,6 +15,141 @@ pub(super) struct ClipboardSlice {
     pub html: String,
 }
 
+pub(super) struct TableCell<'a> {
+    pub node: &'a Node,
+    pub row: u16,
+    pub column: u16,
+    pub rowspan: u16,
+    pub colspan: u16,
+}
+
+pub(super) struct TableLayout<'a> {
+    pub cells: Vec<TableCell<'a>>,
+    pub rows: u16,
+    pub columns: u16,
+    pub widths: Vec<Option<u32>>,
+}
+
+impl TableLayout<'_> {
+    /// GPUI has uniform grid tracks. Reducing fully specified integer widths
+    /// gives exact column boundaries without rounding a width to a proportion.
+    pub fn fixed_tracks(&self) -> Option<(Vec<u16>, u16, f32)> {
+        let widths = self.widths.iter().copied().collect::<Option<Vec<_>>>()?;
+        if widths.is_empty() {
+            return None;
+        }
+        fn gcd(mut a: u32, mut b: u32) -> u32 {
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            a
+        }
+        let divisor = widths.iter().copied().reduce(gcd)?;
+        if divisor == 0 {
+            return None;
+        }
+        let total = widths.iter().map(|width| u64::from(*width)).sum::<u64>();
+        let tracks = total / u64::from(divisor);
+        if tracks > i16::MAX as u64 - 1 {
+            return None;
+        }
+        let mut at = 0u16;
+        let mut boundaries = vec![0];
+        for width in widths {
+            at += (width / divisor) as u16;
+            boundaries.push(at);
+        }
+        Some((boundaries, tracks as u16, total as f32))
+    }
+}
+
+/// Resolve cell occupancy once for accepted bodies and the retained editor.
+/// Section elements do not add rows; cells below a rowspan skip occupied slots.
+pub(super) fn table_layout(children: &[Node]) -> TableLayout<'_> {
+    fn rows<'a>(nodes: &'a [Node], result: &mut Vec<&'a [Node]>) {
+        for node in nodes {
+            if let Node::Container { tag, children, .. } = node {
+                if tag == "tr" {
+                    result.push(children);
+                } else if matches!(tag.as_str(), "tbody" | "thead" | "tfoot") {
+                    rows(children, result);
+                }
+            }
+        }
+    }
+    let mut source_rows = Vec::new();
+    rows(children, &mut source_rows);
+    let mut occupied = Vec::<usize>::new();
+    let mut cells = Vec::new();
+    let mut widths = Vec::new();
+    // Grid line coordinates are signed 16-bit. Bound malformed imported spans
+    // without changing their retained source attributes.
+    const LIMIT: usize = 512;
+    let row_count = source_rows.len().min(LIMIT);
+    for (row, nodes) in source_rows.into_iter().take(LIMIT).enumerate() {
+        let mut column = 0;
+        for node in nodes {
+            let Node::Container { tag, attrs, .. } = node else {
+                continue;
+            };
+            if !matches!(tag.as_str(), "td" | "th") {
+                continue;
+            }
+            let source = format!("{tag}{attrs}");
+            let span = |name| {
+                composer::attribute(&source, name)
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .clamp(1, LIMIT)
+            };
+            let colspan = span("colspan");
+            let rowspan = span("rowspan").min(row_count - row);
+            while column + colspan <= LIMIT
+                && (column..column + colspan)
+                    .any(|at| occupied.get(at).is_some_and(|until| *until > row))
+            {
+                column += 1;
+            }
+            if column + colspan > LIMIT {
+                break;
+            }
+            occupied.resize(occupied.len().max(column + colspan), 0);
+            for until in &mut occupied[column..column + colspan] {
+                *until = row + rowspan;
+            }
+            if row == 0 {
+                let cell_widths = composer::attribute(&source, "colwidth")
+                    .map(|value| {
+                        value
+                            .split(',')
+                            .map(|width| width.parse::<u32>().ok().filter(|width| *width > 0))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                widths.resize(column + colspan, None);
+                for offset in 0..colspan {
+                    widths[column + offset] = cell_widths.get(offset).copied().flatten();
+                }
+            }
+            cells.push(TableCell {
+                node,
+                row: row as u16,
+                column: column as u16,
+                rowspan: rowspan as u16,
+                colspan: colspan as u16,
+            });
+            column += colspan;
+        }
+    }
+    widths.resize(occupied.len(), None);
+    TableLayout {
+        cells,
+        rows: row_count as u16,
+        columns: occupied.len() as u16,
+        widths,
+    }
+}
+
 fn clipboard_context(tag: &str, attrs: &str) -> Option<(&'static str, serde_json::Value)> {
     let source = format!("{tag}{attrs}");
     let attr = |name| composer::attribute(&source, name);
@@ -2095,6 +2230,7 @@ fn parse(source: &str) -> Vec<Node> {
             "table"
                 | "tbody"
                 | "thead"
+                | "tfoot"
                 | "tr"
                 | "td"
                 | "th"
@@ -2198,6 +2334,48 @@ fn matching_close(source: &str, mut cursor: usize, tag: &str) -> Option<(usize, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_layout_places_spans_across_section_rows_without_phantom_cells() {
+        let nodes = parse(
+            "<thead><tr><th rowspan=\"2\" colspan=\"2\"><p>A</p></th><th><p>B</p></th></tr></thead><tbody><tr><td><p>C</p></td></tr></tbody>",
+        );
+        let layout = table_layout(&nodes);
+        assert_eq!((layout.rows, layout.columns), (2, 3));
+        assert_eq!(layout.cells.len(), 3);
+        let positions = layout
+            .cells
+            .iter()
+            .map(|cell| (cell.row, cell.column, cell.rowspan, cell.colspan))
+            .collect::<Vec<_>>();
+        assert_eq!(positions, [(0, 0, 2, 2), (0, 2, 1, 1), (1, 2, 1, 1)]);
+    }
+
+    #[test]
+    fn table_layout_resolves_exact_integer_width_tracks_and_retains_partial_widths() {
+        let nodes = parse(
+            "<tr><td colspan=\"2\" colwidth=\"120,240\"><p>A</p></td><td colwidth=\"180\"><p>B</p></td></tr><tr><td></td><td></td><td></td></tr>",
+        );
+        let layout = table_layout(&nodes);
+        assert_eq!(layout.widths, [Some(120), Some(240), Some(180)]);
+        assert_eq!(layout.fixed_tracks(), Some((vec![0, 2, 6, 9], 9, 540.)));
+        let mixed = parse("<tr><td colwidth=\"120\"></td><td></td></tr>");
+        let mixed = table_layout(&mixed);
+        assert_eq!(mixed.widths, [Some(120), None]);
+        assert!(
+            mixed.fixed_tracks().is_none(),
+            "partial fixed widths need remaining-space distribution"
+        );
+    }
+
+    #[test]
+    fn table_layout_clips_overlong_rowspan_to_the_actual_table() {
+        let nodes = parse("<tr><td rowspan=\"9\"></td><td></td></tr><tr><td></td></tr>");
+        let layout = table_layout(&nodes);
+        assert_eq!((layout.rows, layout.columns), (2, 2));
+        assert_eq!(layout.cells[0].rowspan, 2);
+        assert_eq!((layout.cells[2].row, layout.cells[2].column), (1, 1));
+    }
 
     fn saved(document: &Document) -> String {
         let (text, marks, mentions) = document.active_content();

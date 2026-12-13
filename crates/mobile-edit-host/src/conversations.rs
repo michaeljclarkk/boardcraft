@@ -2,8 +2,8 @@
 use crate::{ApiError, ApiResult, access};
 use boardcraft_board::{BoardId, ItemId, store::conversations as posts};
 use boardcraft_mobile_edit_client::{
-    ChangePost, ConversationPage, ConversationPost, PostAction, PostMentionTarget, PostReaction,
-    SavePost,
+    ChangePost, ConversationPage, ConversationPost, LinkedUpdate, PostAction, PostMentionTarget,
+    PostReaction, SavePost,
 };
 use postgres::Client;
 use tiny_http::Method;
@@ -27,7 +27,16 @@ pub(super) fn route(
     let board = parts[0].parse().ok().and_then(BoardId::new).ok_or(404u16)?;
     let item = parts[1].parse().ok().and_then(ItemId::new).ok_or(404u16)?;
     let write = req.method() == &Method::Post;
-    let mut tx = db.transaction().map_err(|_| 503u16)?;
+    let linked_read = req.method() == &Method::Get && parts.get(2) == Some(&"linked");
+    let mut tx = db
+        .build_transaction()
+        .isolation_level(if linked_read {
+            postgres::IsolationLevel::RepeatableRead
+        } else {
+            postgres::IsolationLevel::ReadCommitted
+        })
+        .start()
+        .map_err(|_| 503u16)?;
     let account = actor?.resolve(&mut tx)?;
     let can_write = access::authorize(
         &mut tx,
@@ -40,6 +49,25 @@ pub(super) fn route(
         },
     )?;
     let owner = account.role == boardcraft_account::Role::Owner;
+    if linked_read {
+        let target = query
+            .strip_prefix("post_id=")
+            .filter(|value| !value.contains('&'))
+            .and_then(|value| value.parse::<uuid::Uuid>().ok())
+            .filter(|id| !id.is_nil())
+            .ok_or(400u16)?;
+        let linked = posts::read_linked(&mut tx, board, item, account.id, target).map_err(error)?;
+        let body = serde_json::to_vec(&LinkedUpdate {
+            board_id: board.as_uuid(),
+            item_id: item.as_uuid(),
+            target_post_id: target,
+            item_revision: linked.item_revision,
+            posts: present_posts(&mut tx, linked.posts, &account, can_write)?,
+        })
+        .map_err(|_| 503u16)?;
+        tx.commit().map_err(|_| 503u16)?;
+        return Ok((body, None));
+    }
     if req.method() == &Method::Post && parts.get(2) == Some(&"email") && query.is_empty() {
         // The current host has no inbound-mail listener. Report its actual
         // configuration state after the same selected-write authorization as
@@ -135,13 +163,6 @@ pub(super) fn route(
         _ => return Err(404.into()),
     };
     let page = posts::read(&mut tx, board, item, account.id, offset).map_err(error)?;
-    let authors: Vec<_> = page.posts.iter().map(|post| post.author_id).collect();
-    let names = tx
-        .query(
-            "SELECT id,username FROM accounts WHERE id=ANY($1)",
-            &[&authors],
-        )
-        .map_err(|_| 503u16)?;
     let page = ConversationPage {
         board_id: board.as_uuid(),
         item_id: item.as_uuid(),
@@ -160,47 +181,7 @@ pub(super) fn route(
                 can_mention: target.can_mention,
             })
             .collect(),
-        posts: page
-            .posts
-            .into_iter()
-            .map(|post| {
-                let author_name = names
-                    .iter()
-                    .find(|row| row.get::<_, uuid::Uuid>(0) == post.author_id)
-                    .map(|row| row.get::<_, String>(1))
-                    .unwrap_or_else(|| "Unknown user".into());
-                ConversationPost {
-                    id: post.id,
-                    parent_id: post.parent_id,
-                    author_id: post.author_id,
-                    author_name,
-                    body: post.body,
-                    html: post.html,
-                    body_format: post.body_format,
-                    mention_ids: post.mention_ids,
-                    files: post
-                        .files
-                        .into_iter()
-                        .map(|file| crate::files::entry(file, account.id, owner, can_write))
-                        .collect(),
-                    created_at: post.created_at,
-                    edited: post.edited,
-                    pinned: post.pinned,
-                    can_edit: can_write
-                        && !post.historical
-                        && (owner || post.author_id == account.id),
-                    reactions: post
-                        .reactions
-                        .into_iter()
-                        .map(|reaction| PostReaction {
-                            kind: reaction.kind,
-                            count: reaction.count,
-                            selected: reaction.selected,
-                        })
-                        .collect(),
-                }
-            })
-            .collect(),
+        posts: present_posts(&mut tx, page.posts, &account, can_write)?,
     };
     let body = serde_json::to_vec(&page).map_err(|_| 503u16)?;
     tx.commit().map_err(|_| 503u16)?;
@@ -213,6 +194,57 @@ pub(super) fn route(
         );
     }
     Ok((body, None))
+}
+
+fn present_posts(
+    tx: &mut postgres::Transaction<'_>,
+    posts: Vec<posts::Post>,
+    account: &boardcraft_account::Account,
+    can_write: bool,
+) -> Result<Vec<ConversationPost>, ApiError> {
+    let authors: Vec<_> = posts.iter().map(|post| post.author_id).collect();
+    let names = tx
+        .query(
+            "SELECT id,username FROM accounts WHERE id=ANY($1)",
+            &[&authors],
+        )
+        .map_err(|_| 503u16)?;
+    let owner = account.role == boardcraft_account::Role::Owner;
+    Ok(posts
+        .into_iter()
+        .map(|post| ConversationPost {
+            id: post.id,
+            parent_id: post.parent_id,
+            author_id: post.author_id,
+            author_name: names
+                .iter()
+                .find(|row| row.get::<_, uuid::Uuid>(0) == post.author_id)
+                .map(|row| row.get::<_, String>(1))
+                .unwrap_or_else(|| "Unknown user".into()),
+            body: post.body,
+            html: post.html,
+            body_format: post.body_format,
+            mention_ids: post.mention_ids,
+            files: post
+                .files
+                .into_iter()
+                .map(|file| crate::files::item_entry(file, account.id, owner, can_write))
+                .collect(),
+            created_at: post.created_at,
+            edited: post.edited,
+            pinned: post.pinned,
+            can_edit: can_write && !post.historical && (owner || post.author_id == account.id),
+            reactions: post
+                .reactions
+                .into_iter()
+                .map(|reaction| PostReaction {
+                    kind: reaction.kind,
+                    count: reaction.count,
+                    selected: reaction.selected,
+                })
+                .collect(),
+        })
+        .collect())
 }
 
 fn error(error: posts::ConversationError) -> ApiError {

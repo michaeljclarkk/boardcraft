@@ -6,8 +6,8 @@ use boardcraft_mobile_edit_client::{
     MainTableRead, MapQuery, MapReport, NameEdit, RangeSelection, RecoveryRequest,
     RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SaveMapView,
     SaveVisualView, SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable,
-    TableCommand, TableWindow, TypedCell, UploadColumnFile, ViewFacets, ViewFacetsQuery,
-    ViewFilters, ViewPrincipal, VisualQuery, VisualReport,
+    TableCommand, TableWindow, TypedCell, UploadColumnFile, UploadItemFile, ViewFacets,
+    ViewFacetsQuery, ViewFilters, ViewPrincipal, VisualQuery, VisualReport,
 };
 use boardcraft_mobile_edit_client::{
     ChangeDecoder, ChangeEvent, ChangeTimeSession, ConnectionBoardPage, ConnectionCell,
@@ -852,6 +852,30 @@ pub(super) async fn read_item_file(
         executor,
     )
     .await
+}
+pub(super) async fn upload_item_file(
+    binding: &str,
+    board: Uuid,
+    item: Uuid,
+    input: &UploadItemFile,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<FileEntry, EditError> {
+    input.validate()?;
+    let bytes = binary_request(
+        binding,
+        "POST",
+        &input.path(board, item),
+        Some(input.content.as_slice()),
+        8192,
+        executor,
+    )
+    .await?;
+    let file: FileEntry = serde_json::from_slice(&bytes).map_err(|_| EditError::Transport)?;
+    let file = file.checked()?;
+    if file.id != input.id || file.size != input.content.len() as u64 || file.post_id.is_some() {
+        return Err(EditError::Transport);
+    }
+    Ok(file)
 }
 pub(super) async fn remove_item_file(
     binding: &str,

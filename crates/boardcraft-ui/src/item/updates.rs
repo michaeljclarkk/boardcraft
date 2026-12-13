@@ -2,8 +2,8 @@
 use super::{Session, UPDATES_EMPTY_BODY, UPDATES_EMPTY_TITLE};
 use boardcraft_mobile_edit_client::{
     ChangePost, ConversationPage, ConversationPost, DirectoryUser, EditError, FileEntry,
-    MAX_POST_ATTACHMENTS, MAXIMUM_FILE_BYTES, POST_ATTACHMENTS_LIMIT, POST_BODY_LIMIT,
-    POST_PAGE_SIZE, PostAction, PostAttachment, PostMentionTarget, SavePost,
+    LinkedUpdate, MAX_POST_ATTACHMENTS, MAXIMUM_FILE_BYTES, POST_ATTACHMENTS_LIMIT,
+    POST_BODY_LIMIT, POST_PAGE_SIZE, PostAction, PostAttachment, PostMentionTarget, SavePost,
 };
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -66,6 +66,65 @@ fn post_text_style(native: bool, cx: &gpui_kit::App) -> TextViewStyle {
     } else {
         style
     }
+}
+
+/// One table composition for editable and accepted rich update content.
+fn table_surface(
+    layout: &structured::TableLayout<'_>,
+    children: Vec<AnyElement>,
+    cx: &gpui_kit::App,
+) -> AnyElement {
+    let fixed = layout.fixed_tracks();
+    let mut table = div()
+        .grid()
+        .min_w_0()
+        .grid_cols(
+            fixed
+                .as_ref()
+                .map_or(layout.columns.max(1), |(_, tracks, _)| *tracks),
+        )
+        .grid_rows_max_content(layout.rows.max(1))
+        .items_stretch()
+        .border_t_1()
+        .border_l_1()
+        .border_color(cx.theme().border);
+    table = if let Some((_, _, width)) = &fixed {
+        table.w(px(*width))
+    } else {
+        table.w_full()
+    };
+    for (cell, content) in layout.cells.iter().zip(children) {
+        let (column, end) = fixed.as_ref().map_or(
+            (cell.column, cell.column + cell.colspan),
+            |(boundaries, _, _)| {
+                (
+                    boundaries[cell.column as usize],
+                    boundaries[(cell.column + cell.colspan) as usize],
+                )
+            },
+        );
+        let header = matches!(cell.node, structured::Node::Container { tag, .. } if tag == "th");
+        table = table.child(
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .col_start(column as i16 + 1)
+                .col_end(end as i16 + 1)
+                .row_start(cell.row as i16 + 1)
+                .row_end((cell.row + cell.rowspan) as i16 + 1)
+                .min_h(px(34.))
+                .p(px(6.))
+                .border_r_1()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .when(header, |cell| {
+                    cell.font_weight(FontWeight::BOLD).bg(cx.theme().muted)
+                })
+                .child(content),
+        );
+    }
+    table.into_any_element()
 }
 
 fn editable_post_source(post: &ConversationPost) -> String {
@@ -161,6 +220,7 @@ struct PendingAttachment {
 pub(super) enum UpdatesEvent {
     OpenFile(FileEntry),
     PostAccepted,
+    CloseLinked,
 }
 
 impl EventEmitter<UpdatesEvent> for Updates {}
@@ -363,6 +423,17 @@ pub(super) struct Updates {
     writing: bool,
     error: Option<String>,
     request: Option<Task<()>>,
+    linked_post: Option<Uuid>,
+    linked: Option<LinkedUpdate>,
+    linked_only_ids: Vec<Uuid>,
+    linked_request: Option<Task<()>>,
+    linked_loading: bool,
+    linked_error: Option<String>,
+    linked_epoch: u64,
+    linked_focus: FocusHandle,
+    linked_reveal: bool,
+    linked_reveal_force: bool,
+    linked_automatic_reveal: bool,
     write: Option<Task<()>>,
     thread: Option<Uuid>,
     editor: String,
@@ -503,7 +574,9 @@ impl Updates {
                 return;
             }
             if let Some(draft) = view.drafts.get_mut(&key) {
-                draft.body = input.read(cx).value().to_string();
+                // Immutable edit events own text in order. Reading the input
+                // here can see a later queued keystroke and corrupt undo's
+                // intermediate snapshots and inline mark ranges.
                 draft.mentions = if !draft.rich {
                     composer::native_mentions(&draft.body, &draft.mentions)
                 } else {
@@ -717,6 +790,17 @@ impl Updates {
             writing: false,
             error: None,
             request: None,
+            linked_post: None,
+            linked: None,
+            linked_only_ids: Vec::new(),
+            linked_request: None,
+            linked_loading: false,
+            linked_error: None,
+            linked_epoch: 0,
+            linked_focus: cx.focus_handle(),
+            linked_reveal: false,
+            linked_reveal_force: false,
+            linked_automatic_reveal: false,
             write: None,
             thread: None,
             editor: "new".into(),
@@ -765,6 +849,10 @@ impl Updates {
             return;
         }
         if self.actor.is_some() {
+            let linked_post = self.linked_post;
+            self.clear_linked_update(cx);
+            self.linked_post = linked_post;
+            self.linked_automatic_reveal = linked_post.is_some();
             self.pick = None;
             self.picking = false;
             self.media_images.clear();
@@ -1263,8 +1351,10 @@ impl Updates {
             .as_ref()
             .map(|document| document.active);
         let deletion = edit.new_end_byte == edit.start_byte && edit.old_end_byte > edit.start_byte;
-        let insertion = edit.old_end_byte == edit.start_byte && edit.new_end_byte > edit.start_byte;
+        let insertion = edit.new_end_byte > edit.start_byte;
+        let replacement = insertion && edit.old_end_byte > edit.start_byte;
         let coalesced = (deletion || insertion)
+            && !replacement
             && history.typing.as_ref().is_some_and(|run| {
                 run.block == block
                     && run.deletion == deletion
@@ -1565,6 +1655,203 @@ impl Updates {
         self.load(0, window, cx);
     }
 
+    fn draft_references(&self, id: Uuid) -> bool {
+        self.drafts
+            .values()
+            .any(|draft| (draft.editing && draft.id == id) || draft.parent_id == Some(id))
+    }
+
+    pub(super) fn clear_linked_update(&mut self, cx: &mut Context<Self>) {
+        self.linked_epoch = self.linked_epoch.wrapping_add(1);
+        self.linked_request = None;
+        self.linked_post = None;
+        self.linked = None;
+        self.linked_loading = false;
+        self.linked_error = None;
+        self.linked_reveal = false;
+        self.linked_reveal_force = false;
+        self.linked_automatic_reveal = false;
+        let remove = self
+            .linked_only_ids
+            .iter()
+            .copied()
+            .filter(|id| !self.draft_references(*id))
+            .collect::<Vec<_>>();
+        if let Some(page) = &mut self.page {
+            page.posts.retain(|post| !remove.contains(&post.id));
+        }
+        self.linked_only_ids.clear();
+        cx.notify();
+    }
+
+    pub(super) fn open_linked_update(
+        &mut self,
+        post: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.linked_post != Some(post) {
+            self.clear_linked_update(cx);
+            self.linked_post = Some(post);
+        }
+        self.linked_automatic_reveal = true;
+        self.activate(window, cx);
+        self.load_linked_update(window, cx);
+    }
+
+    fn merge_linked(&mut self) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        let Some(linked) = self
+            .linked
+            .as_ref()
+            .filter(|linked| linked.item_revision == page.item_revision)
+        else {
+            return;
+        };
+        for post in &linked.posts {
+            if let Some(accepted) = page
+                .posts
+                .iter_mut()
+                .find(|accepted| accepted.id == post.id)
+            {
+                *accepted = post.clone();
+            } else {
+                self.linked_only_ids.push(post.id);
+                page.posts.push(post.clone());
+            }
+        }
+    }
+
+    fn load_linked_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(post) = self.linked_post else {
+            return;
+        };
+        if self.linked_loading {
+            return;
+        }
+        self.linked_loading = true;
+        self.linked_error = None;
+        self.linked_epoch = self.linked_epoch.wrapping_add(1);
+        let epoch = self.linked_epoch;
+        let (session, board, item) = (self.session.clone(), self.board, self.item);
+        let executor = cx.background_executor().clone();
+        self.linked_request = Some(cx.spawn_in(window, async move |owner, cx| {
+            let result =
+                crate::session::read_linked_update(&session, board, item, post, &executor).await;
+            let _ = owner.update_in(cx, |view, _, cx| {
+                if view.linked_epoch != epoch || view.linked_post != Some(post) {
+                    return;
+                }
+                view.linked_request = None;
+                view.linked_loading = false;
+                match result {
+                    Ok(linked)
+                        if view
+                            .page
+                            .as_ref()
+                            .is_some_and(|page| linked.item_revision < page.item_revision) =>
+                    {
+                        view.linked = None;
+                        view.linked_error = Some(format!(
+                            "This update cannot be opened here. {}",
+                            crate::home::reason(&EditError::Conflict)
+                        ));
+                    }
+                    Ok(linked) => {
+                        if let Some(page) = &mut view.page {
+                            // Both reads are authorized item snapshots; a linked
+                            // read can legitimately observe a newer revision.
+                            if linked.item_revision >= page.item_revision {
+                                page.item_revision = linked.item_revision;
+                            }
+                        }
+                        view.linked = Some(linked);
+                        view.merge_linked();
+                        view.linked_reveal = view.linked_automatic_reveal;
+                        view.linked_reveal_force = false;
+                        view.linked_automatic_reveal = false;
+                    }
+                    Err(error) => {
+                        view.linked = None;
+                        view.linked_error = Some(format!(
+                            "This update cannot be opened here. {}",
+                            crate::home::reason(&error)
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn linked_status(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.linked_post.is_none() {
+            return div().into_any_element();
+        }
+        let status = if self.linked_loading {
+            "Loading linked update…".to_owned()
+        } else if let Some(error) = &self.linked_error {
+            error.clone()
+        } else {
+            "Linked update".into()
+        };
+        div()
+            .id("updates-linked-state")
+            .test_support()
+            .role(if self.linked_error.is_some() {
+                gpui_kit::Role::Alert
+            } else {
+                gpui_kit::Role::Status
+            })
+            .aria_label(status.clone())
+            .p(px(12.))
+            .mb(px(16.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(px(6.))
+            .bg(cx.theme().muted)
+            .child(div().mb(px(8.)).child(status))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .when(self.linked_error.is_some(), |row| {
+                        row.child(
+                            Button::new("updates-linked-retry")
+                                .outline()
+                                .label("Retry update")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.load_linked_update(window, cx)
+                                })),
+                        )
+                    })
+                    .when(!self.linked_loading && self.linked.is_some(), |row| {
+                        row.child(
+                            Button::new("updates-linked-show")
+                                .outline()
+                                .label("Show update")
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.linked_reveal = true;
+                                    view.linked_reveal_force = true;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("updates-linked-back")
+                            .outline()
+                            .label("Back to item")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(UpdatesEvent::CloseLinked)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn count(&self) -> Option<u32> {
         self.page.as_ref().map(|page| page.total_count)
     }
@@ -1723,7 +2010,27 @@ impl Updates {
                                 page.posts = posts;
                             }
                         }
+                        if let Some(previous) = &view.page {
+                            for post in &previous.posts {
+                                if view.draft_references(post.id)
+                                    && !page.posts.iter().any(|accepted| accepted.id == post.id)
+                                {
+                                    page.posts.push(post.clone());
+                                }
+                            }
+                        }
+                        view.linked_only_ids.clear();
                         view.page = Some(page);
+                        view.merge_linked();
+                        if view.linked_post.is_some()
+                            && view.linked.as_ref().is_none_or(|linked| {
+                                view.page
+                                    .as_ref()
+                                    .is_some_and(|page| linked.item_revision != page.item_revision)
+                            })
+                        {
+                            view.load_linked_update(window, cx);
+                        }
                         if view.pending_write {
                             view.pending_write = false;
                             view.open_editor(None, None, window, cx);
@@ -3424,6 +3731,15 @@ impl Updates {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if tag == "table" {
+            let layout = structured::table_layout(children);
+            let content = layout
+                .cells
+                .iter()
+                .map(|cell| self.document_node(key, cell.node, active, disabled, cx))
+                .collect();
+            return table_surface(&layout, content, cx);
+        }
         let mut content = Vec::with_capacity(children.len());
         if matches!(tag, "ul" | "ol") {
             let task =
@@ -3454,18 +3770,6 @@ impl Updates {
         } else {
             container.flex_col()
         };
-        if matches!(tag, "td" | "th") {
-            container = container
-                .flex_1()
-                .flex_basis(px(0.))
-                .border_1()
-                .border_color(cx.theme().border)
-                .p_1()
-                .min_h(px(34.));
-        }
-        if tag == "th" {
-            container = container.font_weight(FontWeight::BOLD).bg(cx.theme().muted);
-        }
         if tag == "blockquote" {
             container = container
                 .border_l_2()
@@ -5531,7 +5835,71 @@ impl Updates {
                             })),
                     ),
             );
-        body.children(children).into_any_element()
+        let linked = self.linked_post == Some(id)
+            && self
+                .linked
+                .as_ref()
+                .is_some_and(|linked| linked.target_post_id == id);
+        let owner = cx.weak_entity();
+        let reveal = self.linked_reveal;
+        body.children(children)
+            .when(linked, |body| {
+                body.relative()
+                    .track_focus(&self.linked_focus)
+                    .aria_label(if is_reply {
+                        "Linked reply"
+                    } else {
+                        "Linked update"
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .inset(px(-4.))
+                            .border_2()
+                            .border_color(cx.theme().primary)
+                            .rounded(px(10.)),
+                    )
+                    .child(
+                        canvas(
+                            |bounds, _, _| bounds,
+                            move |bounds, _, window, _| {
+                                if !reveal {
+                                    return;
+                                }
+                                window.on_next_frame(move |window, cx| {
+                                    let _ = owner.update(cx, |view, cx| {
+                                        if !view.linked_reveal || view.linked_post != Some(id) {
+                                            return;
+                                        }
+                                        view.linked_reveal = false;
+                                        let force = std::mem::take(&mut view.linked_reveal_force);
+                                        // Live reads never steal a composer or modal's focus.
+                                        if !force
+                                            && view.controls.values().any(|control| {
+                                                control.scope.contains_focused(window, cx)
+                                            })
+                                            || window.has_active_dialog(cx)
+                                            || window.has_active_sheet(cx)
+                                        {
+                                            return;
+                                        }
+                                        let viewport = view.scroll.bounds();
+                                        let offset = view.scroll.offset();
+                                        view.scroll.set_offset(point(
+                                            offset.x,
+                                            offset.y + viewport.center().y - bounds.center().y,
+                                        ));
+                                        view.linked_focus.focus(window, cx);
+                                        cx.notify();
+                                    });
+                                });
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            })
+            .into_any_element()
     }
 }
 
@@ -5539,6 +5907,9 @@ impl Render for Updates {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.block_geometries.clear();
         let mut feed = div().flex().flex_col().gap_4().min_w_0().w_full();
+        if self.linked_post.is_some() {
+            feed = feed.child(self.linked_status(cx));
+        }
         if self.loading && self.page.is_none() {
             feed = feed.child(
                 div()
@@ -5831,6 +6202,7 @@ impl Render for Updates {
         surface = surface.child(
             div()
                 .id("updates-scroll")
+                .test_support()
                 .flex_1()
                 .min_h_0()
                 .w_full()
@@ -5931,6 +6303,89 @@ mod tests {
             )
             .unwrap()
         })
+    }
+
+    #[gpui_kit::test]
+    fn linked_update_centers_focus_once_and_leaves_active_composer_untouched(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let target = Uuid::from_u128(706);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                let posts = (700..712)
+                    .map(|id| ConversationPost {
+                        id: Uuid::from_u128(id),
+                        parent_id: None,
+                        author_id: Uuid::from_u128(3),
+                        author_name: "Alice".into(),
+                        body: "A visible update with its ordinary controls.".into(),
+                        html: None,
+                        body_format: "markdown".into(),
+                        mention_ids: Vec::new(),
+                        files: Vec::new(),
+                        created_at: "2026-12-13T00:00:00Z".into(),
+                        edited: false,
+                        pinned: false,
+                        can_edit: true,
+                        reactions: Vec::new(),
+                    })
+                    .collect::<Vec<_>>();
+                view.page.as_mut().unwrap().posts = posts.clone();
+                view.page.as_mut().unwrap().total_count = 12;
+                view.linked_post = Some(target);
+                view.linked = Some(LinkedUpdate {
+                    board_id: view.board,
+                    item_id: view.item,
+                    item_revision: 1,
+                    target_post_id: target,
+                    posts: vec![posts[6].clone()],
+                });
+                view.linked_reveal = true;
+                view.focus.focus(window, cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            let bounds = window.find(format!("update-{target}")).bounds();
+            assert!(
+                (f32::from(bounds.center().y - updates.read(cx).scroll.bounds().center().y)).abs()
+                    <= 1.
+            );
+            assert_eq!(
+                window.find(format!("update-{target}")).focused(),
+                Some(true)
+            );
+            updates.update(cx, |view, cx| {
+                view.scroll.set_offset(Default::default());
+                view.input.update(cx, |input, cx| input.focus(window, cx));
+                view.linked_reveal = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert!(updates.read(cx).input_focused(window, cx));
+            assert_eq!(updates.read(cx).scroll.offset(), point(px(0.), px(0.)));
+            assert!(!updates.read(cx).linked_reveal);
+            // The explicit Show update control can reveal again after a skipped automatic focus.
+            window.click("updates-linked-show", cx);
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(format!("update-{target}")).focused(),
+                Some(true)
+            );
+            let bounds = window.find(format!("update-{target}")).bounds();
+            assert!(
+                (f32::from(bounds.center().y - updates.read(cx).scroll.bounds().center().y)).abs()
+                    <= 1.
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -7720,6 +8175,72 @@ mod tests {
             assert!(updates.read(cx).drafts["new"].source().contains(
                 "<th><p>Cell one</p></th><th><p>Cell two</p></th><th><p>Single click</p></th>"
             ));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn merged_table_editor_keeps_grid_alignment_while_editing_and_undoing_a_cell(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        let source = "<table><tbody><tr><th colspan=\"2\"><p>A</p></th><th><p>B</p></th></tr><tr><td><p>C</p></td><td><p>D</p></td><td><p>E</p></td></tr></tbody></table>";
+        let mut ids = Vec::new();
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                let document = structured::Document::new(source);
+                ids = document.blocks().iter().map(|(id, _)| *id).collect();
+                let (text, marks, mentions) = document.active_content();
+                let draft = view.drafts.get_mut("new").unwrap();
+                draft.document = Some(document);
+                draft.body = text;
+                draft.marks = marks;
+                draft.mentions = mentions;
+                draft.rich = true;
+                view.sync_input(window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let cells = ids
+                .iter()
+                .map(|id| {
+                    window
+                        .find(SharedString::from(format!("updates-block-{id}")))
+                        .bounds()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(cells[0].left(), cells[2].left());
+            assert_eq!(cells[1].left(), cells[4].left());
+            assert!(
+                (cells[1].left() - cells[0].left() - (cells[3].left() - cells[2].left()) * 2.)
+                    .abs()
+                    < px(1.)
+            );
+            window.click(SharedString::from(format!("updates-block-{}", ids[3])), cx);
+            window.press("home", cx);
+            window.press("shift-end", cx);
+            window.input("Edited merged neighbour", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            let saved = updates.read(cx).drafts["new"].source();
+            assert!(saved.contains("colspan=\"2\""));
+            assert!(saved.contains("<td><p>Edited merged neighbour</p></td>"));
+            assert!(updates.read(cx).input_focused(window, cx));
+            assert!(!updates.read(cx).histories["new"].undo.is_empty());
+            window.press("secondary-z", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let saved = updates.read(cx).drafts["new"].source();
+            assert!(saved.contains("colspan=\"2\""));
+            assert!(saved.contains("<td><p>D</p></td>"), "{saved}");
         })
         .unwrap();
     }

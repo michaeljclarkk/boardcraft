@@ -81,6 +81,14 @@ struct GqlPostMentionTarget {
     kind: String,
     can_mention: bool,
 }
+#[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
+struct GqlLinkedUpdate {
+    board_id: Uuid,
+    item_id: Uuid,
+    item_revision: i32,
+    target_post_id: Uuid,
+    posts: Vec<GqlConversationPost>,
+}
 
 type Schema = RootNode<Query, Mutation, EmptySubscription<GraphqlContext>>;
 
@@ -1117,6 +1125,19 @@ impl Query {
         payload(context.call(
             Method::Get,
             format!("/navigation/conversations/{board_id}/{item_id}?offset={offset}"),
+            None,
+        )?)
+    }
+
+    fn linked_update(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        post_id: Uuid,
+    ) -> FieldResult<GqlLinkedUpdate> {
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/conversations/{board_id}/{item_id}/linked?post_id={post_id}"),
             None,
         )?)
     }

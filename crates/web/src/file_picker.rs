@@ -3,9 +3,10 @@ use boardcraft_ui::session::{
     ClipboardPaste, FilePickFuture, FilePickOptions, RichCopyCallback, RichPasteCallback,
     SelectedFile,
 };
-use futures::FutureExt;
+use futures::{FutureExt, channel::oneshot};
+use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
+use web_sys::js_sys::{Array, Function, Promise, Reflect, Uint8Array};
 
 fn call(receiver: &JsValue, method: &str) -> Result<Promise, JsValue> {
     Reflect::get(receiver, &method.into())?
@@ -111,75 +112,100 @@ pub(super) fn copy_events(accept: RichCopyCallback) -> Option<Box<dyn std::any::
     Some(Box::new(CopyEvents { window, copy, cut }))
 }
 
-fn cancelled(error: &JsValue) -> bool {
-    Reflect::get(error, &"name".into())
-        .ok()
-        .and_then(|name| name.as_string())
-        .is_some_and(|name| name == "AbortError")
+struct PickerInput {
+    input: web_sys::HtmlElement,
+    change: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
+    cancel: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
+}
+
+impl Drop for PickerInput {
+    fn drop(&mut self) {
+        for (name, callback) in [("change", &self.change), ("cancel", &self.cancel)] {
+            let _ = self
+                .input
+                .remove_event_listener_with_callback(name, callback.as_ref().unchecked_ref());
+        }
+        self.input.remove();
+    }
 }
 
 pub(super) fn pick(selection: FilePickOptions, _: &mut gpui_kit::App) -> FilePickFuture {
-    // Invoke the OS picker during the button gesture, before returning the future.
-    // File handles are never journalled; reload asks the user to reselect them.
+    // The hidden input only requests the browser's OS chooser. Start it within
+    // the button gesture; shared Rust owns selection, drafts and every command.
     let opened = (|| {
         let window = web_sys::window().ok_or_else(|| JsValue::from_str("No browser window"))?;
-        let picker =
-            Reflect::get(window.as_ref(), &"showOpenFilePicker".into())?.dyn_into::<Function>()?;
-        let options = Object::new();
+        let document = window
+            .document()
+            .ok_or_else(|| JsValue::from_str("No browser document"))?;
+        let input = document
+            .create_element("input")?
+            .dyn_into::<web_sys::HtmlElement>()?;
+        input.set_attribute("type", "file")?;
+        input.set_attribute("hidden", "")?;
+        input.set_attribute("accept", &selection.accepted_mime_types.join(","))?;
         Reflect::set(
-            &options,
+            input.as_ref(),
             &"multiple".into(),
             &JsValue::from_bool(selection.multiple),
         )?;
-        if !selection.accepted_mime_types.is_empty() {
-            let accept = Object::new();
-            for mime_type in selection.accepted_mime_types {
-                let extensions = Array::new();
-                for extension in match *mime_type {
-                    "image/png" => &[".png"][..],
-                    "image/jpeg" => &[".jpg", ".jpeg"][..],
-                    _ => &[],
-                } {
-                    extensions.push(&JsValue::from_str(extension));
+        let (send, receive) = oneshot::channel();
+        let send = Rc::new(RefCell::new(Some(send)));
+        let changed_input = input.clone();
+        let changed_send = send.clone();
+        let change = wasm_bindgen::closure::Closure::new(move |_: web_sys::Event| {
+            let result = (|| {
+                let files =
+                    Reflect::get(changed_input.as_ref(), &"files".into()).map_err(|_| {
+                        "The selected files could not be opened. Select them again.".to_owned()
+                    })?;
+                let files = Array::from(&files);
+                if files.length() > 50 {
+                    return Err(
+                        "Select up to 50 files at a time. Your existing selection is retained."
+                            .into(),
+                    );
                 }
-                Reflect::set(&accept, &JsValue::from_str(mime_type), &extensions)?;
+                let selected = files
+                    .iter()
+                    .map(selected_file)
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((!selected.is_empty()).then_some(selected))
+            })();
+            if let Some(send) = changed_send.borrow_mut().take() {
+                let _ = send.send(result);
             }
-            let file_type = Object::new();
-            Reflect::set(&file_type, &"accept".into(), &accept)?;
-            let types = Array::new();
-            types.push(&file_type);
-            Reflect::set(&options, &"types".into(), &types)?;
-        }
-        picker
-            .call1(window.as_ref(), &options)?
-            .dyn_into::<Promise>()
+        });
+        let cancel = wasm_bindgen::closure::Closure::new(move |_: web_sys::Event| {
+            if let Some(send) = send.borrow_mut().take() {
+                let _ = send.send(Ok(None));
+            }
+        });
+        let pending = PickerInput {
+            input,
+            change,
+            cancel,
+        };
+        pending
+            .input
+            .add_event_listener_with_callback("change", pending.change.as_ref().unchecked_ref())?;
+        pending
+            .input
+            .add_event_listener_with_callback("cancel", pending.cancel.as_ref().unchecked_ref())?;
+        document
+            .body()
+            .ok_or_else(|| JsValue::from_str("No browser body"))?
+            .append_child(&pending.input)?;
+        pending.input.click();
+        Ok::<_, JsValue>((pending, receive))
     })();
     async move {
-        let promise =
+        let (pending, receive) =
             opened.map_err(|_| "File selection is not available in this browser.".to_owned())?;
-        let handles = match wasm_bindgen_futures::JsFuture::from(promise).await {
-            Ok(handles) => Array::from(&handles),
-            Err(error) if cancelled(&error) => return Ok(None),
-            Err(_) => {
-                return Err("The selected files could not be opened. Select them again.".into());
-            }
-        };
-        if handles.length() > 50 {
-            return Err(
-                "Select up to 50 files at a time. Your existing selection is retained.".into(),
-            );
-        }
-        let mut selected = Vec::with_capacity(handles.length() as usize);
-        for handle in handles.iter() {
-            let file =
-                wasm_bindgen_futures::JsFuture::from(call(&handle, "getFile").map_err(|_| {
-                    "The selected file could not be read. Select it again.".to_owned()
-                })?)
-                .await
-                .map_err(|_| "The selected file could not be read. Select it again.".to_owned())?;
-            selected.push(selected_file(file)?);
-        }
-        Ok((!selected.is_empty()).then_some(selected))
+        let result = receive
+            .await
+            .map_err(|_| "The selected files could not be opened. Select them again.".to_owned())?;
+        drop(pending);
+        result
     }
     .boxed_local()
 }

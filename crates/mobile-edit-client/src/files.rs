@@ -237,6 +237,47 @@ impl UploadColumnFile {
     }
 }
 
+/// An item-gallery upload has no column association.
+#[derive(Clone, Debug)]
+pub struct UploadItemFile {
+    pub id: Uuid,
+    pub name: String,
+    pub content: Vec<u8>,
+    pub item_revision: i64,
+}
+impl UploadItemFile {
+    pub fn new(id: Uuid, name: String, content: Vec<u8>, item_revision: i64) -> Self {
+        Self {
+            id,
+            name,
+            content,
+            item_revision,
+        }
+    }
+    pub fn validate(&self) -> Result<(), EditError> {
+        if self.id.is_nil()
+            || self.content.is_empty()
+            || self.content.len() as u64 > MAXIMUM_FILE_BYTES
+            || self.item_revision < 1
+            || self.name.trim().is_empty()
+            || self.name.encode_utf16().count() > 240
+            || self.name.contains(['\r', '\n', '\0', '/', '\\'])
+        {
+            Err(EditError::InvalidDraft)
+        } else {
+            Ok(())
+        }
+    }
+    pub fn path(&self, board: Uuid, item: Uuid) -> String {
+        format!(
+            "/navigation/item-files/{board}/{item}/{}?item_revision={}&name={}",
+            self.id,
+            self.item_revision,
+            crate::encode_query(&self.name)
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -255,6 +296,30 @@ impl RemoveColumnFile {
 
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
+    pub fn upload_item_file(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        input: &UploadItemFile,
+    ) -> Result<FileEntry, EditError> {
+        input.validate()?;
+        let entry: FileEntry = crate::decode(
+            self.authorize(
+                self.http
+                    .post(format!("{}{}", self.origin(), input.path(board, item))),
+            )
+            .header("Content-Type", "application/octet-stream")
+            .send(input.content.as_slice()),
+        )?;
+        let entry = entry.checked()?;
+        if entry.id != input.id
+            || entry.size != input.content.len() as u64
+            || entry.post_id.is_some()
+        {
+            return Err(EditError::Transport);
+        }
+        Ok(entry)
+    }
     pub fn read_item_files(
         &self,
         board: Uuid,

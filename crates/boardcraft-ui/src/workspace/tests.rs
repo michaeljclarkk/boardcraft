@@ -2793,6 +2793,57 @@ fn map_item_details_return_to_the_retained_saved_view_on_desktop_and_mobile(
 }
 
 #[gpui_kit::test]
+fn item_target_keeps_latest_focus_while_board_loads_and_reuses_the_item(cx: &mut TestAppContext) {
+    let (window, visit) = visit(cx);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let destination = BoardDestination::board(Uuid::from_u128(202));
+    let item = Uuid::from_u128(61);
+    let files = ItemPanelFocus {
+        post_id: None,
+        tab: Some(ItemPanelTab::Files),
+    };
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|cx| {
+        let events = events.clone();
+        cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, _| {
+            if let WorkspaceEvent::LinkedItemChanged { focus, .. } = event {
+                events.borrow_mut().push(*focus);
+            }
+        })
+    });
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |view, cx| {
+            view.open_board_item_target(destination, item, ItemPanelFocus::default(), window, cx);
+            view.open_board_item_target(destination, item, files, window, cx);
+            assert!(matches!(view.pending_item, Some(PendingItem::Linked { focus, .. }) if focus == files));
+        });
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(events.borrow().as_slice(), &[files]);
+        let retained = workspace.read(cx).item_screen.clone().unwrap();
+        let actual_destination = workspace.read(cx).destination.unwrap();
+        workspace.update(cx, |view, cx| {
+            view.open_board_item_target(
+                actual_destination,
+                item,
+                ItemPanelFocus::default(),
+                window,
+                cx,
+            )
+        });
+        assert_eq!(workspace.read(cx).item_screen.as_ref().unwrap(), &retained);
+        assert_eq!(
+            events.borrow().as_slice(),
+            &[files],
+            "history restoration does not emit a second route mutation"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn mirror_cross_board_link_emits_one_item_destination_and_back_returns_to_the_source(
     cx: &mut TestAppContext,
 ) {
@@ -2827,7 +2878,7 @@ fn mirror_cross_board_link_emits_one_item_destination_and_back_returns_to_the_so
             workspace.read(cx).table.as_ref().unwrap().read(cx).canonical_main_view_id(cx));
         assert_eq!(workspace.read(cx).destination, Some(resolved_target));
         assert_eq!(w.find("desktop-item-title").label(), Some("Cross-board review"));
-        assert!(matches!(events.borrow().as_slice(), [WorkspaceEvent::LinkedItemChanged { destination, item: Some(opened) }] if *destination == resolved_target && *opened == item));
+        assert!(matches!(events.borrow().as_slice(), [WorkspaceEvent::LinkedItemChanged { destination, item: Some(opened), focus }] if *destination == resolved_target && *opened == item && *focus == ItemPanelFocus::default()));
         workspace.update(cx, |view, cx| view.navigate_history(Some(source), w, cx));
     }).unwrap();
     cx.run_until_parked();
@@ -3649,8 +3700,8 @@ async fn canonical_catalogue_tabs_keep_overflow_active_and_keyboard_selection(
         let workspace = workspace.read(cx);
         assert!(workspace.linked_item_open);
         assert!(matches!(linked_events.borrow().as_slice(),
-            [WorkspaceEvent::LinkedItemChanged { destination, item: Some(item) }]
-                if *destination == BoardDestination::view(board, Some(active)) && *item == Uuid::from_u128(59)));
+            [WorkspaceEvent::LinkedItemChanged { destination, item: Some(item), focus }]
+                if *destination == BoardDestination::view(board, Some(active)) && *item == Uuid::from_u128(59) && *focus == ItemPanelFocus::default()));
         assert_eq!(
             workspace.destination(),
             Some(BoardDestination::view(board, Some(active)))

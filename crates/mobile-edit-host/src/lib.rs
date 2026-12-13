@@ -622,13 +622,15 @@ fn dispatch(
         }
         _ if mode != Mode::Scoped
             && (files::is_content_request(req.method(), &path)
-                || (path.starts_with("/navigation/files/") && req.method() == &Method::Post)) =>
+                || ((path.starts_with("/navigation/files/")
+                    || path.starts_with("/navigation/item-files/"))
+                    && req.method() == &Method::Post)) =>
         {
             let actor = match &session_actor {
                 Some(actor) => Ok(actor.clone()),
                 None => access::bearer(req).map(access::Actor::Session),
             };
-            files::route(db, req, &path, actor)
+            files::route(db, req, &path, actor, hub)
         }
         _ if mode != Mode::Scoped && board_organization::is_route(req.method(), &path) => {
             let actor = match &session_actor {
@@ -715,7 +717,7 @@ fn operation(
             && (path.starts_with("/navigation/files/")
                 || path.starts_with("/navigation/item-files/")) =>
         {
-            files::route(db, req, &path, actor())
+            files::route(db, req, &path, actor(), hub)
         }
         _ if navigation && path.starts_with("/navigation/tags/") => {
             column_cells::tags(db, req, &path, actor())
