@@ -35,6 +35,11 @@ use uuid::Uuid;
 mod activity;
 mod extraction;
 mod updates;
+// File previews use the same embedded reference faces, including when opened
+// from a Files column before an item editor has been mounted.
+pub(crate) use updates::composer::{
+    fonts_ready as rich_text_fonts_ready, register_fonts as prepare_rich_text_fonts,
+};
 
 pub(crate) const UPDATES_EMPTY_TITLE: &str = "Write the first update on this item";
 pub(crate) const UPDATES_EMPTY_BODY: &str =

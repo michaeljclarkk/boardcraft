@@ -75,13 +75,14 @@ pub(super) fn copy_events(accept: RichCopyCallback) -> Option<Box<dyn std::any::
             else {
                 return;
             };
-            let Some(html) = payload.html else {
-                return;
-            };
             if set
                 .call2(&data, &"text/plain".into(), &payload.text.into())
                 .is_err()
-                || set.call2(&data, &"text/html".into(), &html.into()).is_err()
+            {
+                return;
+            }
+            if let Some(html) = payload.html
+                && set.call2(&data, &"text/html".into(), &html.into()).is_err()
             {
                 return;
             }

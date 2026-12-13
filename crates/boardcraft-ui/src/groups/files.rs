@@ -8,9 +8,9 @@ use boardcraft_mobile_edit_client::{
     UploadColumnFile,
 };
 use gpui_kit::{
-    AnyElement, Bounds, Image, ImageFormat, ImageSource, KeyDownEvent, LongPressEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, RenderImage,
-    ScrollDelta, ScrollEvent, ScrollHandle, StyledImage, SvgRenderer, TouchPhase,
+    AnyElement, Bounds, FontWeight, Image, ImageFormat, ImageSource, KeyDownEvent, LongPressEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
+    RenderImage, ScrollDelta, ScrollEvent, ScrollHandle, StyledImage, SvgRenderer, TouchPhase,
     base::{Selectable, TestTextExt},
     canvas,
     component::{
@@ -27,6 +27,7 @@ use std::{ops::Range, sync::Arc};
 
 mod pdf_links;
 mod pdf_text;
+mod text;
 use pdf_links::{PdfLink, extract_pdf_links};
 use pdf_text::{PdfMatch, PdfTextPage, extract_pdf_text, find_pdf_matches, rotate_pdf_rect};
 
@@ -684,7 +685,9 @@ fn loaded_preview(
                 return PreviewState::Note(TEXT_LIMIT_NOTE.into());
             }
             match String::from_utf8(bytes) {
-                Ok(text) => PreviewState::Text(text),
+                Ok(text) => {
+                    PreviewState::Text(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
+                }
                 Err(_) => PreviewState::Note(NOT_UTF8_NOTE.into()),
             }
         }
@@ -1132,6 +1135,9 @@ pub(crate) struct FilesCell {
     native_fallback: String,
     native_safe_top: Pixels,
     native_safe_bottom: Pixels,
+    text_preview: Option<text::TextPreview>,
+    text_raw: bool,
+    _text_copy_events: Option<Box<dyn std::any::Any>>,
     pdf_password: Entity<InputState>,
     pdf_search: Entity<InputState>,
     /// Extracted glyph text and positions; `None` until the background device runs.
@@ -1243,6 +1249,7 @@ impl FilesCell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::item::prepare_rich_text_fonts(cx);
         let focus = cx.focus_handle().tab_stop(true);
         let owner = cx.weak_entity();
         let focused = w.on_focus_in(&focus, cx, move |_, cx| {
@@ -1342,6 +1349,9 @@ impl FilesCell {
             native_fallback: String::new(),
             native_safe_top: px(0.),
             native_safe_bottom: px(0.),
+            text_preview: None,
+            text_raw: true,
+            _text_copy_events: None,
             pdf_password,
             pdf_search,
             pdf_text: None,
@@ -1508,9 +1518,13 @@ impl FilesCell {
         self.pending_preview = None;
         self.offset = 0;
         self.preview = None;
+        self._text_copy_events = None;
+        self.text_preview = None;
+        self.text_raw = true;
         self.error = None;
         self.reset_pdf_view(w, cx);
         self.reset_video_surfaces();
+        self.ensure_text_copy_events(w, cx);
         self.load(w, cx);
         if !self.loaded {
             self.recover(w, cx);
@@ -1556,6 +1570,9 @@ impl FilesCell {
         self.pending_preview = None;
         self.preview = None;
         self.request = None;
+        self._text_copy_events = None;
+        self.text_preview = None;
+        self.text_raw = true;
         self.reader = None;
         self.loading = false;
         self.work = Work::Idle;
@@ -1789,6 +1806,165 @@ impl FilesCell {
         cx.notify();
     }
 
+    fn ensure_text_copy_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open
+            || self._text_copy_events.is_some()
+            || !self.preview.as_ref().is_some_and(|preview| {
+                matches!(preview.state, PreviewState::Text(_))
+                    || preview_kind(&preview.file.content_type, &preview.file.name)
+                        == PreviewKind::Text
+            })
+        {
+            return;
+        }
+        let owner = cx.weak_entity();
+        let context = window.to_async(cx);
+        self._text_copy_events = self.binding.subscribe_rich_copy(Rc::new(move |cut| {
+            if cut {
+                return None;
+            }
+            let mut context = context.clone();
+            context
+                .update(|window, cx| {
+                    owner
+                        .update(cx, |cell, cx| {
+                            if !cell.open
+                                || !cell.preview.as_ref().is_some_and(|preview| {
+                                    matches!(preview.state, PreviewState::Text(_))
+                                })
+                            {
+                                return None;
+                            }
+                            let text = gpui_kit::base::TextSelection::selected_text(window, cx);
+                            (!text.is_empty()).then_some(session::ClipboardPaste {
+                                text,
+                                html: None,
+                                files: Vec::new(),
+                                deferred_files: None,
+                            })
+                        })
+                        .ok()
+                        .flatten()
+                })
+                .ok()
+                .flatten()
+        }));
+    }
+
+    fn text_modes(&self, native: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = self.text_preview.as_ref()?;
+        if text.format == text::Format::Plain {
+            return None;
+        }
+        let available = text.available(native);
+        let raw = self.text_raw || !available;
+        let button = |id, label: &'static str, is_raw: bool| {
+            let selected = raw == is_raw;
+            Button::new(id)
+                .label(label)
+                .selected(selected)
+                .disabled(!is_raw && !available)
+                .when(native, |button| {
+                    button
+                        .h(px(44.))
+                        .rounded(px(22.))
+                        // ViewerAction specifies these colors even when its
+                        // formatted mode is disabled. Keep the reference's
+                        // unselected opacity instead of GPUI's muted colors.
+                        .text_color(cx.theme().foreground)
+                        .bg(cx.theme().accent)
+                        .border_0()
+                        .font_weight(if selected {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .opacity(if selected { 1. } else { 0.7 })
+                })
+                .when(!native, |button| {
+                    button
+                        .h_auto()
+                        .py(px(5.))
+                        .px(px(12.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .rounded(px(5.))
+                        .when(selected, |button| {
+                            button
+                                .text_color(cx.theme().primary)
+                                .bg(cx.theme().selection)
+                                .border_color(cx.theme().primary)
+                        })
+                })
+                .on_click(cx.listener(move |cell, _, _, cx| {
+                    cell.text_raw = is_raw;
+                    cx.notify();
+                }))
+        };
+        Some(
+            div()
+                .id("file-text-modes")
+                .test_support()
+                .role(Role::Group)
+                .aria_label("Text preview mode")
+                .flex()
+                .gap(px(if native { 8. } else { 6. }))
+                .when(native, |row| row.justify_center())
+                .when(!native, |row| row.mb(px(8.)))
+                .child(button("file-text-mode-formatted", text.caption(), false))
+                .child(button("file-text-mode-raw", "Raw", true))
+                .into_any_element(),
+        )
+    }
+
+    fn text_body(&self, source: &str, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let notice = self
+            .text_preview
+            .as_ref()
+            .map_or_else(String::new, |text| text.notice(false, self.text_raw));
+        let content = if let Some(text) = &self.text_preview {
+            text.body(source, self.text_raw, false, w, cx)
+        } else {
+            text::raw_text(source, false, false, w)
+        };
+        div()
+            .id("column-file-preview-text")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .when(self.standalone, |body| body.h_full().min_h_0())
+            .when(!self.standalone, |body| {
+                body.h((w.viewport_size().height - w.rem_size() * 15.).max(px(160.)))
+            })
+            .flex()
+            .flex_col()
+            .children(self.text_modes(false, cx))
+            .when(!notice.is_empty(), |body| {
+                body.child(
+                    div()
+                        .id("file-text-notice")
+                        .test_support()
+                        .role(Role::Status)
+                        .aria_label(notice.clone())
+                        .mb(px(10.))
+                        .text_size(px(12.))
+                        .line_height(px(14.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(notice),
+                )
+            })
+            .child(
+                div()
+                    .id("file-text-body-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_scroll()
+                    .child(content),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn native_preview_overlay(
         &self,
         w: &mut Window,
@@ -1825,10 +2001,14 @@ impl FilesCell {
             .px(px(16.))
             .py(px(8.))
             .bg(gpui_kit::rgba(0x000000cc));
+        footer = footer.children(self.text_modes(true, cx));
         let fallback = if !self.native_fallback.is_empty() {
             self.native_fallback.clone()
         } else if preview.is_some_and(|preview| matches!(preview.state, PreviewState::Text(_))) {
-            "Raw text · original file unchanged".into()
+            self.text_preview.as_ref().map_or_else(
+                || "Raw text · original file unchanged".into(),
+                |text| text.notice(true, self.text_raw),
+            )
         } else {
             String::new()
         };
@@ -1882,27 +2062,11 @@ impl FilesCell {
                 .size_full()
                 .overflow_x_hidden()
                 .overflow_y_scroll()
-                .child(
-                    div()
-                        .id("native-file-preview-raw")
-                        .test_support()
-                        .w_full()
-                        .min_w_0()
-                        .my(px(16.))
-                        .p(px(16.))
-                        // Android's text backend resolves registered family names,
-                        // rather than CSS's generic `monospace` alias. This is the
-                        // system face used by the source viewer's native WebView.
-                        .font_family(if cfg!(target_os = "android") {
-                            "Droid Sans Mono"
-                        } else {
-                            "monospace"
-                        })
-                        .text_size(px(16.))
-                        .whitespace_normal()
-                        .text_color(gpui_kit::rgb(0xf0f1f5))
-                        .child(text.clone().test_text(text.clone())),
-                )
+                .child(if let Some(derived) = &self.text_preview {
+                    derived.body(text, self.text_raw, true, w, cx)
+                } else {
+                    text::raw_text(text, true, false, w)
+                })
                 .into_any_element()
         } else {
             let note = self
@@ -2040,7 +2204,8 @@ impl FilesCell {
             .popup(surface)
             .into_any_element()
     }
-    fn show_dialog(&self, w: &mut Window, cx: &mut Context<Self>) {
+    fn show_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_text_copy_events(w, cx);
         let owner = cx.weak_entity();
         w.open_dialog(cx, move |dialog, w, cx| {
             let close = owner.clone();
@@ -2074,22 +2239,109 @@ impl FilesCell {
                 (w.viewport_size().width - rem * if touch { 2. } else { 6.25 }).min(rem * 73.75)
             }
             .max(rem * 16.);
+            let header_close = owner.clone();
+            let compact = w.viewport_size().width <= px(700.);
+            let standalone_surface = standalone.then(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0()
+                    .w_full()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("file-preview-header")
+                            .test_support()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px(px(if compact { 14. } else { 24. }))
+                            .py(px(if compact { 14. } else { 20. }))
+                            .border_b_1()
+                            .border_color(cx.theme().border)
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .id("file-preview-title")
+                                    .test_support()
+                                    .aria_label(title.clone())
+                                    .min_w_0()
+                                    .flex_1()
+                                    .text_size(px(if compact { 18. } else { 21. }))
+                                    .line_height(px(32.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title.clone()),
+                            )
+                            .child(
+                                Button::new("column-file-preview-close")
+                                    .text()
+                                    .size(px(32.))
+                                    .p_0()
+                                    .accessibility_label(format!("Close {title}"))
+                                    .child(
+                                        Icon::new(gpui_kit::assets::IconName::Close).size(px(20.)),
+                                    )
+                                    .on_click(move |_, w, cx| {
+                                        w.prevent_default();
+                                        cx.stop_propagation();
+                                        let _ = header_close
+                                            .update(cx, |cell, cx| cell.close_preview(w, cx));
+                                        w.close_dialog(cx);
+                                    }),
+                            ),
+                    )
+                    .into_any_element()
+            });
             dialog
-                .title(
-                    div()
-                        .w_full()
-                        .pb_4()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(title),
-                )
+                .when(!touch && crate::item::rich_text_fonts_ready(cx), |dialog| {
+                    dialog.font_family("Figtree")
+                })
+                .when(!standalone, |dialog| {
+                    dialog.title(
+                        div()
+                            .w_full()
+                            .pb_4()
+                            .border_b_1()
+                            .border_color(cx.theme().border)
+                            .child(title),
+                    )
+                })
                 .width(width)
                 .centered()
-                .p_6()
-                .close_button(!busy)
-                .overlay_closable(false)
-                .keyboard(!busy)
-                .child(content)
+                .when(!standalone, |dialog| dialog.p_6())
+                .when(standalone, |dialog| {
+                    dialog
+                        .p_0()
+                        .gap_0()
+                        .border_0()
+                        .rounded(px(12.))
+                        .shadow(vec![
+                            gpui_kit::BoxShadow::new(
+                                px(0.),
+                                px(16.),
+                                gpui_kit::rgba(0x00000055).into(),
+                            )
+                            .blur_radius(px(70.)),
+                        ])
+                })
+                .close_button(!standalone && !busy)
+                .overlay_closable(standalone)
+                .keyboard(standalone || !busy)
+                .child(if let Some(surface) = standalone_surface {
+                    div()
+                        .id("file-preview-standalone")
+                        .test_support()
+                        .flex()
+                        .flex_col()
+                        .gap_0()
+                        .w_full()
+                        .min_h_0()
+                        .child(surface)
+                        .child(content)
+                        .into_any_element()
+                } else {
+                    content
+                })
                 .on_cancel(move |_, w, cx| {
                     let _ = cancel.update(cx, |cell, cx| cell.cancel(w, cx));
                     false
@@ -2100,6 +2352,9 @@ impl FilesCell {
                         cell.standalone = false;
                         cell.pending_preview = None;
                         cell.preview = None;
+                        cell._text_copy_events = None;
+                        cell.text_preview = None;
+                        cell.text_raw = true;
                         cell.zoom = 1.;
                         cell.video_request = None;
                         cell.reset_pdf_view(w, cx);
@@ -2119,7 +2374,7 @@ impl FilesCell {
             self.close_preview(w, cx);
             return true;
         }
-        if self.pending() {
+        if self.pending() && !self.standalone {
             return true;
         }
         // Escape restores a fullscreen video to the in-dialog preview before it
@@ -2134,7 +2389,15 @@ impl FilesCell {
             cx.notify();
             return true;
         }
+        if self.standalone {
+            self.close_preview(w, cx);
+            w.close_dialog(cx);
+            return true;
+        }
         if !self.standalone && self.preview.take().is_some() {
+            self._text_copy_events = None;
+            self.text_preview = None;
+            self.text_raw = true;
             self.video_request = None;
             self.media_epoch = self.media_epoch.wrapping_add(1);
             self.reset_pdf_view(w, cx);
@@ -2153,6 +2416,9 @@ impl FilesCell {
         self.pending_preview = None;
         self.preview = None;
         self.reader = None;
+        self._text_copy_events = None;
+        self.text_preview = None;
+        self.text_raw = true;
         self.reset_video_surfaces();
         self.pdf_epoch = self.pdf_epoch.wrapping_add(1);
         self.generation += 1;
@@ -2484,7 +2750,12 @@ impl FilesCell {
     }
     fn preview(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
         if self.pending() {
-            return;
+            if self.standalone && self.work == Work::Preview && !self.storing {
+                self.request = None;
+                self.work = Work::Idle;
+            } else {
+                return;
+            }
         }
         let Some(file) = self
             .page
@@ -2503,6 +2774,8 @@ impl FilesCell {
         self.native_opening = false;
         self.native_open_leases.clear();
         self.native_fallback.clear();
+        self.text_preview = None;
+        self.text_raw = true;
         self.audio_scrub = false;
         self.audio_request = None;
         self.video_request = None;
@@ -2540,6 +2813,7 @@ impl FilesCell {
             file,
             state: PreviewState::Loading,
         });
+        self.ensure_text_copy_events(w, cx);
         self.work = Work::Preview;
         let svg = cx.svg_renderer();
         let (binding, board, column, item, executor) = (
@@ -2587,10 +2861,16 @@ impl FilesCell {
                     }
                     Err(error) => { problem = Some(crate::home::reason(&error).to_owned()); PreviewState::Note(String::new()) }
                 };
+                let derived = if let PreviewState::Text(raw) = &state {
+                    let (raw, name, mime) = (raw.clone(), video_name.clone(), content_type.clone());
+                    Some(executor.spawn(async move { text::TextPreview::derive(&raw, &name, &mime) }).await)
+                } else { None };
                 let _ = cell.update_in(cx, |cell, _, cx| {
                     if !cell.native_preview_open() || !cell.preview.as_ref().is_some_and(|preview| preview.file.id == id) { return; }
                     cell.work = Work::Idle;
                     cell.error = problem;
+                    cell.text_raw = derived.as_ref().is_none_or(|text| !text.available(true));
+                    cell.text_preview = derived;
                     if let Some(preview) = cell.preview.as_mut() { preview.state = state; preview.original = original; }
                     cx.notify();
                 });
@@ -2781,7 +3061,12 @@ impl FilesCell {
                     return;
                 }
                 Ok(bytes) => {
+                    let original = (kind == PreviewKind::Text).then(|| Arc::new(bytes.clone()));
                     let state = loaded_preview(kind, &content_type, bytes, svg);
+                    let derived = if let PreviewState::Text(raw) = &state {
+                        let (raw, name, mime) = (raw.clone(), video_name.clone(), content_type.clone());
+                        Some(executor.spawn(async move { text::TextPreview::derive(&raw, &name, &mime) }).await)
+                    } else { None };
                     let _ = cell.update_in(cx, |cell, _, cx| {
                         cell.work = Work::Idle;
                         if !cell
@@ -2794,7 +3079,10 @@ impl FilesCell {
                         }
                         if let Some(preview) = cell.preview.as_mut() {
                             preview.state = state;
+                            preview.original = original;
                         }
+                        cell.text_raw = derived.as_ref().is_none_or(|text| !text.available(false));
+                        cell.text_preview = derived;
                         cx.notify();
                     });
                     return;
@@ -4390,6 +4678,19 @@ impl FilesCell {
         )
     }
 
+    fn preview_button(&self, id: &'static str, cx: &App) -> Button {
+        Button::new(id).when(self.standalone, |button| {
+            button
+                .text()
+                .h(px(19.))
+                .min_h_0()
+                .p_0()
+                .text_size(px(14.))
+                .line_height(px(19.))
+                .text_color(cx.theme().link)
+        })
+    }
+
     fn render_manager(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.pending();
         let touch = self.presentation.is_touch();
@@ -4398,12 +4699,17 @@ impl FilesCell {
             .test_support()
             .flex()
             .flex_col()
-            .gap_3()
+            .when(!self.standalone, |body| body.gap_3())
             .w_full()
             .min_w_0()
-            .max_h((w.viewport_size().height - w.rem_size() * 10.).max(w.rem_size() * 8.))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .when(!touch && crate::item::rich_text_fonts_ready(cx), |body| {
+                body.font_family("Figtree")
+            })
+            .when(!self.standalone, |body| {
+                body.max_h((w.viewport_size().height - w.rem_size() * 10.).max(w.rem_size() * 8.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+            })
             .on_mouse_move(
                 cx.listener(|cell, event: &MouseMoveEvent, w, cx| cell.drag_pip(event, w, cx)),
             )
@@ -4418,7 +4724,7 @@ impl FilesCell {
                         .child(self.name.clone()),
                 )
             });
-        if let Some(error) = &self.error {
+        if let Some(error) = self.error.as_ref().filter(|_| !self.standalone) {
             body = body.child(
                 div()
                     .id("column-files-error")
@@ -4435,7 +4741,16 @@ impl FilesCell {
                 .page
                 .as_ref()
                 .map_or(&[][..], |page| page.files.as_slice());
-            let ix = files.iter().position(|file| file.id == id).unwrap_or(0);
+            let position = files.iter().position(|file| file.id == id);
+            let ix = position.unwrap_or(0);
+            let position_label = format!(
+                "{} · {}",
+                position.map_or_else(
+                    || "Selected file".to_owned(),
+                    |index| format!("{} of {}", index + 1, files.len())
+                ),
+                format_file_size(preview.file.size)
+            );
             let previous = ix
                 .checked_sub(1)
                 .and_then(|ix| files.get(ix))
@@ -4456,33 +4771,36 @@ impl FilesCell {
             let archive = matches!(preview.state, PreviewState::Archive(_));
             body = body.child(
                 div()
+                    .id("file-preview-toolbar")
+                    .test_support()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_3()
+                    .when(self.standalone, |toolbar| {
+                        toolbar
+                            .px(px(if w.viewport_size().width <= px(700.) {
+                                14.
+                            } else {
+                                24.
+                            }))
+                            .pb(px(16.))
+                            .border_b_1()
+                            .border_color(cx.theme().border)
+                    })
                     .child(
                         div()
                             .id("column-file-preview-position")
                             .role(Role::Status)
-                            .aria_label(format!(
-                                "{} of {} · {}",
-                                ix + 1,
-                                files.len(),
-                                format_file_size(preview.file.size)
-                            ))
+                            .aria_label(position_label.clone())
                             .test_support()
                             .flex_1()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "{} of {} · {}",
-                                ix + 1,
-                                files.len(),
-                                format_file_size(preview.file.size)
-                            )),
+                            .child(position_label),
                     )
                     .child(
-                        Button::new("column-file-preview-download")
+                        self.preview_button("column-file-preview-download", cx)
                             .label("Download")
                             .icon(gpui_kit::assets::IconName::Download)
                             .disabled(self.downloading)
@@ -4492,7 +4810,7 @@ impl FilesCell {
                     .when(image, |toolbar| {
                         toolbar
                             .child(
-                                Button::new("column-file-preview-zoom-out")
+                                self.preview_button("column-file-preview-zoom-out", cx)
                                     .label("−")
                                     .accessibility_label("Zoom out")
                                     .disabled(busy || self.zoom <= MIN_ZOOM)
@@ -4503,7 +4821,7 @@ impl FilesCell {
                                     })),
                             )
                             .child(
-                                Button::new("column-file-preview-zoom-reset")
+                                self.preview_button("column-file-preview-zoom-reset", cx)
                                     .label(format_zoom(self.zoom))
                                     .accessibility_label("Reset image zoom")
                                     .disabled(busy)
@@ -4514,7 +4832,7 @@ impl FilesCell {
                                     })),
                             )
                             .child(
-                                Button::new("column-file-preview-zoom-in")
+                                self.preview_button("column-file-preview-zoom-in", cx)
                                     .label("+")
                                     .accessibility_label("Zoom in")
                                     .disabled(busy || self.zoom >= MAX_ZOOM)
@@ -4528,9 +4846,9 @@ impl FilesCell {
                     .when(files.len() > 1, |toolbar| {
                         toolbar
                             .child(
-                                Button::new("column-file-preview-previous")
+                                self.preview_button("column-file-preview-previous", cx)
                                     .label("Previous file")
-                                    .disabled(busy || previous.is_none())
+                                    .disabled(!self.standalone && busy || previous.is_none())
                                     .when(touch, |button| button.min_h(rems(2.75)))
                                     .on_click(cx.listener(move |cell, _, w, cx| {
                                         if let Some(id) = previous {
@@ -4539,9 +4857,9 @@ impl FilesCell {
                                     })),
                             )
                             .child(
-                                Button::new("column-file-preview-next")
+                                self.preview_button("column-file-preview-next", cx)
                                     .label("Next file")
-                                    .disabled(busy || next.is_none())
+                                    .disabled(!self.standalone && busy || next.is_none())
                                     .when(touch, |button| button.min_h(rems(2.75)))
                                     .on_click(cx.listener(move |cell, _, w, cx| {
                                         if let Some(id) = next {
@@ -4550,13 +4868,17 @@ impl FilesCell {
                                     })),
                             )
                     })
-                    .child(
-                        Button::new("column-file-preview-retry")
-                            .label("Reload preview")
-                            .disabled(busy)
-                            .when(touch, |button| button.min_h(rems(2.75)))
-                            .on_click(cx.listener(move |cell, _, w, cx| cell.preview(id, w, cx))),
-                    )
+                    .when(!self.standalone, |toolbar| {
+                        toolbar.child(
+                            Button::new("column-file-preview-retry")
+                                .label("Reload preview")
+                                .disabled(busy)
+                                .when(touch, |button| button.min_h(rems(2.75)))
+                                .on_click(
+                                    cx.listener(move |cell, _, w, cx| cell.preview(id, w, cx)),
+                                ),
+                        )
+                    })
                     .when(!self.standalone, |toolbar| {
                         toolbar.child(
                             Button::new("column-files-back")
@@ -4565,6 +4887,9 @@ impl FilesCell {
                                 .when(touch, |button| button.min_h(rems(2.75)))
                                 .on_click(cx.listener(|cell, _, w, cx| {
                                     cell.preview = None;
+                                    cell._text_copy_events = None;
+                                    cell.text_preview = None;
+                                    cell.text_raw = true;
                                     cell.error = None;
                                     cell.zoom = 1.;
                                     cell.audio_scrub = false;
@@ -4589,19 +4914,16 @@ impl FilesCell {
                     }),
             );
             let content = match &preview.state {
+                PreviewState::Loading if self.standalone && self.error.is_some() => {
+                    div().into_any_element()
+                }
                 PreviewState::Loading => div()
                     .id("column-file-preview-loading")
                     .role(Role::Status)
                     .test_support()
                     .child("Loading file preview…")
                     .into_any_element(),
-                PreviewState::Text(text) => div()
-                    .id("column-file-preview-text")
-                    .test_support()
-                    .w_full()
-                    .whitespace_normal()
-                    .child(text.clone().test_text(text.clone()))
-                    .into_any_element(),
+                PreviewState::Text(text) => self.text_body(text, w, cx),
                 // An empty note is the reference's cleared body next to an
                 // error banner, so it renders no extra element.
                 PreviewState::Note(note) if note.is_empty() => div().into_any_element(),
@@ -5548,6 +5870,28 @@ impl FilesCell {
                         text || pdf || audio || video || document || archive,
                         |content| content.items_stretch().justify_start(),
                     )
+                    .children(
+                        self.error
+                            .as_ref()
+                            .filter(|_| self.standalone)
+                            .map(|error| {
+                                div()
+                                    .id("column-files-error")
+                                    .test_support()
+                                    .role(Role::Alert)
+                                    .aria_label(error.clone())
+                                    .text_color(cx.theme().danger)
+                                    .child(error.clone())
+                                    .child(
+                                        self.preview_button("column-file-preview-retry", cx)
+                                            .label("Retry")
+                                            .disabled(busy)
+                                            .on_click(cx.listener(move |cell, _, w, cx| {
+                                                cell.preview(id, w, cx)
+                                            })),
+                                    )
+                            }),
+                    )
                     .child(content),
             );
             if let Some(pip) = self.render_pip(touch, cx) {
@@ -5582,6 +5926,7 @@ impl FilesCell {
                             cell.open = false;
                             cell.standalone = false;
                             cell.pending_preview = None;
+                            cell._text_copy_events = None;
                             cell.error = None;
                             w.close_dialog(cx);
                             cell.focus.focus(w, cx);
@@ -6418,6 +6763,416 @@ mod tests {
             ),
             PreviewState::Note(TOO_LARGE_NOTE.into())
         );
+    }
+
+    #[gpui_kit::test]
+    fn files_native_text_modes_keep_derived_identity_and_open_original_bytes(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let source = "Name,Note\nAlice,\"line one\nline two\"\nBob,\"a\"\"quote\"";
+        let original = Arc::new(format!("\u{feff}{source}").into_bytes());
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let captured = opened.clone();
+        let copy_callback = Rc::new(RefCell::new(None::<session::RichCopyCallback>));
+        let copy_installs = Rc::new(Cell::new(0));
+        let copy_drops = Rc::new(Cell::new(0));
+        struct CopySubscription(Rc<Cell<usize>>);
+        impl Drop for CopySubscription {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let callback_slot = copy_callback.clone();
+        let installs = copy_installs.clone();
+        let drops = copy_drops.clone();
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| table.accept_columns(snapshot(), w, cx));
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            cell.update(cx, |cell, cx| {
+                cell.binding = session::Session::unavailable()
+                    .with_file_opener(move |download| {
+                        captured.borrow_mut().push(download.bytes().to_vec());
+                        Box::pin(async { Ok(Some(Box::new(()) as Box<dyn std::any::Any>)) })
+                    })
+                    .with_rich_copy_events(move |callback| {
+                        installs.set(installs.get() + 1);
+                        *callback_slot.borrow_mut() = Some(callback);
+                        Some(Box::new(CopySubscription(drops.clone())))
+                    });
+                assert_eq!(
+                    copy_installs.get(),
+                    0,
+                    "closed cells install no copy handler"
+                );
+                cell.presentation = UiPresentation::Mobile;
+                cell.open = true;
+                cell.standalone = true;
+                cell.focus.focus(w, cx);
+                cell.preview = Some(Preview {
+                    file: page_of(
+                        "quoted.csv",
+                        original.len() as u64,
+                        "application/octet-stream",
+                    )
+                    .files[0]
+                        .clone(),
+                    state: PreviewState::Text(source.into()),
+                    original: Some(original.clone()),
+                });
+                cell.text_preview = Some(text::TextPreview::derive(
+                    source,
+                    "quoted.csv",
+                    "application/octet-stream",
+                ));
+                cell.text_raw = false;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find("file-text-mode-formatted").label(), Some("Table"));
+            assert!(w.find("file-text-table").visible());
+            assert_eq!(w.find("file-text-cell-0-1").label(), Some("Name"));
+            for column in 0..3 {
+                let header = w.find(format!("file-text-cell-head-{column}")).bounds();
+                assert!(
+                    header.size.height < px(40.),
+                    "native short header must stay on one line: {header:?}"
+                );
+            }
+            assert_eq!(
+                w.find("file-text-cell-1-2").label(),
+                Some("line one\nline two")
+            );
+            let footer = w.find("native-file-preview-footer").bounds();
+            assert!(footer.contains(&w.find("file-text-modes").bounds().center()));
+            let derived = cell.read(cx).text_preview.as_ref().unwrap() as *const text::TextPreview;
+            for raw in [true, false, true] {
+                w.click(
+                    if raw {
+                        "file-text-mode-raw"
+                    } else {
+                        "file-text-mode-formatted"
+                    },
+                    cx,
+                );
+                w.render_frame(cx);
+                assert_eq!(cell.read(cx).text_raw, raw);
+                assert_eq!(
+                    cell.read(cx).text_preview.as_ref().unwrap() as *const text::TextPreview,
+                    derived
+                );
+                let preview = cell.read(cx).preview.as_ref().unwrap();
+                assert!(Arc::ptr_eq(preview.original.as_ref().unwrap(), &original));
+                assert_eq!(preview.state, PreviewState::Text(source.into()));
+                assert!(cell.read(cx).request.is_none());
+                if raw {
+                    let pre = w.find("file-text-pre");
+                    assert!(
+                        gpui_kit::base::test_support::texts(w)
+                            .iter()
+                            .any(
+                                |text| text.path().starts_with(pre.path()) && text.text() == source
+                            )
+                    );
+                }
+            }
+            let pre = w.find("file-text-pre");
+            let text_bounds = gpui_kit::base::test_support::texts(w)
+                .into_iter()
+                .find(|text| text.path().starts_with(pre.path()) && text.text() == source)
+                .unwrap()
+                .bounds();
+            w.drag(
+                text_bounds.origin + point(px(1.), px(8.)),
+                point(text_bounds.right() - px(1.), text_bounds.top() + px(8.)),
+                cx,
+            );
+            // A full first-line drag includes its following line break.
+            assert_eq!(
+                gpui_kit::base::TextSelection::selected_text(w, cx),
+                "Name,Note\n"
+            );
+        })
+        .unwrap();
+        assert_eq!(
+            copy_installs.get(),
+            1,
+            "mode changes retain one subscription"
+        );
+        let copy = copy_callback.borrow().as_ref().unwrap().clone();
+        let payload = copy(false).expect("selected raw text supplies a plain copy payload");
+        assert_eq!(payload.text, "Name,Note\n");
+        assert!(payload.html.is_none());
+        assert!(payload.files.is_empty());
+        assert!(payload.deferred_files.is_none());
+        assert!(
+            copy(true).is_none(),
+            "a read-only preview cannot commit a cut"
+        );
+        cx.update_window(window, |_, w, cx| {
+            assert_eq!(
+                gpui_kit::base::TextSelection::selected_text(w, cx),
+                "Name,Note\n",
+                "cut leaves both selection and original content unchanged"
+            );
+            w.click("native-file-preview-open", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(opened.borrow().as_slice(), &[original.as_ref().clone()]);
+        cx.update_window(window, |_, w, cx| {
+            w.click("native-file-preview-close", cx);
+            let cell = table.read(cx).columns.files[&ids()].read(cx);
+            assert!(cell.text_preview.is_none());
+            assert!(cell.preview.is_none());
+        })
+        .unwrap();
+        assert_eq!(copy_drops.get(), 1, "Close releases the OS subscription");
+        assert!(
+            copy(false).is_none(),
+            "a closed viewer provides no copy payload"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn files_standalone_preview_matches_source_chrome_and_csv_column_growth(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, w, cx| {
+            w.resize(size(px(1200.), px(1000.)));
+            w.bounds_changed(cx);
+            table.update(cx, |table, cx| table.accept_columns(snapshot(), w, cx));
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            cell.update(cx, |cell, cx| {
+                let raw = "Name,Note\nAlice,x";
+                let mut page = page_of("layout.csv", raw.len() as u64, "text/csv");
+                let first = page.files[0].clone();
+                let mut second = first.clone();
+                second.id = Uuid::from_u128(902);
+                second.name = "second.csv".into();
+                page.files.push(second);
+                page.total_count = 2;
+                cell.presentation = UiPresentation::Desktop;
+                cell.open = true;
+                cell.standalone = true;
+                cell.page = Some(page);
+                cell.preview = Some(Preview {
+                    file: first,
+                    state: PreviewState::Text(raw.into()),
+                    original: Some(Arc::new(raw.as_bytes().to_vec())),
+                });
+                cell.text_preview = Some(text::TextPreview::derive(raw, "layout.csv", "text/csv"));
+                cell.text_raw = false;
+                cell.show_dialog(w, cx);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            let header = w.find("file-preview-header").bounds();
+            let toolbar = w.find("file-preview-toolbar").bounds();
+            let content = w.find("column-file-preview-content").bounds();
+            let tolerance = 1. / w.scale_factor() + 0.01;
+            assert!(
+                (f32::from(header.size.height) - 73.).abs() <= tolerance,
+                "{header:?}"
+            );
+            assert!(
+                (f32::from(toolbar.size.height) - 36.).abs() <= tolerance,
+                "{toolbar:?}"
+            );
+            assert!(
+                (f32::from(content.size.height) - 620.).abs() <= tolerance,
+                "{content:?}"
+            );
+            assert!(
+                (f32::from(w.find("file-preview-title").bounds().left() - header.left()) - 24.)
+                    .abs()
+                    <= tolerance
+            );
+            assert!(
+                (f32::from(w.find("file-text-modes").bounds().left() - content.left()) - 16.).abs()
+                    <= tolerance,
+                "content padding is applied once"
+            );
+            assert_eq!(
+                w.find("column-file-preview-previous").disabled(),
+                Some(true)
+            );
+            assert_ne!(w.find("column-file-preview-next").disabled(), Some(true));
+            assert!(w.try_find("column-file-preview-retry").is_none());
+            let row = w.find("file-text-cell-head-0").bounds();
+            let column = w.find("file-text-cell-head-1").bounds();
+            let ratio = f32::from(column.size.width) / f32::from(row.size.width);
+            assert!(
+                ratio > 1.7 && ratio < 1.95,
+                "intrinsic100:55 columns must grow proportionally: {row:?}, {column:?}"
+            );
+            let notice = w.find("file-text-notice").bounds();
+            assert!(
+                (f32::from(notice.size.height) - 14.).abs() <= tolerance,
+                "caption uses the source's normal 12px text line: {notice:?}"
+            );
+            assert!(
+                (f32::from(row.size.height) - 30.).abs() <= tolerance,
+                "table header uses normal 13px text line: {row:?}"
+            );
+            let data = w.find("file-text-cell-0-1").bounds();
+            assert!(
+                (f32::from(data.size.height) - 33.2).abs() <= tolerance,
+                "data cells retain the source's 1.4 line height: {data:?}"
+            );
+            w.click("file-text-mode-raw", cx);
+            w.render_frame(cx);
+            let pre = w.find("file-text-pre").bounds();
+            assert!(
+                (f32::from(pre.size.height) - 30.).abs() <= tolerance,
+                "two raw lines use 15px mono line height: {pre:?}"
+            );
+            cell.update(cx, |cell, cx| {
+                cell.work = Work::Preview;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_ne!(w.find("column-file-preview-close").disabled(), Some(true));
+            w.click("column-file-preview-close", cx);
+            assert!(!cell.read(cx).open);
+            assert!(cell.read(cx).preview.is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn files_markdown_uses_intrinsic_marked_tables_and_reference_heading_metrics(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let raw = "# Preview validation\n\nParagraph one.\n\n| Column A | Column B |\n|---|---|\n| **first** | *second* |";
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| table.accept_columns(snapshot(), w, cx));
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            cell.update(cx, |cell, cx| {
+                cell.presentation = UiPresentation::Desktop;
+                cell.open = true;
+                cell.standalone = true;
+                cell.preview = Some(Preview {
+                    file: page_of("layout.md", raw.len() as u64, "text/markdown").files[0].clone(),
+                    state: PreviewState::Text(raw.into()),
+                    original: Some(Arc::new(raw.as_bytes().to_vec())),
+                });
+                cell.text_preview =
+                    Some(text::TextPreview::derive(raw, "layout.md", "text/markdown"));
+                cell.text_raw = false;
+                cell.show_dialog(w, cx);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            let heading = w.find("file-md-heading-root-0").bounds();
+            let paragraph = w.find("file-md-paragraph-root-1").bounds();
+            // GPUI snaps line and block bounds to device pixels: at 2x,
+            // CSS's 21.7px line can occupy a measured 21.5px box.
+            let device_pixel = 1. / w.scale_factor() + 0.01;
+            assert!(
+                (f32::from(heading.size.height) - 43.4).abs() <= device_pixel,
+                "{heading:?}"
+            );
+            assert!(
+                (f32::from(paragraph.size.height) - 21.7).abs() <= device_pixel,
+                "{paragraph:?}"
+            );
+            assert!((f32::from(paragraph.top() - heading.bottom()) - 18.76).abs() <= device_pixel);
+            let md_table = w.find("file-md-table-root-2").bounds();
+            assert!(
+                md_table.size.width < px(200.),
+                "Markdown's two short columns remain intrinsic: {md_table:?}"
+            );
+            for column in 0..2 {
+                let header = w.find(format!("file-md-cell-root-2-0-{column}")).bounds();
+                assert!(
+                    (f32::from(header.size.height) - 34.7).abs() <= device_pixel,
+                    "headers must stay one line: {header:?}"
+                );
+            }
+            w.close_dialog(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            cell.update(cx, |cell, cx| {
+                cell.presentation = UiPresentation::Mobile;
+                cell.open = true;
+                cell.standalone = true;
+                cell.preview = Some(Preview {
+                    file: page_of("layout.md", raw.len() as u64, "text/markdown").files[0].clone(),
+                    state: PreviewState::Text(raw.into()),
+                    original: Some(Arc::new(raw.as_bytes().to_vec())),
+                });
+                cell.text_preview =
+                    Some(text::TextPreview::derive(raw, "layout.md", "text/markdown"));
+                cell.text_raw = false;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            let native_table = w.find("file-md-table-root-2").bounds();
+            assert!(native_table.size.width < px(200.));
+            assert!(
+                native_table.size.width < w.find("file-text-rendered-markdown").bounds().size.width
+            );
+            let native_heading = w.find("file-md-heading-root-0").bounds();
+            assert!(
+                native_heading.size.height >= px(32.),
+                "native heading linebox: {native_heading:?}"
+            );
+            w.click("file-text-mode-raw", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("file-md-table-root-2").is_none());
+            assert!(w.find("file-text-pre").visible());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn files_desktop_text_modes_stay_above_body_and_invalid_csv_keeps_raw(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| table.accept_columns(snapshot(), w, cx));
+            let cell = table.read(cx).columns.files[&ids()].clone();
+            cell.update(cx, |cell, cx| {
+                let raw = "first,second\n\"malformed";
+                cell.presentation = UiPresentation::default();
+                cell.open = true;
+                cell.standalone = true;
+                cell.preview = Some(Preview {
+                    file: page_of("invalid.csv", raw.len() as u64, "text/csv").files[0].clone(),
+                    state: PreviewState::Text(raw.into()),
+                    original: Some(Arc::new(raw.as_bytes().to_vec())),
+                });
+                cell.text_preview = Some(text::TextPreview::derive(raw, "invalid.csv", "text/csv"));
+                cell.text_raw = true;
+                cell.show_dialog(w, cx);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find("file-text-mode-formatted").disabled(), Some(true));
+            assert_eq!(
+                w.find("file-text-notice").label(),
+                Some("Invalid quoting at record 2, column 1. Showing Raw.")
+            );
+            assert!(
+                w.find("file-text-modes").bounds().bottom()
+                    < w.find("file-text-pre").bounds().top()
+            );
+            assert!(w.try_find("native-file-preview-footer").is_none());
+            w.click("file-text-mode-formatted", cx);
+            w.render_frame(cx);
+            assert!(cell.read(cx).text_raw);
+            assert!(w.try_find("file-text-table").is_none());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -8059,6 +8814,7 @@ mod tests {
 impl Render for FilesCell {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.native_preview_open() {
+            self.ensure_text_copy_events(w, cx);
             return self.native_preview_overlay(w, cx);
         }
         let label = format!("{} for {}: {} files", self.title, self.name, self.count);

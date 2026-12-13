@@ -153,7 +153,8 @@ fn is_app_route(path: &str) -> bool {
     };
     let mut parts = rest.split('/');
     let valid = |segment: &str| {
-        uuid::Uuid::parse_str(segment).is_ok_and(|id| !id.is_nil() && id.to_string() == segment)
+        uuid::Uuid::parse_str(segment)
+            .is_ok_and(|id| !id.is_nil() && id.to_string().eq_ignore_ascii_case(segment))
     };
     if !parts.next().is_some_and(valid) {
         return false;
@@ -164,11 +165,27 @@ fn is_app_route(path: &str) -> bool {
         parts.next(),
         parts.next(),
         parts.next(),
+        parts.next(),
+        parts.next(),
     ) {
-        (None, None, None, None, None) => true,
-        (Some("views"), Some(view), None, None, None) => valid(view),
-        (Some("pulses"), Some(item), None, None, None) => valid(item),
-        (Some("views"), Some(view), Some("pulses"), Some(item), None) => valid(view) && valid(item),
+        (None, None, None, None, None, None, None) => true,
+        (Some("views"), Some(view), None, None, None, None, None) => valid(view),
+        (Some("pulses"), Some(item), None, None, None, None, None) => valid(item),
+        (Some("views"), Some(view), Some("pulses"), Some(item), None, None, None) => {
+            valid(view) && valid(item)
+        }
+        (Some("pulses"), Some(item), Some("updates"), Some(post), None, None, None) => {
+            valid(item) && valid(post)
+        }
+        (
+            Some("views"),
+            Some(view),
+            Some("pulses"),
+            Some(item),
+            Some("updates"),
+            Some(post),
+            None,
+        ) => valid(view) && valid(item) && valid(post),
         _ => false,
     }
 }
@@ -206,6 +223,44 @@ mod tests {
         assert!(!is_app_route(&format!(
             "/web/boards/{board}/views/{view}/pulses/{item}/extra"
         )));
+    }
+
+    #[test]
+    fn linked_update_cold_routes_match_the_shared_browser_destination() {
+        let board = Uuid::from_u128(0xabcd);
+        let view = Uuid::from_u128(0xbcde);
+        let item = Uuid::from_u128(0xcdef);
+        let post = Uuid::from_u128(0xdef0);
+        for path in [
+            format!("/web/boards/{board}/pulses/{item}/updates/{post}"),
+            format!("/web/boards/{board}/views/{view}/pulses/{item}/updates/{post}"),
+            format!(
+                "/web/boards/{}/views/{}/pulses/{}/updates/{}",
+                board.to_string().to_uppercase(),
+                view.to_string().to_uppercase(),
+                item.to_string().to_uppercase(),
+                post.to_string().to_uppercase(),
+            ),
+        ] {
+            assert!(is_app_route(&path), "{path}");
+        }
+        for invalid in ["not-an-id".to_owned(), Uuid::nil().to_string()] {
+            for path in [
+                format!("/web/boards/{board}/pulses/{item}/updates/{invalid}"),
+                format!("/web/boards/{board}/views/{invalid}/pulses/{item}/updates/{post}"),
+                format!("/web/boards/{board}/views/{view}/pulses/{invalid}/updates/{post}"),
+            ] {
+                assert!(!is_app_route(&path), "{path}");
+            }
+        }
+        for suffix in ["", "/", "/extra", "/extra/more"] {
+            let path = if suffix.is_empty() {
+                format!("/web/boards/{board}/pulses/{item}/updates")
+            } else {
+                format!("/web/boards/{board}/pulses/{item}/updates/{post}{suffix}")
+            };
+            assert!(!is_app_route(&path), "{path}");
+        }
     }
 
     #[test]

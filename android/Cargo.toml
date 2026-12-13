@@ -33,6 +33,7 @@ gpui-pre-mobile = { path = ".deps/gpui-mobile" }
 [patch.crates-io]
 gpui-pre = { path = "../crates/web/.deps/gpui-pre-0.3.14" }
 gpui-pre-wgpu = { path = "../crates/web/.deps/gpui-pre-wgpu-0.3.14" }
+cosmic-text = { path = "../crates/web/.deps/cosmic-text-0.19.0" }
 hayro = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
 hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
 hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }

@@ -2,12 +2,14 @@
 id: android
 name: Android
 order: 16
-percent: 42
+percent: 44
 code: crates/boardcraft-ui/src, android/src
 ---
 # Android
 
 the reference mobile app's phone screens: native Home (Rise and shine), Chats (Pal), My Work, Notifications and the item screen; the board keeps the reference app's board content with a native top bar and dock; More is deprecated into App Settings. Each screen is built once in the shared UI and presented only on mobile. Boardcraft's Android target is only the dedicated Pixel 10 AVD `Reference_Test_Pixel_16G` at `emulator-5556`; the old `Rustday_Edit_X64` emulator and every other device are not boardcraft targets.
+
+2026-12-14 checkpoint: **42 →44%** for the dedicated Pixel's observed shared native Files viewer: CSV/Raw, JSON/Raw, Markdown/Raw, malformed fallbacks, real variable bold/italic, emoji, safe Close and the previously verified image/text external opening. The reference app's actual native viewer now supplies same-fixture reference observations. The Owner confirms emulator usability after restarting the same AVD/data. Database/media previews, rendered-text selection and the wider phone workflows remain incomplete. The Owner requested commit/push and a stop here. [Verification and limits](../docs/workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint).
 
 ## Workflows
 

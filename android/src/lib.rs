@@ -824,6 +824,14 @@ fn android_main(app: android_activity::AndroidApp) {
         .with_assets(AndroidAssets)
         .run(|cx| {
             gpui_kit::init(cx);
+            // New Android system emoji fonts use COLRv1, which the pinned
+            // renderer cannot rasterize. Its prepared host already supplies a
+            // bitmap fallback; register it through the native text adapter.
+            if let Err(error) = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
+                include_bytes!("../.deps/gpui-mobile/example/android/gradle/app/src/main/assets/fonts/NotoColorEmoji.ttf"),
+            )]) {
+                eprintln!("cannot register the native emoji fallback: {error:#}");
+            }
             boardcraft_ui::apply_board_theme(platform_appearance(), cx);
             cx.open_window(WindowOptions::default(), |window, cx| {
                 let view = cx.new(|cx| BoardView::new(window, cx));

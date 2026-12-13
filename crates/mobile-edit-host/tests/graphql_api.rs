@@ -166,6 +166,35 @@ fn item_gallery_upload_without_files_column_replays_and_checks_browser_access() 
         send(web.port, "POST", &path, &fields, "browser bytes").status,
         200
     );
+    // Item-gallery Previous/Next follows oldest-first source order. Files
+    // columns retain their separate newest-first rule.
+    assert_eq!(
+        client
+            .read_item_files(f.board, FIRST, 0)
+            .unwrap()
+            .files
+            .iter()
+            .map(|file| file.id)
+            .collect::<Vec<_>>(),
+        vec![upload.id, browser_upload.id]
+    );
+    db.execute(
+        "UPDATE column_files SET created_at='2026-12-13T00:00:00Z' WHERE id=ANY($1)",
+        &[&vec![upload.id, browser_upload.id]],
+    )
+    .unwrap();
+    let mut same_time = vec![upload.id, browser_upload.id];
+    same_time.sort_unstable();
+    assert_eq!(
+        client
+            .read_item_files(f.board, FIRST, 0)
+            .unwrap()
+            .files
+            .iter()
+            .map(|file| file.id)
+            .collect::<Vec<_>>(),
+        same_time
+    );
     let no_columns: i64 = db
         .query_one(
             "SELECT count(*) FROM board_columns WHERE board_id=$1 AND kind='files'",

@@ -140,7 +140,7 @@ pub struct ClipboardPaste {
 pub type RichPasteCallback = Rc<dyn Fn(ClipboardPaste) -> bool>;
 
 /// `false` prepares the focused selection. `true` commits a cut only after
-/// the shell has successfully written both clipboard representations.
+/// the shell has successfully written the requested clipboard representations.
 pub type RichCopyCallback = Rc<dyn Fn(bool) -> Option<ClipboardPaste>>;
 
 /// One accepted file read handed to the shell's save-path adapter.

@@ -8,42 +8,46 @@ use std::ops::Range;
 struct AuthoringFonts(bool);
 impl gpui_kit::Global for AuthoringFonts {}
 
-pub(super) fn register_fonts(cx: &mut gpui_kit::App) {
+pub(crate) fn register_fonts(cx: &mut gpui_kit::App) {
     if cx.has_global::<AuthoringFonts>() {
         return;
     }
     // The browser has no installed system faces. Register the actual reference
     // family and styles for this screen instead of relying on synthetic styles.
-    let loaded = cx
-        .text_system()
-        .add_fonts(vec![
-            std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Figtree-Regular.ttf")),
-            std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Figtree-Medium.ttf")),
-            std::borrow::Cow::Borrowed(include_bytes!(
-                "../../../assets/fonts/Figtree-SemiBold.ttf"
-            )),
-            std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Figtree-Bold.ttf")),
-            std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Figtree-Italic.ttf")),
-            std::borrow::Cow::Borrowed(include_bytes!(
-                "../../../assets/fonts/Figtree-BoldItalic.ttf"
-            )),
-            std::borrow::Cow::Borrowed(include_bytes!(
-                "../../../assets/fonts/OpenSans-Regular.ttf"
-            )),
-            std::borrow::Cow::Borrowed(include_bytes!(
-                "../../../assets/fonts/OpenSans-Semibold.ttf"
-            )),
-            std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/OpenSans-Bold.ttf")),
-            std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/OpenSans-Italic.ttf")),
-            std::borrow::Cow::Borrowed(include_bytes!(
-                "../../../assets/fonts/OpenSans-BoldItalic.ttf"
-            )),
-        ])
-        .is_ok();
+    let fonts: Vec<std::borrow::Cow<'static, [u8]>> = vec![
+        std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Figtree-Regular.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Figtree-Medium.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Figtree-SemiBold.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Figtree-Bold.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Figtree-Italic.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/Figtree-BoldItalic.ttf"
+        )),
+        std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/OpenSans-Regular.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/OpenSans-Semibold.ttf"
+        )),
+        std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/OpenSans-Bold.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/OpenSans-Italic.ttf")),
+        std::borrow::Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/OpenSans-BoldItalic.ttf"
+        )),
+    ];
+    #[cfg(target_arch = "wasm32")]
+    let fonts = {
+        let mut fonts = fonts;
+        // Cosmic's browser text system has no installed monospace face. Use
+        // the same licensed face shipped with its existing font resources.
+        fonts.push(std::borrow::Cow::Borrowed(
+            include_bytes!("../../../assets/fonts/FiraMono-Medium.ttf").as_slice(),
+        ));
+        fonts
+    };
+    let loaded = cx.text_system().add_fonts(fonts).is_ok();
     cx.set_global(AuthoringFonts(loaded));
 }
 
-pub(super) fn fonts_ready(cx: &gpui_kit::App) -> bool {
+pub(crate) fn fonts_ready(cx: &gpui_kit::App) -> bool {
     cx.try_global::<AuthoringFonts>()
         .is_some_and(|fonts| fonts.0)
 }

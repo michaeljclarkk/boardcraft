@@ -1,0 +1,32 @@
+diff --git a/src/font/mod.rs b/src/font/mod.rs
+index f7b09e0..ca947da 100644
+--- a/src/font/mod.rs
++++ b/src/font/mod.rs
+@@ -138,9 +138,24 @@ impl Font {
+         // `ShaperData`, and once to create the persistent `FontRef` tied to the
+         // lifetime of the face data.
+         let font_ref = FontRef::from_index((*data).as_ref(), info.index).ok()?;
+-        let location = font_ref
+-            .axes()
+-            .location([(Tag::new(b"wght"), weight.0 as f32)]);
++        let location = font_ref.axes().location([
++            (Tag::new(b"wght"), weight.0 as f32),
++            // A variable style face may share data with its upright face.
++            // Match the same axes the renderer uses instead of synthesizing
++            // italic or shaping the default outline and painting another.
++            (
++                Tag::new(b"ital"),
++                if info.style == Style::Italic { 1. } else { 0. },
++            ),
++            (
++                Tag::new(b"slnt"),
++                if info.style == Style::Oblique {
++                    -12.
++                } else {
++                    0.
++                },
++            ),
++        ]);
+         let metrics = font_ref.metrics(Size::unscaled(), &location);
+
+         let monospace_fallback = if cfg!(feature = "monospace_fallback") {

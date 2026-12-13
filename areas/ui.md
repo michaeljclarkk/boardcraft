@@ -2,12 +2,14 @@
 id: ui
 name: UI components
 order: 12
-percent: 52
+percent: 53
 code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
 
 GPUI Kit controls, layout, theme, dialogs, keyboard and focus. The entire shared application UI lives in `boardcraft-ui`: screens, composition, retained drafts, controls and platform presentation conditions. Windows and browser present the reference app's desktop layout; Android presents the reference mobile app's phone screens from the same components.
+
+2026-12-14 checkpoint: **52 →53%** for the observed shared CSV/TSV, lossless JSON and inert Markdown preview displays, native presentation conditions and linked-entry outline/routing corrections. Windows, browser and the dedicated Pixel run the same FilesCell. Rendered CSV/Markdown selection and actual browser Copy remain gaps; no completed-preview claim. The Owner requested commit/push and a stop here. [Verification and limits](../docs/workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint).
 
 ## Data display standard
 

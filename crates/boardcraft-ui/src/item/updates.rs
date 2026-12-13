@@ -35,7 +35,7 @@ use std::{
 };
 use uuid::Uuid;
 
-mod composer;
+pub(super) mod composer;
 mod display;
 mod editor;
 mod structured;
@@ -5853,8 +5853,15 @@ impl Updates {
                     })
                     .child(
                         div()
+                            .id(SharedString::from(format!("update-outline-{id}")))
+                            .test_support()
                             .absolute()
-                            .inset(px(-4.))
+                            // Absolute offsets start inside the card border.
+                            .inset(px(if is_reply && self.rich_presentation() {
+                                -4.
+                            } else {
+                                -5.
+                            }))
                             .border_2()
                             .border_color(cx.theme().primary)
                             .rounded(px(10.)),
@@ -6205,7 +6212,11 @@ impl Render for Updates {
                 .test_support()
                 .flex_1()
                 .min_h_0()
-                .w_full()
+                // The linked card's outline extends four pixels past its
+                // border. Give the scroll clip that space without moving or
+                // narrowing the cards themselves.
+                .mx(px(-4.))
+                .px(px(4.))
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
                 .child(feed),
@@ -6350,6 +6361,12 @@ mod tests {
             window.simulate_next_frame(cx);
             window.render_frame(cx);
             let bounds = window.find(format!("update-{target}")).bounds();
+            let outline = window.find(format!("update-outline-{target}")).bounds();
+            let clip = window.find("updates-scroll").bounds();
+            assert!(outline.left() >= clip.left());
+            assert!(outline.right() <= clip.right());
+            assert_eq!(outline.left(), bounds.left() - px(4.));
+            assert_eq!(outline.right(), bounds.right() + px(4.));
             assert!(
                 (f32::from(bounds.center().y - updates.read(cx).scroll.bounds().center().y)).abs()
                     <= 1.

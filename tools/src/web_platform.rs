@@ -39,8 +39,16 @@ const RENDERER: Source = Source {
     name: "gpui-pre-wgpu-0.3.14",
     directory: "gpui-pre-wgpu-0.3.14",
     checksum: "2bbfee2ae183cf4bf5b1ee3a73f2b8fd726f0b78861b0c950308f6e9d0a33f2c",
-    tree: "72597bb8bc25d79e0cde1722d52345600e81aeccfc367ce225726a1826ceab19",
+    tree: "bc502ed4f2d378762985cc528a20b5ff192f3d52de13dd2f75de06daaecd860e",
     patch: include_bytes!("../patches/gpui-pre-wgpu.patch"),
+};
+
+const COSMIC: Source = Source {
+    name: "cosmic-text-0.19.0",
+    directory: "cosmic-text-0.19.0",
+    checksum: "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73",
+    tree: "02ad00d08572e89bb3a30976f488836d05d41b5b2fc9ff5ad2cfdca706f1fcbf",
+    patch: include_bytes!("../patches/cosmic-text.patch"),
 };
 
 fn cached(home: &Path, archive_name: &str) -> Result<Option<PathBuf>> {
@@ -76,7 +84,8 @@ pub(crate) fn prepare(root: &Path, cargo_home: Option<&Path>) -> Result<()> {
 
 pub(crate) fn prepare_core(root: &Path, cargo_home: Option<&Path>) -> Result<()> {
     prepare_source(root, cargo_home, &CORE)?;
-    prepare_source(root, cargo_home, &RENDERER)
+    prepare_source(root, cargo_home, &RENDERER)?;
+    prepare_source(root, cargo_home, &COSMIC)
 }
 
 fn prepare_source(root: &Path, cargo_home: Option<&Path>, recipe: &Source) -> Result<()> {
@@ -98,7 +107,7 @@ fn prepare_source(root: &Path, cargo_home: Option<&Path>, recipe: &Source) -> Re
         Some(path) => path,
         None => {
             let path = work.path().join(&archive_name);
-            let package = recipe.name.strip_suffix("-0.3.14").unwrap();
+            let (package, _) = recipe.name.rsplit_once('-').unwrap();
             let url = format!("https://static.crates.io/crates/{package}/{archive_name}");
             need(
                 Command::new("curl")
@@ -218,7 +227,7 @@ mod tests {
         prepare(d.path(), None)?;
         prepare(d.path(), None)?;
         let deps = d.path().join("crates/web/.deps");
-        assert_eq!(deps.read_dir()?.count(), 3);
+        assert_eq!(deps.read_dir()?.count(), 4);
         let bad = deps.join("gpui-pre-web/extra.rs");
         fs::write(&bad, "outside the recipe")?;
         assert!(prepare(d.path(), None).is_err());

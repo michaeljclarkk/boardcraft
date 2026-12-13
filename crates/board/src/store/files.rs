@@ -285,7 +285,7 @@ pub fn read_item_files(
             &[&board.as_uuid(), &item.as_uuid()],
         )?
         .get(0);
-    let rows=db.query(&format!("SELECT {METADATA} FROM column_files WHERE board_id=$1 AND item_id=$2 AND NOT deleted ORDER BY created_at DESC,id LIMIT 51 OFFSET $3"),&[&board.as_uuid(),&item.as_uuid(),&i64::from(offset)])?;
+    let rows=db.query(&format!("SELECT {METADATA} FROM column_files WHERE board_id=$1 AND item_id=$2 AND NOT deleted ORDER BY created_at,id LIMIT 51 OFFSET $3"),&[&board.as_uuid(),&item.as_uuid(),&i64::from(offset)])?;
     Ok(FilePage {
         board_id: board.as_uuid(),
         column_id: None,
