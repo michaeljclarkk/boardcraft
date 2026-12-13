@@ -1470,10 +1470,7 @@ fn desktop_profile_retains_the_board_and_conflicted_notification_draft(cx: &mut 
         assert_eq!(view.destination(), Some(destination));
         assert_eq!(view.displayed_board(), Some(board));
         assert_eq!(view.settings.section, SettingsSection::Profile);
-        assert_eq!(
-            view.settings.profile.as_ref().unwrap().name,
-            "The Owner"
-        );
+        assert_eq!(view.settings.profile.as_ref().unwrap().name, "The Owner");
         assert!(window.try_find("mobile-app-settings").is_none());
         window.click("desktop-profile-notifications", cx);
         window.render_frame(cx);
