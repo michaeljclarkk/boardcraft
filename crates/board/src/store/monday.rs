@@ -599,7 +599,8 @@ impl SnapshotArchive {
         let manifest =
             manifest.ok_or_else(|| rejected("The snapshot ZIP has no snapshot.json."))?;
         let format = manifest.get("format").and_then(|value| value.as_str());
-        if format != Some("reference.monday-board.v1") && format != Some("boardcraft.monday-board.v1")
+        if format != Some("reference.monday-board.v1")
+            && format != Some("boardcraft.monday-board.v1")
         {
             return Err(rejected("Choose a Monday board snapshot ZIP."));
         }

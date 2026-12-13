@@ -53,7 +53,7 @@ fn present(text: &str, decode_strings: bool, string_depth: usize) -> Result<Stri
                 let end = string_end(bytes, index)?;
                 let token = &source[index..end];
                 if decode_strings {
-                    // The reference app desktop keeps key escapes, then decodes value
+                    // The reference desktop app keeps key escapes, then decodes value
                     // strings as a separate, explicitly readable presentation.
                     output.push(token)?;
                 } else {

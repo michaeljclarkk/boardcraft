@@ -527,10 +527,7 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .child(label("Explore"))
-                            .child(
-                                row("desktop-pal", "Pal", IconName::Sparkles)
-                                    .disabled(true),
-                            )
+                            .child(row("desktop-pal", "Pal", IconName::Sparkles).disabled(true))
                             .child(
                                 row("desktop-chats", "Chats", IconName::MessageCircle)
                                     .disabled(true),

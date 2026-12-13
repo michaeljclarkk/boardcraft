@@ -594,9 +594,9 @@ impl BoardIntegrationsDialog {
                     .border_1()
                     .border_color(border)
                     .rounded_md()
-                    .child(
-                        div().child("Connect a custom app using the reference app's existing GraphQL API."),
-                    )
+                    .child(div().child(
+                        "Connect a custom app using the reference app's existing GraphQL API.",
+                    ))
                     .child(div().text_sm().text_color(secondary).child(
                         "For clients that control the URL, Authorization header and GraphQL \
                          request. No provider connector is implied.",

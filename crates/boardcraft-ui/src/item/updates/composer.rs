@@ -864,7 +864,7 @@ mod tests {
         assert_eq!(mention.id, Uuid::from_u128(5).to_string());
         for id in [
             "team:00000000-0000-0000-0000-000000000005",
-            "pal",
+            "Pal",
             "monday:team:5",
             "old\"&id",
         ] {
