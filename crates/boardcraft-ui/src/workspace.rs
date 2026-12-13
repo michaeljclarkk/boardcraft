@@ -386,6 +386,7 @@ pub struct Workspace {
     mobile_browse: Option<mobile_browse::MobileBrowse>,
     safe_top: gpui_kit::Pixels,
     safe_bottom: gpui_kit::Pixels,
+    keyboard_occlusion: gpui_kit::Pixels,
     settings: Settings,
     settings_email: Entity<InputState>,
     settings_title: Entity<InputState>,
@@ -604,6 +605,7 @@ impl Workspace {
             mobile_browse: None,
             safe_top: px(0.),
             safe_bottom: px(0.),
+            keyboard_occlusion: px(0.),
             settings: Settings::default(),
             settings_email: settings_email_input,
             settings_title: settings_title_input,
@@ -704,6 +706,22 @@ impl Workspace {
             search.set_insets(self.safe_top, self.safe_bottom, cx);
         });
         cx.notify();
+    }
+
+    /// OS keyboard coverage in the current window. Product layout stays in the shared item screen.
+    pub fn set_keyboard_occlusion(&mut self, bottom: f32, cx: &mut Context<Self>) {
+        let bottom = px(if bottom.is_finite() {
+            bottom.max(0.)
+        } else {
+            0.
+        });
+        if self.keyboard_occlusion == bottom {
+            return;
+        }
+        self.keyboard_occlusion = bottom;
+        if let Some(screen) = &self.item_screen {
+            screen.update(cx, |screen, cx| screen.set_keyboard_occlusion(bottom, cx));
+        }
     }
     pub fn receive_change(&mut self, event: ChangeEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.changed(&event, w, cx);
@@ -987,9 +1005,11 @@ impl Workspace {
         let safe_top = self.safe_top;
         let safe_bottom = self.safe_bottom;
         let desktop = !self.presentation.is_touch();
+        let keyboard_occlusion = self.keyboard_occlusion;
         let screen = cx.new(|cx| {
             let mut screen = ItemScreen::new(session, board, item, title, safe_top, window, cx);
             screen.set_safe_area(safe_top, safe_bottom, cx);
+            screen.set_keyboard_occlusion(keyboard_occlusion, cx);
             screen.set_workspace(workspace, cx);
             if desktop {
                 screen.use_desktop_drawer(cx);

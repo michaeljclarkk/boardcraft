@@ -28,37 +28,18 @@ use gpui_kit::{
     px,
 };
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
 use uuid::Uuid;
 
 mod composer;
+mod display;
 mod editor;
 mod structured;
 use composer::{Mark, MarkKind, Mention};
-
-fn displayed_post(id: SharedString, post: &ConversationPost, native: bool) -> TextView {
-    if let Some(html) = &post.html {
-        TextView::html(
-            id,
-            if native {
-                structured::Document::native_display(html)
-            } else {
-                html.clone()
-            },
-        )
-    } else if post.body_format == "markdown" {
-        TextView::markdown(id, post.body.clone())
-    } else {
-        TextView::html(
-            id,
-            if native {
-                structured::Document::native_display(&post.body)
-            } else {
-                post.body.clone()
-            },
-        )
-    }
-}
 
 fn post_text_style(native: bool, cx: &gpui_kit::App) -> TextViewStyle {
     let style = TextViewStyle::default()
@@ -414,6 +395,7 @@ pub(super) struct Updates {
     rich_transition: Option<Task<()>>,
     histories: BTreeMap<String, EditorHistory>,
     editor_geometry: Option<Rc<editor::Geometry>>,
+    reveal_caret: Cell<bool>,
     editor_drag_anchor: Option<editor::Position>,
     editor_selection: Option<(editor::Position, editor::Position)>,
     block_geometries: BTreeMap<Uuid, Rc<editor::Geometry>>,
@@ -767,6 +749,7 @@ impl Updates {
             rich_transition: None,
             histories: BTreeMap::new(),
             editor_geometry: None,
+            reveal_caret: Cell::new(false),
             editor_drag_anchor: None,
             editor_selection: None,
             block_geometries: BTreeMap::new(),
@@ -996,6 +979,8 @@ impl Updates {
         if self.desktop || self.rich_mobile || self.writing || self.pending_rich {
             return;
         }
+        self.finish_composition(window, cx);
+        window.dismiss_virtual_keyboard();
         if self.journal.borrow().failed
             || self
                 .drafts
@@ -1127,6 +1112,7 @@ impl Updates {
         self.active_marks.clear();
         self.mention_query = None;
         self.link_range = None;
+        self.drafts.get_mut(&key).unwrap().ensure_document();
         self.sync_input(window, cx);
         self.focus.focus(window, cx);
         let key = self.editor.clone();
@@ -1183,6 +1169,7 @@ impl Updates {
     }
 
     fn notify_document_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_caret.set(true);
         let focus = self.input.read(cx).focus_handle(cx);
         window.notify_text_input_changed(&focus);
         let key = self.editor.clone();
@@ -1204,7 +1191,13 @@ impl Updates {
     }
 
     fn notify_document_selection(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_caret.set(true);
         window.notify_text_selection_changed(&self.input.read(cx).focus_handle(cx));
+    }
+
+    pub(super) fn reveal_input(&self, cx: &mut Context<Self>) {
+        self.reveal_caret.set(true);
+        cx.notify();
     }
 
     fn snapshot(
@@ -2033,6 +2026,62 @@ impl Updates {
         });
         self.persist(cx);
         cx.notify();
+    }
+
+    fn ensure_accepted_image(
+        &mut self,
+        file: FileEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = file.id;
+        if self.media_images.contains_key(&id)
+            || self.media_tasks.contains_key(&id)
+            || !self.page.as_ref().is_some_and(|page| {
+                page.posts
+                    .iter()
+                    .any(|post| post.files.iter().any(|owned| owned.id == id))
+            })
+        {
+            return;
+        }
+        self.media_images.insert(id, None);
+        if file.size > crate::groups::files::MAX_PREVIEW_BYTES {
+            return;
+        }
+        let session = self.session.clone();
+        let (board, item, actor) = (self.board, self.item, self.actor);
+        let executor = cx.background_executor().clone();
+        let svg = cx.svg_renderer();
+        self.media_tasks.insert(
+            id,
+            cx.spawn_in(window, async move |owner, cx| {
+                let image = match crate::session::read_item_file(
+                    &session, board, item, id, &executor,
+                )
+                .await
+                {
+                    Ok(bytes) => {
+                        crate::groups::files::attachment_image(
+                            &session,
+                            &file.content_type,
+                            bytes,
+                            svg,
+                            &executor,
+                        )
+                        .await
+                    }
+                    Err(_) => None,
+                };
+                let _ = owner.update(cx, |view, cx| {
+                    if view.actor == actor {
+                        view.media_images.insert(id, image);
+                        view.media_tasks.remove(&id);
+                        cx.notify();
+                    }
+                });
+            }),
+        );
     }
 
     fn preview_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3143,31 +3192,6 @@ impl Updates {
         let value_key = key.to_owned();
         let generation = self.drafts[key].id;
         let pointer_key = key.to_owned();
-        let handler_key = key.to_owned();
-        let handler_owner = cx.entity();
-        let handler = canvas(
-            |_, _, _| (),
-            move |bounds, _, window, cx| {
-                let view = handler_owner.read(cx);
-                if view.editor == handler_key
-                    && !view.writing
-                    && view.can_write()
-                    && view
-                        .drafts
-                        .get(&handler_key)
-                        .is_some_and(|draft| draft.id == generation)
-                {
-                    let focus = view.input.read(cx).focus_handle(cx);
-                    window.handle_input(
-                        &focus,
-                        gpui_kit::ElementInputHandler::new(bounds, handler_owner.clone()),
-                        cx,
-                    );
-                }
-            },
-        )
-        .absolute()
-        .inset_0();
         let control_input = self
             .controls
             .get(key)
@@ -3204,6 +3228,7 @@ impl Updates {
                         return;
                     };
                     view.select_document_position(position, event.modifiers.shift, window, cx);
+                    view.session.request_virtual_keyboard(window);
                     cx.stop_propagation();
                 }),
             )
@@ -3297,7 +3322,96 @@ impl Updates {
                 view.editor_action("enter", false, true, window, cx);
             }
         }));
-        input.child(body).child(handler).into_any_element()
+        input.child(body).into_any_element()
+    }
+
+    /// Native text services belong to the retained editor, even when scrolling
+    /// or the keyboard clips the active paragraph out of the painted viewport.
+    fn retained_document_input(&self, cx: &mut Context<Self>) -> AnyElement {
+        let measure_owner = cx.entity();
+        let input_owner = measure_owner.clone();
+        canvas(
+            move |_, window, cx| {
+                let view = measure_owner.read(cx);
+                if view.reveal_caret.get()
+                    && view.input_focused(window, cx)
+                    && view
+                        .drafts
+                        .get(&view.editor)
+                        .is_some_and(|draft| draft.document.is_some())
+                {
+                    view.reveal_caret.set(false);
+                    let owner = measure_owner.clone();
+                    window.on_next_frame(move |window, cx| {
+                        owner.update(cx, |view, cx| {
+                            if !view.input_focused(window, cx) {
+                                return;
+                            }
+                            let caret = if let Some((_, head)) = view.editor_selection {
+                                view.block_geometries
+                                    .get(&head.block)
+                                    .map(|geometry| geometry.caret(head.offset))
+                            } else {
+                                let input = view.input.read(cx);
+                                let selection = input.selected_range();
+                                view.editor_geometry.as_ref().map(|geometry| {
+                                    geometry.caret(if input.is_selection_reversed() {
+                                        selection.start
+                                    } else {
+                                        selection.end
+                                    })
+                                })
+                            };
+                            let Some(caret) = caret else {
+                                view.reveal_caret.set(true);
+                                return;
+                            };
+                            let viewport = view.scroll.bounds();
+                            if viewport.size.height <= px(0.) {
+                                view.reveal_caret.set(true);
+                                return;
+                            }
+                            let delta = if caret.bottom() > viewport.bottom() - px(4.) {
+                                caret.bottom() - viewport.bottom() + px(4.)
+                            } else if caret.top() < viewport.top() + px(4.) {
+                                caret.top() - viewport.top() - px(4.)
+                            } else {
+                                px(0.)
+                            };
+                            if delta != px(0.) {
+                                let mut offset = view.scroll.offset();
+                                offset.y = (offset.y - delta)
+                                    .max(-view.scroll.max_offset().y)
+                                    .min(px(0.));
+                                view.scroll.set_offset(offset);
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+            },
+            move |bounds, _, window, cx| {
+                let view = input_owner.read(cx);
+                if !view.writing
+                    && view.can_write()
+                    && view.expanded
+                    && view
+                        .drafts
+                        .get(&view.editor)
+                        .is_some_and(|draft| draft.document.is_some())
+                {
+                    let focus = view.input.read(cx).focus_handle(cx);
+                    window.handle_input(
+                        &focus,
+                        gpui_kit::ElementInputHandler::new(bounds, input_owner.clone()),
+                        cx,
+                    );
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
     }
     #[inline(never)]
     fn document_container(
@@ -4123,19 +4237,12 @@ impl Updates {
                             .find(|post| post.id == draft.id)
                     }),
                     |body, post| {
-                        body.child(
-                            displayed_post(
-                                Self::composer_control_id("updates-rich-preview-body", key),
-                                post,
-                                true,
-                            )
-                            .style(post_text_style(true, cx))
-                            .inline_code_style(
-                                gpui_kit::StyleRefinement::default()
-                                    .font_family("Open Sans")
-                                    .text_color(cx.theme().primary),
-                            ),
-                        )
+                        body.child(self.accepted_body(
+                            Self::composer_control_id("updates-rich-preview-body", key),
+                            post,
+                            true,
+                            cx,
+                        ))
                     },
                 )
                 .into_any_element()
@@ -5342,22 +5449,12 @@ impl Updates {
                         .when(self.rich_presentation() && is_reply, |content| {
                             content.bg(cx.theme().muted).rounded_b_lg()
                         })
-                        .child(
-                            displayed_post(
-                                SharedString::from(format!("update-html-{id}")),
-                                post,
-                                !self.rich_presentation(),
-                            )
-                            .style(post_text_style(!self.rich_presentation(), cx))
-                            .when(!self.rich_presentation(), |text| {
-                                text.inline_code_style(
-                                    gpui_kit::StyleRefinement::default()
-                                        .font_family("Open Sans")
-                                        .text_color(cx.theme().primary),
-                                )
-                            })
-                            .selectable(true),
-                        )
+                        .child(self.accepted_body(
+                            SharedString::from(format!("update-html-{id}")),
+                            post,
+                            !self.rich_presentation(),
+                            cx,
+                        ))
                         .into_any_element()
                 },
             )
@@ -5482,7 +5579,7 @@ impl Render for Updates {
             if let Some(latest) = latest {
                 feed = feed.child(div().p_3().border_1().border_color(cx.theme().border)
                     .child("This update changed. Review the latest saved value; your draft is unchanged.")
-                    .child(displayed_post("updates-conflict-latest".into(),latest,!self.rich_presentation()).style(post_text_style(!self.rich_presentation(),cx)))
+                    .child(self.accepted_body("updates-conflict-latest".into(),latest,!self.rich_presentation(),cx))
                     .child(Button::new("updates-replace").label("Replace latest update with my draft")
                         .on_click(cx.listener(|view, _, _, cx| {
                             if let Some(draft) = view.drafts.get_mut(&view.editor) {
@@ -5507,6 +5604,7 @@ impl Render for Updates {
         if !self.desktop && !self.rich_mobile && self.expanded {
             return div()
                 .id("item-updates")
+                .relative()
                 .when(composer::fonts_ready(cx), |surface| {
                     surface.font_family("Open Sans")
                 })
@@ -5525,7 +5623,8 @@ impl Render for Updates {
                     }),
                 )
                 .child(feed)
-                .child(self.composer(&self.editor, window, cx));
+                .child(self.composer(&self.editor, window, cx))
+                .child(self.retained_document_input(cx));
         }
         if self.rich_presentation() && self.can_write() {
             feed = feed.child(self.composer(self.root_editor(), window, cx));
@@ -5687,6 +5786,7 @@ impl Render for Updates {
         }
         let mut surface = div()
             .id("item-updates")
+            .relative()
             .when(composer::fonts_ready(cx), |surface| {
                 surface.font_family(if self.rich_presentation() {
                     "Figtree"
@@ -5746,7 +5846,7 @@ impl Render for Updates {
                     .child("Your draft is retained here, but could not be saved on this device."),
             );
         }
-        surface
+        surface.child(self.retained_document_input(cx))
     }
 }
 
@@ -5935,7 +6035,13 @@ mod tests {
     fn phone_rich_input_registers_after_native_focus_and_accepts_text_below_touch_resized_media(
         cx: &mut TestAppContext,
     ) {
-        let (window, updates) = visit(cx);
+        let keyboard_requests = Rc::new(Cell::new(0));
+        let requests = keyboard_requests.clone();
+        let (window, updates) = visit_with_session(
+            cx,
+            Session::unavailable()
+                .with_virtual_keyboard_request(move || requests.set(requests.get() + 1)),
+        );
         cx.update_window(window, |_, window, cx| {
             updates.update(cx, |view, cx| {
                 view.desktop = false;
@@ -6031,6 +6137,80 @@ mod tests {
                     "registered native insertion must produce painted glyph geometry"
                 );
             });
+            window.press("enter", cx);
+            window.input("After return", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert!(
+                updates.read(cx).drafts["rich-new"]
+                    .source()
+                    .ends_with("<p>尾😀</p><p>After return</p>")
+            );
+            let first = updates.read(cx).drafts["rich-new"]
+                .document
+                .as_ref()
+                .unwrap()
+                .blocks()[0]
+                .0;
+            updates.update(cx, |view, _| {
+                view.reveal_caret.set(false);
+                view.scroll.set_offset(Default::default());
+            });
+            window.render_frame(cx);
+            window.click(format!("updates-block-{first}"), cx);
+            window.press("home", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, cx| {
+            let source = updates.read(cx).drafts["rich-new"].source();
+            assert!(source.starts_with("<p></p><p>Phone</p>"));
+            assert_eq!(source.matches("data-reference-attachment").count(), 1);
+            assert!(keyboard_requests.get() >= 2, "body taps above and below media must request the OS keyboard even when the focus handle is unchanged");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rich_native_input_stays_registered_when_the_active_paragraph_is_scrolled_out(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                let source = format!("<p>First</p>{}", "<p>Another line</p>".repeat(40));
+                view.drafts.get_mut("new").unwrap().document =
+                    Some(structured::Document::new(&source));
+                view.sync_input(window, cx);
+                view.input.update(cx, |input, cx| input.focus(window, cx));
+            });
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            updates.update(cx, |view, _| {
+                view.reveal_caret.set(false);
+                view.scroll.set_offset(point(px(0.), px(-650.)));
+            });
+            window.render_frame(cx);
+            assert!(
+                updates
+                    .read(cx)
+                    .editor_geometry
+                    .as_ref()
+                    .unwrap()
+                    .bounds
+                    .bottom()
+                    < updates.read(cx).scroll.bounds().top()
+            );
+            window.input("Clipped", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, cx| {
+            assert!(updates.read(cx).drafts["new"].source().contains("Clipped"));
         })
         .unwrap();
     }
@@ -7634,11 +7814,9 @@ mod tests {
                 view.page.as_mut().unwrap().total_count = 1;
             });
             window.render_frame(cx);
-            assert!(
-                gpui_kit::base::test_support::texts(window)
-                    .iter()
-                    .any(|text| text.text() == "once" && text.visible())
-            );
+            let accepted = window.find(format!("update-html-{}-paragraph-0", post.id));
+            assert!(accepted.visible());
+            assert_eq!(accepted.label(), Some("once"));
             updates.update(cx, |view, cx| {
                 view.open_editor(Some(post.clone()), None, window, cx)
             });

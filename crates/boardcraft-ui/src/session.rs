@@ -621,6 +621,7 @@ pub struct Session {
     external_url_launcher: Option<Rc<ExternalUrlLauncher>>,
     file_picker: Option<Rc<FilePicker>>,
     file_saver: Option<Rc<FileSaver>>,
+    virtual_keyboard_request: Option<Rc<dyn Fn()>>,
     text_clipboard_writer: Option<Rc<TextClipboardWriter>>,
     async_text_clipboard_writer: Option<Rc<AsyncTextClipboardWriter>>,
     rich_clipboard_reader: Option<Rc<RichClipboardReader>>,
@@ -968,6 +969,7 @@ impl Session {
             external_url_launcher: None,
             file_picker: None,
             file_saver: None,
+            virtual_keyboard_request: None,
             text_clipboard_writer: None,
             async_text_clipboard_writer: None,
             rich_clipboard_reader: None,
@@ -1106,6 +1108,20 @@ impl Session {
         match &self.file_saver {
             Some(save) => save(cx, download),
             None => Box::pin(async { Err("Saving is unavailable on this device.".into()) }),
+        }
+    }
+
+    /// Supplies an OS keyboard request for a real gesture on an existing input.
+    pub fn with_virtual_keyboard_request(mut self, request: impl Fn() + 'static) -> Self {
+        self.virtual_keyboard_request = Some(Rc::new(request));
+        self
+    }
+
+    pub(crate) fn request_virtual_keyboard(&self, window: &gpui_kit::Window) {
+        if let Some(request) = &self.virtual_keyboard_request {
+            request();
+        } else {
+            window.request_virtual_keyboard();
         }
     }
 

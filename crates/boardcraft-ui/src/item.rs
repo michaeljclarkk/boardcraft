@@ -443,6 +443,7 @@ pub struct ItemScreen {
     workspace: Option<String>,
     safe_top: Pixels,
     safe_bottom: Pixels,
+    keyboard_occlusion: Pixels,
     preview: Option<ConnectionPreview>,
     loading: bool,
     message: SharedString,
@@ -539,6 +540,7 @@ impl ItemScreen {
             workspace: None,
             safe_top,
             safe_bottom: px(0.),
+            keyboard_occlusion: px(0.),
             preview: None,
             loading: false,
             message: SharedString::default(),
@@ -967,6 +969,15 @@ impl ItemScreen {
         self.safe_top = top;
         self.safe_bottom = bottom;
         cx.notify();
+    }
+
+    pub(crate) fn set_keyboard_occlusion(&mut self, bottom: Pixels, cx: &mut Context<Self>) {
+        if self.keyboard_occlusion != bottom {
+            self.keyboard_occlusion = bottom;
+            self.updates
+                .update(cx, |updates, cx| updates.reveal_input(cx));
+            cx.notify();
+        }
     }
 
     pub(crate) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2165,7 +2176,7 @@ impl ItemScreen {
             .size_full()
             .min_h_0()
             .pt(self.safe_top)
-            .pb(self.safe_bottom)
+            .pb(self.safe_bottom.max(self.keyboard_occlusion))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
@@ -2301,7 +2312,7 @@ impl Render for ItemScreen {
                 .size_full()
                 .min_h_0()
                 .pt(self.safe_top)
-                .pb(self.safe_bottom)
+                .pb(self.safe_bottom.max(self.keyboard_occlusion))
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
                 .child(self.updates.clone())
@@ -3751,6 +3762,38 @@ mod tests {
             file_id
         );
         assert!(fixture.drafts.borrow().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn mobile_composer_keeps_aa_above_keyboard_and_opens_the_shared_rich_pane(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, screen) = visit(cx, Fixture::new([Ok(snapshot())]));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.resize(size(px(390.), px(820.)));
+            window.bounds_changed(cx);
+            screen.update(cx, |screen, cx| screen.set_keyboard_occlusion(px(300.), cx));
+            window.click("mobile-item-write-update", cx);
+            window.render_frame(cx);
+            let aa = window.find("updates-formatting").bounds();
+            assert!(
+                aa.bottom() <= px(520.),
+                "Aa must remain above the visible keyboard edge: {aa:?}"
+            );
+            window.click("updates-formatting", cx);
+            window.render_frame(cx);
+            assert!(screen.read(cx).updates.read(cx).rich_composing());
+            assert!(window.find("mobile-rich-item").visible());
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            let toolbar = window.find("updates-format-bold").bounds();
+            assert!(
+                toolbar.top() < px(520.),
+                "Rich formatting must be reachable above the keyboard: {toolbar:?}"
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

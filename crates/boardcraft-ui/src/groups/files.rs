@@ -90,7 +90,7 @@ enum Work {
 /// `filePreviewPolicy.ts`: the content type wins, and because the wire keeps
 /// most files as `application/octet-stream` the filename extension is the
 /// normal fallback for text, databases and media.
-const MAX_PREVIEW_BYTES: u64 = 20 * 1024 * 1024;
+pub(crate) const MAX_PREVIEW_BYTES: u64 = 20 * 1024 * 1024;
 const TEXT_PREVIEW_BYTES: u64 = 1024 * 1024;
 const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 3.;

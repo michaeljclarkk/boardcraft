@@ -81,6 +81,7 @@ gpui_kit::assets::icon_assets!(
         BookOpen,
         MessageCircle,
         MessageSquare,
+        Mail,
         Flag,
         CircleQuestionMark,
         Play,
@@ -117,6 +118,8 @@ struct BoardView {
     workspace: Option<Entity<Workspace>>,
     workspace_events: Option<Subscription>,
     _window_bounds: Subscription,
+    _insets_monitor: Option<Task<()>>,
+    last_insets: Option<(f32, f32, f32)>,
     changes: Option<realtime::Changes>,
     development_reconnect_available: bool,
     logging_out: bool,
@@ -137,9 +140,11 @@ impl BoardView {
             login: None,
             workspace: None,
             workspace_events: None,
-            _window_bounds: cx.observe_window_bounds(window, |view, _, cx| {
-                view.refresh_safe_area(cx);
+            _window_bounds: cx.observe_window_bounds(window, |view, window, cx| {
+                view.refresh_safe_area(window, cx);
             }),
+            _insets_monitor: None,
+            last_insets: None,
             changes: None,
             development_reconnect_available: true,
             logging_out: false,
@@ -159,6 +164,22 @@ impl BoardView {
                 view.login = Some(Login::Denied);
             }
         }
+        // The pinned NativeActivity host does not publish WindowInsets/IME
+        // callbacks. Sample that OS geometry without repainting unchanged UI.
+        let executor = cx.background_executor().clone();
+        view._insets_monitor = Some(cx.spawn_in(window, async move |owner, cx| {
+            loop {
+                executor.timer(std::time::Duration::from_millis(100)).await;
+                if owner
+                    .update_in(cx, |view, window, cx| {
+                        view.refresh_safe_area(window, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
         view
     }
 
@@ -181,6 +202,7 @@ impl BoardView {
                 Session::new(transport.clone())
                     .with_file_picker(file_picker::pick)
                     .with_file_saver(|_, download| file_saver::save(download))
+                    .with_virtual_keyboard_request(gpui_mobile::show_keyboard)
                     .with_text_clipboard_writer(clipboard::write)
                     .with_rich_clipboard_writer(clipboard::write_rich)
                     .with_rich_clipboard_reader({
@@ -227,7 +249,8 @@ impl BoardView {
         );
         self.client = Some(client);
         self.workspace = Some(workspace);
-        self.refresh_safe_area(cx);
+        self.last_insets = None;
+        self.refresh_safe_area(window, cx);
         self.workspace_events = Some(events);
         self.login = None;
         self.message = "";
@@ -237,11 +260,19 @@ impl BoardView {
         cx.notify();
     }
 
-    fn refresh_safe_area(&self, cx: &mut Context<Self>) {
+    fn refresh_safe_area(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(workspace) = &self.workspace
-            && let Some((top, bottom)) = system_bar_insets()
+            && let Some((top, bottom, keyboard)) =
+                window_insets(f32::from(window.viewport_size().height))
         {
-            workspace.update(cx, |workspace, cx| workspace.set_safe_area(top, bottom, cx));
+            if self.last_insets == Some((top, bottom, keyboard)) {
+                return;
+            }
+            self.last_insets = Some((top, bottom, keyboard));
+            workspace.update(cx, |workspace, cx| {
+                workspace.set_safe_area(top, bottom, cx);
+                workspace.set_keyboard_occlusion(keyboard, cx);
+            });
         }
     }
 
@@ -404,103 +435,169 @@ fn try_open_external_url(url: &str) -> Result<bool, ()> {
     .map_err(|_| ())
 }
 
-/// Actual system-bar and cutout insets, excluding the keyboard. Framework
-/// dimension resources can describe a cutout that this window does not have.
-fn system_bar_insets() -> Option<(f32, f32)> {
-    use ::jni::{jni_sig, jni_str};
+/// Actual OS bar/cutout clearance and keyboard coverage of this drawable area.
+fn window_insets(viewport_height: f32) -> Option<(f32, f32, f32)> {
+    use ::jni::{JValue, jni_sig, jni_str};
     jni::with_env(|env| {
         let activity = jni::activity(env)?;
-        let result: ::jni::errors::Result<Option<(f32, f32)>> = env.with_local_frame(32, |env| {
-            let resources = env
-                .call_method(
-                    &activity,
-                    jni_str!("getResources"),
-                    jni_sig!("()Landroid/content/res/Resources;"),
-                    &[],
-                )?
-                .l()?;
-            let metrics = env
-                .call_method(
-                    &resources,
-                    jni_str!("getDisplayMetrics"),
-                    jni_sig!("()Landroid/util/DisplayMetrics;"),
-                    &[],
-                )?
-                .l()?;
-            let density: f32 = env
-                .get_field(&metrics, jni_str!("density"), jni_sig!("F"))?
-                .f()?;
-            if !density.is_finite() || density <= 0.0 {
-                return Ok(None);
-            }
-            let window = env
-                .call_method(
-                    &activity,
-                    jni_str!("getWindow"),
-                    jni_sig!("()Landroid/view/Window;"),
-                    &[],
-                )?
-                .l()?;
-            let decor = env
-                .call_method(
-                    &window,
-                    jni_str!("getDecorView"),
-                    jni_sig!("()Landroid/view/View;"),
-                    &[],
-                )?
-                .l()?;
-            let insets = env
-                .call_method(
-                    &decor,
-                    jni_str!("getRootWindowInsets"),
-                    jni_sig!("()Landroid/view/WindowInsets;"),
-                    &[],
-                )?
-                .l()?;
-            if insets.is_null() {
-                return Ok(None);
-            }
-            // These stable-inset APIs are available at the Android 29 minimum
-            // and exclude the IME from the board's system-bar clearance.
-            let mut top = env
-                .call_method(&insets, jni_str!("getStableInsetTop"), jni_sig!("()I"), &[])?
-                .i()?;
-            let mut bottom = env
-                .call_method(
-                    &insets,
-                    jni_str!("getStableInsetBottom"),
-                    jni_sig!("()I"),
-                    &[],
-                )?
-                .i()?;
-            let cutout = env
-                .call_method(
-                    &insets,
-                    jni_str!("getDisplayCutout"),
-                    jni_sig!("()Landroid/view/DisplayCutout;"),
-                    &[],
-                )?
-                .l()?;
-            if !cutout.is_null() {
-                top = top.max(
-                    env.call_method(&cutout, jni_str!("getSafeInsetTop"), jni_sig!("()I"), &[])?
-                        .i()?,
-                );
-                bottom = bottom.max(
-                    env.call_method(
-                        &cutout,
-                        jni_str!("getSafeInsetBottom"),
+        let result: ::jni::errors::Result<Option<(f32, f32, f32)>> =
+            env.with_local_frame(40, |env| {
+                let resources = env
+                    .call_method(
+                        &activity,
+                        jni_str!("getResources"),
+                        jni_sig!("()Landroid/content/res/Resources;"),
+                        &[],
+                    )?
+                    .l()?;
+                let metrics = env
+                    .call_method(
+                        &resources,
+                        jni_str!("getDisplayMetrics"),
+                        jni_sig!("()Landroid/util/DisplayMetrics;"),
+                        &[],
+                    )?
+                    .l()?;
+                let density: f32 = env
+                    .get_field(&metrics, jni_str!("density"), jni_sig!("F"))?
+                    .f()?;
+                if !density.is_finite() || density <= 0.0 {
+                    return Ok(None);
+                }
+                let window = env
+                    .call_method(
+                        &activity,
+                        jni_str!("getWindow"),
+                        jni_sig!("()Landroid/view/Window;"),
+                        &[],
+                    )?
+                    .l()?;
+                let decor = env
+                    .call_method(
+                        &window,
+                        jni_str!("getDecorView"),
+                        jni_sig!("()Landroid/view/View;"),
+                        &[],
+                    )?
+                    .l()?;
+                let insets = env
+                    .call_method(
+                        &decor,
+                        jni_str!("getRootWindowInsets"),
+                        jni_sig!("()Landroid/view/WindowInsets;"),
+                        &[],
+                    )?
+                    .l()?;
+                if insets.is_null() {
+                    return Ok(None);
+                }
+                // These stable-inset APIs are available at the Android 29 minimum
+                // and exclude the IME from the board's system-bar clearance.
+                let mut top = env
+                    .call_method(&insets, jni_str!("getStableInsetTop"), jni_sig!("()I"), &[])?
+                    .i()?;
+                let mut bottom = env
+                    .call_method(
+                        &insets,
+                        jni_str!("getStableInsetBottom"),
                         jni_sig!("()I"),
                         &[],
                     )?
-                    .i()?,
-                );
-            }
-            Ok(Some((
-                top.max(0) as f32 / density,
-                bottom.max(0) as f32 / density,
-            )))
-        });
+                    .i()?;
+                let cutout = env
+                    .call_method(
+                        &insets,
+                        jni_str!("getDisplayCutout"),
+                        jni_sig!("()Landroid/view/DisplayCutout;"),
+                        &[],
+                    )?
+                    .l()?;
+                if !cutout.is_null() {
+                    top = top.max(
+                        env.call_method(
+                            &cutout,
+                            jni_str!("getSafeInsetTop"),
+                            jni_sig!("()I"),
+                            &[],
+                        )?
+                        .i()?,
+                    );
+                    bottom = bottom.max(
+                        env.call_method(
+                            &cutout,
+                            jni_str!("getSafeInsetBottom"),
+                            jni_sig!("()I"),
+                            &[],
+                        )?
+                        .i()?,
+                    );
+                }
+                let api = env
+                    .get_static_field(
+                        jni_str!("android/os/Build$VERSION"),
+                        jni_str!("SDK_INT"),
+                        jni_sig!("I"),
+                    )?
+                    .i()?;
+                let keyboard_visible = if api >= 30 {
+                    let ime = env
+                        .call_static_method(
+                            jni_str!("android/view/WindowInsets$Type"),
+                            jni_str!("ime"),
+                            jni_sig!("()I"),
+                            &[],
+                        )?
+                        .i()?;
+                    env.call_method(
+                        &insets,
+                        jni_str!("isVisible"),
+                        jni_sig!("(I)Z"),
+                        &[JValue::Int(ime)],
+                    )?
+                    .z()?
+                } else {
+                    env.call_method(
+                        &insets,
+                        jni_str!("getSystemWindowInsetBottom"),
+                        jni_sig!("()I"),
+                        &[],
+                    )?
+                    .i()?
+                        > bottom
+                };
+                let keyboard = if keyboard_visible {
+                    let frame =
+                        env.new_object(jni_str!("android/graphics/Rect"), jni_sig!("()V"), &[])?;
+                    env.call_method(
+                        &decor,
+                        jni_str!("getWindowVisibleDisplayFrame"),
+                        jni_sig!("(Landroid/graphics/Rect;)V"),
+                        &[JValue::Object(&frame)],
+                    )?;
+                    let visible_bottom = env
+                        .get_field(&frame, jni_str!("bottom"), jni_sig!("I"))?
+                        .i()?;
+                    let location = env.new_int_array(2)?;
+                    env.call_method(
+                        &decor,
+                        jni_str!("getLocationOnScreen"),
+                        jni_sig!("([I)V"),
+                        &[JValue::Object(&location)],
+                    )?;
+                    let mut origin = [0; 2];
+                    env.get_int_array_region(&location, 0, &mut origin)?;
+                    // If Android already resized the surface, this is zero rather
+                    // than applying the IME height a second time.
+                    (viewport_height - (visible_bottom - origin[1]) as f32 / density).max(0.)
+                } else {
+                    0.
+                };
+                Ok(Some((
+                    top.max(0) as f32 / density,
+                    bottom.max(0) as f32 / density,
+                    keyboard,
+                )))
+            });
         if result.is_err() {
             env.exception_clear();
         }

@@ -102,6 +102,8 @@ impl DocumentText {
 struct Piece {
     bytes: Range<usize>,
     line: ShapedLine,
+    font_size: Pixels,
+    run: TextRun,
     origin: Point<Pixels>,
     height: Pixels,
     row_top: Pixels,
@@ -121,6 +123,87 @@ pub(super) struct Geometry {
 }
 
 impl Geometry {
+    pub(super) fn height(&self) -> Pixels {
+        self.height
+    }
+
+    pub(super) fn text_bounds(&self) -> Vec<Bounds<Pixels>> {
+        self.pieces
+            .iter()
+            .map(|piece| {
+                Bounds::new(
+                    self.bounds.origin + piece.origin,
+                    size(piece.line.width(), piece.height),
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn range_bounds(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        self.pieces
+            .iter()
+            .filter_map(|piece| {
+                let start = piece.bytes.start.max(range.start);
+                let end = piece.bytes.end.min(range.end);
+                if start >= end {
+                    return None;
+                }
+                let x = piece.line.x_for_index(start - piece.bytes.start);
+                let end_x = piece.line.x_for_index(end - piece.bytes.start);
+                Some(Bounds::new(
+                    self.bounds.origin + piece.origin + point(x, px(0.)),
+                    size(end_x - x, piece.height),
+                ))
+            })
+            .collect()
+    }
+
+    pub(super) fn selection_pieces(
+        &self,
+        text: &str,
+    ) -> Vec<(SharedString, Pixels, TextRun, Bounds<Pixels>)> {
+        self.pieces
+            .iter()
+            .map(|piece| {
+                (
+                    SharedString::from(text[piece.bytes.clone()].to_owned()),
+                    piece.font_size,
+                    piece.run.clone(),
+                    Bounds::new(
+                        self.bounds.origin + piece.origin,
+                        size(piece.line.width(), piece.height),
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn paint_background(&self, window: &mut Window, cx: &mut App) {
+        for piece in &self.pieces {
+            let _ = piece.line.paint_background(
+                self.bounds.origin + piece.origin,
+                piece.height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn paint_foreground(&self, window: &mut Window, cx: &mut App) {
+        for piece in &self.pieces {
+            let _ = piece.line.paint(
+                self.bounds.origin + piece.origin,
+                piece.height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+    }
+
     fn snap(&self, offset: usize, position: Point<Pixels>) -> usize {
         let (before, after) = if let Some(token) = self
             .tokens
@@ -195,7 +278,7 @@ impl Geometry {
         )
     }
 
-    fn caret(&self, offset: usize) -> Bounds<Pixels> {
+    pub(super) fn caret(&self, offset: usize) -> Bounds<Pixels> {
         if offset == self.length {
             return Bounds::new(
                 self.bounds.origin + self.tail,
@@ -225,7 +308,7 @@ impl Geometry {
         }
     }
 
-    fn selected(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+    pub(super) fn selected(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
         self.pieces
             .iter()
             .filter_map(|piece| {
@@ -243,6 +326,48 @@ impl Geometry {
             })
             .collect()
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ParagraphStyle {
+    pub font_size: Pixels,
+    pub bold: bool,
+    pub code: bool,
+    pub rtl: bool,
+    pub alignment: TextAlign,
+}
+
+pub(super) fn shape_text(
+    text: &str,
+    marks: &[Mark],
+    mentions: &[Mention],
+    style: ParagraphStyle,
+    width: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> Geometry {
+    ParagraphShape {
+        text,
+        marks,
+        mentions,
+        font_size: style.font_size,
+        bold: style.bold,
+        code: style.code,
+        rtl: style.rtl,
+        alignment: style.alignment,
+    }
+    .shape(width, window, cx)
+}
+
+struct ParagraphShape<'a> {
+    text: &'a str,
+    marks: &'a [Mark],
+    mentions: &'a [Mention],
+    font_size: Pixels,
+    bold: bool,
+    code: bool,
+    rtl: bool,
+    alignment: TextAlign,
 }
 
 #[derive(Clone)]
@@ -266,6 +391,26 @@ pub(super) struct Paragraph {
 
 impl Paragraph {
     fn shape(&self, width: Pixels, window: &mut Window, cx: &mut App) -> Geometry {
+        shape_text(
+            &self.text,
+            &self.marks,
+            &self.mentions,
+            ParagraphStyle {
+                font_size: self.font_size,
+                bold: self.bold,
+                code: self.code,
+                rtl: self.rtl,
+                alignment: self.alignment,
+            },
+            width,
+            window,
+            cx,
+        )
+    }
+}
+
+impl ParagraphShape<'_> {
+    fn shape(&self, width: Pixels, window: &mut Window, cx: &mut App) -> Geometry {
         let mut bounds = vec![0, self.text.len()];
         for mark in self
             .marks
@@ -274,7 +419,7 @@ impl Paragraph {
         {
             bounds.extend([mark.start, mark.end]);
         }
-        for mention in &self.mentions {
+        for mention in self.mentions {
             bounds.extend([mention.start, mention.end]);
         }
         let graphemes: Vec<_> = self
@@ -382,7 +527,7 @@ impl Paragraph {
             let line = window.text_system().shape_line(
                 SharedString::from(text.to_owned()),
                 font_size,
-                &[run],
+                &[run.clone()],
                 None,
             );
             let height = font_size * 1.5;
@@ -420,6 +565,11 @@ impl Paragraph {
                 row_height = row_height.max(height);
                 pieces.push(Piece {
                     bytes: range.start + fragment.start..range.start + fragment.end,
+                    font_size,
+                    run: TextRun {
+                        len: fragment.len(),
+                        ..run.clone()
+                    },
                     origin: point(x, y),
                     height,
                     line,
@@ -570,16 +720,7 @@ impl Element for Paragraph {
                 );
             }
         }
-        for piece in &geometry.pieces {
-            let _ = piece.line.paint_background(
-                bounds.origin + piece.origin,
-                piece.height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
-        }
+        geometry.paint_background(window, cx);
         if self.active || document_selected.is_some() {
             for selected in geometry.selected(
                 document_selected
@@ -589,16 +730,7 @@ impl Element for Paragraph {
                 window.paint_quad(gpui_kit::fill(selected, cx.theme().selection));
             }
         }
-        for piece in &geometry.pieces {
-            let _ = piece.line.paint(
-                bounds.origin + piece.origin,
-                piece.height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
-        }
+        geometry.paint_foreground(window, cx);
         if self.active
             && document_selected.is_none()
             && focused
@@ -739,6 +871,7 @@ impl Element for Paragraph {
                     input.focus(window, cx);
                 });
                 view.notify_document_selection(window, cx);
+                view.session.request_virtual_keyboard(window);
                 cx.notify();
             });
             cx.stop_propagation();

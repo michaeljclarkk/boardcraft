@@ -2155,7 +2155,7 @@ fn contains_inline_media(source: &str) -> bool {
     false
 }
 
-fn tag_end(source: &str) -> Option<usize> {
+pub(super) fn tag_end(source: &str) -> Option<usize> {
     let mut quote = None;
     source.char_indices().find_map(|(i, ch)| {
         if matches!(ch, '"' | '\'') {

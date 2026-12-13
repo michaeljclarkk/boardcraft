@@ -89,6 +89,12 @@ opt-level = 3
 [profile.dev.package.wgpu-types]
 debug-assertions = false
 
+# accesskit_android 0.7.5 computes signed text-change indexes by subtracting
+# from a UTF-16 usize length before casting. Empty text needs the same wrapping
+# arithmetic as its release build, including on a native file-picker return.
+[profile.dev.package.accesskit_android]
+overflow-checks = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
