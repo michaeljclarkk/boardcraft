@@ -4,7 +4,7 @@
 /.rustday/
 /.private/
 /plan/
-/.opencode/opencode.jsonc
+/.opencode/
 /LOCAL-REFERENCE.md
 .env
 .env.*
