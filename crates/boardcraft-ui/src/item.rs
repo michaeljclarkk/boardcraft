@@ -13,7 +13,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window,
     base::Disableable,
     component::{
-        ActiveTheme, Placement, Sizable, WindowExt,
+        ActiveTheme, Icon, Placement, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
         menu::{DropdownMenu, PopupMenuItem},
@@ -799,7 +799,6 @@ impl ItemScreen {
             error: None,
         }];
         self.files_loaded = false;
-        self.file_error = None;
         let (session, board, item) = (self.session.clone(), self.board, self.item);
         let executor = cx.background_executor().clone();
         self.files_request = Some(cx.spawn_in(window, async move |screen, cx| {
@@ -951,8 +950,8 @@ impl ItemScreen {
             let _ = screen.update_in(cx, |screen, window, cx| {
                 screen.uploading = false;
                 screen.file_upload = None;
-                screen.file_error = failure.map(SharedString::from);
                 screen.load_files(window, cx);
+                screen.file_error = failure.map(SharedString::from);
                 screen.reload(window, cx);
                 cx.notify();
             });
@@ -1692,6 +1691,95 @@ impl ItemScreen {
             .sum();
         if self.files_loaded && total == 0 && self.files.iter().all(|group| group.error.is_none()) {
             let first = self.files_columns().first().map(|(column, _)| *column);
+            if self.desktop || self.updates.read(cx).rich_composing() {
+                let disabled = !can_edit || first.is_none() || self.uploading;
+                let limit = boardcraft_mobile_edit_client::MAXIMUM_FILE_BYTES / 1024 / 1024;
+                let description: SharedString =
+                    format!("Upload files from your computer · up to {limit} MiB").into();
+                return div()
+                    .id("mobile-item-files-empty")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .children(self.file_error.as_ref().map(|error| {
+                        div()
+                            .id("mobile-item-files-error")
+                            .role(Role::Alert)
+                            .aria_label(error.clone())
+                            .test_support()
+                            .text_size(px(13.))
+                            .text_color(cx.theme().danger)
+                            .child(error.clone())
+                    }))
+                    .child(
+                        div().flex().mt(px(10.)).mb(px(16.)).child(
+                            Button::new("item-files-upload")
+                                .primary()
+                                .small()
+                                .h(px(32.))
+                                .icon(gpui_kit::assets::IconName::Paperclip)
+                                .label("Upload file")
+                                .disabled(disabled)
+                                .on_click(cx.listener(move |screen, _, window, cx| {
+                                    if let Some(column) = first {
+                                        screen.upload_to_column(column, window, cx);
+                                    }
+                                })),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .py(px(65.))
+                            .px(px(20.))
+                            .text_color(cx.theme().foreground)
+                            .child(
+                                div().flex().justify_center().w(px(130.)).h(px(100.)).child(
+                                    Icon::new(gpui_kit::assets::IconName::File).size(px(32.)),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .id("mobile-item-files-title")
+                                    .test_support()
+                                    .aria_label("No files yet")
+                                    .mt(px(30.))
+                                    .text_size(px(18.))
+                                    .line_height(px(27.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_center()
+                                    .child("No files yet"),
+                            )
+                            .child(
+                                div()
+                                    .id("mobile-item-files-body")
+                                    .test_support()
+                                    .aria_label(description.clone())
+                                    .my(px(14.))
+                                    .text_size(px(14.))
+                                    .line_height(px(21.))
+                                    .text_center()
+                                    .child(description),
+                            )
+                            .child(
+                                Button::new("mobile-item-files-add")
+                                    .ghost()
+                                    .h(px(21.))
+                                    .px(px(6.))
+                                    .py_0()
+                                    .label("Add file")
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(move |screen, _, window, cx| {
+                                        if let Some(column) = first {
+                                            screen.upload_to_column(column, window, cx);
+                                        }
+                                    })),
+                            ),
+                    )
+                    .into_any_element();
+            }
             return div()
                 .id("mobile-item-files-empty")
                 .test_support()
@@ -1701,6 +1789,16 @@ impl ItemScreen {
                 .gap(px(8.))
                 .py(px(40.))
                 .px(px(8.))
+                .children(self.file_error.as_ref().map(|error| {
+                    div()
+                        .id("mobile-item-files-error")
+                        .role(Role::Alert)
+                        .aria_label(error.clone())
+                        .test_support()
+                        .text_size(px(13.))
+                        .text_color(cx.theme().danger)
+                        .child(error.clone())
+                }))
                 .children(
                     (!self.desktop && !self.updates.read(cx).rich_composing())
                         .then(|| self.files_empty_image.as_ref())
@@ -3229,6 +3327,140 @@ mod tests {
 
     fn field_id(id: u128) -> String {
         format!("mobile-item-value-{}", Uuid::from_u128(id))
+    }
+
+    #[gpui_kit::test]
+    fn files_empty_presentation_keeps_native_copy_and_shared_pane_controls(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let (window, screen) = visit(cx, fixture);
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("mobile-item-tab-files", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("mobile-item-files-title").label(),
+                Some(FILES_EMPTY_TITLE)
+            );
+            assert_eq!(
+                window.find("mobile-item-files-body").label(),
+                Some(FILES_EMPTY_BODY)
+            );
+            assert!(window.try_find("item-files-upload").is_none());
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.click("desktop-item-files", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("mobile-item-files-title").label(),
+                Some("No files yet")
+            );
+            assert_eq!(
+                window.find("mobile-item-files-body").label(),
+                Some("Upload files from your computer · up to 10 MiB")
+            );
+            assert_ne!(window.find("item-files-upload").disabled(), Some(true));
+            assert_ne!(window.find("mobile-item-files-add").disabled(), Some(true));
+            screen.update(cx, |screen, cx| {
+                screen.uploading = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("item-files-upload").disabled(), Some(true));
+            assert_eq!(window.find("mobile-item-files-add").disabled(), Some(true));
+            screen.update(cx, |screen, cx| {
+                screen.uploading = false;
+                screen.preview.as_mut().unwrap().can_edit = false;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("item-files-upload").disabled(), Some(true));
+            assert_eq!(window.find("mobile-item-files-add").disabled(), Some(true));
+            screen.update(cx, |screen, cx| {
+                let preview = screen.preview.as_mut().unwrap();
+                preview.can_edit = true;
+                preview
+                    .columns
+                    .columns
+                    .retain(|column| column.kind != ColumnKind::Files);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("item-files-upload").disabled(), Some(true));
+            assert_eq!(window.find("mobile-item-files-add").disabled(), Some(true));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn files_empty_upload_entries_share_picker_failure_and_cancel_recovery(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let (window, screen) = visit(cx, fixture.clone());
+        cx.run_until_parked();
+        let picks = Rc::new(Cell::new(0));
+        let picker_calls = picks.clone();
+        let session = Session::new(Rc::new(fixture.clone())).with_file_picker(move |_, _| {
+            let count = picker_calls.get() + 1;
+            picker_calls.set(count);
+            Box::pin(async move {
+                if count == 1 {
+                    Err("The file picker could not open. Try again.".into())
+                } else {
+                    Ok(None)
+                }
+            })
+        });
+        cx.update_window(window, |_, window, cx| {
+            screen.update(cx, |screen, cx| {
+                screen.session = session;
+                screen.use_desktop_drawer(cx);
+            });
+            window.click("desktop-item-files", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.click("item-files-upload", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(picks.get(), 1);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("mobile-item-files-error").label(),
+                Some("The file picker could not open. Try again.")
+            );
+            assert!(window.find("mobile-item-files-empty").visible());
+            window.click("mobile-item-files-add", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(picks.get(), 2);
+        assert!(fixture.files.borrow().is_empty());
+        assert!(fixture.posted.borrow().is_empty());
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("mobile-item-files-error").is_none());
+            assert!(!screen.read(cx).uploading);
+            assert_eq!(
+                window.find("mobile-item-files-title").label(),
+                Some("No files yet")
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

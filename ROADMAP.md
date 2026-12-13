@@ -30,6 +30,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-13 — Files empty state on Windows and Chrome
+
+Shared desktop/rich Files empty state now follows live reference app's controls, icon and wording; native mobile keeps its conditional presentation. Two focused GPUI Kit checks, formatting and Windows/browser builds pass. Terra verifies final Windows and hard-reloaded Chrome, with body-relative positions within approximately 3px in the same-size browser comparison. Existing empty fixture differs from the protected matched item. USB phone is disconnected; local Reference/emulator stay off. Files remains **80%**; no-column gallery upload and Android observation remain gaps. The Owner's three posts/images and native Aa were untouched. Concurrent sessions: `/root/files_ui`, `/root/files_computer_use`. [Results](docs/workflows.md#2026-12-13--files-empty-state-on-windows-and-chrome).
+
 ### 2026-12-13 — Files and Updates validation on the second PC
 
 **Files70 →80%, verified session target.** Final Windows122,501,632 bytes, Chrome WASM101,921,474 bytes and signed ARM64 APK294,720,059 bytes run the same shared Rust item screen. Accepted Huge text, blank3x3 table cells and owned inline images render; image/text previews and PC physical Edit/Undo/Cancel pass. Phone Aa remains above the keyboard, caret taps reopen it without tab refresh, and Return/typing works above and below inline media. Owner evidence and Terra Computer Use both inform the fix. Retained input now registers outside scroll-clipped paragraphs, shared caret reveal follows selection, and Android supplies only insets/OS keyboard operations. Pinned accesskit_android empty-text debug overflow is handled through its existing package profile; no dependency/version/SDK patch or second UI.
