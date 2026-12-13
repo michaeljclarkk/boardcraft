@@ -30,6 +30,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-13 — Activity empty-state caption spacing
+
+Removed one redundant shared margin after live comparison found an 8px caption gap. Focused Activity GPUI check, formatting and Windows/browser builds pass; Terra confirms both clients and Chrome's caption moves up 8px to within approximately 1px of source spacing. Notice wording was already correct for the different import branches. Files remains **80%**; Android USB is disconnected. Owner content/Aa remain untouched; local Reference/emulator stay off. Concurrent sessions: `/root/files_ui`, `/root/files_computer_use`. [Results](docs/workflows.md#2026-12-13--activity-empty-state-caption-spacing).
+
 ### 2026-12-13 — Files empty state on Windows and Chrome
 
 Shared desktop/rich Files empty state now follows live reference app's controls, icon and wording; native mobile keeps its conditional presentation. Two focused GPUI Kit checks, formatting and Windows/browser builds pass. Terra verifies final Windows and hard-reloaded Chrome, with body-relative positions within approximately 3px in the same-size browser comparison. Existing empty fixture differs from the protected matched item. USB phone is disconnected; local Reference/emulator stay off. Files remains **80%**; no-column gallery upload and Android observation remain gaps. The Owner's three posts/images and native Aa were untouched. Concurrent sessions: `/root/files_ui`, `/root/files_computer_use`. [Results](docs/workflows.md#2026-12-13--files-empty-state-on-windows-and-chrome).

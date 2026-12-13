@@ -241,8 +241,7 @@ impl Render for Activity {
                             })
                             .text_size(px(18.))
                             .font_weight(gpui_kit::FontWeight::BOLD)
-                            .mt(px(26.))
-                            .mb(px(8.)),
+                            .mt(px(26.)),
                         )
                         .child(
                             Label::new(if self.term.is_empty() {
