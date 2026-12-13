@@ -15,3 +15,5 @@
 OWNER_NOTES_FOR_AGENTS
 scripts/
 out/
+/opencode.json
+/.cargo/config.toml
