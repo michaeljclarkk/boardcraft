@@ -2,7 +2,7 @@
 use boardcraft_mobile_edit_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     ChartReport, ColumnSaveError, ColumnState, ColumnTable, CreateColumn, CreateKanbanItem,
-    EditError, FileEntry, FilePage, GroupSelection, MAXIMUM_FILE_BYTES, MainTableGroup,
+    EditError, FileEntry, FilePage, GroupSelection, MAXIMUM_STORED_FILE_BYTES, MainTableGroup,
     MainTableRead, MapQuery, MapReport, NameEdit, RangeSelection, RecoveryRequest,
     RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SaveMapView,
     SaveVisualView, SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable,
@@ -777,7 +777,7 @@ async fn binary_request_with_decoder<E: From<EditError>>(
             return Err(EditError::Transport.into());
         }
         let bytes = response_bytes(&response, limit).await?;
-        if bytes.is_empty() {
+        if bytes.is_empty() && response_type != "application/octet-stream" {
             return Err(EditError::Transport.into());
         }
         Ok(bytes)
@@ -848,7 +848,7 @@ pub(super) async fn read_item_file(
         "GET",
         &format!("/navigation/item-files/{board}/{item}/{file}"),
         None,
-        MAXIMUM_FILE_BYTES as usize,
+        MAXIMUM_STORED_FILE_BYTES as usize,
         executor,
     )
     .await
@@ -1053,7 +1053,7 @@ pub(super) async fn read_file(
         "GET",
         &format!("/navigation/files/{board}/{column}/{item}/{file}"),
         None,
-        MAXIMUM_FILE_BYTES as usize,
+        MAXIMUM_STORED_FILE_BYTES as usize,
         executor,
     )
     .await

@@ -850,6 +850,22 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0084_active_child_order.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (84)", &[])?;
     }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=85", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0085_file_capacity.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (85)", &[])?;
+    }
+    if tx
+        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=86", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!(
+            "../migrations/0086_historical_update_body.sql"
+        ))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (86)", &[])?;
+    }
     tx.commit()
 }
 

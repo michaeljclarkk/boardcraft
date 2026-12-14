@@ -23,8 +23,8 @@ pub use conversations::{
 };
 pub mod gql;
 pub use files::{
-    FILE_PAGE_SIZE, FileEntry, FilePage, MAXIMUM_FILE_BYTES, RemoveColumnFile, UploadColumnFile,
-    UploadItemFile,
+    FILE_PAGE_SIZE, FileEntry, FilePage, MAXIMUM_FILE_BYTES, MAXIMUM_STORED_FILE_BYTES,
+    RemoveColumnFile, UploadColumnFile, UploadItemFile,
 };
 mod connections;
 mod global_search;

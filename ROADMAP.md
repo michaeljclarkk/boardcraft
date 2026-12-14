@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-14 — Owner-directed live copy and file capacity
+
+The shared Rust picker, upload validation, store constraints and native/browser downloads admit 500 MiB; previews keep their independent decode limits. UI subagent session `/root/existing_file_ui` and cross-platform session `/root/existing_file_platforms` ran concurrently. Locked Windows/server and WebAssembly builds pass, as do five file-client checks, the composer check, GPUI picker admission/retention and preview-limit checks. An actual 11 MiB upload/download returned matching SHA-256. Android was not built or observed for this owner-directed data operation; no parity percentages change.
+
 ### 2026-12-14 — Main table deep scrolling
 
 Software Development on Windows showed only placeholders immediately after a halfway scrollbar drag and populated cells by the 2.9-second sample. The shared table now uses ordered titles and parent positions from the authorized structure, prioritizes destination pages during a jump and inserts arriving slices without copying the whole group. Locked Windows and host development build passed. UI session `/root/scroll_ui` and transport session `/root/scroll_transport` both ran. No percentage change.

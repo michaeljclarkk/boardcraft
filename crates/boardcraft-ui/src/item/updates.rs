@@ -2658,8 +2658,9 @@ impl Updates {
                         }
                         Ok(_) => {
                             failure = Some(format!(
-                                "{} must be between 1 byte and 10 MiB.",
-                                file.name()
+                                "{} must be between 1 byte and {} MiB.",
+                                file.name(),
+                                MAXIMUM_FILE_BYTES / 1024 / 1024
                             ));
                             break;
                         }
@@ -2722,8 +2723,12 @@ impl Updates {
                     || next.iter().map(|file| file.size).sum::<u64>()
                         > POST_ATTACHMENTS_LIMIT as u64
                 {
-                    view.error =
-                        Some("Attach up to 20 files, 10 MiB each and 50 MiB in total.".into());
+                    view.error = Some(format!(
+                        "Attach up to {} files, {} MiB each and {} MiB in total.",
+                        MAX_POST_ATTACHMENTS,
+                        MAXIMUM_FILE_BYTES / 1024 / 1024,
+                        POST_ATTACHMENTS_LIMIT / 1024 / 1024
+                    ));
                     cx.notify();
                     return;
                 }

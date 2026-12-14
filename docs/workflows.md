@@ -2,6 +2,16 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+## 2026-12-14 — Live copy and 500 MiB files
+
+| Check | Result and limits |
+| --- | --- |
+| Source API reads | 41 readable boards; 34,099 items, 42,209 updates and 11,614 declared attachments. Source catalog contains 55 active boards in deleted workspaces that native reads refuse, plus three deleted boards excluded from the copy. No source writes. Captures are taken over time, without transaction snapshot guarantees. |
+| Destination metadata | Separate pgrust database committed 41 boards, 34,099 items, 309,335 cells, 42,209 updates and 111 saved views. All saved settings deserialize. IDs and references translated where schemas differ; account passwords, provider secrets and inaccessible source records are not copied. Seven source reactions with empty types remain only in the private capture. |
+| Attachment integrity | All 11,614 files, 9,058,927,723 bytes, imported with zero absent/incomplete. Every database SHA-256 matches the downloaded bytes. Actual local HTTP downloads of the largest file (337,683,543 bytes) and the empty source file return HTTP 200 with matching digests. Original local database retained separately; normal local database name now selects the copy. |
+| File capacity | Shared picker, client/store admission and native/browser download cap 500 MiB. Composer attachment total 500 MiB, count 20. Preview decode limits unchanged. Empty stored source files are preserved; upload drafts still require content. Actual 11 MiB upload and download returned identical SHA-256; client file checks 5/5, composer 1/1, GPUI lazy-picker/retention 1/1 and preview-limit 1/1 pass. Windows/server and WebAssembly builds pass. |
+| API limits | Source configuration: 120 requests/minute per actor, four concurrent requests, no queue; observed 429 with Retry-After 60. Batched 32 item reads per GraphQL request worked. Detailed capture: 435 requests, 410 HTTP 200, 25 HTTP 429, median 450 ms, P95 688 ms; largest batch response 1,711,708 bytes. This is a measured batch size, not a discovered maximum. Deep recursive settings selection was rejected by coordinate-cycle depth validation. Native parent/subitem pages 100; item details 100 posts/200 files; team take at most 100 (200 rejected). Post ZIP route caps 100 files/100 MiB. |
+| Shared ownership and observations | UI session `/root/existing_file_ui`; cross-platform session `/root/existing_file_platforms`. Shared screen implementation retained; platform work changes browser transport bounds and audits lazy Windows/browser/Android readers. Android not built or observed; no parity percentage credit. Windows Computer Use shows copied Software Development rows/statuses/views; some People cells show IDs although names and references exist in the database. Chrome reaches sign-in; authenticated browser workflows and Android remain unobserved. |
 ## 2026-12-14 — Main table deep scrolling
 
 | Action | Observation | Scope |

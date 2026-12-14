@@ -1436,7 +1436,8 @@ pub fn apply_snapshot(
                 continue;
             };
             let name = text(asset, "name");
-            if content.is_empty() || content.len() > 10 * 1024 * 1024 || name.is_empty() {
+            if content.is_empty() || content.len() > super::files::MAXIMUM_BYTES || name.is_empty()
+            {
                 continue;
             }
             let file = stable(import, "file", &format!("{}:{id}", text(source, "id")));

@@ -3,7 +3,7 @@ use crate::{BoardId, ItemId};
 use postgres::{GenericClient, Transaction};
 use uuid::Uuid;
 
-const MAXIMUM_BYTES: usize = 10 * 1024 * 1024;
+pub(super) const MAXIMUM_BYTES: usize = 500 * 1024 * 1024;
 const PAGE_SIZE: usize = 50;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

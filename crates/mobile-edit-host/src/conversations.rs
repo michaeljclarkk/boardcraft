@@ -88,7 +88,10 @@ pub(super) fn route(
             }
         }
         (Method::Post, None) if query.is_empty() => {
-            let input: SavePost = crate::read_json_limit(req, 224 * 1024 * 1024)?;
+            let input: SavePost = crate::read_json_limit(
+                req,
+                boardcraft_mobile_edit_client::POST_ATTACHMENTS_LIMIT as u64 * 4 + 24 * 1024 * 1024,
+            )?;
             input.validate().map_err(|error| match error {
                 boardcraft_mobile_edit_client::EditError::PostContent(reason) => {
                     use boardcraft_mobile_edit_client::PostContentError as P;

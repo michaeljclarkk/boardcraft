@@ -4,8 +4,8 @@ use crate::media::{
     self, AudioClip, AudioPhase, AudioSession, VideoClip, VideoPhase, VideoReader, VideoSession,
 };
 use boardcraft_mobile_edit_client::{
-    CellValue, ColumnKind, ColumnTable, FileEntry, FilePage, RemoveColumnFile, TypedCell,
-    UploadColumnFile,
+    CellValue, ColumnKind, ColumnTable, FileEntry, FilePage, MAXIMUM_FILE_BYTES as MAX_FILE_BYTES,
+    RemoveColumnFile, TypedCell, UploadColumnFile,
 };
 use gpui_kit::{
     AnyElement, Bounds, FontWeight, Image, ImageFormat, ImageSource, KeyDownEvent, LongPressEvent,
@@ -33,7 +33,6 @@ use pdf_text::{PdfMatch, PdfTextPage, extract_pdf_text, find_pdf_matches, rotate
 
 const PAGE_SIZE: u32 = 50;
 const MAX_PENDING: usize = 50;
-const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const STORAGE_ERROR: &str =
     "Keep this dialog open until the selected files are uploaded; draft storage is unavailable.";
 
@@ -1448,13 +1447,15 @@ impl FilesCell {
         self.open
     }
     fn fail(&mut self, error: EditError, cx: &mut Context<Self>) {
-        self.error = Some(
+        self.error = Some(if error == EditError::InvalidDraft {
+            format!(
+                "The file was rejected. Use a file of up to {} MiB and try again.",
+                MAX_FILE_BYTES / 1024 / 1024
+            )
+        } else {
             match error {
                 EditError::Conflict => {
                     "This item or column changed. Reload files, then retry your retained selection."
-                }
-                EditError::InvalidDraft => {
-                    "The file was rejected. Use a file of up to 10 MiB and try again."
                 }
                 EditError::Missing => {
                     "This file, item or column is unavailable. Your pending selection is retained."
@@ -1470,8 +1471,8 @@ impl FilesCell {
                 }
                 _ => "The files could not be loaded or changed. Check your connection and retry.",
             }
-            .into(),
-        );
+            .into()
+        });
         if matches!(
             error,
             EditError::PermissionDenied | EditError::SessionRejected
@@ -2592,7 +2593,7 @@ impl FilesCell {
         self.request = Some(cx.spawn_in(w, async move |cell, cx| {
             for selected in files {
                 if selected.size > MAX_FILE_BYTES {
-                    let _ = cell.update_in(cx, |cell, _, cx| { cell.error = Some(format!("{} exceeds the 10 MiB file limit. Your remaining selection is retained.", selected.name)); cx.notify(); });
+                    let _ = cell.update_in(cx, |cell, _, cx| { cell.error = Some(format!("{} exceeds the {} MiB file limit. Your remaining selection is retained.", selected.name, MAX_FILE_BYTES / 1024 / 1024)); cx.notify(); });
                     break;
                 }
                 // Read current revisions before *each* independent upload, including retries.
@@ -2602,7 +2603,7 @@ impl FilesCell {
                 };
                 let bytes = match selected.selected.as_ref().expect("ready selection").read().await {
                     Ok(bytes) if bytes.len() as u64 == selected.size && bytes.len() as u64 <= MAX_FILE_BYTES => bytes,
-                    Ok(_) => { let _ = cell.update_in(cx, |cell, _, cx| { cell.error = Some("A selected file changed or exceeds 10 MiB. Reselect it before uploading.".into()); cx.notify(); }); break; }
+                    Ok(_) => { let _ = cell.update_in(cx, |cell, _, cx| { cell.error = Some(format!("A selected file changed or exceeds {} MiB. Reselect it before uploading.", MAX_FILE_BYTES / 1024 / 1024)); cx.notify(); }); break; }
                     Err(error) => { let _ = cell.update_in(cx, |cell, _, cx| { cell.error = Some(error); cx.notify(); }); break; }
                 };
                 let Some(column_revision) = current.column_revision else {
@@ -6067,7 +6068,7 @@ impl FilesCell {
                 .child(Button::new("column-files-select").label(if self.work == Work::Picking { "Selecting files…" } else { "Select files for this column" }).accessibility_label("Select files for this column").disabled(busy || !self.loaded)
                     .when(touch, |button| button.min_h(rems(2.75)))
                     .on_click(cx.listener(|cell, _, w, cx| cell.pick(w, cx))))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Up to 10 MiB per file. Each completed file is saved independently; remaining selections are retained for retry."));
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("Up to {} MiB per file. Each completed file is saved independently; remaining selections are retained for retry.", MAX_FILE_BYTES / 1024 / 1024)));
             for file in &self.pending_files {
                 upload = upload.child(
                     div()
@@ -6429,7 +6430,7 @@ mod tests {
         let read_count = reads.clone();
         send.send(Ok(Some(vec![session::SelectedFile::new(
             "retained.txt".into(),
-            3,
+            MAX_FILE_BYTES,
             move || {
                 read_count.set(read_count.get() + 1);
                 Box::pin(async { Ok(b"abc".to_vec()) })
@@ -6456,6 +6457,32 @@ mod tests {
             // No bytes read when the required revision read failed.
             assert_eq!(reads.get(), 0);
             assert_eq!(cell.read(cx).pending_files.len(), 1);
+            assert_eq!(
+                w.find("column-files-error").label(),
+                Some("The server could not be reached. Retry when the connection is restored."),
+                "A file at the shared limit reaches the revision read without allocating its bytes"
+            );
+            cell.update(cx, |cell, cx| {
+                cell.pending_files[0].size = MAX_FILE_BYTES + 1;
+                cell.upload(w, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(reads.get(), 0);
+            assert_eq!(cell.read(cx).pending_files.len(), 1);
+            assert_eq!(
+                w.find("column-files-error").label(),
+                Some(
+                    format!(
+                        "retained.txt exceeds the {} MiB file limit. Your remaining selection is retained.",
+                        MAX_FILE_BYTES / 1024 / 1024
+                    )
+                    .as_str()
+                )
+            );
             w.click("column-files-discard", cx);
             assert!(cell.read(cx).pending_files.is_empty());
         })

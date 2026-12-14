@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 pub const POST_PAGE_SIZE: u32 = 100;
 pub const POST_BODY_LIMIT: usize = 100_000;
-pub const POST_ATTACHMENTS_LIMIT: usize = 50 * 1024 * 1024;
+pub const POST_ATTACHMENTS_LIMIT: usize = crate::MAXIMUM_FILE_BYTES as usize;
 pub const MAX_POST_ATTACHMENTS: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,24 +462,26 @@ mod tests {
             post.attachments.push(PostAttachment {
                 id: Uuid::from_u128(id),
                 name: "file.bin".into(),
-                content: vec![255; crate::MAXIMUM_FILE_BYTES as usize],
+                content: vec![255; 11 * 1024 * 1024],
             });
         }
         assert!(
             post.validate().is_ok(),
-            "five10MiB files equal the reference50MiB total"
+            "attachments above the former per-file and total limits are supported"
         );
-        post.attachments.push(PostAttachment {
-            id: Uuid::from_u128(7),
-            name: "overflow.bin".into(),
-            content: vec![1],
-        });
+        for id in 7..23 {
+            post.attachments.push(PostAttachment {
+                id: Uuid::from_u128(id),
+                name: "overflow.bin".into(),
+                content: vec![1],
+            });
+        }
         assert_eq!(post.validate(), Err(crate::EditError::InvalidDraft));
         post.attachments.clear();
         post.attachments.push(PostAttachment {
             id: Uuid::from_u128(2),
-            name: "too-large.bin".into(),
-            content: vec![1; crate::MAXIMUM_FILE_BYTES as usize + 1],
+            name: "empty.bin".into(),
+            content: Vec::new(),
         });
         assert_eq!(post.validate(), Err(crate::EditError::InvalidDraft));
         post.attachments.clear();

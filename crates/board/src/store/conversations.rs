@@ -342,7 +342,7 @@ pub fn save(
             .iter()
             .map(|file| file.content.len() as u64)
             .sum::<u64>()
-            > 50 * 1024 * 1024
+            > super::files::MAXIMUM_BYTES as u64
     {
         return Err(ConversationError::Invalid);
     }
@@ -483,7 +483,7 @@ pub fn save(
                 .iter()
                 .map(|(file, _)| file.content.len() as u64)
                 .sum::<u64>()
-            > 50 * 1024 * 1024
+            > super::files::MAXIMUM_BYTES as u64
     {
         return Err(ConversationError::Invalid);
     }

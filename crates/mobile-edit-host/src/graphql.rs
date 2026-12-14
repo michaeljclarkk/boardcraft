@@ -3143,7 +3143,10 @@ fn read_request(
     {
         return Err(415);
     }
-    let body = crate::read_body(req, 224 * 1024 * 1024)?;
+    let body = crate::read_body(
+        req,
+        boardcraft_mobile_edit_client::POST_ATTACHMENTS_LIMIT as u64 * 4 + 24 * 1024 * 1024,
+    )?;
     let request: GraphQLRequest<DefaultScalarValue> =
         serde_json::from_slice(&body).map_err(|_| {
             if body.len() > 1024 * 1024 {

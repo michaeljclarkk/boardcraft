@@ -3,7 +3,8 @@ use crate::EditError;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const MAXIMUM_FILE_BYTES: u64 = 10 * 1024 * 1024;
+pub const MAXIMUM_FILE_BYTES: u64 = 500 * 1024 * 1024;
+pub const MAXIMUM_STORED_FILE_BYTES: u64 = MAXIMUM_FILE_BYTES;
 pub const FILE_PAGE_SIZE: u32 = 50;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,29 +50,33 @@ impl FileEntry {
     pub fn checked(self) -> Result<Self, EditError> {
         if self.id.is_nil()
             || self.owner_id.is_nil()
-            || self.size == 0
-            || self.size > MAXIMUM_FILE_BYTES
+            || self.size > MAXIMUM_STORED_FILE_BYTES
             || self.name.trim().is_empty()
             || self.name.encode_utf16().count() > 240
             || self.name.contains(['\r', '\n', '\0', '/', '\\'])
             || self.created_at.is_empty()
-            || !matches!(
-                self.content_type.as_str(),
-                "image/png"
-                    | "image/jpeg"
-                    | "image/gif"
-                    | "image/webp"
-                    | "image/bmp"
-                    | "image/avif"
-                    | "application/pdf"
-                    | "application/x-litedb"
-                    | "application/octet-stream"
-            )
+            || !valid_content_type(&self.content_type)
         {
             return Err(EditError::Transport);
         }
         Ok(self)
     }
+}
+
+fn valid_content_type(value: &str) -> bool {
+    let token = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+    };
+    value.len() <= 255
+        && value.bytes().all(|byte| (32..127).contains(&byte))
+        && value
+            .split(';')
+            .next()
+            .and_then(|mime| mime.trim().split_once('/'))
+            .is_some_and(|(kind, subtype)| token(kind) && token(subtype))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,12 +446,9 @@ impl crate::EditClient {
         let bytes = response
             .body_mut()
             .with_config()
-            .limit(MAXIMUM_FILE_BYTES)
+            .limit(MAXIMUM_STORED_FILE_BYTES)
             .read_to_vec()
             .map_err(|_| EditError::Transport)?;
-        if bytes.is_empty() {
-            return Err(EditError::Transport);
-        }
         Ok(bytes)
     }
 }
@@ -454,6 +456,40 @@ impl crate::EditClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn existing_file_metadata_accepts_the_full_file_limit_and_source_media_types() {
+        let mut file = FileEntry::new(
+            Uuid::from_u128(4),
+            "recording.mp4".into(),
+            MAXIMUM_FILE_BYTES,
+            "video/mp4".into(),
+            Uuid::from_u128(5),
+            "2026-12-14T00:00:00Z".into(),
+            None,
+            true,
+        );
+        assert!(file.clone().checked().is_ok());
+        file.size = 0;
+        assert!(file.clone().checked().is_ok());
+        file.size = MAXIMUM_FILE_BYTES;
+        file.size += 1;
+        assert!(file.clone().checked().is_err());
+        file.size = 1;
+        file.content_type = "text/plain; charset=utf-8".into();
+        assert!(file.clone().checked().is_ok());
+        file.content_type = "text/plain\r\nInjected: value".into();
+        assert!(file.checked().is_err());
+    }
+
+    #[test]
+    fn uploads_above_the_previous_ten_mebibyte_limit_are_admitted() {
+        let content = vec![0; 11 * 1024 * 1024];
+        assert!(
+            UploadColumnFile::new(Uuid::from_u128(9), "large.bin".into(), content, 1, 1)
+                .validate()
+                .is_ok()
+        );
+    }
     #[test]
     fn item_files_require_real_optional_context_and_cannot_be_a_cell_page() {
         let board = Uuid::from_u128(91);
