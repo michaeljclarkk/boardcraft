@@ -60,7 +60,6 @@ fn database(dev: &Dev, args: &[OsString]) -> Result<()> {
         [op] if op == "stop" => postgres::stop(dev),
         [op, sep, bin, rest @ ..] if op == "exec" && sep == "--" => {
             let mut child = dev.command(bin)?;
-            crate::web_platform::prepare(&dev.root, dev.cargo_home().as_deref())?;
             postgres::scope(&mut child, &postgres::start(dev)?);
             launch(child.args(rest))
         }

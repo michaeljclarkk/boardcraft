@@ -12,8 +12,9 @@ pub use catalog::{
     select_view,
 };
 pub use query::table::{
-    TablePage, TableProjection, TableRangeSelection, TableRow, TableSelection, TableViewGroup,
-    TableViewQuery, table_group_selection, table_range_selection, table_structure, table_window,
+    PreparedTableRead, TablePage, TableProjection, TableRangeSelection, TableReadCache, TableRow,
+    TableSelection, TableViewGroup, TableViewQuery, table_group_selection, table_range_selection,
+    table_structure, table_window,
 };
 mod query;
 mod settings;

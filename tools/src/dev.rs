@@ -14,6 +14,17 @@ use std::{
 struct Settings {
     tool_home: Option<PathBuf>,
     postgres_bin: Option<PathBuf>,
+    #[serde(default)]
+    database_engine: DatabaseEngine,
+    pgrust_distro: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum DatabaseEngine {
+    #[default]
+    Pgrust,
+    Postgres,
 }
 
 pub(crate) struct Dev {
@@ -23,6 +34,20 @@ pub(crate) struct Dev {
 }
 
 impl Dev {
+    pub fn pgrust_distro(&self) -> Result<Option<&OsStr>> {
+        match self.settings.database_engine {
+            DatabaseEngine::Postgres => Ok(None),
+            DatabaseEngine::Pgrust => self
+                .settings
+                .pgrust_distro
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .map(OsStr::new)
+                .map(Some)
+                .context("Configure pgrustDistro in .private/dev.json for the migrated boardcraft-pgrust container"),
+        }
+    }
+
     pub fn cargo_home(&self) -> Option<PathBuf> {
         self.settings
             .tool_home
@@ -79,5 +104,41 @@ impl Dev {
             }
         }
         Ok(cmd)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn configured(json: &str) -> Dev {
+        Dev {
+            root: PathBuf::new(),
+            settings: serde_json::from_str(json).unwrap(),
+            path: OsString::new(),
+        }
+    }
+
+    #[test]
+    fn database_defaults_to_pgrust_without_silently_starting_postgres() {
+        assert!(configured("{}").pgrust_distro().is_err());
+        assert!(
+            configured(r#"{"pgrustDistro":" "}"#)
+                .pgrust_distro()
+                .is_err()
+        );
+        assert_eq!(
+            configured(r#"{"pgrustDistro":"Boardcraft-Docker"}"#)
+                .pgrust_distro()
+                .unwrap(),
+            Some(OsStr::new("Boardcraft-Docker"))
+        );
+        assert!(
+            configured(r#"{"databaseEngine":"postgres"}"#)
+                .pgrust_distro()
+                .unwrap()
+                .is_none()
+        );
+        assert!(serde_json::from_str::<Settings>(r#"{"databaseEngine":"typo"}"#).is_err());
     }
 }

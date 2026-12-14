@@ -1,6 +1,16 @@
 # Local development
 
-Run commands from the checkout root. On Windows use x64 MSVC Rust, Visual Studio's **Desktop development with C++** workload, a Windows SDK and CMake. Install Cargo via [rustup](https://rustup.rs/) and add `rustfmt` and `clippy`. Preparing the workspace uses Git, tar and (on a cache miss) curl. Database journeys need PostgreSQL 17 client/server binaries. See [browser viewer](#browser-viewer) for the web toolchain.
+Run commands from the checkout root. On Windows use x64 MSVC Rust, Visual Studio's **Desktop development with C++** workload, a Windows SDK and CMake. Install Cargo via [rustup](https://rustup.rs/) and add `rustfmt` and `clippy`. Preparing the workspace uses Git, tar and (on a cache miss) curl. The local database defaults to pgrust; PostgreSQL client binaries remain necessary for the helper and dump/restore. See [browser viewer](#browser-viewer) for the web toolchain.
+
+## Local pgrust database
+
+The owner activated the local migration on 2026-12-14. The installed runtime is `malisper/pgrust:v0.3`, pinned to digest `sha256:38bdddef1b14dd2aeb989630f9e1a22793bc4704b5321b3c0cdf8c9ec80655f6`. It reports PostgreSQL 18.6 compatibility. The v0.4-beta image rejects the application's nested `FOR SHARE` permission query; it is not the selected runtime. No Windows pgrust binary was produced: the native build fails on Unix networking, file, clock and random APIs.
+
+The existing `Boardcraft-Docker` WSL distribution runs container `boardcraft-pgrust`, with persistent volume `boardcraft-pgrust-data-v03` and loopback endpoint `127.0.0.1:55438`. Windows server and client remain native. In ignored `.private/dev.json`, retain `postgresBin` for client tools and configure `"databaseEngine": "pgrust"` and `"pgrustDistro": "Boardcraft-Docker"`. pgrust is the helper's default engine; it requires the configured, already-migrated container and never silently initializes a replacement PostgreSQL database. An explicit `"databaseEngine": "postgres"` selects the retained old cluster.
+
+The historical `postgres start|stop|exec` helper commands now operate on the selected engine. `start` keeps a hidden attached WSL process alive, verifies pgrust and the unprivileged application login, and logs startup under `%LOCALAPPDATA%/Rustday/postgres-dev/pgrust.log`. `exec` supplies both application and test database environment variables without putting credentials in argv. It does not prepare web dependencies; use `dev` or `prepare-web` when building them. Ignored `.env` selects the same pgrust endpoint for direct server runs.
+
+Both original databases and roles were logically migrated. Before application startup, all 50 user tables (78,522 rows), row-content checksums, sequences and large-object inventories matched. The original PostgreSQL 17 cluster remains intact at `%LOCALAPPDATA%/Rustday/postgres-dev/data`, port 55437, and is stopped. Private migration dumps remain in `.private/pgrust-migration`; do not commit them. [Validation and limits](workflows.md#2026-12-14--owner-directed-local-pgrust-migration).
 
 ## Persistent application development loop
 

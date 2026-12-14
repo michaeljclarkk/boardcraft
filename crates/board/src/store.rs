@@ -898,6 +898,7 @@ pub fn load_board(client: &mut Client, id: BoardId) -> Result<Option<Board>, Err
     }))
 }
 
+#[derive(Clone)]
 pub struct StoredItem {
     pub id: ItemId,
     pub title: String,
@@ -1148,6 +1149,7 @@ pub fn load_items(
     Ok(Some(items))
 }
 
+#[derive(Clone)]
 pub struct ItemGroup {
     pub collapsed: bool,
     pub revision: i64,

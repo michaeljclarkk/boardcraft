@@ -4,13 +4,13 @@ Owner decisions parked until an entry condition is met. These are **not** part o
 
 ## Move the database to pgrust
 
-**Status:** deferred — owner direction 2026-11-28.
+**Status:** local migration activated by the owner on 2026-12-14; shared deployment remains deferred. The local default is pgrust 0.3 after v0.4-beta rejected the existing board permission query. See the [runtime and migration details](development.md#local-pgrust-database) and [verification limits](workflows.md#2026-12-14--owner-directed-local-pgrust-migration). The criteria below concern shared deployment, not authorization for the owner's local experiment.
 
 **What:** run boardcraft against [pgrust](https://github.com/malisper/pgrust) instead of PostgreSQL, using the same SQL and wire protocol. Ideally no application code changes.
 
 **Why:** a Rust database with a faster analytical engine, without a second system.
 
-**Why not now:**
+**Why shared deployment remains deferred:**
 
 - pgrust is v0.4-beta; the project targets production readiness in Q1 2027.
 - Licence is AGPL-3.0. Confirm the network-use and distribution obligations before shipping it with boardcraft.
@@ -27,4 +27,4 @@ Owner decisions parked until an entry condition is met. These are **not** part o
 4. Verify backup/restore and a failed-save recovery on the new engine.
 5. Keep PostgreSQL as the rollback target until the engine has run clean for an agreed period.
 
-Do not add pgrust as a dependency, extension or build step before this is triggered.
+The local experiment adds no pgrust Cargo dependency or application packaging pipeline. Do not start shared deployment without owner direction.

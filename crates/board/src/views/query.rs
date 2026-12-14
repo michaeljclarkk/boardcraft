@@ -535,6 +535,7 @@ pub(super) struct Query<'a> {
     actor: Uuid,
     parameters: Vec<Box<dyn ToSql + Sync>>,
     pub(super) issues: Vec<String>,
+    pub(super) time_dependent: bool,
 }
 
 impl<'a> Query<'a> {
@@ -653,6 +654,7 @@ impl<'a> Query<'a> {
             actor,
             parameters: Vec::new(),
             issues: Vec::new(),
+            time_dependent: false,
         }
     }
     fn parameter<T: ToSql + Sync + 'static>(&mut self, value: T) -> String {
@@ -708,7 +710,10 @@ impl<'a> Query<'a> {
             "item_id"=>"COALESCE(NULLIF(i.source_id,''),i.id::text)".into(),
             "creation_log"=>"i.created_at".into(),
             "last_updated"=>"GREATEST(i.created_at,(SELECT max(a.occurred_at) FROM item_activity a WHERE a.board_id=i.board_id AND a.item_id=i.id AND a.field<>''))".into(),
-            "time_tracking"=>format!("(SELECT sum(EXTRACT(EPOCH FROM(COALESCE(t.ended_at,CURRENT_TIMESTAMP)-t.started_at))) FROM time_tracking_sessions t WHERE t.board_id=i.board_id AND t.item_id=i.id AND t.column_id={parameter})"),
+            "time_tracking"=>{
+                self.time_dependent = true;
+                format!("(SELECT sum(EXTRACT(EPOCH FROM(COALESCE(t.ended_at,CURRENT_TIMESTAMP)-t.started_at))) FROM time_tracking_sessions t WHERE t.board_id=i.board_id AND t.item_id=i.id AND t.column_id={parameter})")
+            },
             "progress_tracking"=>format!("(SELECT ({})::numeric/100.0 FROM board_columns c WHERE c.board_id=i.board_id AND c.id={parameter})",crate::store::PROGRESS_VALUE),
             "auto_number"=>{
                 let partition=if column.across_board {"v.parent_item_id"} else {"v.group_id,v.parent_item_id"};

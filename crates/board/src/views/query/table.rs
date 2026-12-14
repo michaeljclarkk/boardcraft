@@ -2,6 +2,10 @@ use super::*;
 use crate::store::{self, ItemGroup};
 use postgres::Transaction;
 use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -31,6 +35,7 @@ pub struct TableRow {
     pub parent_item_id: Option<Uuid>,
 }
 
+#[derive(Clone)]
 pub struct TableProjection {
     pub saved_view: SavedView,
     pub board_revision: i64,
@@ -61,6 +66,200 @@ pub struct TableRangeSelection {
     pub groups: Vec<(String, Vec<Uuid>)>,
 }
 
+/// Accepted table reads for one host/database/schema. Authorization remains the caller's responsibility.
+/// Entries are published only after the transaction that built them commits.
+#[derive(Default)]
+pub struct TableReadCache {
+    entries: VecDeque<PreparedTableRead>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ReadKey {
+    board: Uuid,
+    actor: Uuid,
+    input: String,
+    metadata: String,
+    today: String,
+    // Item edits do not all increment boards.revision. Compare the narrow,
+    // unfiltered revision inventory, without rebuilding ordered membership.
+    items: HashMap<Uuid, (i64, i32, String, Option<Uuid>, i64)>,
+}
+
+#[derive(Clone)]
+pub struct PreparedTableRead {
+    key: Arc<ReadKey>,
+    accepted: Arc<AcceptedTableRead>,
+}
+
+struct AcceptedTableRead {
+    projection: TableProjection,
+    rows: Vec<TableRow>,
+    reusable: bool,
+}
+
+impl TableReadCache {
+    pub fn read(
+        &self,
+        db: &mut Transaction<'_>,
+        board: BoardId,
+        actor: Uuid,
+        input: &TableViewQuery,
+    ) -> Result<PreparedTableRead, ViewError> {
+        // Metadata is small; checking it in one statement avoids reloading and
+        // validating the catalogue/schema on every page. Include people because
+        // their names/eligibility participate in filters and ordering.
+        let metadata = db.query_one(
+            "SELECT md5(jsonb_build_array(
+                (SELECT revision FROM boards WHERE id=$1),
+                (SELECT jsonb_agg(to_jsonb(g) ORDER BY g.id) FROM board_groups g WHERE g.board_id=$1),
+                (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM board_columns c WHERE c.board_id=$1),
+                (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.column_id,l.key) FROM status_labels l JOIN board_columns c ON c.id=l.column_id WHERE c.board_id=$1),
+                (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.column_id,o.id) FROM dropdown_options o JOIN board_columns c ON c.id=o.column_id WHERE c.board_id=$1),
+                (SELECT jsonb_agg(to_jsonb(v) ORDER BY v.id) FROM saved_views v WHERE v.board_id=$1 AND (v.shared OR v.created_by=$2)),
+                (SELECT to_jsonb(s) FROM view_selections s WHERE s.board_id=$1 AND s.account_id=$2),
+                (SELECT jsonb_agg(jsonb_build_array(a.id,a.username,a.active) ORDER BY a.id) FROM accounts a),
+                (SELECT jsonb_agg(jsonb_build_array(t.id,t.name) ORDER BY t.id) FROM teams t)
+             )::text), (CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Brisbane')::date::text",
+            &[&board.as_uuid(), &actor],
+        ).map_err(ViewError::Database)?;
+        let items = db
+            .query(
+                "SELECT id,revision,state::int,group_id,parent_item_id,position FROM board_items WHERE board_id=$1",
+                &[&board.as_uuid()],
+            )
+            .map_err(ViewError::Database)?
+            .into_iter()
+            .map(|r| (r.get(0), (r.get(1), r.get(2), r.get(3), r.get(4), r.get(5))))
+            .collect();
+        let key = ReadKey {
+            board: board.as_uuid(),
+            actor,
+            input: serde_json::to_string(input).map_err(|_| ViewError::Invalid)?,
+            metadata: metadata.get(0),
+            today: metadata.get(1),
+            items,
+        };
+        if let Some(entry) = self.entries.iter().find(|entry| entry.key.as_ref() == &key) {
+            log::debug!("table projection reused board={board:?}");
+            return Ok(entry.clone());
+        }
+        let plan = plan(db, board, actor, input)?;
+        let reusable = plan.reusable;
+        let records = db
+            .query(
+                &format!("{} SELECT * FROM ordered ORDER BY ordinal", plan.cte),
+                &plan.params(),
+            )
+            .map_err(ViewError::Database)?;
+        let mut roots = Vec::<Uuid>::new();
+        let mut display_ids = Vec::<String>::new();
+        for record in &records {
+            if record.get::<_, Option<Uuid>>("parent_item_id").is_none() {
+                roots.push(record.get("id"));
+                display_ids.push(record.get("display_id"));
+            }
+        }
+        let rows = records.into_iter().map(row).collect();
+        // Reuse the materialized membership for footers as well. Rejoining
+        // the ordered CTE here repeats the full projection inside the aggregate.
+        let summaries = if plan.saved.kind == "table" && plan.issues.is_empty() {
+            let sql = store::summary_rows_for(
+                "NOT(c.id::text=ANY($4::text[]))",
+                "projected.display_id",
+                "JOIN unnest($2::uuid[],$3::text[]) projected(id,display_id) ON projected.id=i.id",
+            );
+            db.query(
+                &sql,
+                &[
+                    &board.as_uuid(),
+                    &roots,
+                    &display_ids,
+                    &plan.settings.hidden_column_ids,
+                ],
+            )
+            .map_err(ViewError::Database)?
+            .into_iter()
+            .map(summary)
+            .collect()
+        } else {
+            Vec::new()
+        };
+        let projection = projection(&plan, summaries);
+        log::debug!("table projection built board={board:?}");
+        Ok(PreparedTableRead {
+            key: Arc::new(key),
+            accepted: Arc::new(AcceptedTableRead {
+                projection,
+                rows,
+                reusable,
+            }),
+        })
+    }
+
+    /// Call only after a successful commit. A rollback must never publish its rows.
+    pub fn accept(&mut self, read: PreparedTableRead) {
+        if !read.accepted.reusable {
+            return;
+        }
+        self.entries.retain(|entry| entry.key != read.key);
+        // Bound both the number of retained views and total row memory.
+        let rows = read.accepted.rows.len();
+        while !self.entries.is_empty()
+            && (self.entries.len() >= 8
+                || self
+                    .entries
+                    .iter()
+                    .map(|entry| entry.accepted.rows.len())
+                    .sum::<usize>()
+                    + rows
+                    > 100_000)
+        {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(read);
+    }
+}
+
+impl PreparedTableRead {
+    pub fn structure(&self) -> TableProjection {
+        self.accepted.projection.clone()
+    }
+
+    pub fn window(
+        &self,
+        offset: i64,
+        limit: i64,
+        item: Option<Uuid>,
+    ) -> Result<TablePage, ViewError> {
+        validate_window(offset, limit, item)?;
+        let rows = &self.accepted.rows;
+        let offset = item.map_or(offset as usize, |id| {
+            rows.iter().position(|row| row.id == id).unwrap_or(0)
+        });
+        let items = if let Some(id) = item {
+            rows.get(offset)
+                .filter(|row| row.id == id)
+                .cloned()
+                .into_iter()
+                .collect()
+        } else {
+            rows.iter()
+                .skip(offset)
+                .take(limit as usize)
+                .cloned()
+                .collect()
+        };
+        let projection = &self.accepted.projection;
+        Ok(TablePage {
+            offset: offset as i64,
+            board_revision: projection.board_revision,
+            view_revision: projection.saved_view.revision,
+            search_revision: projection.search_revision,
+            items,
+        })
+    }
+}
+
 struct Plan {
     saved: SavedView,
     settings: ViewSettings,
@@ -71,6 +270,7 @@ struct Plan {
     groups: Vec<ItemGroup>,
     view_groups: Vec<TableViewGroup>,
     issues: Vec<String>,
+    reusable: bool,
 }
 
 impl Plan {
@@ -282,7 +482,7 @@ fn plan(
         "0".into()
     } else {
         let keys = query.parameter(keys.clone());
-        format!("array_position({keys}::text[],r.bucket)")
+        format!("array_position({keys}::text[],i.bucket)")
     };
     let display = if flat {
         "'$all'::text".into()
@@ -294,12 +494,22 @@ fn plan(
                 .collect::<Vec<_>>(),
         );
         let keys = query.parameter(keys);
-        format!("({ids}::text[])[array_position({keys}::text[],r.bucket)]")
+        format!("({ids}::text[])[array_position({keys}::text[],i.bucket)]")
     } else {
-        "r.group_id".into()
+        "i.root_group_id".into()
     };
+    // Each accepted root contributes itself and its active direct children.
+    // Keeping those branches separate lets both engines use equality joins;
+    // the former OR join rescanned the board for every root on pgrust.
     let cte = format!(
-        "WITH roots AS({roots}), ordered AS(SELECT i.id,i.title,i.revision,i.group_id,i.parent_item_id,{display} AS display_id,row_number() OVER(ORDER BY {bucket_order},r.root_order,(i.parent_item_id IS NOT NULL),i.position,i.created_at NULLS FIRST,i.id)-1 AS ordinal FROM roots r JOIN board_items i ON i.board_id=r.board_id AND (i.id=r.id OR i.parent_item_id=r.id) AND i.state=0)"
+        "WITH roots AS({roots}), members AS(
+            SELECT r.id,r.title,r.revision,r.group_id,r.parent_item_id,r.position,r.created_at,
+                   r.group_id AS root_group_id,r.root_order,r.bucket FROM roots r
+            UNION ALL
+            SELECT child.id,child.title,child.revision,child.group_id,child.parent_item_id,child.position,child.created_at,
+                   r.group_id AS root_group_id,r.root_order,r.bucket FROM roots r
+            JOIN board_items child ON child.board_id=r.board_id AND child.parent_item_id=r.id AND child.state=0
+         ), ordered AS(SELECT i.id,i.title,i.revision,i.group_id,i.parent_item_id,{display} AS display_id,row_number() OVER(ORDER BY {bucket_order},i.root_order,(i.parent_item_id IS NOT NULL),i.position,i.created_at NULLS FIRST,i.id)-1 AS ordinal FROM members i)"
     );
     let today: String = db
         .query_one(
@@ -337,6 +547,7 @@ fn plan(
         groups,
         view_groups,
         issues,
+        reusable: !query.time_dependent,
     })
 }
 
@@ -347,41 +558,66 @@ pub fn table_structure(
     input: &TableViewQuery,
 ) -> Result<TableProjection, ViewError> {
     let mut plan = plan(db, board, actor, input)?;
+    structure(db, &mut plan)
+}
+
+fn structure(db: &mut Transaction<'_>, plan: &mut Plan) -> Result<TableProjection, ViewError> {
     let mut summaries = Vec::new();
     if plan.saved.kind == "table" && plan.issues.is_empty() {
         let hidden = plan.parameter(plan.settings.hidden_column_ids.clone(), "text[]");
-        let predicate = format!("i.id IN(SELECT id FROM roots) AND NOT(c.id::text=ANY({hidden}))");
-        let group_key = if plan.settings.presentation == ViewPresentation::Flat {
-            "'$all'::text"
-        } else {
-            "(SELECT display_id FROM ordered WHERE id=i.id)"
-        };
-        let sql = store::summary_rows_for(&predicate, group_key);
+        let predicate = format!("NOT(c.id::text=ANY({hidden}))");
+        // Join the accepted projection once. A correlated lookup of `ordered`
+        // for each aggregate input repeatedly scans the complete board on pgrust.
+        // `ordered` already carries the flat, source-group or status-group id;
+        // the summary's root-only predicate continues to exclude children.
+        let sql = store::summary_rows_for(
+            &predicate,
+            "projected.display_id",
+            "JOIN ordered projected ON projected.id=i.id",
+        );
         // The complete root predicate and footer values share the caller's snapshot.
         for row in db
             .query(&format!("{} {}", plan.cte, sql), &plan.params())
             .map_err(ViewError::Database)?
         {
-            summaries.push(store::GroupColumnSummary {
-                group_id: row.get(0),
-                column_id: row.get(1),
-                label_id: row.get(2),
-                count: row.get(3),
-                start: row.get(4),
-                end: row.get(5),
-                value: row.get(6),
-            });
+            summaries.push(summary(row));
         }
     }
-    Ok(TableProjection {
-        saved_view: plan.saved,
+    Ok(projection(plan, summaries))
+}
+
+fn summary(row: postgres::Row) -> store::GroupColumnSummary {
+    store::GroupColumnSummary {
+        group_id: row.get(0),
+        column_id: row.get(1),
+        label_id: row.get(2),
+        count: row.get(3),
+        start: row.get(4),
+        end: row.get(5),
+        value: row.get(6),
+    }
+}
+
+fn projection(plan: &Plan, summaries: Vec<store::GroupColumnSummary>) -> TableProjection {
+    TableProjection {
+        saved_view: plan.saved.clone(),
         board_revision: plan.board_revision,
         search_revision: plan.fingerprint,
-        groups: plan.groups,
-        view_groups: plan.view_groups,
+        groups: plan.groups.clone(),
+        view_groups: plan.view_groups.clone(),
         summaries,
-        issues: plan.issues,
-    })
+        issues: plan.issues.clone(),
+    }
+}
+
+fn validate_window(offset: i64, limit: i64, item: Option<Uuid>) -> Result<(), ViewError> {
+    if !(0..=100_000).contains(&offset)
+        || !(1..=128).contains(&limit)
+        || item.is_some_and(|id| id.is_nil() || offset != 0 || limit != 1)
+    {
+        return Err(ViewError::Invalid);
+    }
+    Ok(())
 }
 
 pub fn table_window(
@@ -393,12 +629,7 @@ pub fn table_window(
     limit: i64,
     item: Option<Uuid>,
 ) -> Result<TablePage, ViewError> {
-    if !(0..=100_000).contains(&offset)
-        || !(1..=128).contains(&limit)
-        || item.is_some_and(|id| id.is_nil() || offset != 0 || limit != 1)
-    {
-        return Err(ViewError::Invalid);
-    }
+    validate_window(offset, limit, item)?;
     let mut plan = plan(db, board, actor, input)?;
     let offset_sql = plan.parameter(offset, "bigint");
     let limit_sql = plan.parameter(limit, "bigint");

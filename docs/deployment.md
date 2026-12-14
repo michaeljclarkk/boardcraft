@@ -7,7 +7,7 @@ Documented target for shared and delivery use. Not implemented yet: do not add a
 | Service | Role | Port |
 |---|---|---|
 | `boardcraft` | The server, API and Rust/WASM assets | **5078**, published |
-| `db` | PostgreSQL 17 today; pgrust only after the [deferred move](deferred.md) is triggered | 5432, internal only |
+| `db` | pgrust candidate; local development uses 0.3, while shared deployment awaits the [remaining acceptance criteria](deferred.md) | 5432, internal only |
 
 Clients — desktop, browser and Android — connect to `http://<host>:5078`. They never connect to the database directly.
 
@@ -29,4 +29,4 @@ Clients — desktop, browser and Android — connect to `http://<host>:5078`. Th
 
 ## Current status
 
-Local development runs from source with `tools/` helpers and a disposable PostgreSQL cluster. The container shape above is the target for a shared server; it is documentation, not work to start now.
+Local development uses the existing native application binaries/source workflow and a persistent pgrust 0.3 database in WSL, selected by `tools/` helpers. The original PostgreSQL cluster is retained, stopped. The container shape above is the target for a shared server; it is documentation, not work to start now.

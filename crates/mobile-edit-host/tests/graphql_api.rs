@@ -1209,6 +1209,19 @@ fn view_catalogue_presets_drive_atomic_table_queries_and_personal_order() {
         .unwrap();
     assert!(low.source_group_id.is_none());
     assert_eq!((low.total_count, low.subitem_count), (1, 1));
+    assert_eq!(
+        structure
+            .column_summaries()
+            .iter()
+            .filter(|summary| {
+                summary.group_id.as_deref() == Some(low.id.as_str())
+                    && summary.column_id == ids["Priority"]
+            })
+            .map(|summary| summary.count)
+            .sum::<usize>(),
+        1,
+        "a projected child must not contribute to its parent's footer"
+    );
     assert!(
         structure
             .column_summaries()
@@ -1232,10 +1245,40 @@ fn view_catalogue_presets_drive_atomic_table_queries_and_personal_order() {
         .read_table_structure(f.board, &TableViewQuery::preview(Some(id), preview))
         .unwrap();
     assert_eq!(preview.saved_view().unwrap(), &saved);
+    assert_eq!(
+        preview
+            .column_summaries()
+            .iter()
+            .filter(|summary| summary.column_id == ids["Priority"])
+            .map(|summary| summary.count)
+            .sum::<usize>(),
+        1,
+        "footer membership must follow the accepted root filter"
+    );
+    let mut hidden = settings.clone();
+    hidden.hidden_column_ids = vec![ids["Priority"].to_string()];
+    let hidden = client
+        .read_table_structure(f.board, &TableViewQuery::preview(Some(id), hidden))
+        .unwrap();
+    assert!(
+        hidden
+            .column_summaries()
+            .iter()
+            .all(|summary| summary.column_id != ids["Priority"])
+    );
     let mut flat = settings.clone();
     flat.presentation = boardcraft_mobile_edit_client::ViewPresentation::Flat;
     let flat = TableViewQuery::preview(Some(id), flat);
     let flat_read = client.read_table_structure(f.board, &flat).unwrap();
+    assert_eq!(
+        flat_read
+            .column_summaries()
+            .iter()
+            .filter(|summary| summary.column_id == ids["Priority"])
+            .map(|summary| summary.count)
+            .sum::<usize>(),
+        2
+    );
     assert!(
         flat_read
             .column_summaries()
@@ -4670,6 +4713,40 @@ fn main_table_window_returns_only_requested_active_rows_in_physical_order() {
     assert!(tail.status.unwrap().cells.is_empty());
     assert!(client.read_main_table_window(f.board, 0, 129).is_err());
 
+    // A name edit can advance an item while leaving the board revision
+    // alone. Warm pages must discard the accepted membership identity then.
+    let query = boardcraft_mobile_edit_client::TableViewQuery::saved(None);
+    let before = client.read_table_structure(f.board, &query).unwrap();
+    let renamed = client
+        .rename(
+            f.board,
+            SECOND,
+            &boardcraft_mobile_edit_client::NameEdit {
+                title: "Second renamed".into(),
+                revision: 1,
+            },
+        )
+        .unwrap();
+    let fresh = client.read_table_window(f.board, &query, 0, 1).unwrap();
+    assert_eq!(fresh.board_revision, structure.revision());
+    assert_eq!(fresh.items[0].title, renamed.title);
+    assert_eq!(fresh.items[0].revision, renamed.revision);
+    assert_ne!(fresh.search_revision, before.search_revision());
+    let rebuilt = client.read_table_structure(f.board, &query).unwrap();
+    assert_eq!(fresh.search_revision, rebuilt.search_revision());
+    let seek = client
+        .read_projected_table_view_item(f.board, &query, FIRST)
+        .unwrap();
+    assert_eq!(seek.offset, 1);
+    assert_eq!(seek.items[0].id, FIRST);
+    assert_eq!(seek.search_revision, fresh.search_revision);
+    assert!(
+        client
+            .read_projected_table_view_item(f.board, &query, Uuid::new_v4())
+            .unwrap()
+            .items
+            .is_empty()
+    );
     db.execute(
         "INSERT INTO board_items(id,board_id,group_id,position,title)
          SELECT gen_random_uuid(),$1,'later',n+100,'Additional '||n
@@ -4689,6 +4766,55 @@ fn main_table_window_returns_only_requested_active_rows_in_physical_order() {
     let last = client.read_main_table_window(f.board, 501, 1).unwrap();
     assert_eq!(last.items.len(), 1);
     assert_eq!(last.items[0].title, "Additional 500");
+}
+
+#[test]
+fn running_timer_filter_does_not_reuse_a_frozen_projection() {
+    use boardcraft_board::views::{
+        TableReadCache, TableViewQuery, ViewFilter, ViewFilterOperator, ViewSettings,
+    };
+    let f = Fixture::with_titles(["Running", "No timer"]);
+    let actor = f.seed_account("timer-reader", "password", Role::Owner);
+    f.set_creator(actor);
+    let board = BoardId::new(f.board).unwrap();
+    let mut db = f.connect();
+    let column = Uuid::new_v4();
+    db.execute("INSERT INTO board_columns(id,board_id,title,kind,position) VALUES($1,$2,'Timer','time_tracking',1)", &[&column,&f.board]).unwrap();
+    // First initialize the accepted definitions, outside the timed observation.
+    let mut tx = db.transaction().unwrap();
+    boardcraft_board::views::read_catalog(&mut tx, board, actor).unwrap();
+    tx.commit().unwrap();
+    let mut filter = ViewFilter::new(column.to_string(), ViewFilterOperator::GreaterThan);
+    filter.values = vec!["3".into()];
+    let mut settings = ViewSettings::default();
+    settings.filters.push(filter);
+    let query = TableViewQuery {
+        view_id: None,
+        settings: Some(settings),
+    };
+    let mut cache = TableReadCache::default();
+    db.execute("INSERT INTO time_tracking_sessions(id,board_id,item_id,column_id,actor_id,started_at) VALUES($1,$2,$3,$4,$5,CURRENT_TIMESTAMP)", &[&Uuid::new_v4(),&f.board,&FIRST,&column,&actor]).unwrap();
+    let read = |db: &mut postgres::Client, cache: &mut TableReadCache| {
+        let mut tx = db
+            .build_transaction()
+            .isolation_level(postgres::IsolationLevel::RepeatableRead)
+            .start()
+            .unwrap();
+        let prepared = cache.read(&mut tx, board, actor, &query).unwrap();
+        let page = prepared.window(0, 48, None).unwrap();
+        tx.commit().unwrap();
+        cache.accept(prepared);
+        page
+    };
+    let before = read(&mut db, &mut cache);
+    assert!(before.items.is_empty());
+    std::thread::sleep(Duration::from_secs(4));
+    let after = read(&mut db, &mut cache);
+    assert_eq!(
+        after.items.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [FIRST]
+    );
+    assert_ne!(before.search_revision, after.search_revision);
 }
 
 #[test]

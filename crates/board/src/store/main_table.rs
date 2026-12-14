@@ -8,7 +8,7 @@ use postgres::{GenericClient, Transaction};
 use std::collections::HashSet;
 use uuid::Uuid;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupColumnSummary {
     pub group_id: String,
     pub column_id: Uuid,
@@ -25,10 +25,11 @@ fn summary_rows() -> String {
     summary_rows_for(
         &format!("{MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}"),
         "g.id",
+        "",
     )
 }
 
-pub(crate) fn summary_rows_for(predicate: &str, group_key: &str) -> String {
+pub(crate) fn summary_rows_for(predicate: &str, group_key: &str, projection_join: &str) -> String {
     format!(
         "SELECT {group_key} AS group_id, c.id AS column_id,
                 CASE WHEN c.kind='status' THEN v.value END AS label_id,
@@ -42,6 +43,7 @@ pub(crate) fn summary_rows_for(predicate: &str, group_key: &str) -> String {
                 END AS value_text
          FROM board_groups g
          JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
+         {projection_join}
          JOIN board_columns c ON c.board_id=g.board_id AND c.state=0
               AND c.kind IN ('status','number','date','week','progress_tracking','vote')
          LEFT JOIN item_cells v ON (v.column_id,v.item_id)=(c.id,i.id)

@@ -59,7 +59,7 @@ Open **http://127.0.0.1:5085/** and sign in using the development identity confi
 
 ## Requirements
 
-Install Rust with Cargo, rustfmt and clippy. Desktop work adds Visual Studio's **Desktop development with C++** workload, the Windows SDK, CMake and a graphical session. Ordinary app runs use PostgreSQL17 with a persistent development database; tests use isolated schemas in their dedicated test database. Cargo build scripts and tests run with your account's permissions, so use a checkout and development account that hold no production credentials. A fresh public checkout must build without private material; the [development runbook](docs/development.md) names the tools and environment variables.
+Install Rust with Cargo, rustfmt and clippy. Desktop work adds Visual Studio's **Desktop development with C++** workload, the Windows SDK, CMake and a graphical session. Local app runs default to a persistent pgrust0.3 development database; tests use isolated schemas in their dedicated test database. Cargo build scripts and tests run with your account's permissions, so use a checkout and development account that hold no production credentials. A fresh public checkout must build without private material; the [development runbook](docs/development.md) names the tools and environment variables.
 
 ## Developer commands
 

@@ -44,12 +44,14 @@ fn receives(account: Uuid, board_changes: bool, recipient: Option<Uuid>) -> bool
 
 #[derive(Clone)]
 pub(super) struct Hub {
+    pub(super) table_reads: Arc<Mutex<boardcraft_board::views::TableReadCache>>,
     state: Arc<Mutex<State>>,
 }
 
 impl Hub {
     pub(super) fn new() -> Self {
         Self {
+            table_reads: Arc::new(Mutex::new(Default::default())),
             state: Arc::new(Mutex::new(State {
                 seq: 0,
                 history: VecDeque::with_capacity(HISTORY),

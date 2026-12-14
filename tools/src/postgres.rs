@@ -1,4 +1,4 @@
-//! Local Windows SCRAM cluster, compatible with the existing current-user DPAPI files.
+//! Local pgrust service, retaining the existing current-user DPAPI logins.
 use crate::dev::Dev;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -14,6 +14,8 @@ use zeroize::Zeroizing;
 const ADMIN: &str = "rustday_admin";
 const APP: &str = "rustday_test";
 const PORT: &str = "55437";
+const PGRUST_PORT: &str = "55438";
+const PGRUST_CONTAINER: &str = "boardcraft-pgrust";
 pub(crate) const URL_ENV: &str = "RUSTDAY_TEST_DATABASE_URL";
 
 fn credential(root: &Path, role: &str) -> Result<Zeroizing<String>> {
@@ -143,7 +145,78 @@ fn psql(dev: &Dev, port: &str, role: &str, database: &str, password: &str) -> Re
 }
 
 pub(crate) fn start(dev: &Dev) -> Result<Zeroizing<String>> {
-    start_local(dev, &root()?, PORT)
+    match dev.pgrust_distro()? {
+        Some(distro) => start_pgrust(dev, distro),
+        None => start_local(dev, &root()?, PORT),
+    }
+}
+
+fn pgrust_command(dev: &Dev, distro: &OsStr) -> Result<Command> {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = dev.command("wsl.exe")?;
+    cmd.args([OsStr::new("--distribution"), distro])
+        .args(["--exec", "docker"])
+        .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    Ok(cmd)
+}
+
+fn pgrust_login(dev: &Dev, password: &str) -> Result<bool> {
+    let output = psql(dev, PGRUST_PORT, APP, APP, password)?
+        .env("PGCONNECT_TIMEOUT", "2")
+        .args([
+            "-c",
+            "SELECT version() LIKE '%(pgrust %', current_database(), current_user, current_setting('is_superuser')",
+        ])
+        .output()?;
+    if !output.status.success() {
+        return Ok(false);
+    }
+    ensure!(
+        std::str::from_utf8(&output.stdout)?.trim() == "t|rustday_test|rustday_test|off",
+        "Port 55438 is not the migrated pgrust database with the unprivileged application login"
+    );
+    Ok(true)
+}
+
+fn start_pgrust(dev: &Dev, distro: &OsStr) -> Result<Zeroizing<String>> {
+    let app = credential(&root()?, APP)?;
+    // An attached WSL client keeps the distro alive; systemd/Docker alone do not.
+    // Only create it when the verified database is unavailable, so reuse does not
+    // accumulate clients. The installed container/volume must already be migrated.
+    if !pgrust_login(dev, &app)? {
+        let log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(root()?.join("pgrust.log"))?;
+        let mut child = pgrust_command(dev, distro)?
+            .args(["start", "--attach", PGRUST_CONTAINER])
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()
+            .context("start the migrated pgrust container in WSL")?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            if pgrust_login(dev, &app)? {
+                break;
+            }
+            if let Some(status) = child.try_wait()? {
+                bail!(
+                    "pgrust exited ({status}); inspect pgrust.log; the existing PostgreSQL cluster was not changed"
+                );
+            }
+            ensure!(
+                std::time::Instant::now() < deadline,
+                "pgrust did not become ready; inspect pgrust.log"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    eprintln!("Connected to pgrust as rustday_test");
+    Ok(Zeroizing::new(format!(
+        "postgresql://rustday_test:{}@127.0.0.1:{PGRUST_PORT}/rustday_test",
+        *app
+    )))
 }
 
 fn start_local(dev: &Dev, root: &Path, port: &str) -> Result<Zeroizing<String>> {
@@ -225,7 +298,13 @@ fn start_local(dev: &Dev, root: &Path, port: &str) -> Result<Zeroizing<String>> 
 }
 
 pub(crate) fn stop(dev: &Dev) -> Result<()> {
-    stop_local(dev, &root()?)
+    match dev.pgrust_distro()? {
+        Some(distro) => success(
+            pgrust_command(dev, distro)?.args(["stop", "--timeout", "30", PGRUST_CONTAINER]),
+            "stop pgrust",
+        ),
+        None => stop_local(dev, &root()?),
+    }
 }
 fn stop_local(dev: &Dev, root: &Path) -> Result<()> {
     success(
@@ -238,7 +317,9 @@ fn stop_local(dev: &Dev, root: &Path) -> Result<()> {
 }
 
 pub(crate) fn scope(cmd: &mut Command, url: &str) {
-    cmd.env_remove("PGPASSWORD").env(URL_ENV, OsStr::new(url));
+    cmd.env_remove("PGPASSWORD")
+        .env("RUSTDAY_DATABASE_URL", OsStr::new(url))
+        .env(URL_ENV, OsStr::new(url));
 }
 
 #[cfg(test)]

@@ -241,9 +241,14 @@ impl GraphqlContext {
             search,
             filters,
         )?;
-        let projection =
-            boardcraft_board::views::table_structure(&mut tx, board, self.account.id, &input)
-                .map_err(table_error)?;
+        let accepted_table = self
+            .hub
+            .table_reads
+            .lock()
+            .map_err(|_| internal())?
+            .read(&mut tx, board, self.account.id, &input)
+            .map_err(table_error)?;
+        let projection = accepted_table.structure();
         let board_revision = projection.board_revision;
         let view_revision = projection.saved_view.revision;
         let saved_view = Some(
@@ -282,16 +287,7 @@ impl GraphqlContext {
         let search_revision = Some(projection.search_revision);
         let mut group_ids = HashMap::new();
         let rows = if include_items {
-            let page = boardcraft_board::views::table_window(
-                &mut tx,
-                board,
-                self.account.id,
-                &input,
-                0,
-                128,
-                None,
-            )
-            .map_err(table_error)?;
+            let page = accepted_table.window(0, 128, None).map_err(table_error)?;
             page.items
                 .into_iter()
                 .map(|item| {
@@ -401,6 +397,11 @@ impl GraphqlContext {
             })
             .collect::<FieldResult<Vec<_>>>()?;
         tx.commit().map_err(|_| internal())?;
+        self.hub
+            .table_reads
+            .lock()
+            .map_err(|_| internal())?
+            .accept(accepted_table);
         if let Ok(mut metadata) = self.metadata.lock() {
             *metadata = Some(ReadMetadata {
                 can_edit,
@@ -840,16 +841,16 @@ impl Query {
             search,
             &filters,
         )?;
-        let page = boardcraft_board::views::table_window(
-            &mut tx,
-            board,
-            context.account.id,
-            &input,
-            i64::from(offset),
-            i64::from(limit),
-            item_id,
-        )
-        .map_err(table_error)?;
+        let accepted_table = context
+            .hub
+            .table_reads
+            .lock()
+            .map_err(|_| internal())?
+            .read(&mut tx, board, context.account.id, &input)
+            .map_err(table_error)?;
+        let page = accepted_table
+            .window(i64::from(offset), i64::from(limit), item_id)
+            .map_err(table_error)?;
         let board_revision = page.board_revision;
         let view_revision = page.view_revision;
         let offset = page.offset;
@@ -873,6 +874,12 @@ impl Query {
             Err(error) => return Err(status_error(ApiError::from(columns::status(error)))),
         };
         tx.commit().map_err(|_| internal())?;
+        context
+            .hub
+            .table_reads
+            .lock()
+            .map_err(|_| internal())?
+            .accept(accepted_table);
         let items = items
             .into_iter()
             .map(|item| {
