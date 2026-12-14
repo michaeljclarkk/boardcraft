@@ -84,13 +84,29 @@ impl Board {
     }
     fn window(&self, query: &TableViewQuery, offset: usize, limit: usize) -> TableWindow {
         let layout = self.layout(query);
+        let items: Vec<_> = self.rows.iter().skip(offset).take(limit).cloned().collect();
+        let hidden = query
+            .settings
+            .as_ref()
+            .or_else(|| {
+                layout
+                    .saved_view()
+                    .and_then(|saved| saved.settings.as_ref())
+            })
+            .map(|settings| settings.hidden_column_ids.as_slice())
+            .unwrap_or_default();
+        let mut columns = self.columns.clone();
+        columns.cells.retain(|cell| {
+            items.iter().any(|item| item.id == cell.item_id)
+                && !hidden.contains(&cell.column_id.to_string())
+        });
         TableWindow {
             offset,
             board_revision: 7,
             view_revision: layout.view_revision(),
             search_revision: layout.search_revision(),
-            items: self.rows.iter().skip(offset).take(limit).cloned().collect(),
-            columns: self.columns.clone(),
+            items,
+            columns,
             status: None,
         }
     }
@@ -182,7 +198,8 @@ impl session::BoardTransport for Board {
         failed()
     }
     fn column_structure(&self, _: Uuid) -> session::BoardFuture<Option<ColumnTable>> {
-        let columns = self.columns.clone();
+        let mut columns = self.columns.clone();
+        columns.cells.clear();
         Box::pin(async move { Ok(Some(columns)) })
     }
     fn read_table_structure(
@@ -329,9 +346,11 @@ fn mount(
     cx.update_window(window, |_, w, cx| {
         let query = TableViewQuery::saved(Some(fixture.saved.borrow().id));
         table.update(cx, |table, cx| {
+            let mut structure = fixture.columns.clone();
+            structure.cells.clear();
             assert!(table.accept_table_view(
                 fixture.layout(&query),
-                fixture.columns.clone(),
+                structure,
                 Some(fixture.window(&query, 0, 48)),
                 &query,
                 w,
@@ -342,6 +361,224 @@ fn mount(
     .unwrap();
     cx.run_until_parked();
     (window, table)
+}
+
+#[gpui_kit::test]
+fn table_view_cell_save_and_live_event_keep_deep_page(cx: &mut TestAppContext) {
+    let mut fixture = Board::new(102, true);
+    let board = Rc::get_mut(&mut fixture).unwrap();
+    board.rows[63].revision = 2;
+    let saved = TypedCell {
+        column_id: Uuid::from_u128(501),
+        item_id: board.rows[63].id,
+        revision: 2,
+        value: CellValue::Number(Some("42".into())),
+    };
+    board.columns.cells.push(saved.clone());
+    let (window, table) = mount(cx, fixture.clone());
+    cx.update_window(window, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            let query = table.accepted_table_query.clone().unwrap();
+            let mut page = fixture.window(&query, 48, 48);
+            page.items[15].revision = 1;
+            page.columns.cells[0].revision = 1;
+            page.columns.cells[0].value = CellValue::Number(None);
+            table.accept_row_window(page, w, cx);
+            fixture.pages.borrow_mut().clear();
+            table.accept_cell_save(saved.clone(), w, cx);
+            table.external_change(
+                ChangeEvent {
+                    seq: 1,
+                    board_id: table.board,
+                    item_id: saved.item_id,
+                    kind: ChangeKind::CellChanged,
+                },
+                w,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        let table = table.read(cx);
+        assert!(fixture.pages.borrow().is_empty());
+        assert_eq!(table.loaded_item(80), Some(fixture.rows[80].id));
+        let row = table
+            .presented_groups()
+            .iter()
+            .flat_map(|g| g.items())
+            .find(|row| row.id == saved.item_id)
+            .unwrap();
+        assert_eq!(row.revision, 2);
+        assert!(!table.reconcile && !table.pending);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn table_view_link_burst_keeps_rows_and_coalesces_reads(cx: &mut TestAppContext) {
+    use crate::groups::connections::ConnectionEvent;
+    let mut fixture = Board::new(102, false);
+    let board = Rc::get_mut(&mut fixture).unwrap();
+    let item = board.rows[63].id;
+    let column = board.columns.columns[1].id;
+    board.columns.columns[1].kind = ColumnKind::ConnectBoards;
+    board.columns.cells.push(TypedCell {
+        column_id: column,
+        item_id: item,
+        revision: 1,
+        value: CellValue::ConnectBoards(ConnectionCell::new(1, 1, vec![], 0, false)),
+    });
+    let (window, table) = mount(cx, fixture.clone());
+    cx.update_window(window, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            let query = table.accepted_table_query.clone().unwrap();
+            table.accept_row_window(fixture.window(&query, 48, 48), w, cx);
+            fixture.pages.borrow_mut().clear();
+            fixture.reads.borrow_mut().clear();
+            let picker = &table.columns.connections[&(column, item)];
+            picker.update(cx, |_, cx| {
+                for _ in 0..8 {
+                    cx.emit(ConnectionEvent::Changed);
+                }
+                cx.notify();
+            });
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, _, cx| {
+        let table = table.read(cx);
+        assert_eq!(fixture.reads.borrow().len(), 2);
+        assert!(fixture.pages.borrow().is_empty());
+        assert_eq!(table.loaded_item(80), Some(fixture.rows[80].id));
+        assert!(!table.columns.refresh_needed && !table.reconcile && !table.pending);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn table_view_reprojection_stages_the_visible_page(cx: &mut TestAppContext) {
+    let fixture = Board::new(120, false);
+    let (window, table) = mount(cx, fixture.clone());
+    cx.update_window(window, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            table.observe_visible_ordinals(65..82, w, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            assert_eq!(table.loaded_item(70), Some(fixture.rows[70].id));
+            fixture.pages.borrow_mut().clear();
+            table.project_table_view(w, cx);
+            assert_eq!(table.loaded_item(70), Some(fixture.rows[70].id));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(table.read(cx).loaded_item(70), Some(fixture.rows[70].id));
+        assert!(fixture.pages.borrow().iter().any(|(_, page)| *page == 48));
+    });
+}
+
+#[gpui_kit::test]
+fn table_view_revealing_a_column_fetches_its_values_from_a_new_page(cx: &mut TestAppContext) {
+    let mut fixture = Board::new(2, false);
+    let column = Uuid::from_u128(501);
+    let item = Uuid::from_u128(1000);
+    Rc::get_mut(&mut fixture)
+        .unwrap()
+        .columns
+        .cells
+        .push(TypedCell {
+            column_id: column,
+            item_id: item,
+            revision: 1,
+            value: CellValue::Number(Some("42".into())),
+        });
+    fixture
+        .saved
+        .borrow_mut()
+        .settings
+        .as_mut()
+        .unwrap()
+        .hidden_column_ids
+        .push(column.to_string());
+    let (window, table) = mount(cx, fixture.clone());
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let table = table.read(cx);
+        assert!(
+            table
+                .columns
+                .accepted
+                .as_ref()
+                .unwrap()
+                .columns
+                .iter()
+                .any(|value| value.id == column)
+        );
+        assert!(table.accepted_value(column, item).is_none());
+        assert!(w.try_find(format!("text-cell-{column}-{item}")).is_none());
+        w.click("map-toolbar-columns", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find(format!("map-show-column-{column}")).checked(),
+            Some(false)
+        );
+        w.click(format!("map-show-column-{column}"), cx);
+    })
+    .unwrap();
+    cx.background_executor
+        .advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    assert!(fixture.pages.borrow().iter().any(|(query, offset)| {
+        *offset == 0
+            && query
+                .settings
+                .as_ref()
+                .is_some_and(|settings| !settings.hidden_column_ids.contains(&column.to_string()))
+    }));
+    cx.update_window(window, |_, w, cx| {
+        let table = table.read(cx);
+        assert_eq!(
+            table.accepted_value(column, item).unwrap().value.content(),
+            Some("42")
+        );
+        assert!(
+            table
+                .columns
+                .accepted
+                .as_ref()
+                .unwrap()
+                .columns
+                .iter()
+                .any(|value| value.id == column)
+        );
+        assert_eq!(
+            table
+                .accepted_table_query
+                .as_ref()
+                .unwrap()
+                .settings
+                .as_ref()
+                .unwrap()
+                .hidden_column_ids,
+            Vec::<String>::new()
+        );
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.find(format!("text-cell-{column}-{item}")).visible());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

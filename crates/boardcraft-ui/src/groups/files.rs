@@ -8940,11 +8940,10 @@ impl Table {
                 self.columns.subscriptions.push(cx.subscribe_in(
                     &cell,
                     w,
-                    |table, _, event: &FilesEvent, w, cx| {
+                    move |table, _, event: &FilesEvent, w, cx| {
                         match event {
                             FilesEvent::Changed => {
-                                table.columns.refresh_needed = true;
-                                table.refresh_text_board(w, cx);
+                                table.refresh_imported_item(id.1, w, cx);
                             }
                             FilesEvent::AccessLost(error) => cx.emit(AccessLost(*error)),
                             FilesEvent::RemoveFailed(_) => cx.notify(),

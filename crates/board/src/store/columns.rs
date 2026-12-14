@@ -893,6 +893,21 @@ pub fn read_column_window(
     read_column_table(db, board, ColumnRows::Window(item_ids))
 }
 
+/// Keep every definition, but hydrate values only for the current table presentation.
+/// Formula inputs from hidden columns are read internally and never sent as cells.
+pub fn read_visible_column_window(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    item_ids: &[Uuid],
+    hidden_column_ids: &[String],
+) -> Result<ColumnTable, ColumnError> {
+    read_column_table(
+        db,
+        board,
+        ColumnRows::VisibleWindow(item_ids, hidden_column_ids),
+    )
+}
+
 /// Project active columns for the search page's already authorized item identities.
 pub fn read_search_columns(
     db: &mut impl GenericClient,
@@ -906,6 +921,7 @@ enum ColumnRows<'a> {
     All,
     Structure,
     Window(&'a [Uuid]),
+    VisibleWindow(&'a [Uuid], &'a [String]),
     Search(&'a [Uuid]),
 }
 
@@ -921,7 +937,10 @@ fn read_column_table(
     } else {
         read_column_definitions(db, board, 1, false)?
     };
-    if matches!(rows, ColumnRows::Structure | ColumnRows::Window([])) {
+    if matches!(
+        rows,
+        ColumnRows::Structure | ColumnRows::Window([]) | ColumnRows::VisibleWindow([], _)
+    ) {
         return Ok(ColumnTable {
             board_revision,
             columns,
@@ -929,13 +948,25 @@ fn read_column_table(
             cells: Vec::new(),
         });
     }
+    let hidden_ids: Vec<Uuid> = match &rows {
+        ColumnRows::VisibleWindow(_, hidden) => {
+            hidden.iter().filter_map(|id| id.parse().ok()).collect()
+        }
+        _ => Vec::new(),
+    };
+    let cell_columns: Vec<_> = columns
+        .iter()
+        .filter(|column| !hidden_ids.contains(&column.id))
+        .collect();
     let (row_scope, item_ids, link_limit) = match rows {
         ColumnRows::Search(ids) => (
             "i.id=ANY($2) AND i.state IN (0,1) AND NOT g.deleted",
             Some(ids),
             100,
         ),
-        ColumnRows::Window(ids) => ("i.id=ANY($2) AND i.state=0 AND g.active", Some(ids), 5),
+        ColumnRows::Window(ids) | ColumnRows::VisibleWindow(ids, _) => {
+            ("i.id=ANY($2) AND i.state=0 AND g.active", Some(ids), 5)
+        }
         ColumnRows::All | ColumnRows::Structure => ("i.state=0 AND g.active", None, 5),
     };
     let board_id = board.as_uuid();
@@ -946,7 +977,32 @@ fn read_column_table(
     } else {
         grid_params
     };
-    let cells = db
+    let visible_scope = format!("{row_scope} AND NOT(c.id=ANY($3::uuid[]))");
+    let visible_params: &[&(dyn postgres::types::ToSql + Sync)] =
+        &[&board_id, &item_ids, &hidden_ids];
+    let (cell_scope, cell_params) = if hidden_ids.is_empty() {
+        (row_scope, row_params)
+    } else {
+        (visible_scope.as_str(), visible_params)
+    };
+    let cells = if !cell_columns.iter().any(|column| {
+        !matches!(
+            column.kind,
+            ColumnKind::ConnectBoards
+                | ColumnKind::Dependency
+                | ColumnKind::Files
+                | ColumnKind::ItemId
+                | ColumnKind::CreationLog
+                | ColumnKind::LastUpdated
+                | ColumnKind::AutoNumber
+                | ColumnKind::Button
+                | ColumnKind::Formula
+                | ColumnKind::TimeTracking
+        )
+    }) {
+        Vec::new()
+    } else {
+        db
         .query(
             &format!("SELECT c.id,i.id,i.revision,c.kind,v.text_value,v.value,v.number_value::text,v.revision,v.checked_value,
             to_char(v.date_value,'YYYY-MM-DD'),to_char(v.time_value,'HH24:MI:SS'),v.link_url,v.link_text,
@@ -955,34 +1011,47 @@ fn read_column_table(
         FROM board_columns c JOIN board_items i ON i.board_id=c.board_id
         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
         LEFT JOIN item_cells v ON v.column_id=c.id AND v.item_id=i.id
-        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('connect_boards','dependency','files','item_id','creation_log','last_updated','auto_number','button','formula','time_tracking') AND {row_scope}
+        WHERE c.board_id=$1 AND c.state=0 AND c.kind NOT IN ('connect_boards','dependency','files','item_id','creation_log','last_updated','auto_number','button','formula','time_tracking') AND {cell_scope}
         ORDER BY c.position,c.id,g.position,g.id,i.position,i.id"),
-            row_params,
+            cell_params,
         )?
         .into_iter()
         .map(typed_cell)
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?
+    };
     let mut cells = cells;
-    if columns
+    if cell_columns
         .iter()
         .any(|column| column.kind == ColumnKind::Formula)
     {
-        formula::append_results(db, board, row_scope, row_params, &mut cells)?;
+        let formulas: Vec<_> = cell_columns
+            .iter()
+            .filter(|column| column.kind == ColumnKind::Formula)
+            .map(|column| column.id)
+            .collect();
+        formula::append_visible_results(
+            db,
+            board,
+            row_scope,
+            row_params,
+            &mut cells,
+            Some(&formulas),
+        )?;
     }
-    if columns
+    if cell_columns
         .iter()
         .any(|column| column.kind == ColumnKind::TimeTracking)
     {
-        time_tracking::append_values(db, row_scope, row_params, &mut cells)?;
+        time_tracking::append_values(db, cell_scope, cell_params, &mut cells)?;
     }
-    if columns.iter().any(|column| {
+    if cell_columns.iter().any(|column| {
         matches!(
             column.kind,
             ColumnKind::ConnectBoards | ColumnKind::Dependency
         )
     }) {
         for (column_id, item_id, dependency, value) in
-            super::connections::grid_connection_cells(db, row_scope, row_params, link_limit)?
+            super::connections::grid_connection_cells(db, cell_scope, cell_params, link_limit)?
         {
             cells.push(TypedCell {
                 column_id,
@@ -998,7 +1067,7 @@ fn read_column_table(
             });
         }
     }
-    if columns
+    if cell_columns
         .iter()
         .any(|column| column.kind == ColumnKind::Files)
     {
@@ -1008,10 +1077,10 @@ fn read_column_table(
              JOIN board_items i ON i.board_id=c.board_id
              JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
              LEFT JOIN column_files f ON f.item_id=i.id AND f.column_id=c.id AND NOT f.deleted
-             WHERE c.board_id=$1 AND c.state=0 AND c.kind='files' AND {row_scope}
+             WHERE c.board_id=$1 AND c.state=0 AND c.kind='files' AND {cell_scope}
              GROUP BY c.id,i.id ORDER BY c.id,i.id"
             ),
-            row_params,
+            cell_params,
         )? {
             cells.push(TypedCell {
                 column_id: row.get(0),
@@ -1023,7 +1092,7 @@ fn read_column_table(
             });
         }
     }
-    if columns
+    if cell_columns
         .iter()
         .any(|column| column.kind == ColumnKind::ItemId)
     {
@@ -1039,7 +1108,7 @@ fn read_column_table(
             .into_iter()
             .map(|row| (row.get(0), row.get(1)))
             .collect();
-        for column in columns
+        for column in cell_columns
             .iter()
             .filter(|column| column.kind == ColumnKind::ItemId)
         {
@@ -1055,7 +1124,7 @@ fn read_column_table(
             }
         }
     }
-    let audit_columns: Vec<_> = columns
+    let audit_columns: Vec<_> = cell_columns
         .iter()
         .filter(|column| {
             matches!(
@@ -1116,7 +1185,7 @@ fn read_column_table(
             }
         }
     }
-    let mut auto_numbers = columns
+    let mut auto_numbers = cell_columns
         .iter()
         .filter_map(|column| Some((column.id, column.auto_number.as_ref()?)))
         .peekable();
@@ -1177,18 +1246,13 @@ fn read_column_table(
             }
         }
     }
-    if columns
+    if cell_columns
         .iter()
         .any(|column| column.kind == ColumnKind::Button)
     {
-        let settings: Vec<(Uuid, String)> = db
-            .query(
-                "SELECT id, button_text FROM board_columns
-                 WHERE board_id=$1 AND kind='button' AND state=0",
-                &[&board.as_uuid()],
-            )?
-            .into_iter()
-            .map(|row| (row.get(0), row.get(1)))
+        let settings: Vec<_> = cell_columns
+            .iter()
+            .filter_map(|column| Some((column.id, column.button.as_ref()?.text.clone())))
             .collect();
         let items: Vec<(Uuid, i64)> = db
             .query(

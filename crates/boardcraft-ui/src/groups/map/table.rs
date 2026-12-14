@@ -624,18 +624,37 @@ impl Table {
         }
         self.search_failed = false;
         let (binding, board) = (self.binding.clone(), self.board);
+        let mut pages = vec![0];
+        if self.accepted_table_query.as_ref() == Some(&query) {
+            pages.extend(
+                self.row_windows
+                    .visible_pages()
+                    .iter()
+                    .copied()
+                    .filter(|&page| page != 0),
+            );
+        }
         self.search_task = Some(cx.spawn_in(w, async move |table, cx| {
             let result =
-                super::super::row_windows::table_view_snapshot(&binding, board, &query).await;
+                super::super::row_windows::table_view_snapshot(&binding, board, &query, pages)
+                    .await;
             let _ = table.update_in(cx, |table, w, cx| {
                 table.search_task = None;
                 if table.table_view_query(cx).as_ref() != Some(&query) {
                     return;
                 }
                 match result {
-                    Ok((read, columns, first)) => {
+                    Ok((read, columns, windows)) => {
+                        let mut windows = windows.into_iter();
                         table.search_failed =
-                            !table.accept_table_view(read, columns, first, &query, w, cx);
+                            !table.accept_table_view(read, columns, windows.next(), &query, w, cx);
+                        if !table.search_failed {
+                            for window in windows {
+                                if table.window_matches(&window, window.items.len()) {
+                                    table.accept_row_window(window, w, cx);
+                                }
+                            }
+                        }
                     }
                     Err(
                         error @ (EditError::PermissionDenied

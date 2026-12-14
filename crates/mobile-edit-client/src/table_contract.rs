@@ -58,6 +58,16 @@ impl MainTableGroup {
     pub fn items(&self) -> &[SavedItem] {
         &self.items
     }
+    pub fn update_loaded_item(&mut self, saved: &SavedItem) -> bool {
+        let Some(current) = self.items.iter_mut().find(|row| row.id == saved.id) else {
+            return false;
+        };
+        if current.revision <= saved.revision {
+            current.clone_from(saved);
+        }
+        true
+    }
+
     pub fn replace_loaded_items(&mut self, items: Vec<SavedItem>) {
         debug_assert!(items.len() <= self.item_count());
         self.items = items;

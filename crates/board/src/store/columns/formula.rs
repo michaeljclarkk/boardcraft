@@ -199,6 +199,17 @@ pub(super) fn append_results(
     row_params: &[&(dyn ToSql + Sync)],
     cells: &mut Vec<TypedCell>,
 ) -> Result<(), ColumnError> {
+    append_visible_results(db, board, row_scope, row_params, cells, None)
+}
+
+pub(super) fn append_visible_results(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    row_scope: &str,
+    row_params: &[&(dyn ToSql + Sync)],
+    cells: &mut Vec<TypedCell>,
+    visible: Option<&[Uuid]>,
+) -> Result<(), ColumnError> {
     let columns = definitions(db, board)?;
     let by_id: HashMap<_, _> = columns
         .iter()
@@ -206,7 +217,11 @@ pub(super) fn append_results(
         .collect();
     let mut formulas: Vec<_> = columns
         .iter()
-        .filter(|(_, col)| col.state == ColumnState::Active && col.kind == ColumnKind::Formula)
+        .filter(|(_, col)| {
+            col.state == ColumnState::Active
+                && col.kind == ColumnKind::Formula
+                && visible.is_none_or(|ids| ids.contains(&col.id))
+        })
         .collect();
     formulas.sort_unstable_by_key(|(_, column)| column.id);
     let invalid: HashMap<_, _> = formulas
@@ -244,20 +259,49 @@ pub(super) fn append_results(
             _ => {}
         }
     }
-    if columns.values().any(|column| {
-        column.state == ColumnState::Hidden
-            && matches!(column.kind, ColumnKind::Number | ColumnKind::Date)
-    }) {
-        // Hide is a display setting. Its retained cell values still feed formulas.
+    fn include_inputs(
+        key: &str,
+        columns: &HashMap<String, Definition>,
+        visited: &mut HashSet<Uuid>,
+        needed: &mut Vec<Uuid>,
+    ) {
+        let Some(column) = columns.get(key) else {
+            return;
+        };
+        if !visited.insert(column.id) {
+            return;
+        }
+        if matches!(column.kind, ColumnKind::Number | ColumnKind::Date) {
+            needed.push(column.id);
+        } else if let Ok(expression) = &column.expression {
+            for reference in &expression.references {
+                include_inputs(reference, columns, visited, needed);
+            }
+        }
+    }
+    let mut needed = Vec::new();
+    let mut visited = HashSet::new();
+    for (key, _) in &formulas {
+        if !invalid.contains_key(key.as_str()) {
+            include_inputs(key, &columns, &mut visited, &mut needed);
+        }
+    }
+    // Visible number/date inputs are already in the page. Read only the remaining
+    // transitive inputs, including retained board-hidden columns, into the evaluator.
+    needed.retain(|id| !cells.iter().any(|cell| cell.column_id == *id));
+    if !needed.is_empty() {
+        let mut input_params = row_params.to_vec();
+        input_params.push(&needed);
+        let dependency_parameter = input_params.len();
         for row in db.query(
             &format!(
                 "SELECT v.column_id,i.id,v.number_value::text,to_char(v.date_value,'YYYY-MM-DD')
              FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
              JOIN item_cells v ON v.item_id=i.id JOIN board_columns c ON c.id=v.column_id
-             WHERE i.board_id=$1 AND c.board_id=i.board_id AND c.state=1
-             AND c.kind IN ('number','date') AND {row_scope}"
+             WHERE i.board_id=$1 AND c.board_id=i.board_id AND c.state IN (0,1)
+             AND c.id=ANY(${dependency_parameter}::uuid[]) AND {row_scope}"
             ),
-            row_params,
+            &input_params,
         )? {
             let column: Uuid = row.get(0);
             let Some(&key) = by_id.get(&column) else {

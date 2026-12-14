@@ -93,7 +93,9 @@ pub struct PreparedTableRead {
 
 struct AcceptedTableRead {
     projection: TableProjection,
+    hidden_column_ids: Vec<String>,
     rows: Vec<TableRow>,
+    ordinals: HashMap<Uuid, usize>,
     reusable: bool,
 }
 
@@ -159,7 +161,12 @@ impl TableReadCache {
                 display_ids.push(record.get("display_id"));
             }
         }
-        let rows = records.into_iter().map(row).collect();
+        let rows: Vec<_> = records.into_iter().map(row).collect();
+        let ordinals = rows
+            .iter()
+            .enumerate()
+            .map(|(ordinal, row)| (row.id, ordinal))
+            .collect();
         // Reuse the materialized membership for footers as well. Rejoining
         // the ordered CTE here repeats the full projection inside the aggregate.
         let summaries = if plan.saved.kind == "table" && plan.issues.is_empty() {
@@ -190,7 +197,9 @@ impl TableReadCache {
             key: Arc::new(key),
             accepted: Arc::new(AcceptedTableRead {
                 projection,
+                hidden_column_ids: plan.settings.hidden_column_ids.clone(),
                 rows,
+                ordinals,
                 reusable,
             }),
         })
@@ -221,6 +230,10 @@ impl TableReadCache {
 }
 
 impl PreparedTableRead {
+    pub fn hidden_column_ids(&self) -> &[String] {
+        &self.accepted.hidden_column_ids
+    }
+
     pub fn structure(&self) -> TableProjection {
         self.accepted.projection.clone()
     }
@@ -234,7 +247,7 @@ impl PreparedTableRead {
         validate_window(offset, limit, item)?;
         let rows = &self.accepted.rows;
         let offset = item.map_or(offset as usize, |id| {
-            rows.iter().position(|row| row.id == id).unwrap_or(0)
+            self.accepted.ordinals.get(&id).copied().unwrap_or(0)
         });
         let items = if let Some(id) = item {
             rows.get(offset)
@@ -243,11 +256,8 @@ impl PreparedTableRead {
                 .into_iter()
                 .collect()
         } else {
-            rows.iter()
-                .skip(offset)
-                .take(limit as usize)
-                .cloned()
-                .collect()
+            let end = offset.saturating_add(limit as usize).min(rows.len());
+            rows.get(offset..end).unwrap_or_default().to_vec()
         };
         let projection = &self.accepted.projection;
         Ok(TablePage {
@@ -630,41 +640,9 @@ pub fn table_window(
     item: Option<Uuid>,
 ) -> Result<TablePage, ViewError> {
     validate_window(offset, limit, item)?;
-    let mut plan = plan(db, board, actor, input)?;
-    let offset_sql = plan.parameter(offset, "bigint");
-    let limit_sql = plan.parameter(limit, "bigint");
-    let restriction = item
-        .map(|item| {
-            let item = plan.parameter(item, "uuid");
-            format!("WHERE id={item}")
-        })
-        .unwrap_or_default();
-    let sql = if item.is_some() {
-        format!(
-            "{} SELECT * FROM ordered {restriction} ORDER BY ordinal LIMIT {limit_sql} OFFSET {offset_sql}",
-            plan.cte
-        )
-    } else {
-        format!(
-            "{} SELECT * FROM ordered ORDER BY ordinal OFFSET {offset_sql} LIMIT {limit_sql}",
-            plan.cte
-        )
-    };
-    let rows = db
-        .query(&sql, &plan.params())
-        .map_err(ViewError::Database)?;
-    let offset = if item.is_some() {
-        rows.first().map_or(0, |row| row.get(6))
-    } else {
-        offset
-    };
-    Ok(TablePage {
-        offset,
-        board_revision: plan.board_revision,
-        view_revision: plan.saved.revision,
-        search_revision: plan.fingerprint,
-        items: rows.into_iter().map(row).collect(),
-    })
+    TableReadCache::default()
+        .read(db, board, actor, input)?
+        .window(offset, limit, item)
 }
 
 pub fn table_group_selection(

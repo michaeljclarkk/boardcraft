@@ -262,6 +262,8 @@ pub(super) struct Columns {
     pub(super) resize: Option<ColumnResize>,
     pub(super) picker_scroll: ScrollHandle,
     pub(super) refresh_needed: bool,
+    // One read per item. A burst of saves and live events needs only one trailing read.
+    projected_reads: HashMap<Uuid, Option<i64>>,
     loading: bool,
     error: bool,
     generation: u64,
@@ -304,6 +306,7 @@ impl Columns {
             resize: None,
             picker_scroll: ScrollHandle::new(),
             refresh_needed: false,
+            projected_reads: HashMap::new(),
             loading: false,
             error: false,
             generation: 0,
@@ -1040,6 +1043,10 @@ impl Table {
             && columns.cells[index].value != saved.value
             && self.read.search_revision().is_none();
         columns.cells[index] = saved.clone();
+        if self.accepted_table_query.is_some() {
+            self.refresh_item_derived(saved.item_id, saved.revision, Some(kind), w, cx);
+            return;
+        }
         let Some(mut row) = self
             .read
             .groups()
@@ -1164,10 +1171,7 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.accepted_table_query.is_some() {
-            self.project_table_view(w, cx);
-            return;
-        }
+        let query = self.accepted_table_query.clone();
         let Some(columns) = &self.columns.accepted else {
             return;
         };
@@ -1175,7 +1179,7 @@ impl Table {
         let projection_revision = self.read.search_revision();
         let check_placement = projection_revision.is_some()
             || (kind == Some(ColumnKind::Text) && self.read.is_structure());
-        if revision < 2
+        if (revision < 2 && query.is_none())
             || columns.actor_id.is_nil()
             || columns.board_revision != self.read.revision()
             || (!check_placement
@@ -1189,8 +1193,18 @@ impl Table {
             return;
         }
         let Some(ordinal) = self.loaded_item_ordinal(item) else {
+            if query.is_some() {
+                self.project_table_view(w, cx);
+            }
             return;
         };
+        if query.is_some() {
+            if let Some(queued) = self.columns.projected_reads.get_mut(&item) {
+                *queued = Some(queued.unwrap_or(1).max(revision));
+                return;
+            }
+            self.columns.projected_reads.insert(item, None);
+        }
         let (binding, board, actor, board_revision, view_revision) = (
             self.binding.clone(),
             self.board,
@@ -1209,7 +1223,13 @@ impl Table {
 
             let result = if check_placement {
                 row_windows::read_projected_saved_row(
-                    &binding, board, item, ordinal, &search, &filters, None,
+                    &binding,
+                    board,
+                    item,
+                    ordinal,
+                    &search,
+                    &filters,
+                    query.as_ref(),
                 )
                 .await
                 .map(SavedRowRead::Projected)
@@ -1219,7 +1239,21 @@ impl Table {
                     .map(SavedRowRead::Unfiltered)
             };
             let _ = table.update_in(cx, |table, w, cx| {
+                let queued = query
+                    .as_ref()
+                    .and_then(|_| table.columns.projected_reads.remove(&item).flatten());
+                if let Some(next) = queued
+                    && table.board == board
+                    && !matches!(
+                        result,
+                        Err(EditError::PermissionDenied | EditError::SessionRejected)
+                    )
+                {
+                    table.refresh_item_derived(item, revision.max(next), kind, w, cx);
+                    return;
+                }
                 if table.board != board
+                    || table.accepted_table_query != query
                     || table.window_search() != search
                     || table.view_filters != filters
                     || table.read.revision() != board_revision
@@ -1268,6 +1302,10 @@ impl Table {
                 };
                 if check_placement {
                     if !accepted {
+                        if query.is_some() {
+                            table.project_table_view(w, cx);
+                            return;
+                        }
                         table.reconcile = true;
                         table.message = "Saved. Reload the board to see the current results.";
                     }

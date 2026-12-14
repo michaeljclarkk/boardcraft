@@ -600,6 +600,14 @@ impl Table {
         if event.board_id != self.board {
             return;
         }
+        if matches!(
+            event.kind,
+            ChangeKind::CellChanged | ChangeKind::ItemRenamed
+        ) && self.accepted_table_query.is_some()
+        {
+            self.refresh_item_derived(event.item_id, 1, None, w, cx);
+            return;
+        }
         if self.map_view.is_some() {
             self.reload(w, cx);
             return;
@@ -1743,7 +1751,7 @@ impl Table {
         if let Some((columns, status)) = values {
             self.mount_rows(w, cx);
             self.accept_columns(columns, w, cx);
-            self.status.replace_snapshot(status, cx);
+            self.status.replace_snapshot(status, &mut self.pending, cx);
             self.begin_row_windows(None, first, w, cx);
         } else {
             self.mount(w, cx);

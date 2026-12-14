@@ -155,10 +155,18 @@ impl StatusColumn {
         self.pending.is_some() || self.bulk.active()
     }
 
-    pub(super) fn replace_snapshot(&mut self, read: Option<StatusTable>, cx: &mut App) {
+    pub(super) fn replace_snapshot(
+        &mut self,
+        read: Option<StatusTable>,
+        table_pending: &mut bool,
+        cx: &mut App,
+    ) {
         self.generation = Uuid::new_v4();
         self.request = None;
-        self.pending = None;
+        // Cancelling the request also cancels the completion that unlocks the table.
+        if self.pending.take().is_some() {
+            *table_pending = false;
+        }
         if self.row_review.take().is_some() {
             self.notice = None;
         }
@@ -1924,6 +1932,28 @@ mod tests {
             assert_eq!(w.find(trigger.clone()).focused(), Some(true));
             assert!(!table.read(cx).pending);
             assert!(table.read(cx).status.request.is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn windowed_status_replacement_releases_only_its_own_lock(cx: &mut TestAppContext) {
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.update_window(handle, |_, _, cx| {
+            table.update(cx, |table, cx| {
+                table.pending = true;
+                table.status.replace_snapshot(None, &mut table.pending, cx);
+                assert!(table.pending);
+                table.status.pending = Some(Target {
+                    generation: table.status.generation,
+                    column: Uuid::from_u128(500),
+                    item: Uuid::from_u128(59),
+                    revision: 1,
+                });
+                table.status.replace_snapshot(None, &mut table.pending, cx);
+                assert!(!table.pending);
+                assert!(table.status.pending.is_none());
+            });
         })
         .unwrap();
     }

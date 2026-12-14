@@ -2027,10 +2027,22 @@ impl Table {
                 self.columns.subscriptions.push(cx.subscribe_in(
                     &cell,
                     w,
-                    |table, _, event: &ConnectionEvent, w, cx| {
+                    |table, picker, event: &ConnectionEvent, w, cx| {
                         match event {
                             ConnectionEvent::Changed => {
-                                table.columns.refresh_needed = true;
+                                let picker = picker.read(cx);
+                                let preview = picker.preview.clone();
+                                let saved = boardcraft_mobile_edit_client::TypedCell {
+                                    item_id: picker.item,
+                                    column_id: picker.column.id,
+                                    revision: preview.item_revision,
+                                    value: if picker.column.kind == ColumnKind::Dependency {
+                                        CellValue::Dependency(preview)
+                                    } else {
+                                        CellValue::ConnectBoards(preview)
+                                    },
+                                };
+                                table.accept_cell_save(saved, w, cx);
                             }
                             ConnectionEvent::Configure(column) => {
                                 table.columns.connections_open = false;
@@ -2055,16 +2067,12 @@ impl Table {
                 ));
                 self.columns
                     .subscriptions
-                    .push(cx.observe_in(&cell, w, |table, _, w, cx| {
+                    .push(cx.observe_in(&cell, w, |table, _, _, cx| {
                         table.columns.connections_open = table
                             .columns
                             .connections
                             .values()
                             .any(|cell| cell.read(cx).is_open());
-                        // Do not remount an open picker after each immediate save.
-                        if !table.columns.connections_open {
-                            table.refresh_text_board(w, cx);
-                        }
                         cx.notify();
                     }));
                 self.columns.connections.insert(id, cell);

@@ -1,6 +1,7 @@
 //! Browser-only transport. A cookie travels across loopback ports; by itself it
 //! cannot select a bearer. The second random half stays at the issuing origin.
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 use boardcraft_account::Token;
 use boardcraft_mobile_edit_client::{DISPOSABLE_VIEWER, VIEWER_BOARD_PATH};
@@ -29,7 +30,9 @@ pub(super) struct Sessions {
     authority: String,
     origin: String,
     cookie: String,
-    pairs: HashMap<(Uuid, Uuid), Token>,
+    // A reserved login counts toward the cap while password verification runs.
+    // No database or network work holds this lock.
+    pairs: Mutex<HashMap<(Uuid, Uuid), Option<Token>>>,
     disposable_viewer: bool,
 }
 
@@ -40,7 +43,7 @@ impl Sessions {
             origin: format!("http://{authority}"),
             authority,
             cookie: format!("boardcraft-{}", Uuid::new_v4()),
-            pairs: HashMap::new(),
+            pairs: Mutex::new(HashMap::new()),
             disposable_viewer,
         }
     }
@@ -79,14 +82,17 @@ impl Sessions {
         let binding = self.binding(req)?;
         let pair = self.pair(req, binding)?;
         self.pairs
+            .lock()
+            .map_err(|_| 500u16)?
             .get(&pair)
             .cloned()
+            .flatten()
             .map(access::Actor::Session)
             .ok_or(401)
     }
 
     pub(super) fn dispatch(
-        &mut self,
+        &self,
         req: &mut Request,
         path: &str,
         config: &Config,
@@ -125,24 +131,46 @@ impl Sessions {
             if binding != "login" {
                 return Err(403.into());
             }
-            if self.pairs.len() >= 256 {
-                return Err(503.into());
-            }
-            let token = login(config, req)?;
             let pair = (Uuid::new_v4(), Uuid::new_v4());
-            self.pairs.insert(pair, token);
+            {
+                let mut pairs = self.pairs.lock().map_err(|_| 500u16)?;
+                if pairs.len() >= 256 {
+                    return Err(503.into());
+                }
+                pairs.insert(pair, None);
+            }
+            let result = login(config, req);
+            {
+                let mut pairs = self.pairs.lock().map_err(|_| 500u16)?;
+                match result {
+                    Ok(token) => {
+                        pairs.insert(pair, Some(token));
+                    }
+                    Err(status) => {
+                        pairs.remove(&pair);
+                        return Err(status.into());
+                    }
+                }
+            }
             *cookie_out = Some(self.set_cookie(&pair.0.to_string()));
             return Ok((serde_json::to_vec(&pair.1).unwrap(), None));
         }
         let pair = self.pair(req, binding)?;
-        let token = self.pairs.get(&pair).ok_or(401u16)?;
+        let token = self
+            .pairs
+            .lock()
+            .map_err(|_| 500u16)?
+            .get(&pair)
+            .cloned()
+            .flatten()
+            .ok_or(401u16)?;
         let result = match (req.method(), path) {
-            (&Method::Get, "/session") => crate::resolve_session(db, token)
+            (&Method::Get, "/session") => crate::resolve_session(db, &token)
                 .map(|body| (body, None))
                 .map_err(ApiError::from),
             (&Method::Post, "/session/logout") => {
-                boardcraft_account::revoke(config, token).map_err(access::account_status)?;
-                self.pairs.remove(&pair);
+                boardcraft_account::revoke(config, &token).map_err(access::account_status)?;
+                self.pairs.lock().map_err(|_| 500u16)?.remove(&pair);
                 *cookie_out = Some(self.set_cookie(""));
                 Ok((b"null".to_vec(), None))
             }
@@ -152,12 +180,12 @@ impl Sessions {
                 config,
                 db,
                 board,
-                access::Actor::Session(token.clone()),
+                access::Actor::Session(token),
                 hub,
             ),
         };
         if matches!(result, Err(ApiError::Status(401))) {
-            self.pairs.remove(&pair);
+            self.pairs.lock().map_err(|_| 500u16)?.remove(&pair);
         }
         result
     }

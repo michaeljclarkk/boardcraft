@@ -222,7 +222,12 @@ pub fn hydrate_mirror_cells(
     if cells.is_empty() {
         return Ok(());
     }
-    let mirrors_ids: Vec<_> = mirrors.keys().copied().collect();
+    let mirrors_ids: Vec<_> = cells
+        .keys()
+        .map(|(column, _)| *column)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
     let item_ids: Vec<_> = cells
         .keys()
         .map(|(_, item)| *item)

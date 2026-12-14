@@ -857,8 +857,18 @@ impl Query {
         let items = page.items;
         let search_revision = Some(page.search_revision);
         let ids: Vec<_> = items.iter().map(|item| item.id).collect();
-        let projection = store::read_column_window(&mut tx, board, &ids)
+        let hidden_column_ids = accepted_table.hidden_column_ids();
+        let projection = store::read_visible_column_window(&mut tx, board, &ids, hidden_column_ids)
             .map_err(|error| status_error(column_cells::error(error)))?;
+        // The compatibility Status table names the first active Status column,
+        // ordered exactly like the store's status reader. Hiding it must not
+        // hydrate its values or silently switch the compatibility identity.
+        let status_visible = projection
+            .columns
+            .iter()
+            .filter(|column| column.kind == store::ColumnKind::Status)
+            .min_by_key(|column| (column.position, column.id))
+            .is_some_and(|column| !hidden_column_ids.contains(&column.id.to_string()));
         let columns = column_cells::project_table(
             &mut tx,
             board,
@@ -868,10 +878,14 @@ impl Query {
             false,
         )
         .map_err(status_error)?;
-        let status = match status_store::read_status_window(&mut tx, board, &ids) {
-            Ok(status) => Some(columns::project_status(status)),
-            Err(status_store::Error::Missing) => None,
-            Err(error) => return Err(status_error(ApiError::from(columns::status(error)))),
+        let status = if status_visible {
+            match status_store::read_status_window(&mut tx, board, &ids) {
+                Ok(status) => Some(columns::project_status(status)),
+                Err(status_store::Error::Missing) => None,
+                Err(error) => return Err(status_error(ApiError::from(columns::status(error)))),
+            }
+        } else {
+            None
         };
         tx.commit().map_err(|_| internal())?;
         context
@@ -3026,6 +3040,13 @@ pub(crate) fn route(
     }
     let schema = schema();
     let request = read_request(req, &schema).map_err(ApiError::Status)?;
+    // GraphQL uses POST for both reads and writes. Inspect the selected operation,
+    // so page queries can overlap while mutations retain serialized execution.
+    let _mutation = if is_mutation_request(&request, &schema) {
+        Some(hub.mutations.lock().map_err(|_| ApiError::Status(503))?)
+    } else {
+        None
+    };
 
     let mut db = config.connect(NoTls).map_err(|error| {
         log::error!("connect for GraphQL request: {error}");
@@ -3117,6 +3138,24 @@ fn read_request(
     Ok(request)
 }
 
+fn is_mutation_request(request: &GraphQLRequest<DefaultScalarValue>, schema: &Schema) -> bool {
+    use juniper::{Definition, OperationType};
+    let Ok(document) = juniper::parser::parse_document_source(&request.query, &schema.schema)
+    else {
+        return false; // Juniper rejects malformed documents without executing them.
+    };
+    document.iter().any(|definition| {
+        let Definition::Operation(operation) = definition else {
+            return false;
+        };
+        request
+            .operation_name
+            .as_deref()
+            .is_none_or(|name| operation.item.name.as_ref().map(|name| name.item) == Some(name))
+            && operation.item.operation_type == OperationType::Mutation
+    })
+}
+
 fn is_composer_request(request: &GraphQLRequest<DefaultScalarValue>, schema: &Schema) -> bool {
     use juniper::{Definition, OperationType, Selection};
     let Ok(document) = juniper::parser::parse_document_source(&request.query, &schema.schema)
@@ -3171,6 +3210,30 @@ fn is_large_map_request(request: &GraphQLRequest<DefaultScalarValue>, schema: &S
 #[cfg(test)]
 mod map_admission_tests {
     use super::*;
+
+    #[test]
+    fn mutation_lane_uses_the_selected_operation_and_ignores_query_text() {
+        let schema = schema();
+        let document = "query Read { __typename } mutation Write { __typename }";
+        for (query, operation, expected) in [
+            ("{ __typename }", None, false),
+            ("query { __typename } # mutation", None, false),
+            ("mutation { __typename }", None, true),
+            (document, Some("Read"), false),
+            (document, Some("Write"), true),
+            (document, None, true),
+            (document, Some("Missing"), false),
+            (
+                "mutation { ...Write } fragment Write on Mutation { __typename }",
+                None,
+                true,
+            ),
+            ("mutation {", None, false),
+        ] {
+            let request = GraphQLRequest::new(query.into(), operation.map(str::to_owned), None);
+            assert_eq!(is_mutation_request(&request, &schema), expected, "{query}");
+        }
+    }
 
     #[test]
     fn composer_attachment_envelopes_only_admit_one_post_save() {

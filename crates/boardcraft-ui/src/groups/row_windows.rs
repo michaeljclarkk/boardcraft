@@ -8,17 +8,43 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 const WINDOW_ROWS: usize = 48;
-const PREFETCH_ROWS: usize = 24;
+const PREFETCH_ROWS: usize = 48;
+const MAX_ROW_REQUESTS: usize = 2;
 
 pub(super) async fn table_view_snapshot(
     binding: &session::Session,
     board: Uuid,
     query: &boardcraft_mobile_edit_client::TableViewQuery,
-) -> Result<(MainTableRead, ColumnTable, Option<TableWindow>), EditError> {
+    pages: Vec<usize>,
+) -> Result<(MainTableRead, ColumnTable, Vec<TableWindow>), EditError> {
     let (read, columns) = session::read_table_structure(binding, board, query).await?;
     let columns = columns.ok_or(EditError::PermissionDenied)?;
-    let first = first_table_view_window(binding, board, query, &read, &columns).await?;
-    Ok((read, columns, first))
+    // A filter, sort or grouping change can move rows. Stage the viewport
+    // before replacing the layout so a deep scroll never paints an empty page.
+    let count = read
+        .view_groups()
+        .iter()
+        .map(|g| g.total_count + g.subitem_count)
+        .sum::<usize>();
+    let windows = futures::stream::iter(pages.into_iter().filter(|&page| page < count))
+        .map(|page| async move {
+            let limit = WINDOW_ROWS.min(count - page);
+            let window = session::read_table_window(binding, board, query, page, limit).await?;
+            if window.offset != page || window.items.len() != limit {
+                return Err(EditError::Conflict);
+            }
+            Ok(window)
+        })
+        .buffered(MAX_ROW_REQUESTS)
+        .try_collect::<Vec<_>>()
+        .await?;
+    if windows
+        .iter()
+        .any(|window| !same_snapshot(&read, &columns, window))
+    {
+        return Err(EditError::Conflict);
+    }
+    Ok((read, columns, windows))
 }
 
 pub(super) async fn first_table_view_window(
@@ -537,7 +563,7 @@ pub(super) async fn refresh_snapshot(
 pub(super) struct RowWindows {
     generation: u64,
     slots: Vec<Option<Uuid>>,
-    request: Option<(usize, Task<()>)>,
+    requests: HashMap<usize, Task<()>>,
     failed: HashSet<usize>,
     visible: Option<(usize, usize)>,
     visible_pages: Vec<usize>,
@@ -545,6 +571,10 @@ pub(super) struct RowWindows {
 }
 
 impl RowWindows {
+    pub(super) fn visible_pages(&self) -> &[usize] {
+        &self.visible_pages
+    }
+
     pub(super) fn used(&self) -> bool {
         !self.slots.is_empty()
     }
@@ -569,11 +599,50 @@ impl RowWindows {
             .get(offset..(offset + WINDOW_ROWS).min(self.slots.len()))
             .is_some_and(|slots| slots.iter().any(Option::is_none))
             && !self.failed.contains(&offset)
+            && !self.requests.contains_key(&offset)
+    }
+
+    fn next_pages(
+        &self,
+        visible: Option<(usize, usize)>,
+        pages: &[usize],
+        scrolling_up: bool,
+    ) -> Vec<usize> {
+        let mut next = Vec::new();
+        let available = MAX_ROW_REQUESTS.saturating_sub(self.requests.len());
+        for &page in pages {
+            if next.len() == available {
+                return next;
+            }
+            if self.needs(page) && !next.contains(&page) {
+                next.push(page);
+            }
+        }
+        if next.len() < available
+            && let Some((first, last)) = visible
+        {
+            let adjacent = if scrolling_up {
+                let page = first / WINDOW_ROWS * WINDOW_ROWS;
+                (first - page < PREFETCH_ROWS)
+                    .then(|| page.checked_sub(WINDOW_ROWS))
+                    .flatten()
+            } else {
+                ((last + PREFETCH_ROWS) / WINDOW_ROWS > last / WINDOW_ROWS)
+                    .then_some((last / WINDOW_ROWS + 1) * WINDOW_ROWS)
+            };
+            if let Some(page) = adjacent
+                && self.needs(page)
+                && !next.contains(&page)
+            {
+                next.push(page);
+            }
+        }
+        next
     }
 
     pub(super) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        self.request = None;
+        self.requests.clear();
         self.failed.clear();
         self.visible = None;
         self.visible_pages.clear();
@@ -618,7 +687,7 @@ impl Table {
         cx: &mut Context<Self>,
     ) {
         if self.accepted_table_query.is_some() {
-            self.project_table_view(w, cx);
+            self.refresh_item_derived(item, 1, None, w, cx);
             return;
         }
         if !self.read.is_structure() {
@@ -707,7 +776,7 @@ impl Table {
             .filter(|(_, rows)| rows.iter().any(Option::is_some))
             .map(|(page, _)| page * WINDOW_ROWS)
             .collect();
-        pages.extend(self.row_windows.request.as_ref().map(|(offset, _)| *offset));
+        pages.extend(self.row_windows.requests.keys().copied());
         pages.extend(self.row_windows.visible_pages.iter().copied());
         pages.sort_unstable();
         pages.dedup();
@@ -942,13 +1011,51 @@ impl Table {
             {
                 return false;
             }
-            self.retain_name_row(saved, w, cx);
+            // A projected cell write can change the snapshot token without
+            // changing row placement. Keep loaded pages and their editors.
+            let current = self
+                .presented_groups()
+                .iter()
+                .flat_map(|g| g.items())
+                .find(|row| row.id == item);
+            if current.is_some_and(|row| row.revision > saved.revision) {
+                return true;
+            }
+            let previous = self.read.search_revision();
+            let in_place = current.is_some()
+                && self.loaded_item(window.offset) == Some(item)
+                && self.read.view_groups() == layout.view_groups()
+                && self.read.saved_view() == layout.saved_view()
+                && self.can_merge_column_page(&window.columns)
+                && self.read.accept_item_update(&layout);
+            if in_place {
+                if let Some(groups) = &mut self.presented_groups {
+                    for group in groups {
+                        if group.update_loaded_item(saved) {
+                            break;
+                        }
+                    }
+                } else {
+                    self.read.accept_item_name(saved);
+                }
+                if previous != self.read.search_revision() {
+                    self.row_windows.invalidate();
+                }
+            }
+            if let Some(editor) = self.rows.get(&item) {
+                editor.update(cx, |editor, cx| {
+                    editor.sync(saved, self.read.is_editable(), cx)
+                });
+            } else {
+                self.retain_name_row(saved, w, cx);
+            }
             if let Some(record) = self.selection_records.get_mut(&item) {
                 *record = saved.clone();
             }
             self.accept_page_cells(window.columns, window.status, w, cx);
-            self.row_windows.invalidate();
-            self.project_table_view(w, cx);
+            if !in_place {
+                self.project_table_view(w, cx);
+            }
             return true;
         }
         let current = self
@@ -1089,7 +1196,6 @@ impl Table {
             if let Some(record) = self.selection_records.get_mut(&item) {
                 *record = saved;
             }
-            self.row_windows.invalidate();
             self.project_table_view(w, cx);
             return true;
         }
@@ -1333,30 +1439,10 @@ impl Table {
             (Some((before, _)), Some((first, _))) if first != before => first < before,
             _ => windows.scrolling_up,
         };
-        let next = if windows.request.is_none() {
-            // There is one outstanding read. Its completion paints a fresh viewport,
-            // so intermediate positions never queue requests behind it.
-            pages
-                .iter()
-                .copied()
-                .find(|&page| windows.needs(page))
-                .or_else(|| {
-                    let (first, last) = visible?;
-                    let offset = if scrolling_up {
-                        let page = first / WINDOW_ROWS * WINDOW_ROWS;
-                        (first - page < PREFETCH_ROWS)
-                            .then(|| page.checked_sub(WINDOW_ROWS))
-                            .flatten()?
-                    } else {
-                        ((last + PREFETCH_ROWS) / WINDOW_ROWS > last / WINDOW_ROWS)
-                            .then_some((last / WINDOW_ROWS + 1) * WINDOW_ROWS)?
-                    };
-                    windows.needs(offset).then_some(offset)
-                })
-        } else {
-            None
-        };
-        if windows.visible == visible && windows.visible_pages == pages && next.is_none() {
+        // Reserve at most two in-flight reads. Plan directly from this viewport;
+        // a scroll never queues reads for the intermediate positions it crossed.
+        let next = windows.next_pages(visible, &pages, scrolling_up);
+        if windows.visible == visible && windows.visible_pages == pages && next.is_empty() {
             return;
         }
         let generation = windows.generation;
@@ -1376,7 +1462,12 @@ impl Table {
                 if failed != table.row_windows.load_failed() {
                     cx.notify();
                 }
-                if let Some(offset) = next {
+                // Recheck capacity/deduplication after any other deferred observation.
+                for offset in table.row_windows.next_pages(
+                    visible,
+                    &table.row_windows.visible_pages,
+                    scrolling_up,
+                ) {
                     table.request_row_window(offset, None, w, cx);
                 }
             });
@@ -1390,7 +1481,7 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.row_windows.request.is_some() || !self.row_windows.needs(offset) {
+        if self.row_windows.requests.len() >= MAX_ROW_REQUESTS || !self.row_windows.needs(offset) {
             return;
         }
         let generation = self.row_windows.generation;
@@ -1431,7 +1522,7 @@ impl Table {
                 if table.row_windows.generation != generation || !table.read.is_structure() {
                     return;
                 }
-                table.row_windows.request = None;
+                table.row_windows.requests.remove(&offset);
                 match result {
                     Ok(window)
                         if window.offset == start && table.window_matches(&window, limit) =>
@@ -1456,7 +1547,7 @@ impl Table {
                 cx.notify();
             });
         });
-        self.row_windows.request = Some((offset, task));
+        self.row_windows.requests.insert(offset, task);
     }
 
     pub(super) fn apply_item_append(
@@ -1655,6 +1746,137 @@ mod tests {
     use gpui_kit::{ScrollDelta, TestAppContext, point, px, test::TestWindowExt};
 
     #[gpui_kit::test]
+    fn row_request_planning_caps_deduplicates_and_prefetches_the_current_direction(
+        cx: &mut TestAppContext,
+    ) {
+        let mut windows = RowWindows {
+            slots: vec![None; 480],
+            ..Default::default()
+        };
+        // Prefetch starts at the beginning of a page, rather than halfway through it.
+        assert_eq!(windows.next_pages(Some((0, 10)), &[0], false), vec![0, 48]);
+        assert_eq!(
+            windows.next_pages(Some((96, 106)), &[96], true),
+            vec![96, 48]
+        );
+        // Every missing visible page wins over speculative reads.
+        assert_eq!(
+            windows.next_pages(Some((40, 100)), &[0, 48, 96], false),
+            vec![0, 48]
+        );
+        windows
+            .requests
+            .insert(0, cx.spawn(async |_| std::future::pending::<()>().await));
+        assert_eq!(windows.next_pages(Some((0, 10)), &[0], false), vec![48]);
+        windows
+            .requests
+            .insert(48, cx.spawn(async |_| std::future::pending::<()>().await));
+        assert!(
+            windows
+                .next_pages(Some((432, 479)), &[432], false)
+                .is_empty()
+        );
+        windows.requests.remove(&48);
+        // A completion uses the latest viewport without retaining intermediate requests.
+        assert_eq!(
+            windows.next_pages(Some((432, 479)), &[432], false),
+            vec![432]
+        );
+        windows.failed.insert(432);
+        assert!(
+            windows
+                .next_pages(Some((432, 479)), &[432], false)
+                .is_empty()
+        );
+        windows.retry();
+        assert_eq!(
+            windows.next_pages(Some((432, 479)), &[432], false),
+            vec![432]
+        );
+        let generation = windows.generation;
+        windows.invalidate();
+        assert!(windows.requests.is_empty());
+        assert_eq!(windows.generation, generation + 1);
+    }
+
+    #[gpui_kit::test]
+    fn concurrent_row_pages_merge_out_of_order_and_invalidation_cancels_old_reads(
+        cx: &mut TestAppContext,
+    ) {
+        let (handle, table) = super::super::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        let mut columns = super::super::columns::tests::number_snapshot(160);
+        columns.cells.clear();
+        let groups = serde_json::from_value(serde_json::json!([
+            {"id":"g-a", "name":"Pages", "colour":"#443322", "revision":1, "collapsed":false, "item_count":96}
+        ])).unwrap();
+        let page = |offset| TableWindow {
+            offset,
+            board_revision: 7,
+            view_revision: 1,
+            search_revision: None,
+            items: (offset..offset + WINDOW_ROWS)
+                .map(|ordinal| SavedItem {
+                    group_id: None,
+                    id: Uuid::from_u128(1000 + ordinal as u128),
+                    title: format!("Row {ordinal}"),
+                    revision: 1,
+                    parent_item_id: None,
+                })
+                .collect(),
+            columns: columns.clone(),
+            status: None,
+        };
+        let first = page(0);
+        let second = page(48);
+        let (send_first, receive_first) = futures::channel::oneshot::channel();
+        let (send_second, receive_second) = futures::channel::oneshot::channel();
+        let (send_stale, receive_stale) = futures::channel::oneshot::channel();
+        cx.update_window(handle, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.read =
+                    MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
+                table.set_column_structure(columns, None, w, cx);
+                table.row_windows.invalidate();
+                let first = cx.spawn(async move |_, _| receive_first.await.unwrap());
+                let second = cx.spawn(async move |_, _| receive_second.await.unwrap());
+                table.request_row_window(0, Some(first), w, cx);
+                table.request_row_window(48, Some(second), w, cx);
+                // A second observation cannot replace the active page or exceed the cap.
+                table.request_row_window(48, None, w, cx);
+                assert_eq!(table.row_windows.requests.len(), 2);
+            });
+        })
+        .unwrap();
+        assert!(send_second.send(Ok(second)).is_ok());
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let table = table.read(cx);
+            assert_eq!(table.loaded_item(95), Some(Uuid::from_u128(1095)));
+            assert_eq!(table.loaded_item(0), None);
+            assert!(table.row_windows.requests.contains_key(&0));
+            assert!(!table.row_windows.requests.contains_key(&48));
+        });
+        assert!(send_first.send(Ok(first)).is_ok());
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                assert_eq!(table.loaded_item(0), Some(Uuid::from_u128(1000)));
+                assert_eq!(table.loaded_item(95), Some(Uuid::from_u128(1095)));
+                assert!(table.row_windows.requests.is_empty());
+                table.row_windows.slots[0] = None;
+                let stale = cx.spawn(async move |_, _| receive_stale.await.unwrap());
+                table.request_row_window(0, Some(stale), w, cx);
+                table.row_windows.invalidate();
+                assert!(table.row_windows.requests.is_empty());
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        // The invalidated task's future is dropped; no old snapshot can be accepted.
+        assert!(send_stale.send(Err(EditError::Conflict)).is_err());
+    }
+
+    #[gpui_kit::test]
     fn a_cold_scroll_prioritizes_the_latest_viewport_and_leaves_its_summary_available(
         cx: &mut TestAppContext,
     ) {
@@ -1697,8 +1919,15 @@ mod tests {
                 table.read =
                     MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
                 table.set_column_structure(columns, None, w, cx);
-                table.row_windows.request =
-                    Some((0, cx.spawn(async |_, _| std::future::pending::<()>().await)));
+                table.row_windows.requests = [0, 48]
+                    .into_iter()
+                    .map(|page| {
+                        (
+                            page,
+                            cx.spawn(async |_, _| std::future::pending::<()>().await),
+                        )
+                    })
+                    .collect();
                 table.row_windows.failed.insert(0);
                 table.row_windows.visible_pages = vec![0];
                 assert!(table.row_windows.load_failed());
@@ -1725,7 +1954,8 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(handle, |_, w, cx| {
             let windows = &table.read(cx).row_windows;
-            assert_eq!(windows.request.as_ref().map(|(page, _)| *page), Some(0));
+            assert_eq!(windows.requests.len(), MAX_ROW_REQUESTS);
+            assert!(windows.requests.contains_key(&0));
             assert_eq!(windows.visible_pages, vec![912]);
             assert!(!windows.load_failed());
             assert_eq!(
@@ -1735,7 +1965,7 @@ mod tests {
             assert!(w.find("loading-row-g-b-479").visible());
 
             table.update(cx, |table, cx| {
-                table.row_windows.request = None;
+                table.row_windows.requests.remove(&48);
                 cx.notify();
             });
             w.render_frame(cx);
@@ -1747,6 +1977,59 @@ mod tests {
             assert_eq!(table.loaded_item(959), Some(Uuid::from_u128(959)));
             assert_eq!(table.row_windows.failed, HashSet::from([0]));
         });
+    }
+
+    #[gpui_kit::test]
+    fn sparse_row_pages_keep_hidden_definitions_and_an_open_visible_draft(cx: &mut TestAppContext) {
+        let (handle, table, first, second, column) = mount_structure_pages(cx);
+        let hidden = Uuid::from_u128(502);
+        cx.update_window(handle, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let mut structure = table.columns.accepted.as_ref().unwrap().clone();
+                let mut definition = structure.columns[1].clone();
+                definition.id = hidden;
+                definition.title = "Hidden inputs".into();
+                definition.position += 1;
+                structure.columns.push(definition);
+                table.set_column_structure(structure, None, w, cx);
+                let mut settings = boardcraft_mobile_edit_client::ViewSettings::default();
+                settings.hidden_column_ids.push(hidden.to_string());
+                table.sync_table_presentation(&settings);
+                table.complete_window_in_test(page_window(table, 0, first, "Ink", "1.25"), w, cx);
+                assert!(table.accepted_value(hidden, first).is_none());
+            });
+            w.render_frame(cx);
+            w.click(format!("text-cell-{column}-{first}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.press("secondary-a", cx);
+            w.input("12.75", cx);
+            table.update(cx, |table, cx| {
+                table.complete_window_in_test(page_window(table, 1, second, "Sketch", "20"), w, cx);
+                let accepted = table.columns.accepted.as_ref().unwrap();
+                assert_eq!(accepted.columns.len(), 3);
+                assert_eq!(accepted.cells.len(), 2);
+                assert!(accepted.cells.iter().all(|cell| cell.column_id == column));
+                assert!(table.accepted_value(hidden, second).is_none());
+                assert_eq!(
+                    table
+                        .accepted_value(column, second)
+                        .unwrap()
+                        .value
+                        .content(),
+                    Some("20")
+                );
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(format!("text-input-{column}-{first}")).value(),
+                Some("12.75")
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -1881,21 +2164,23 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn jumping_to_a_large_groups_footer_requests_only_its_visible_page(cx: &mut TestAppContext) {
+    fn jumping_to_a_near_limit_groups_footer_requests_only_its_visible_page(
+        cx: &mut TestAppContext,
+    ) {
         let mut columns = super::super::columns::tests::number_snapshot(160);
         columns.board_revision = 7;
         columns.cells.clear();
         let groups = serde_json::from_value(serde_json::json!([
-            {"id":"g-a", "name":"Done", "colour":"#443322", "revision":1, "collapsed":false, "item_count":1175},
+            {"id":"g-a", "name":"Done", "colour":"#443322", "revision":1, "collapsed":false, "item_count":99959},
             {"id":"g-b", "name":"Empty", "colour":"#443322", "revision":1, "collapsed":false, "item_count":0}
         ]))
         .unwrap();
         let destination = TableWindow {
-            offset: 1152,
+            offset: 99936,
             board_revision: 7,
             view_revision: 1,
             search_revision: None,
-            items: (1152..1175)
+            items: (99936..99959)
                 .map(|id| SavedItem {
                     group_id: None,
                     id: Uuid::from_u128(id),
@@ -1915,10 +2200,17 @@ mod tests {
                 table.read =
                     MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
                 table.set_column_structure(columns, None, w, cx);
-                // Keep the mount's page-0 request outstanding so the jump's own
-                // observation is the only one measured.
-                table.row_windows.request =
-                    Some((0, cx.spawn(async |_, _| std::future::pending::<()>().await)));
+                // Occupy both slots until the jump has replaced the viewport.
+                // Releasing one slot must load the destination before page 0 finishes.
+                table.row_windows.requests = [0, 48]
+                    .into_iter()
+                    .map(|page| {
+                        (
+                            page,
+                            cx.spawn(async |_, _| std::future::pending::<()>().await),
+                        )
+                    })
+                    .collect();
                 cx.notify();
             });
             w.render_frame(cx);
@@ -1942,9 +2234,9 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(handle, |_, w, cx| {
             let windows = &table.read(cx).row_windows;
-            assert_eq!(windows.visible_pages, vec![1152]);
+            assert_eq!(windows.visible_pages, vec![99936]);
             table.update(cx, |table, cx| {
-                table.row_windows.request = None;
+                table.row_windows.requests.remove(&48);
                 cx.notify();
             });
             w.render_frame(cx);
@@ -1953,13 +2245,15 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| {
             let table = table.read(cx);
-            assert_eq!(table.loaded_item(1174), Some(Uuid::from_u128(1174)));
+            assert_eq!(table.loaded_item(99958), Some(Uuid::from_u128(99958)));
+            assert!(table.row_windows.slots[..99936].iter().all(Option::is_none));
             assert!(
                 table.row_windows.failed.is_empty(),
                 "{:?}",
                 table.row_windows.failed
             );
-            assert!(table.row_windows.request.is_none());
+            assert_eq!(table.row_windows.requests.len(), 1);
+            assert!(table.row_windows.requests.contains_key(&0));
         });
     }
 

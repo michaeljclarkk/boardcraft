@@ -80,6 +80,355 @@ fn payload(reply: &Value, field: &str) -> Value {
 }
 
 #[test]
+fn a_blocked_page_does_not_queue_other_native_or_browser_reads() {
+    let f = Fixture::start();
+    let owner = f.seed_account("concurrent-reader", "password", Role::Owner);
+    f.set_creator(owner);
+    let mut db = f.connect();
+    let second = Board::new(BoardId::new(Uuid::new_v4()).unwrap());
+    store::create_board(&mut db, &second).unwrap();
+    db.execute(
+        "INSERT INTO board_policies(board_id,creator_id) VALUES ($1,$2)",
+        &[&second.id().as_uuid(), &owner],
+    )
+    .unwrap();
+    let workspace = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Concurrent reads',0,true,true)",
+        &[&workspace, &owner],
+    ).unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$1,name='Concurrent board',position=0,kind='main'",
+        &[&workspace],
+    )
+    .unwrap();
+    let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "concurrent-reader", "password").unwrap();
+    let origin = format!("http://127.0.0.1:{}", host.port);
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        r#"{"identifier":"concurrent-reader","password":"password"}"#,
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.unwrap();
+    let cookie = cookie.split(';').next().unwrap();
+    let query = |board| {
+        json!({"query": format!(
+            "query {{ mainTableWindow(boardId: \"{board}\", offset:0, limit:48) {{ offset items {{ id }} }} }}"
+        )})
+    };
+    let mut blocker = f.connect();
+    let pid: i32 = blocker
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    let mut lock = blocker.transaction().unwrap();
+    lock.query_one(
+        "SELECT board_id FROM board_policies WHERE board_id=$1 FOR UPDATE",
+        &[&f.board],
+    )
+    .unwrap();
+    std::thread::scope(|scope| {
+        let delayed = scope.spawn(|| gql(host.port, Some(token.encoded()), query(f.board)));
+        // Wait for the actual page authorization to block, rather than assuming
+        // the request has reached a worker after a fixed delay.
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let waiting: i64 = db.query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND pid<>$1 AND query LIKE '%SELECT 1 FROM board_policies%'",
+                &[&pid],
+            ).unwrap().get(0);
+            if waiting > 0 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "page did not reach its database lock"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for browser in [false, true, false, true] {
+            let reply = if browser {
+                send(
+                    host.port,
+                    "POST",
+                    "/web/api/graphql",
+                    &[
+                        ("Origin", &origin),
+                        ("Boardcraft-Web", &binding),
+                        ("Cookie", cookie),
+                    ],
+                    &query(second.id().as_uuid()).to_string(),
+                )
+            } else {
+                gql(
+                    host.port,
+                    Some(token.encoded()),
+                    query(second.id().as_uuid()),
+                )
+            };
+            assert_eq!(reply.status, 200);
+            let body = json_body(&reply);
+            assert!(body.get("errors").is_none(), "{body}");
+            assert_eq!(body["data"]["mainTableWindow"]["offset"], 0);
+        }
+        lock.rollback().unwrap();
+        let reply = delayed.join().unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            json_body(&reply)["data"]["mainTableWindow"]["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    });
+}
+
+#[test]
+fn table_pages_only_hydrate_visible_cells_and_keep_hidden_formula_dependencies() {
+    use boardcraft_mobile_edit_client::{
+        CellValue, EditClient, SaveBoardView, TableViewQuery, TableWindow, ViewKind, ViewSettings,
+        gql,
+    };
+    let f = Fixture::with_titles(["Visible calculation", "Empty inputs"]);
+    let owner = f.seed_account("visible-cells-owner", "password", Role::Owner);
+    f.set_creator(owner);
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Visible cells',0,true,true)", &[&workspace, &owner]).unwrap();
+    db.execute("UPDATE board_policies SET workspace_id=$2,name='Visible cells',position=0,kind='main' WHERE board_id=$1", &[&f.board, &workspace]).unwrap();
+    let number = Uuid::new_v4();
+    let retained_number = Uuid::new_v4();
+    let end = Uuid::new_v4();
+    let retained_start = Uuid::new_v4();
+    let intermediate = Uuid::new_v4();
+    let result = Uuid::new_v4();
+    let progress = Uuid::new_v4();
+    let status: Uuid = db.query_one("SELECT id FROM board_columns WHERE board_id=$1 AND kind='status' ORDER BY position,id LIMIT 1", &[&f.board]).unwrap().get(0);
+    for (position, (id, kind, state)) in [
+        (number, "number", 0_i16),
+        (retained_number, "number", 1),
+        (end, "date", 0),
+        (retained_start, "date", 1),
+        (intermediate, "formula", 0),
+        (result, "formula", 0),
+        (progress, "progress_tracking", 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.execute("INSERT INTO board_columns(id,board_id,title,kind,position,state,formula_expression) VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $4='formula' THEN '0' ELSE NULL END)", &[&id, &f.board, &format!("Input {position}"), &kind, &((position + 10) as i64), &state]).unwrap();
+    }
+    // Keep hidden specialist columns in the definition while omitting their
+    // counts, relationships, timers and other derived values from each page.
+    for (position, kind) in [
+        "files",
+        "connect_boards",
+        "time_tracking",
+        "auto_number",
+        "button",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.execute(
+            "INSERT INTO board_columns(id,board_id,title,kind,position) VALUES($1,$2,$3,$3,$4)",
+            &[&Uuid::new_v4(), &f.board, &kind, &((position + 20) as i64)],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "UPDATE board_columns SET formula_expression=$2 WHERE id=$1",
+        &[
+            &intermediate,
+            &format!("{{{number}}} + {{{retained_number}}}"),
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_columns SET formula_expression=$2 WHERE id=$1",
+        &[
+            &result,
+            &format!("{{{intermediate}}} * 2 + DAYS({{{end}}}, {{{retained_start}}})"),
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_columns SET progress_sources=$2,progress_weights=ARRAY[10000] WHERE id=$1",
+        &[&progress, &vec![status]],
+    )
+    .unwrap();
+    for (id, value) in [(number, "7"), (retained_number, "5")] {
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,number_value) VALUES($1,$2,$3,'number',1,$4::text::numeric)", &[&f.board, &id, &FIRST, &value]).unwrap();
+    }
+    for (id, value) in [(end, "2026-12-14"), (retained_start, "2026-12-10")] {
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,date_value) VALUES($1,$2,$3,'date',1,$4::text::date)", &[&f.board, &id, &FIRST, &value]).unwrap();
+    }
+    db.execute(
+        "UPDATE status_labels SET is_done=true WHERE column_id=$1 AND key='done'",
+        &[&status],
+    )
+    .unwrap();
+    db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,revision,value) VALUES($1,$2,$3,'status',1,'done') ON CONFLICT(column_id,item_id) DO UPDATE SET value='done'", &[&f.board, &status, &FIRST]).unwrap();
+    let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "visible-cells-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let definitions = client.read_column_structure(f.board).unwrap();
+    let hidden: Vec<_> = definitions
+        .columns
+        .iter()
+        .filter(|column| column.id != result && column.id != progress)
+        .map(|column| column.id.to_string())
+        .collect();
+    let mut settings = ViewSettings::default();
+    settings.hidden_column_ids = hidden.clone();
+    let saved = client
+        .save_board_view(
+            f.board,
+            &SaveBoardView::new(
+                Uuid::new_v4(),
+                "Calculations only".into(),
+                0,
+                ViewKind::Table,
+                settings.clone(),
+            ),
+        )
+        .unwrap();
+    let saved_query = TableViewQuery::saved(Some(saved.id));
+    let stored = store::read_visible_column_window(
+        &mut db,
+        BoardId::new(f.board).unwrap(),
+        &[FIRST, SECOND],
+        &hidden,
+    )
+    .unwrap();
+    assert_eq!(stored.cells.len(), 4);
+    // A reveal preview must use its own effective settings even though its
+    // saved-view snapshot still contains the accepted hidden column list.
+    let revealed_query = TableViewQuery::preview(Some(saved.id), ViewSettings::default());
+    let full = client
+        .read_table_window(f.board, &revealed_query, 0, 48)
+        .unwrap();
+    let sparse = client
+        .read_table_window(f.board, &saved_query, 0, 48)
+        .unwrap();
+    assert_eq!(sparse.items, full.items);
+    assert_eq!(sparse.columns.columns, full.columns.columns);
+    assert_eq!(sparse.columns.hidden_columns, full.columns.hidden_columns);
+    assert_eq!(sparse.columns.cells.len(), 4);
+    assert!(sparse.status.is_none());
+    assert!(full.status.is_some());
+    assert!(
+        full.columns
+            .cells
+            .iter()
+            .any(|cell| cell.column_id == number)
+    );
+    assert!(
+        full.columns
+            .cells
+            .iter()
+            .any(|cell| cell.column_id == intermediate)
+    );
+    for cell in &sparse.columns.cells {
+        assert!(cell.column_id == result || cell.column_id == progress);
+        assert!(full.columns.cells.iter().any(|full| full == cell));
+    }
+    assert!(
+        matches!(&sparse.columns.cells.iter().find(|cell| cell.column_id == result && cell.item_id == FIRST).unwrap().value,
+        CellValue::Formula(value) if value.number_text.as_deref() == Some("28") && value.error.is_none())
+    );
+    assert!(matches!(
+        &sparse
+            .columns
+            .cells
+            .iter()
+            .find(|cell| cell.column_id == progress && cell.item_id == FIRST)
+            .unwrap()
+            .value,
+        CellValue::ProgressTracking(10000)
+    ));
+    assert!(
+        matches!(&sparse.columns.cells.iter().find(|cell| cell.column_id == result && cell.item_id == SECOND).unwrap().value,
+        CellValue::Formula(value) if value.number_text.is_none() && value.error.is_some())
+    );
+    let origin = format!("http://127.0.0.1:{}", host.port);
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        r#"{"identifier":"visible-cells-owner","password":"password"}"#,
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.unwrap();
+    let cookie = cookie.split(';').next().unwrap();
+    let browser = |query: &TableViewQuery| {
+        let call = gql::translate(
+            "POST",
+            &format!("/navigation/boards/{}/main-table/window/0/48", f.board),
+            Some(&serde_json::to_value(query).unwrap()),
+        )
+        .unwrap();
+        let reply = send(
+            host.port,
+            "POST",
+            "/web/api/graphql",
+            &[
+                ("Origin", &origin),
+                ("Boardcraft-Web", &binding),
+                ("Cookie", cookie),
+            ],
+            &json!({"query":call.document,"variables":call.variables}).to_string(),
+        );
+        assert_eq!(reply.status, 200);
+        gql::decode::<TableWindow>(&call, &json_body(&reply))
+            .unwrap()
+            .0
+    };
+    let browser_sparse = browser(&saved_query);
+    assert_eq!(browser_sparse.columns, sparse.columns);
+    assert!(browser_sparse.status.is_none());
+    let browser_full = browser(&revealed_query);
+    assert_eq!(browser_full.columns, full.columns);
+    assert!(browser_full.status.is_some());
+    // A fully hidden page has identities and definitions, without cell values.
+    let mut none = settings;
+    none.hidden_column_ids
+        .extend([result.to_string(), progress.to_string()]);
+    let none = TableViewQuery::preview(Some(saved.id), none);
+    for page in [
+        client.read_table_window(f.board, &none, 0, 48).unwrap(),
+        browser(&none),
+    ] {
+        assert_eq!(page.items, full.items);
+        assert_eq!(page.columns.columns, full.columns.columns);
+        assert!(page.columns.cells.is_empty());
+        assert!(page.status.is_none());
+    }
+    assert_eq!(
+        client
+            .read_view_catalog(f.board)
+            .unwrap()
+            .views
+            .iter()
+            .find(|view| view.id == saved.id)
+            .unwrap()
+            .settings
+            .as_ref()
+            .unwrap()
+            .hidden_column_ids,
+        hidden
+    );
+}
+
+#[test]
 fn item_gallery_upload_without_files_column_replays_and_checks_browser_access() {
     use boardcraft_mobile_edit_client::{EditClient, EditError, UploadItemFile};
     let f = Fixture::start();
@@ -4766,6 +5115,257 @@ fn main_table_window_returns_only_requested_active_rows_in_physical_order() {
     let last = client.read_main_table_window(f.board, 501, 1).unwrap();
     assert_eq!(last.items.len(), 1);
     assert_eq!(last.items[0].title, "Additional 500");
+}
+
+#[test]
+fn deep_table_pages_and_item_seeks_follow_one_fresh_native_and_browser_order() {
+    use boardcraft_mobile_edit_client::{
+        EditClient, EditError, ItemReorder, NameEdit, TableViewQuery, TableWindow, gql,
+    };
+    let f = Fixture::with_titles(["First", "Second"]);
+    let actor = f.seed_account("deep-pages-owner", "password", Role::Owner);
+    f.set_creator(actor);
+    let mut db = f.connect();
+    let migration = db.query_one(
+        "SELECT EXISTS(SELECT 1 FROM rustday_migrations WHERE version=84), to_regclass('board_items_active_parent_order') IS NOT NULL",
+        &[],
+    ).unwrap();
+    assert!(migration.get::<_, bool>(0));
+    assert!(migration.get::<_, bool>(1));
+    let workspace = Uuid::new_v4();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Deep pages',0,true,false)", &[&workspace, &actor]).unwrap();
+    db.execute("UPDATE board_policies SET workspace_id=$2,name='Deep pages',position=0,kind='main' WHERE board_id=$1", &[&f.board, &workspace]).unwrap();
+    db.execute("INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'deep','Deep',1,true)", &[&f.board]).unwrap();
+    let roots: Vec<_> = (0..4096).map(|n| Uuid::from_u128(10_000 + n)).collect();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,position,title) SELECT id,$1,'deep',ordinality-1,'Root '||(ordinality-1) FROM unnest($2::uuid[]) WITH ORDINALITY seeded(id,ordinality)",
+        &[&f.board, &roots],
+    ).unwrap();
+    let parents: Vec<_> = roots.iter().skip(511).step_by(512).copied().collect();
+    let children: Vec<_> = (0..parents.len())
+        .map(|n| Uuid::from_u128(20_000 + n as u128))
+        .collect();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,position,title,parent_item_id) SELECT id,$1,'deep',0,'Child '||ordinality,parent FROM unnest($2::uuid[],$3::uuid[]) WITH ORDINALITY seeded(id,parent,ordinality)",
+        &[&f.board, &children, &parents],
+    ).unwrap();
+    let mut expected = vec![FIRST, SECOND];
+    for (index, root) in roots.iter().enumerate() {
+        expected.push(*root);
+        if index % 512 == 511 {
+            expected.push(children[index / 512]);
+        }
+    }
+    let host = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "deep-pages-owner", "password").unwrap();
+    let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    let query = TableViewQuery::saved(None);
+    let structure = client.read_table_structure(f.board, &query).unwrap();
+    assert_eq!(
+        structure
+            .groups()
+            .iter()
+            .map(|group| group.item_count())
+            .sum::<usize>(),
+        expected.len()
+    );
+    let origin = format!("http://127.0.0.1:{}", host.port);
+    let login = send(
+        host.port,
+        "POST",
+        "/web/api/session",
+        &[("Origin", &origin), ("Boardcraft-Web", "login")],
+        r#"{"identifier":"deep-pages-owner","password":"password"}"#,
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.unwrap();
+    let cookie = cookie.split(';').next().unwrap();
+    let browser = |offset: usize, limit: usize| {
+        let call = gql::translate(
+            "POST",
+            &format!(
+                "/navigation/boards/{}/main-table/window/{offset}/{limit}",
+                f.board
+            ),
+            Some(&serde_json::to_value(&query).unwrap()),
+        )
+        .unwrap();
+        let reply = send(
+            host.port,
+            "POST",
+            "/web/api/graphql",
+            &[
+                ("Origin", &origin),
+                ("Boardcraft-Web", &binding),
+                ("Cookie", cookie),
+            ],
+            &json!({"query":call.document,"variables":call.variables}).to_string(),
+        );
+        assert_eq!(reply.status, 200);
+        gql::decode::<TableWindow>(&call, &json_body(&reply))
+            .unwrap()
+            .0
+            .checked_view(offset, limit)
+            .unwrap()
+    };
+    let fingerprint = structure.search_revision();
+    for offset in [
+        0,
+        48,
+        2048,
+        4032,
+        4080,
+        expected.len() - 2,
+        expected.len(),
+        100_000,
+    ] {
+        let end = (offset + 48).min(expected.len());
+        let wanted = expected.get(offset..end).unwrap_or_default();
+        for page in [
+            client
+                .read_table_window(f.board, &query, offset, 48)
+                .unwrap(),
+            browser(offset, 48),
+        ] {
+            assert_eq!(page.offset, offset);
+            assert_eq!(page.search_revision, fingerprint);
+            assert_eq!(
+                page.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+                wanted
+            );
+        }
+    }
+    assert!(
+        client
+            .read_table_window(f.board, &query, 100_001, 48)
+            .is_err()
+    );
+    let late = *roots.last().unwrap();
+    let child = *children.last().unwrap();
+    for (id, ordinal) in [(late, expected.len() - 2), (child, expected.len() - 1)] {
+        let seek = client
+            .read_projected_table_view_item(f.board, &query, id)
+            .unwrap();
+        assert_eq!(seek.offset, ordinal);
+        assert_eq!(seek.items[0].id, id);
+        assert_eq!(seek.search_revision, fingerprint);
+    }
+    let missing = client
+        .read_projected_table_view_item(f.board, &query, Uuid::new_v4())
+        .unwrap();
+    assert_eq!(missing.offset, 0);
+    assert!(missing.items.is_empty());
+    let store_query = serde_json::from_value(serde_json::to_value(&query).unwrap()).unwrap();
+    let mut tx = db.transaction().unwrap();
+    let direct = boardcraft_board::views::table_window(
+        &mut tx,
+        BoardId::new(f.board).unwrap(),
+        actor,
+        &store_query,
+        4032,
+        48,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        direct.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+        expected[4032..4080]
+    );
+    assert_eq!(Some(direct.search_revision), fingerprint);
+    let direct_seek = boardcraft_board::views::table_window(
+        &mut tx,
+        BoardId::new(f.board).unwrap(),
+        actor,
+        &store_query,
+        0,
+        1,
+        Some(child),
+    )
+    .unwrap();
+    assert_eq!(direct_seek.offset as usize, expected.len() - 1);
+    assert_eq!(direct_seek.items[0].id, child);
+    assert_eq!(Some(direct_seek.search_revision), fingerprint);
+    tx.commit().unwrap();
+    let renamed = client
+        .rename(
+            f.board,
+            late,
+            &NameEdit {
+                title: "Renamed late parent".into(),
+                revision: 1,
+            },
+        )
+        .unwrap();
+    let fresh = client
+        .read_projected_table_view_item(f.board, &query, late)
+        .unwrap();
+    assert_eq!(fresh.offset, expected.len() - 2);
+    assert_eq!(fresh.items[0].title, renamed.title);
+    assert_eq!(fresh.items[0].revision, renamed.revision);
+    assert_ne!(fresh.search_revision, fingerprint);
+    client
+        .reorder_main_table_item(
+            f.board,
+            late,
+            &ItemReorder::new(
+                Uuid::new_v4(),
+                "deep",
+                roots[0],
+                false,
+                fresh.board_revision,
+                renamed.revision,
+            ),
+        )
+        .unwrap();
+    expected.truncate(expected.len() - 2);
+    expected.splice(2..2, [late, child]);
+    let moved = client
+        .read_projected_table_view_item(f.board, &query, late)
+        .unwrap();
+    assert_eq!(moved.offset, 2);
+    assert_ne!(moved.search_revision, fresh.search_revision);
+    let child_seek = client
+        .read_projected_table_view_item(f.board, &query, child)
+        .unwrap();
+    assert_eq!(child_seek.offset, 3);
+    assert_eq!(child_seek.search_revision, moved.search_revision);
+    let mut tx = db.transaction().unwrap();
+    let direct_seek = boardcraft_board::views::table_window(
+        &mut tx,
+        BoardId::new(f.board).unwrap(),
+        actor,
+        &store_query,
+        0,
+        1,
+        Some(child),
+    )
+    .unwrap();
+    assert_eq!(direct_seek.offset, 3);
+    assert_eq!(Some(direct_seek.search_revision), moved.search_revision);
+    tx.commit().unwrap();
+    for offset in [0, 4032, 4080] {
+        let end = (offset + 48).min(expected.len());
+        for page in [
+            client
+                .read_table_window(f.board, &query, offset, 48)
+                .unwrap(),
+            browser(offset, 48),
+        ] {
+            assert_eq!(
+                page.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+                expected[offset..end]
+            );
+            assert_eq!(page.search_revision, moved.search_revision);
+        }
+    }
+    // An accepted ID snapshot never replaces per-request session authorization.
+    revoke(&f.schema.config, &token).unwrap();
+    assert_eq!(
+        client.read_table_window(f.board, &query, 4032, 48).err(),
+        Some(EditError::SessionRejected)
+    );
+    assert_eq!(browser(4032, 48).items[0].id, expected[4032]);
 }
 
 #[test]

@@ -158,10 +158,12 @@ impl ApiError {
 
 pub struct Host {
     server: Arc<Server>,
-    worker: Option<thread::JoinHandle<()>>,
+    workers: Vec<thread::JoinHandle<()>>,
     jobs: Option<boardcraft_jobs::Runner>,
     pub port: u16,
 }
+
+const REQUEST_WORKERS: usize = 4;
 
 /// Stable fixture identity used by the local Review viewer and its stored board operations.
 pub const REVIEW_OWNER: Uuid = Uuid::from_u128(0x172a0b9a_9e99_48ca_a499_8278376d5271);
@@ -297,13 +299,34 @@ impl Host {
             db.execute("INSERT INTO accounts(id,username,email,role,active) VALUES ($1,'Review','review@example.invalid','owner',true)", &[&REVIEW_OWNER])
                 .map_err(|_| "cannot seed disposable Review owner")?;
         }
+        // Establish every connection before starting workers: a failed startup
+        // must not leave a partially running listener behind.
+        let mut connections = Vec::with_capacity(REQUEST_WORKERS);
+        connections.push(db);
+        for _ in 1..REQUEST_WORKERS {
+            connections.push(
+                config
+                    .connect(NoTls)
+                    .map_err(|_| "database connection failed")?,
+            );
+        }
         let server = Arc::new(Server::http(bind).map_err(|_| "configured listener bind failed")?);
         let port = server.server_addr().to_ip().expect("TCP listener").port();
-        let listener = server.clone();
-        let config = config.clone();
         let hub = realtime::Hub::new();
-        let worker = thread::spawn(move || {
-            let mut sessions = web_session::Sessions::new(*bind.ip(), port, disposable_viewer);
+        let web = web.map(Arc::new);
+        let sessions = Arc::new(web_session::Sessions::new(
+            *bind.ip(),
+            port,
+            disposable_viewer,
+        ));
+        let mut workers = Vec::with_capacity(REQUEST_WORKERS);
+        for mut db in connections {
+            let listener = server.clone();
+            let config = config.clone();
+            let hub = hub.clone();
+            let web = web.clone();
+            let sessions = sessions.clone();
+            workers.push(thread::spawn(move || {
             while let Ok(mut req) = listener.recv() {
                 let wrong_host = mode == Mode::Web && !sessions.authority_matches(&req);
                 if !wrong_host
@@ -449,10 +472,11 @@ impl Host {
                 // Losing the response does not undo a commit. The caller can read/replay.
                 let _ = req.respond(response);
             }
-        });
+            }));
+        }
         Ok(Self {
             server,
-            worker: Some(worker),
+            workers,
             jobs,
             port,
         })
@@ -462,8 +486,10 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         self.jobs.take();
-        self.server.unblock();
-        if let Some(worker) = self.worker.take() {
+        for _ in &self.workers {
+            self.server.unblock();
+        }
+        for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
     }
@@ -582,6 +608,13 @@ fn dispatch(
         .strip_prefix(web_session::PREFIX)
         .unwrap_or(req.url())
         .to_owned();
+    // GraphQL classifies its selected operation after decoding its POST body.
+    // Binary uploads and session changes use the same serialized write lane.
+    let _mutation = if path != "/graphql" && req.method() != &Method::Get {
+        Some(hub.mutations.lock().map_err(|_| ApiError::Status(503))?)
+    } else {
+        None
+    };
     match path.as_str() {
         "/graphql" => {
             let actor = match &session_actor {

@@ -690,6 +690,16 @@ impl TableWindow {
             .find(|column| column.kind == ColumnKind::Status);
         match (status_column, &self.status) {
             (None, None) => {}
+            // A projected view can omit hidden Status values while retaining its
+            // definition. A visible typed Status cell still requires the matching
+            // compatibility table; ordinary unprojected snapshots remain complete.
+            (Some(column), None)
+                if self.search_revision.is_some()
+                    && !self
+                        .columns
+                        .cells
+                        .iter()
+                        .any(|cell| cell.column_id == column.id) => {}
             (Some(column), Some(status))
                 if column.id == status.column_id
                     && status.cells.len() == revisions.len()
@@ -1072,6 +1082,69 @@ impl EditClient {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+
+    fn projected_window_without_status_values() -> TableWindow {
+        serde_json::from_value(serde_json::json!({
+            "offset": 0,
+            "board_revision": 7,
+            "view_revision": 2,
+            "search_revision": Uuid::from_u128(30),
+            "items": [{"id": Uuid::from_u128(10), "title": "Review", "revision": 3, "group_id": "main"}],
+            "columns": {
+                "actor_id": Uuid::from_u128(1),
+                "user_presentation": {"revision":1, "date_format":"day_first", "time_format":"twenty_four_hour"},
+                "board_revision": 7,
+                "can_manage": true,
+                "columns": [{"id":Uuid::from_u128(20), "title":"Status", "kind":"status", "position":0, "width":160, "revision":1}],
+                "cells": []
+            },
+            "status": null
+        })).unwrap()
+    }
+
+    #[test]
+    fn projected_page_can_keep_a_hidden_status_definition_without_its_values() {
+        let window = projected_window_without_status_values().checked_view(0, 48);
+        assert!(window.is_ok());
+        let window = window.unwrap();
+        assert_eq!(window.items[0].title, "Review");
+        assert_eq!(window.columns.columns[0].title, "Status");
+        assert!(window.columns.cells.is_empty());
+        assert!(window.status.is_none());
+    }
+
+    #[test]
+    fn projected_visible_status_still_requires_its_matching_compatibility_values() {
+        let mut window = projected_window_without_status_values();
+        window.columns.cells.push(TypedCell {
+            column_id: Uuid::from_u128(20),
+            item_id: Uuid::from_u128(10),
+            revision: 3,
+            value: CellValue::Status(None),
+        });
+        assert!(matches!(
+            window.clone().checked_view(0, 48),
+            Err(EditError::Transport)
+        ));
+        window.status = Some(StatusTable {
+            column_id: Uuid::from_u128(20),
+            title: "Status".into(),
+            choices: Vec::new(),
+            cells: vec![StatusCell {
+                item_id: Uuid::from_u128(10),
+                revision: 3,
+                value: None,
+            }],
+        });
+        assert!(window.checked_view(0, 48).is_ok());
+    }
+
+    #[test]
+    fn unprojected_page_still_requires_status_values_for_a_status_definition() {
+        let mut window = projected_window_without_status_values();
+        window.search_revision = None;
+        assert!(matches!(window.checked(0, 48), Err(EditError::Transport)));
+    }
 
     #[test]
     fn projected_item_move_requires_the_two_exact_group_count_changes() {
