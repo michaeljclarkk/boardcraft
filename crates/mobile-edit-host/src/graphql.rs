@@ -396,6 +396,29 @@ impl GraphqlContext {
                 })
             })
             .collect::<FieldResult<Vec<_>>>()?;
+        // Prepaint only the name and tree geometry. Never put a partial
+        // item in the command/edit cache or read its cells for this preview.
+        let mut preview_titles = Vec::new();
+        let mut preview_parents = Vec::new();
+        if !include_items && can_read_summaries && include_column_summaries {
+            let mut budget = 1024 * 1024_usize;
+            for (ordinal, (title, parent)) in accepted_table.preview_rows().enumerate() {
+                if let Some(parent) = parent {
+                    preview_parents.push(GqlTablePreviewParent {
+                        ordinal: i32::try_from(ordinal).map_err(|_| internal())?,
+                        parent,
+                    });
+                }
+                // Keep a dense prefix; exceeding the title budget must not
+                // change the positions of children further down the board.
+                if budget > 0 {
+                    budget = budget.saturating_sub(title.len() + 3);
+                    if budget > 0 {
+                        preview_titles.push(title.to_owned());
+                    }
+                }
+            }
+        }
         tx.commit().map_err(|_| internal())?;
         self.hub
             .table_reads
@@ -410,6 +433,8 @@ impl GraphqlContext {
             });
         }
         Ok(GqlBoardSnapshot {
+            preview_titles,
+            preview_parents,
             board: board_record,
             groups,
             items,

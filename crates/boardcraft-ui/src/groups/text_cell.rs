@@ -3913,6 +3913,19 @@ impl TextCell {
         labels: &[DropdownOption],
         cx: &mut Context<Self>,
     ) {
+        if self.title == title
+            && self.name == name
+            && self.dropdown_labels == labels
+            && let Some(current) = &mut self.accepted
+            && (current.revision > accepted.revision || current.value == accepted.value)
+        {
+            let advanced = accepted.revision > current.revision;
+            current.revision = current.revision.max(accepted.revision);
+            if advanced && self.editing {
+                cx.notify();
+            }
+            return;
+        }
         if accepted.revision >= self.accepted_revision() {
             self.kind = accepted.value.kind();
             self.accepted = Some(accepted.clone());
@@ -4001,6 +4014,16 @@ impl TextCell {
             });
         }
         cx.notify();
+    }
+    // Input, hover and picker changes belong to this cell. Only the
+    // surrounding controls, retained editors and notices affect the table.
+    pub(super) fn table_state(&self) -> (bool, bool, bool, bool) {
+        (
+            self.editing,
+            self.pending(),
+            self.has_work(),
+            self.failed || self.storage_failed || self.unreadable,
+        )
     }
     pub(super) fn pending(&self) -> bool {
         self.saving || self.reading || !self.intent_requests.is_empty()

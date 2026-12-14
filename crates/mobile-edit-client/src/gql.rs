@@ -1458,7 +1458,7 @@ fn canonical_table_call(
             arguments.push_str(",includeItems:false,includeColumnSummaries:true");
             let saved = selection_for("saveVisualView").expect("saved view selection");
             format!(
-                "searchRevision savedView{saved} viewGroups{{id name color totalCount subitemCount sourceGroupId statusColumnId statusLabelId}} issues columnSummaries{{groupId columnId labelId count start end value}} groups{{id name color revision collapsed itemCount subitemCount subitemCounts{{itemId count}} summaries{{columnId labelId count start end value}}}}"
+                "searchRevision previewTitles previewParents{{ordinal parent}} savedView{saved} viewGroups{{id name color totalCount subitemCount sourceGroupId statusColumnId statusLabelId}} issues columnSummaries{{groupId columnId labelId count start end value}} groups{{id name color revision collapsed itemCount subitemCount subitemCounts{{itemId count}} summaries{{columnId labelId count start end value}}}}"
             )
         }
         "mainTableWindow" => {
@@ -1775,8 +1775,13 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
     } else {
         snapshot_keys_to_client_dto(value)
     };
-    let mut candidates = vec![value.clone()];
-    if let Value::Object(object) = &value {
+    // Table pages and projected structures are decoded as a whole. Cloning
+    // the entire cell grid and all titles for alternate shapes costs a frame.
+    let mut candidates = Vec::new();
+    if call.field != "mainTableWindow"
+        && !(call.field == "board" && value.get("view_groups").is_some())
+        && let Value::Object(object) = &value
+    {
         for key in ["items", "groups"] {
             if let Some(value) = object.get(key) {
                 candidates.push(value.clone());
@@ -1799,8 +1804,8 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
             ));
         }
     }
-    let value = candidates
-        .into_iter()
+    let value = std::iter::once(value)
+        .chain(candidates)
         .find_map(|candidate| serde_json::from_value(candidate).ok())
         .ok_or(EditError::Transport)?;
     let mut meta = Meta {
@@ -2011,7 +2016,15 @@ fn graphql_keys_to_snake(value: Value) -> Value {
         Value::Object(values) => Value::Object(
             values
                 .into_iter()
-                .map(|(key, value)| (camel_to_snake(&key), graphql_keys_to_snake(value)))
+                .map(|(key, value)| {
+                    // Preview titles are literal user text, never encoded JSON.
+                    let value = if key == "previewTitles" {
+                        value
+                    } else {
+                        graphql_keys_to_snake(value)
+                    };
+                    (camel_to_snake(&key), value)
+                })
                 .collect(),
         ),
         value => value,

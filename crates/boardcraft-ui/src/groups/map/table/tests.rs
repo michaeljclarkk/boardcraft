@@ -388,6 +388,7 @@ fn table_view_cell_save_and_live_event_keep_deep_page(cx: &mut TestAppContext) {
             table.accept_cell_save(saved.clone(), w, cx);
             table.external_change(
                 ChangeEvent {
+                    cell: None,
                     seq: 1,
                     board_id: table.board,
                     item_id: saved.item_id,

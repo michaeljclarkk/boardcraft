@@ -2,6 +2,19 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+## 2026-12-14 — Main table deep scrolling
+
+| Action | Observation | Scope |
+| --- | --- | --- |
+| Drag Software Development's Main table scrollbar from the top to halfway on Windows | Before the change, the first sample showed the Communique heading, grid and placeholder bars. Values were present by 2.9 seconds. | Projected views receive a bounded title preview and sparse parent positions. Editing waits for the matching row page. Browser and Android were not observed. |
+| Repeat on the rebuilt Windows client, then jump to 75% and return | Halfway titles visible by 212 ms, other cells blank at the 481–617 ms sample and populated by 1,190 ms. At 75%, titles visible by 176 ms and cells by 978 ms. Back at halfway, cells present by 226 ms. Row positions held during loading. | Computer Use capture bounds after drag release. Sidebar closed for the repeat. Different target rows due to collapsed children. These observations do not establish exact paint times or a speedup ratio. |
+
+## 2026-12-14 — Main table edit feedback and realtime delivery
+
+| Action | Implementation | Remaining verification |
+| --- | --- | --- |
+| Change or clear Status, then receive a peer's edit | The pending label paints before acknowledgement. Contiguous live edits update the accepted cell in place. Projected views still check placement and summaries. Replay, revision gaps, personalized and oversized values retain the authorized read path. | Owner visual review on Windows requested. Check fast successive edits, failed saves and peer changes against the reference. Chrome and Android builds, timings and automated checks remain unverified. |
+
 ## 2026-12-14 — Main table cell edits
 
 | Action | Result | Remaining verification |

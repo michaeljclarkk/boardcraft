@@ -213,6 +213,7 @@ pub(super) fn route(
             | Action::SaveExtraction(..) => access::Operation::SelectedWrite,
         },
     )?;
+    let mut changed_cell = None;
     let body = match action {
         Action::Read => table(
             &mut tx,
@@ -318,7 +319,8 @@ pub(super) fn route(
                 &input.text,
             )
             .map_err(extraction_error)?;
-            finish_cell_save(&mut tx, board, column, item, account.id, saved)
+            let cell = finish_cell_save(&mut tx, board, column, item, account.id, saved)?;
+            serde_json::to_vec(&cell).map_err(|_| ApiError::Status(503))
         }
         Action::Create(input) => {
             let config = input.connection_config.clone();
@@ -467,7 +469,10 @@ pub(super) fn route(
             };
             let saved = store::save_cell(&mut tx, board, column, item, input.revision, value)
                 .map_err(error)?;
-            finish_cell_save(&mut tx, board, column, item, account.id, saved)
+            let cell = finish_cell_save(&mut tx, board, column, item, account.id, saved)?;
+            let body = serde_json::to_vec(&cell).map_err(|_| ApiError::Status(503));
+            changed_cell = Some(cell);
+            body
         }
         Action::Run(column, item, click) => {
             let outcome = automation::press_button(&mut tx, board, column, item, account.id, click)
@@ -490,7 +495,9 @@ pub(super) fn route(
         }
     }?;
     tx.commit().map_err(|_| 503u16)?;
-    if let Some(kind) = change_kind {
+    if let Some(saved) = changed_cell {
+        hub.publish_cell(db, board.as_uuid(), saved, body.len());
+    } else if let Some(kind) = change_kind {
         hub.publish_board(db, kind, board.as_uuid(), changed_item.unwrap_or_default());
     }
     Ok((body, None))
@@ -503,7 +510,7 @@ fn finish_cell_save(
     item: ItemId,
     actor: Uuid,
     (accepted, previous): (store::TypedCell, store::CellValue),
-) -> Result<Vec<u8>, ApiError> {
+) -> Result<TypedCell, ApiError> {
     let actor_name = crate::history_actor_name(tx, actor)?;
     let before_values = values(&previous);
     let after_values = values(&accepted.value);
@@ -545,12 +552,11 @@ fn finish_cell_save(
         &actor_name,
     )
     .map_err(error)?;
-    serde_json::to_vec(&cell_with_actor(
+    Ok(cell_with_actor(
         durable.with_accepted_scale(&accepted),
         actor,
         &AuditPresentation::default(),
     ))
-    .map_err(|_| ApiError::Status(503))
 }
 
 fn extraction_error(failure: store::ExtractionError) -> ApiError {

@@ -369,6 +369,7 @@ fn summarizes(kind: ColumnKind) -> bool {
 }
 
 pub(super) struct ColumnViewport {
+    user: boardcraft_mobile_edit_client::UserPresentation,
     starts: Vec<f32>,
     visible: std::ops::Range<usize>,
     styles: Vec<StyleRefinement>,
@@ -573,13 +574,6 @@ impl Table {
     fn sync_text_cells(&mut self, read: &ColumnTable, w: &mut Window, cx: &mut Context<Self>) {
         let blocked = self.cell_controls_blocked();
         for accepted in &read.cells {
-            let Some(column) = read
-                .columns
-                .iter()
-                .find(|column| column.id == accepted.column_id && text_cell_kind(column.kind))
-            else {
-                continue;
-            };
             let id = (accepted.column_id, accepted.item_id);
             let existing = self.columns.text.get(&id);
             if existing.is_none()
@@ -588,6 +582,13 @@ impl Table {
             {
                 continue;
             }
+            let Some(column) = read
+                .columns
+                .iter()
+                .find(|column| column.id == accepted.column_id && text_cell_kind(column.kind))
+            else {
+                continue;
+            };
             let name = self.rows.get(&accepted.item_id).map_or_else(
                 || "Unavailable item".into(),
                 |row| row.read(cx).accepted_title().to_owned(),
@@ -913,11 +914,16 @@ impl Table {
                 cx.notify();
             },
         ));
+        let mut previous = cell.read(cx).table_state();
         self.columns
             .subscriptions
-            .push(cx.observe_in(&cell, w, |table, _, w, cx| {
-                table.refresh_text_board(w, cx);
-                cx.notify();
+            .push(cx.observe_in(&cell, w, move |table, cell, w, cx| {
+                let current = cell.read(cx).table_state();
+                if current != previous || current.3 {
+                    previous = current;
+                    table.refresh_text_board(w, cx);
+                    cx.notify();
+                }
             }));
         self.columns.text.insert(id, cell);
     }
@@ -991,6 +997,62 @@ impl Table {
                 cx.notify();
             });
         }));
+    }
+
+    /// A contiguous write can reuse the local save path. Gaps need the
+    /// authoritative row because other cells or the title may have changed.
+    pub(super) fn apply_live_cell(
+        &mut self,
+        saved: TypedCell,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let id = (saved.column_id, saved.item_id);
+        let Some(previous) = self.accepted_value(id.0, id.1) else {
+            return false;
+        };
+        if previous.revision > saved.revision || previous == &saved {
+            return true;
+        }
+        let kind = saved.value.kind();
+        if previous.value.kind() != kind || previous.revision.checked_add(1) != Some(saved.revision)
+        {
+            return false;
+        }
+        let Some(columns) = &self.columns.accepted else {
+            return false;
+        };
+        if columns.board_revision != self.read.revision() {
+            return false;
+        }
+        let Some(row) = self
+            .presented_groups()
+            .iter()
+            .flat_map(|group| group.items())
+            .find(|row| row.id == id.1)
+        else {
+            return false;
+        };
+        if row.revision != previous.revision {
+            return false;
+        }
+        let editor = self.columns.text.get(&id);
+        if let Some(editor) = editor {
+            let Some(column) = columns.columns.iter().find(|column| column.id == id.0) else {
+                return false;
+            };
+            editor.update(cx, |cell, cx| {
+                cell.sync(&saved, &column.title, &row.title, &column.labels, cx)
+            });
+        }
+        // Idle and Status cells are drawn directly by the table. Materialized
+        // editors invalidate themselves. Their footer is a separate dependency.
+        if editor.is_none() || summarizes(kind) {
+            cx.notify();
+        }
+        self.status.accept_external_cell(&saved);
+        self.accept_cell_save(saved, w, cx);
+        true
     }
 
     pub(super) fn accept_cell_save(
@@ -1075,11 +1137,15 @@ impl Table {
         // The write checked this exact row revision. Unchanged siblings can
         // use the new revision without reading the whole table again.
         row.revision = saved.revision;
-        for other in columns
-            .cells
-            .iter_mut()
-            .filter(|cell| cell.item_id == saved.item_id && cell.revision < saved.revision)
-        {
+        for column in &columns.columns {
+            let slot = (column.id, saved.item_id);
+            let Some(&index) = self.columns.cell_index.get(&slot) else {
+                continue;
+            };
+            let other = &mut columns.cells[index];
+            if other.revision >= saved.revision {
+                continue;
+            }
             if matches!(
                 other.value.kind(),
                 ColumnKind::ConnectBoards | ColumnKind::Dependency | ColumnKind::Mirror
@@ -1592,6 +1658,7 @@ impl Table {
             .collect();
         let trailing = last < viewport.end && last + 4.25 > viewport.start;
         ColumnViewport {
+            user: self.binding.user_presentation(),
             starts,
             visible,
             styles,
@@ -1785,14 +1852,15 @@ impl Table {
                 row
             };
         }
-        let active = retain_editor.then(|| {
+        let active = (retain_editor && tracks.visible.len() < columns.len()).then(|| {
+            let mirror = self.mirror_slot(cx);
             columns
                 .iter()
                 .enumerate()
                 .filter(|(index, column)| {
                     !tracks.visible.contains(index)
                         && (self.status.editing_slot(column.id, item)
-                            || self.mirror_slot(cx) == Some((column.id, item))
+                            || mirror == Some((column.id, item))
                             || self
                                 .columns
                                 .text
@@ -1867,7 +1935,7 @@ impl Table {
                     {
                         row = row.direct_cell(TextCell::idle(
                             &value.value,
-                            &self.binding.user_presentation(),
+                            &tracks.user,
                             column,
                             item,
                             name,

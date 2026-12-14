@@ -68,6 +68,17 @@ impl MainTableGroup {
         true
     }
 
+    pub fn insert_loaded_items(&mut self, index: usize, items: Vec<SavedItem>) {
+        // accept_item_append already recorded a newly inserted item at the end.
+        if let [item] = items.as_slice()
+            && self.items.last().is_some_and(|tail| tail.id == item.id)
+        {
+            self.items.pop();
+        }
+        debug_assert!(self.items.len() + items.len() <= self.item_count());
+        self.items.splice(index..index, items);
+    }
+
     pub fn replace_loaded_items(&mut self, items: Vec<SavedItem>) {
         debug_assert!(items.len() <= self.item_count());
         self.items = items;

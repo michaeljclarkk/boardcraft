@@ -1,5 +1,4 @@
-//! Accepted changes pushed by the host. The client reads the changed record
-//! through its ordinary authorized route.
+//! Accepted changes pushed by the host. A missing value is a freshness hint.
 use crate::EditError;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -29,6 +28,8 @@ pub struct ChangeEvent {
     pub board_id: Uuid,
     pub item_id: Uuid,
     pub kind: ChangeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<crate::TypedCell>,
 }
 
 /// Incremental decoder for the host's change stream. A browser may deliver a
@@ -172,6 +173,7 @@ mod feed {
                 board_id: uuid::Uuid::from_u128(1),
                 item_id: uuid::Uuid::from_u128(2),
                 kind: crate::ChangeKind::ItemRenamed,
+                cell: None,
             };
             let mut bytes = format!(
                 "event: change\ndata: {}\n\n:",
@@ -198,6 +200,7 @@ mod feed {
                 board_id: uuid::Uuid::nil(),
                 item_id: uuid::Uuid::nil(),
                 kind: crate::ChangeKind::ProfileTitleChanged,
+                cell: None,
             };
             let frame = format!(
                 "event: change\r\ndata: {}\r\n\r\n",

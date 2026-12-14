@@ -225,6 +225,9 @@ impl Element for GroupViewport {
             }
             (table.drag.clone(), row_drags, tracks, offset)
         });
+        // Checking for outstanding writes scans retained editors. All rows in
+        // this frame share the same drag permission.
+        let drag_enabled = self.table.read(cx).row_drag_enabled(cx);
         let mut body_clip = clip;
         let mut headers = Vec::new();
         if clip.size.width > px(0.) && clip.size.height > px(0.) {
@@ -237,7 +240,15 @@ impl Element for GroupViewport {
                 let slot = &self.plan.bands[index];
                 let height = slot.height;
                 let mut header = self.table.update(cx, |table, cx| {
-                    table.render_band(slot.band, height, viewport.size.width, offset, &tracks, cx)
+                    table.render_band(
+                        slot.band,
+                        height,
+                        viewport.size.width,
+                        offset,
+                        &tracks,
+                        drag_enabled,
+                        cx,
+                    )
                 });
                 // Keep the same identity and tab order as the natural list slots.
                 // Clip the lower band and body so covered controls receive no hits.
@@ -302,6 +313,7 @@ impl Element for GroupViewport {
                             viewport.size.width,
                             offset,
                             &tracks,
+                            drag_enabled,
                             cx,
                         )
                     }))
@@ -330,7 +342,15 @@ impl Element for GroupViewport {
             let slot = &self.plan.bands[index];
             let height = slot.height;
             let mut band = self.table.update(cx, |table, cx| {
-                table.render_band(slot.band, height, viewport.size.width, offset, &tracks, cx)
+                table.render_band(
+                    slot.band,
+                    height,
+                    viewport.size.width,
+                    offset,
+                    &tracks,
+                    drag_enabled,
+                    cx,
+                )
             });
             window.with_element_namespace("visible-bands", |window| {
                 window.with_content_mask(Some(ContentMask { bounds: body_clip }), |window| {
@@ -574,6 +594,7 @@ impl Table {
         let heading_height = rem * if touch { 2.75 } else { 2.375 };
         let columns_height = row_height + if touch { px(1.) } else { px(0.) };
         let local_filter = !self.read.is_structure() && self.is_filtering();
+        let show_headings = !name_only && !self.table_is_flat(cx);
         let summary = self.has_column_summary();
         let focused: std::collections::HashSet<_> = self
             .rows
@@ -607,7 +628,7 @@ impl Table {
             let count = filtered.as_ref().map_or(g.item_count(), Vec::len);
             let (root_count, subitem_count) =
                 self.group_heading_counts(group, filtered.as_ref(), cx);
-            let heading = (!name_only && !self.table_is_flat(cx)).then(|| {
+            let heading = show_headings.then(|| {
                 let index = board.bands.len();
                 board.push(
                     Band::Heading {
@@ -633,7 +654,13 @@ impl Table {
                     } else {
                         g.items().get(slot).map(|item| item.id)
                     };
-                    let parent = item.and_then(|item| self.parent_item(item, cx));
+                    // Reserve the final row positions before cells arrive.
+                    // Collapsed children occupy no height, even on a cold jump.
+                    let parent = match item {
+                        Some(id) => self.parent_item(id, cx),
+                        None if self.read.is_structure() => self.read.preview_parent(start + slot),
+                        None => None,
+                    };
                     if let Some(parent) = parent {
                         if !self.subitem_open.contains(&parent) {
                             continue;
@@ -969,6 +996,7 @@ impl Table {
             .opacity(opacity)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_band(
         &self,
         band: Band,
@@ -976,6 +1004,7 @@ impl Table {
         width: Pixels,
         offset: f32,
         tracks: &ColumnViewport,
+        drag_enabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match band {
@@ -990,18 +1019,29 @@ impl Table {
             Band::Item {
                 group,
                 slot,
+                ordinal,
                 item,
                 editing,
                 subitem,
-                ..
             } => {
                 let id = self.presented_groups()[group].id();
                 let row = if let Some((item, drag)) = item.zip(self.row_drags.get(id)) {
                     self.render_item_row(
-                        item, drag, height, width, offset, tracks, editing, subitem, cx,
+                        item,
+                        drag,
+                        height,
+                        width,
+                        offset,
+                        tracks,
+                        editing,
+                        subitem,
+                        drag_enabled,
+                        cx,
                     )
                 } else {
-                    self.render_loading_row(id, slot, height, width, offset, tracks, cx)
+                    self.render_loading_row(
+                        id, slot, ordinal, subitem, height, width, offset, tracks, cx,
+                    )
                 };
                 let mut grid =
                     self.group_grid(group, offset, height, !subitem, false, false, row, cx);
@@ -1689,31 +1729,44 @@ impl Table {
         &self,
         group: &str,
         index: usize,
+        ordinal: usize,
+        subitem: bool,
         row_height: Pixels,
         width: Pixels,
         horizontal_offset: f32,
         tracks: &ColumnViewport,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let title = self.read.preview_title(ordinal);
         let name = div()
             .id(("loading-item", index))
             .role(Role::Cell)
             .test_support()
             .flex()
             .flex_1()
-            .pl_2()
+            .min_w_0()
             .items_center()
-            .child(
-                div()
-                    .h_3()
-                    .w_24()
-                    .rounded_md()
-                    .bg(cx.theme().muted_foreground.opacity(0.24)),
-            );
+            .map(|name| match title {
+                Some(title) => name
+                    .pl(gpui_kit::rems(if subitem || self.read.is_name_only() {
+                        0.5
+                    } else {
+                        2.5
+                    }))
+                    .pr_2()
+                    .child(div().min_w_0().truncate().text_sm().child(title.to_owned())),
+                None => name.pl_2().child(
+                    div()
+                        .h_3()
+                        .w_24()
+                        .rounded_md()
+                        .bg(cx.theme().muted_foreground.opacity(0.24)),
+                ),
+            });
         div()
             .id(key(format!("loading-row-{group}-{index}")))
             .role(Role::Row)
-            .aria_label("Loading item")
+            .aria_label(title.unwrap_or("Loading item").to_owned())
             .test_support()
             .h(row_height)
             .w_full()
@@ -1742,6 +1795,7 @@ impl Table {
         tracks: &ColumnViewport,
         editing: bool,
         subitem: bool,
+        drag_enabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name_only = self.read.is_name_only();
@@ -1804,7 +1858,7 @@ impl Table {
                     })
                     .accessibility_label(format!("Drag {title}"))
                     .accessibility_id(format!("grip-{item_id}"))
-                    .disabled(!self.row_drag_enabled(cx) || (checked && self.selection.len() > 1)),
+                    .disabled(!drag_enabled || (checked && self.selection.len() > 1)),
             );
         let leading = selection_cell()
             .id(key(format!("selection-cell-{item_id}")))

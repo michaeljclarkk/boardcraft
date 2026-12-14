@@ -230,6 +230,14 @@ impl TableReadCache {
 }
 
 impl PreparedTableRead {
+    /// Same ordinals as window(), including children, without another query.
+    pub fn preview_rows(&self) -> impl Iterator<Item = (&str, Option<Uuid>)> {
+        self.accepted
+            .rows
+            .iter()
+            .map(|row| (row.title.as_str(), row.parent_item_id))
+    }
+
     pub fn hidden_column_ids(&self) -> &[String] {
         &self.accepted.hidden_column_ids
     }

@@ -29,6 +29,8 @@ pub(super) struct StatusColumn {
     failed: bool,
     notice: Option<String>,
     pending: Option<Target>,
+    // While a write is pending, None is the user's explicit Empty choice.
+    pending_value: Option<String>,
     row_review: Option<StatusRowReview>,
     request: Option<Task<()>>,
     bulk: bulk::BulkStatus,
@@ -108,6 +110,7 @@ impl StatusColumn {
             failed: false,
             notice: None,
             pending: None,
+            pending_value: None,
             row_review: None,
             request: None,
             bulk: bulk::BulkStatus::new(cx),
@@ -165,6 +168,7 @@ impl StatusColumn {
         self.request = None;
         // Cancelling the request also cancels the completion that unlocks the table.
         if self.pending.take().is_some() {
+            self.pending_value = None;
             *table_pending = false;
         }
         if self.row_review.take().is_some() {
@@ -221,6 +225,30 @@ impl StatusColumn {
 
     pub(super) fn snapshot(&self) -> Option<&StatusTable> {
         self.accepted.as_ref()
+    }
+
+    fn begin_write(&mut self, target: Target, value: &Option<String>) {
+        self.pending = Some(target);
+        self.pending_value.clone_from(value);
+        self.notice = None;
+    }
+
+    fn display_value<'a>(
+        &'a self,
+        column: Uuid,
+        item: Uuid,
+        revision: i64,
+        accepted: &'a Option<String>,
+    ) -> &'a Option<String> {
+        if self.row_review.is_none()
+            && self.pending.is_some_and(|target| {
+                target.column == column && target.item == item && target.revision == revision
+            })
+        {
+            &self.pending_value
+        } else {
+            accepted
+        }
     }
 
     fn saving_text(&self, column: Uuid, item: Uuid) -> Option<&'static str> {
@@ -478,6 +506,7 @@ impl Table {
             .refine_style(style)
             .into_any_element();
         }
+        let value = self.status.display_value(id, item, cell.revision, value);
         let choices = self.status.secondary_palettes.get(&id);
         let selected = choices.and_then(|choices| {
             choices.iter().find(|choice| {
@@ -616,25 +645,24 @@ impl Table {
         }
         let column = target.column;
         let item = target.item;
-        let edit = CellEdit {
+        let target = Target {
+            generation: self.status.generation,
+            column,
+            item,
             revision: target.revision,
-            value: CellValue::Status(value),
         };
         let Some(cell) = self.accepted_value(column, item) else {
             return;
         };
-        if cell.revision != edit.revision {
+        if cell.revision != target.revision {
             self.message = "Status changed elsewhere. Review the current value.";
             cx.notify();
             return;
         }
-        if cell.value == edit.value {
+        if matches!(&cell.value, CellValue::Status(current) if *current == value) {
             return;
         }
         if self.read.is_structure() {
-            let CellValue::Status(value) = edit.value else {
-                return;
-            };
             let label = self
                 .status
                 .choices(column)
@@ -645,19 +673,7 @@ impl Table {
                     |choice| choice.label.as_str(),
                 )
                 .to_owned();
-            self.save_windowed_status(
-                Target {
-                    generation: self.status.generation,
-                    column,
-                    item,
-                    revision: edit.revision,
-                },
-                value,
-                label,
-                false,
-                w,
-                cx,
-            );
+            self.save_windowed_status(target, value, label, false, w, cx);
             return;
         }
         let (binding, board, executor) = (
@@ -666,10 +682,17 @@ impl Table {
             cx.background_executor().clone(),
         );
         self.pending = true;
+        self.status.begin_write(target, &value);
+        let edit = CellEdit {
+            revision: target.revision,
+            value: CellValue::Status(value),
+        };
         self.status.request = Some(cx.spawn_in(w, async move |table, cx| {
             let result = session::save_cell(&binding, board, column, item, &edit, &executor).await;
             let _ = table.update_in(cx, |table, w, cx| {
                 table.pending = false;
+                table.status.pending = None;
+                table.status.pending_value = None;
                 match result {
                     Ok(saved) => {
                         table.accept_cell_save(saved, w, cx);
@@ -732,8 +755,11 @@ impl Table {
         let Some(focus) = self.status.cells.get(&item) else {
             return lane().refine_style(style).into_any_element();
         };
+        let value = self
+            .status
+            .display_value(table.column_id, item, cell.revision, &cell.value);
         let selected = table.choices.iter().find(|choice| {
-            (choice.key != "empty").then_some(choice.key.as_str()) == cell.value.as_deref()
+            (choice.key != "empty").then_some(choice.key.as_str()) == value.as_deref()
         });
         let progress = self.status.saving_text(table.column_id, item);
         let bg = if progress.is_some() {
@@ -978,7 +1004,7 @@ impl Table {
         let Some(table) = &self.status.accepted else {
             return;
         };
-        let Some(cell) = table.cells.iter().find(|cell| cell.item_id == target.item) else {
+        let Some(cell) = self.status.cell(target.item) else {
             return;
         };
         if let Some(focus) = self.status.cells.get(&target.item) {
@@ -999,8 +1025,7 @@ impl Table {
             return;
         }
         self.pending = true;
-        self.status.pending = Some(target);
-        self.status.notice = None;
+        self.status.begin_write(target, &value);
         let (binding, board, executor) = (
             self.binding.clone(),
             self.board,
@@ -1062,8 +1087,7 @@ impl Table {
             return;
         };
         self.pending = true;
-        self.status.pending = Some(target);
-        self.status.notice = None;
+        self.status.begin_write(target, &value);
         let filters = self.view_filters.clone();
         let query = self.accepted_table_query.clone();
         let (binding, board, executor) = (
@@ -1183,6 +1207,7 @@ impl Table {
         }
         self.pending = false;
         self.status.pending = None;
+        self.status.pending_value = None;
         self.status.row_review = None;
         let minimum = review.saved.unwrap_or(target.revision);
         let accepted = reread.and_then(|read| {
@@ -1256,6 +1281,7 @@ impl Table {
         );
         self.pending = false;
         self.status.pending = None;
+        self.status.pending_value = None;
         match result {
             Ok(saved) => {
                 self.status.bulk.clear_failure(target.column, target.item);
@@ -1872,6 +1898,11 @@ mod tests {
             assert_eq!((active.column, active.item), (column, item));
             assert!(w.try_find("status-choice-done").is_none());
             w.click(format!("status-{column}-choice-high"), cx);
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(format!("status-{column}-{item}")).label(),
+                Some("Priority for Ink: High")
+            );
         })
         .unwrap();
         cx.run_until_parked();
@@ -1959,6 +1990,50 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn optimistic_status_clear_rolls_back_on_conflict(cx: &mut TestAppContext) {
+        let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
+        let item = Uuid::from_u128(59);
+        cx.update_window(handle, |_, w, cx| {
+            let target = table.update(cx, |table, cx| {
+                table.status.accept(accepted(Some("done"), 1), cx);
+                let target = Target {
+                    generation: table.status.generation,
+                    column: Uuid::from_u128(500),
+                    item,
+                    revision: 1,
+                };
+                table.set_status(target, None, w, cx);
+                target
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(format!("status-{item}")).label(),
+                Some("Status for Ink: Empty")
+            );
+            table.update(cx, |table, cx| {
+                assert_eq!(
+                    table.status.cell(item).unwrap().value.as_deref(),
+                    Some("done")
+                );
+                table.status.request = None;
+                table.finish_status_write(
+                    target,
+                    "Empty".into(),
+                    Err(EditError::Conflict),
+                    Some(Ok(accepted(Some("done"), 2))),
+                    cx,
+                );
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(format!("status-{item}")).label(),
+                Some("Status for Ink: Done")
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn saving_status_keeps_table_geometry_without_status_copy(cx: &mut TestAppContext) {
         let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
         let item = Uuid::from_u128(59);
@@ -1970,12 +2045,15 @@ mod tests {
             let other_before = w.find(format!("row-{other}")).bounds();
             table.update(cx, |table, cx| {
                 table.pending = true;
-                table.status.pending = Some(Target {
-                    generation: table.status.generation,
-                    column: Uuid::from_u128(500),
-                    item,
-                    revision: 1,
-                });
+                table.status.begin_write(
+                    Target {
+                        generation: table.status.generation,
+                        column: Uuid::from_u128(500),
+                        item,
+                        revision: 1,
+                    },
+                    &Some("done".into()),
+                );
                 cx.notify();
             });
             w.render_frame(cx);
@@ -1984,7 +2062,7 @@ mod tests {
             // A routine save shows no status copy in any cell.
             assert_eq!(
                 w.find(format!("status-{item}")).label(),
-                Some("Status for Ink: Empty")
+                Some("Status for Ink: Done")
             );
             assert_eq!(
                 w.find(format!("status-{other}")).label(),

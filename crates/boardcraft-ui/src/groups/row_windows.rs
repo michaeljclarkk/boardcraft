@@ -10,6 +10,9 @@ use std::ops::Range;
 const WINDOW_ROWS: usize = 48;
 const PREFETCH_ROWS: usize = 48;
 const MAX_ROW_REQUESTS: usize = 2;
+// Two additional host read slots are available only when a jump leaves
+// previous reads behind. Speculation must never occupy these slots.
+const MAX_JUMP_REQUESTS: usize = 4;
 
 pub(super) async fn table_view_snapshot(
     binding: &session::Session,
@@ -609,7 +612,19 @@ impl RowWindows {
         scrolling_up: bool,
     ) -> Vec<usize> {
         let mut next = Vec::new();
-        let available = MAX_ROW_REQUESTS.saturating_sub(self.requests.len());
+        let current = self
+            .requests
+            .keys()
+            .filter(|offset| pages.contains(offset))
+            .count();
+        let capacity = if self.visible_pages.is_empty() {
+            MAX_ROW_REQUESTS
+        } else {
+            MAX_JUMP_REQUESTS
+        };
+        let available = MAX_ROW_REQUESTS
+            .saturating_sub(current)
+            .min(capacity.saturating_sub(self.requests.len()));
         for &page in pages {
             if next.len() == available {
                 return next;
@@ -618,7 +633,8 @@ impl RowWindows {
                 next.push(page);
             }
         }
-        if next.len() < available
+        if next.len() + self.requests.len() < MAX_ROW_REQUESTS
+            && (next.is_empty() || self.visible.is_none())
             && let Some((first, last)) = visible
         {
             let adjacent = if scrolling_up {
@@ -1439,8 +1455,7 @@ impl Table {
             (Some((before, _)), Some((first, _))) if first != before => first < before,
             _ => windows.scrolling_up,
         };
-        // Reserve at most two in-flight reads. Plan directly from this viewport;
-        // a scroll never queues reads for the intermediate positions it crossed.
+        // Reserve capacity for the destination of a scrollbar jump.
         let next = windows.next_pages(visible, &pages, scrolling_up);
         if windows.visible == visible && windows.visible_pages == pages && next.is_empty() {
             return;
@@ -1462,16 +1477,20 @@ impl Table {
                 if failed != table.row_windows.load_failed() {
                     cx.notify();
                 }
-                // Recheck capacity/deduplication after any other deferred observation.
-                for offset in table.row_windows.next_pages(
-                    visible,
-                    &table.row_windows.visible_pages,
-                    scrolling_up,
-                ) {
-                    table.request_row_window(offset, None, w, cx);
-                }
+                table.request_visible_pages(w, cx);
             });
         });
+    }
+
+    fn request_visible_pages(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let windows = &self.row_windows;
+        for offset in windows.next_pages(
+            windows.visible,
+            &windows.visible_pages,
+            windows.scrolling_up,
+        ) {
+            self.request_row_window(offset, None, w, cx);
+        }
     }
 
     fn request_row_window(
@@ -1481,7 +1500,7 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.row_windows.requests.len() >= MAX_ROW_REQUESTS || !self.row_windows.needs(offset) {
+        if self.row_windows.requests.len() >= MAX_JUMP_REQUESTS || !self.row_windows.needs(offset) {
             return;
         }
         let generation = self.row_windows.generation;
@@ -1523,11 +1542,28 @@ impl Table {
                     return;
                 }
                 table.row_windows.requests.remove(&offset);
+                // A fast drag can cross hundreds of rows in one network round
+                // trip. Skip constructing controls for pages left far behind.
+                let visible = &table.row_windows.visible_pages;
+                if result.is_ok()
+                    && !visible.is_empty()
+                    && !visible
+                        .iter()
+                        .any(|page| page.abs_diff(offset) <= WINDOW_ROWS)
+                {
+                    if !table.pending {
+                        table.request_visible_pages(w, cx);
+                    }
+                    return;
+                }
                 match result {
                     Ok(window)
                         if window.offset == start && table.window_matches(&window, limit) =>
                     {
                         table.accept_row_window(window, w, cx);
+                        if !table.pending {
+                            table.request_visible_pages(w, cx);
+                        }
                     }
                     Ok(_) if !projected => table.reload(w, cx),
                     Ok(_) => {
@@ -1630,46 +1666,42 @@ impl Table {
     ) {
         let end = window.offset + window.items.len();
         let mut start = 0;
-        let mut accepted = HashMap::new();
-        for group in self.presented_groups() {
+        let mut items = window.items.into_iter();
+        // Loaded rows are already ordered. Insert only this slice, including
+        // when a later page arrived first. Never clone all previous row titles.
+        for group_index in 0..self.presented_groups().len() {
+            let group = &self.presented_groups()[group_index];
             let stop = start + group.item_count();
-            if start < end && stop > window.offset {
-                accepted.extend(group.items().iter().map(|item| (item.id, item.clone())));
-            }
-            start = stop;
-        }
-        for (index, item) in window.items.into_iter().enumerate() {
-            self.retain_name_row(&item, w, cx);
-            self.row_windows.slots[window.offset + index] = Some(item.id);
-            accepted.insert(item.id, item);
-        }
-        let mut start = 0;
-        let mut updated = Vec::new();
-        for group in self.presented_groups() {
-            let stop = start + group.item_count();
-            if start < end && stop > window.offset {
-                updated.push((
-                    group.id().to_owned(),
-                    self.row_windows.slots[start..stop]
-                        .iter()
-                        .flatten()
-                        .filter_map(|id| accepted.remove(id))
-                        .collect::<Vec<_>>(),
-                ));
-            }
-            start = stop;
-        }
-        for (group, rows) in updated {
-            if let Some(drag) = self.row_drags.get(&group) {
-                drag.borrow_mut()
-                    .set_order(rows.iter().map(|item| item.id.to_string().into()));
-            }
-            if let Some(groups) = &mut self.presented_groups {
-                if let Some(group) = groups.iter_mut().find(|entry| entry.id() == group) {
-                    group.replace_loaded_items(rows);
+            let first = start.max(window.offset);
+            let last = stop.min(end);
+            if first < last {
+                let id = group.id().to_owned();
+                let index = self.row_windows.slots[start..first]
+                    .iter()
+                    .flatten()
+                    .count();
+                let rows: Vec<_> = items.by_ref().take(last - first).collect();
+                for (ordinal, item) in (first..last).zip(&rows) {
+                    self.retain_name_row(item, w, cx);
+                    self.row_windows.slots[ordinal] = Some(item.id);
                 }
-            } else {
-                self.read.replace_loaded_items(&group, rows);
+                if let Some(groups) = &mut self.presented_groups {
+                    groups[group_index].insert_loaded_items(index, rows);
+                } else {
+                    self.read.insert_loaded_items(&id, index, rows);
+                }
+                if let Some(drag) = self.row_drags.get(&id) {
+                    drag.borrow_mut().set_order(
+                        self.presented_groups()[group_index]
+                            .items()
+                            .iter()
+                            .map(|item| item.id.to_string().into()),
+                    );
+                }
+            }
+            start = stop;
+            if start >= end {
+                break;
             }
         }
         self.accept_page_cells(window.columns, window.status, w, cx);

@@ -8902,6 +8902,9 @@ impl Table {
         cx: &mut Context<Self>,
     ) {
         for accepted in &read.cells {
+            if !matches!(accepted.value.kind(), ColumnKind::Files) {
+                continue;
+            }
             let Some(column) = read
                 .columns
                 .iter()

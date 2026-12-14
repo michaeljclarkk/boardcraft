@@ -600,6 +600,15 @@ impl Table {
         if event.board_id != self.board {
             return;
         }
+        if event.kind == ChangeKind::CellChanged
+            && self.map_view.is_none()
+            && let Some(cell) = event.cell
+            && cell.item_id == event.item_id
+            && let Ok(cell) = cell.checked()
+            && self.apply_live_cell(cell, w, cx)
+        {
+            return;
+        }
         if matches!(
             event.kind,
             ChangeKind::CellChanged | ChangeKind::ItemRenamed

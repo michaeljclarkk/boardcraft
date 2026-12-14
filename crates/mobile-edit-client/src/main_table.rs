@@ -1,5 +1,6 @@
 use super::{columns::valid_date_value, *};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 impl ViewFilters {
     pub fn main_table_query(&self, search: &str) -> String {
@@ -28,11 +29,23 @@ pub struct MainTableRead {
     view_groups: Vec<TableViewGroup>,
     issues: Vec<String>,
     column_summaries: Vec<GroupColumnSummary>,
+    preview_titles: Arc<[String]>,
+    preview_parents: Arc<HashMap<usize, Uuid>>,
+}
+
+#[derive(Deserialize)]
+struct PreviewParent {
+    ordinal: usize,
+    parent: Uuid,
 }
 
 /// Canonical structure wire response, normalized into the existing table cache.
 #[derive(Deserialize)]
 pub struct TableStructure {
+    #[serde(default)]
+    preview_titles: Vec<String>,
+    #[serde(default)]
+    preview_parents: Vec<PreviewParent>,
     pub groups: Vec<MainTableGroup>,
     pub saved_view: SavedView,
     pub view_groups: Vec<TableViewGroup>,
@@ -78,6 +91,22 @@ impl TableStructure {
         }) {
             return Err(EditError::Transport);
         }
+        let count = self
+            .view_groups
+            .iter()
+            .try_fold(0usize, |total, group| {
+                total.checked_add(group.total_count + group.subitem_count)
+            })
+            .ok_or(EditError::Transport)?;
+        if count > MainTableRead::MAX_WINDOWED_ROWS || self.preview_titles.len() > count {
+            return Err(EditError::Transport);
+        }
+        let mut parents = HashMap::with_capacity(self.preview_parents.len());
+        for PreviewParent { ordinal, parent } in self.preview_parents {
+            if ordinal >= count || parent.is_nil() || parents.insert(ordinal, parent).is_some() {
+                return Err(EditError::Transport);
+            }
+        }
         let mut read = MainTableRead::from_structure_response(
             self.groups,
             meta.board_revision()?,
@@ -90,6 +119,8 @@ impl TableStructure {
         read.view_groups = self.view_groups;
         read.issues = self.issues;
         read.column_summaries = self.column_summaries;
+        read.preview_titles = self.preview_titles.into();
+        read.preview_parents = Arc::new(parents);
         Ok(read)
     }
 }
@@ -173,6 +204,8 @@ impl MainTableRead {
             view_groups: Vec::new(),
             issues: Vec::new(),
             column_summaries: Vec::new(),
+            preview_titles: Arc::default(),
+            preview_parents: Arc::default(),
         })
     }
 
@@ -216,6 +249,14 @@ impl MainTableRead {
     pub fn saved_view(&self) -> Option<&SavedView> {
         self.saved_view.as_ref()
     }
+    /// These labels and tree positions belong only to the current projection.
+    /// Edits and selections must wait for an authoritative window.
+    pub fn preview_title(&self, ordinal: usize) -> Option<&str> {
+        self.preview_titles.get(ordinal).map(String::as_str)
+    }
+    pub fn preview_parent(&self, ordinal: usize) -> Option<Uuid> {
+        self.preview_parents.get(&ordinal).copied()
+    }
     pub fn with_view_definition(
         mut self,
         saved_view: SavedView,
@@ -229,8 +270,7 @@ impl MainTableRead {
         self.view_groups = view_groups;
         self.issues = issues;
         self.column_summaries = column_summaries;
-        self.search_revision = Some(fingerprint);
-        self
+        self.with_search_revision(Some(fingerprint))
     }
     pub fn view_groups(&self) -> &[TableViewGroup] {
         &self.view_groups
@@ -261,12 +301,19 @@ impl MainTableRead {
     }
 
     fn adopt_summaries(&mut self, from: &Self) {
+        self.preview_titles.clone_from(&from.preview_titles);
+        self.preview_parents.clone_from(&from.preview_parents);
         self.column_summaries.clone_from(&from.column_summaries);
         self.view_groups.clone_from(&from.view_groups);
         for (current, incoming) in self.groups.iter_mut().zip(&from.groups) {
             if incoming.summaries.is_some() {
                 current.summaries.clone_from(&incoming.summaries);
             }
+        }
+    }
+    pub fn insert_loaded_items(&mut self, group: &str, index: usize, items: Vec<SavedItem>) {
+        if let Some(group) = self.groups.iter_mut().find(|g| g.id == group) {
+            group.insert_loaded_items(index, items);
         }
     }
     /// Replace the loaded rows in physical order. The group's extent is independent of loading.
@@ -464,6 +511,10 @@ impl MainTableRead {
         self.search_revision
     }
     pub fn with_search_revision(mut self, search_revision: Option<Uuid>) -> Self {
+        if self.search_revision != search_revision {
+            self.preview_titles = Arc::default();
+            self.preview_parents = Arc::default();
+        }
         self.search_revision = search_revision;
         self
     }

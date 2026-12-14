@@ -211,8 +211,17 @@ pub(crate) struct GqlWorkItem {
 }
 
 #[derive(Clone, Debug, GraphQLObject)]
+#[graphql(name = "TablePreviewParent")]
+pub(crate) struct GqlTablePreviewParent {
+    pub ordinal: i32,
+    pub parent: Uuid,
+}
+
+#[derive(Clone, Debug, GraphQLObject)]
 #[graphql(name = "BoardSnapshot")]
 pub(crate) struct GqlBoardSnapshot {
+    pub preview_titles: Vec<String>,
+    pub preview_parents: Vec<GqlTablePreviewParent>,
     pub column_summaries: Vec<GqlGroupColumnSummary>,
     pub saved_view: Option<GqlSavedView>,
     pub view_groups: Vec<GqlTableViewGroup>,

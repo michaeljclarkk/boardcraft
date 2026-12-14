@@ -3276,6 +3276,7 @@ fn active_name_drafts_guard_views_and_reload_without_blocking_live_reads(cx: &mu
         table.update(cx, |table, cx| {
             table.external_change(
                 boardcraft_mobile_edit_client::ChangeEvent {
+                    cell: None,
                     seq: 1,
                     board_id: Uuid::from_u128(201),
                     item_id: ink,

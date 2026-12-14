@@ -32,6 +32,16 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-14 — Main table deep scrolling
+
+Software Development on Windows showed only placeholders immediately after a halfway scrollbar drag and populated cells by the 2.9-second sample. The shared table now uses ordered titles and parent positions from the authorized structure, prioritizes destination pages during a jump and inserts arriving slices without copying the whole group. Locked Windows and host development build passed. UI session `/root/scroll_ui` and transport session `/root/scroll_transport` both ran. No percentage change.
+
+Computer Use on the rebuilt Windows client showed real titles by 212 ms and populated cells by 1.19 seconds at halfway. A second jump to 75% showed titles by 176 ms and populated cells by 978 ms. Returning to halfway showed populated cells by 226 ms. These are capture bounds. Chrome, Android and automated tests were skipped for the requested Windows visual review.
+
+### 2026-12-14 — Main table edit feedback and realtime delivery
+
+Primary and secondary Status cells preview pending choices. Shared editors skip unchanged values, and sibling revisions use the cell index. Authorized readers receive inline live values. Projected views still reconcile their server snapshot. UI session `/root/ui` and transport session `/root/transport` both ran. Locked Windows and host development build passed. Computer Use showed sign-in with Software Development targeted. The Owner requested visual review over automated tests. Browser compilation stopped for the Windows review. Android was not rebuilt. No parity credit.
+
 ### 2026-12-14 — Main table cell edits
 
 Stable projected rows now merge in place after saves and live cell events. Snapshot replacement releases a cancelled status save's lock. All 11 focused GPUI checks passed. Clean Windows desktop release launched against the existing server for the Owner's visual check. Sign-in observed only. Direct shared Rust change as requested, no separate platform work or parity credit.

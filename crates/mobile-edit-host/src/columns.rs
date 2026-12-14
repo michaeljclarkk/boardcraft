@@ -78,7 +78,7 @@ pub(super) fn route(
         access::Operation::SelectedRead
     };
     access::authorize(&mut tx, &account, board, op)?;
-    let changed_item = write.as_ref().map(|(_, item, _)| item.as_uuid());
+    let mut changed_cell = None;
     let body = if let Some((col, item, draft)) = write {
         let actor_name: String = tx
             .query_one("SELECT username FROM accounts WHERE id=$1", &[&account.id])
@@ -146,20 +146,23 @@ pub(super) fn route(
             &actor_name,
         )
         .map_err(status)?;
-        serde_json::to_vec(&cell(row))
+        let saved = cell(row);
+        let body = serde_json::to_vec(&saved);
+        changed_cell = Some(boardcraft_mobile_edit_client::TypedCell {
+            column_id: col,
+            item_id: saved.item_id,
+            revision: saved.revision,
+            value: boardcraft_mobile_edit_client::CellValue::Status(saved.value),
+        });
+        body
     } else {
         let t = columns::read_status(&mut tx, board).map_err(status)?;
         serde_json::to_vec(&project_status(t))
     }
     .map_err(|_| 503u16)?;
     tx.commit().map_err(|_| 503u16)?;
-    if let Some(item) = changed_item {
-        hub.publish_board(
-            db,
-            boardcraft_mobile_edit_client::ChangeKind::CellChanged,
-            board.as_uuid(),
-            item,
-        );
+    if let Some(saved) = changed_cell {
+        hub.publish_cell(db, board.as_uuid(), saved, body.len());
     }
     Ok((body, None))
 }

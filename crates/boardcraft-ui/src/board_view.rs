@@ -91,6 +91,15 @@ impl NameRow {
         self.accepted.parent_item_id
     }
     pub(super) fn sync(&mut self, saved: &SavedItem, editable: bool, cx: &mut Context<Self>) {
+        if self.editable == editable
+            && self.accepted.title == saved.title
+            && self.accepted.parent_item_id == saved.parent_item_id
+            && self.accepted.group_id == saved.group_id
+            && !self.is_editing()
+        {
+            self.accepted.revision = self.accepted.revision.max(saved.revision);
+            return;
+        }
         self.editable = editable;
         self.observe(saved);
         cx.notify();

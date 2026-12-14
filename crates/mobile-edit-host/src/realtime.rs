@@ -1,12 +1,10 @@
 //! Accepted-change feed. The host assigns one sequence number under a lock,
 //! retains a short history for a client that reconnects after a change, and
-//! hands each connection its own reader. An event names the changed board and
-//! record only; a client reads that board through the ordinary authorized
-//! route. Delivery is filtered by current board access, not only access at
-//! subscription time.
+//! hands each connection its own reader. Only live, authorized readers receive
+//! inline values. Replay contains hints so reconnects use current read access.
 use crate::access;
 use boardcraft_board::{BoardId, ItemId, store::StoredItem};
-use boardcraft_mobile_edit_client::{ChangeEvent, ChangeKind, SavedItem};
+use boardcraft_mobile_edit_client::{CellValue, ChangeEvent, ChangeKind, SavedItem, TypedCell};
 use postgres::{Client, Transaction};
 use std::collections::{HashSet, VecDeque};
 use std::io::Read;
@@ -69,13 +67,72 @@ impl Hub {
         self.publish_board(db, ChangeKind::ItemRenamed, board, item);
     }
 
-    /// Any other accepted board write. The event is a freshness hint: the
-    /// client re-reads the board through its ordinary authorized route.
+    pub(super) fn publish_cell(
+        &self,
+        db: &mut Client,
+        board: Uuid,
+        cell: TypedCell,
+        encoded_len: usize,
+    ) {
+        let item = cell.item_id;
+        // Fit the event and envelope in the first 8 KiB SSE chunk. Only send
+        // values whose representation is identical for all board readers.
+        let inline = encoded_len <= 7 * 1024
+            && matches!(
+                cell.value,
+                CellValue::Text(_)
+                    | CellValue::LongText(_)
+                    | CellValue::Status(_)
+                    | CellValue::Number(_)
+                    | CellValue::Rating(_)
+                    | CellValue::ColorPicker(_)
+                    | CellValue::Checkbox(_)
+                    | CellValue::Date(_)
+                    | CellValue::Link(_)
+                    | CellValue::Email(_)
+                    | CellValue::Phone(_)
+                    | CellValue::Hour(_)
+                    | CellValue::Country(_)
+                    | CellValue::Week(_)
+                    | CellValue::Location(_)
+                    | CellValue::Timeline(_)
+                    | CellValue::WorldClock(_)
+                    | CellValue::Dropdown(_)
+                    | CellValue::Tags(_)
+            );
+        self.board_change(
+            db,
+            ChangeKind::CellChanged,
+            board,
+            item,
+            inline.then_some(cell),
+        );
+    }
+
     pub(super) fn publish_board(&self, db: &mut Client, kind: ChangeKind, board: Uuid, item: Uuid) {
+        self.board_change(db, kind, board, item, None);
+    }
+
+    fn board_change(
+        &self,
+        db: &mut Client,
+        kind: ChangeKind,
+        board: Uuid,
+        item: Uuid,
+        cell: Option<TypedCell>,
+    ) {
         let audience = access::board_audience(db, board).ok();
         let sessions = self.session_digests();
         let live = access::live_session_digests(db, &sessions).ok();
-        self.publish(None, kind, board, item, audience.as_ref(), live.as_ref());
+        self.publish(
+            None,
+            kind,
+            board,
+            item,
+            audience.as_ref(),
+            live.as_ref(),
+            cell,
+        );
     }
 
     fn session_digests(&self) -> Vec<Vec<u8>> {
@@ -98,6 +155,7 @@ impl Hub {
             Uuid::nil(),
             None,
             None,
+            None,
         );
     }
 
@@ -107,6 +165,7 @@ impl Hub {
             ChangeKind::MyWorkPreferences,
             Uuid::nil(),
             Uuid::nil(),
+            None,
             None,
             None,
         );
@@ -123,6 +182,7 @@ impl Hub {
             Uuid::nil(),
             None,
             None,
+            None,
         );
     }
 
@@ -134,16 +194,22 @@ impl Hub {
         item_id: Uuid,
         audience: Option<&HashSet<Uuid>>,
         live_sessions: Option<&HashSet<Vec<u8>>>,
+        cell: Option<TypedCell>,
     ) {
         let mut state = self.state.lock().expect("event hub");
         state.seq += 1;
-        let event = ChangeEvent {
+        let mut event = ChangeEvent {
             seq: state.seq,
             board_id,
             item_id,
             kind,
+            cell: None,
         };
         state.history.push_back((recipient, event.clone()));
+        // On either authorization lookup failure, publish only a hint.
+        if audience.is_some() && live_sessions.is_some() {
+            event.cell = cell;
+        }
         while state.history.len() > HISTORY {
             state.history.pop_front();
         }
@@ -398,6 +464,7 @@ mod tests {
                 Uuid::from_u128(n as u128),
                 None,
                 None,
+                None,
             );
         }
         let (history, _receiver) = hub.subscribe(Uuid::nil(), None, true, None);
@@ -415,6 +482,7 @@ mod tests {
                 ChangeKind::BoardChanged,
                 Uuid::from_u128(9),
                 Uuid::from_u128(item),
+                None,
                 None,
                 None,
             );
@@ -437,6 +505,7 @@ mod tests {
             Uuid::from_u128(3),
             Some(&denied),
             None,
+            None,
         );
         assert!(live.try_recv().is_err(), "lost access receives no hint");
         let allowed = HashSet::from([reader]);
@@ -447,8 +516,51 @@ mod tests {
             Uuid::from_u128(4),
             Some(&allowed),
             None,
+            None,
         );
         assert_eq!(live.try_recv().unwrap().item_id, Uuid::from_u128(4));
+    }
+
+    #[test]
+    fn live_cell_values_require_authorization_and_never_enter_replay() {
+        let hub = Hub::new();
+        let reader = Uuid::from_u128(1);
+        let session = vec![1, 2, 3];
+        let (_, live) = hub.subscribe(reader, Some(session.clone()), true, None);
+        let (_, denied) = hub.subscribe(Uuid::from_u128(2), Some(session.clone()), true, None);
+        let audience = HashSet::from([reader]);
+        let active = HashSet::from([session]);
+        let cell = TypedCell {
+            item_id: Uuid::from_u128(3),
+            column_id: Uuid::from_u128(4),
+            revision: 7,
+            value: CellValue::Text(Some("edited\nvalue".into())),
+        };
+        let publish = |sessions| {
+            hub.publish(
+                None,
+                ChangeKind::CellChanged,
+                Uuid::from_u128(9),
+                cell.item_id,
+                Some(&audience),
+                sessions,
+                Some(cell.clone()),
+            )
+        };
+        publish(Some(&active));
+        let frame = event_frame(&live.try_recv().unwrap());
+        let mut decoded = Vec::new();
+        let mut decoder = boardcraft_mobile_edit_client::ChangeDecoder::default();
+        for bytes in frame.chunks(7) {
+            decoder.push(bytes, |event| decoded.push(event)).unwrap();
+        }
+        assert_eq!(decoded[0].cell.as_ref(), Some(&cell));
+        assert!(denied.try_recv().is_err());
+        publish(None);
+        assert!(live.try_recv().unwrap().cell.is_none());
+        let (history, _) = hub.subscribe(reader, None, true, Some(0));
+        assert_eq!(history.len(), 2);
+        assert!(history.iter().all(|event| event.cell.is_none()));
     }
 
     #[test]
@@ -466,6 +578,7 @@ mod tests {
             Uuid::from_u128(3),
             Some(&audience),
             Some(&revoked),
+            None,
         );
         assert!(live.try_recv().is_err(), "revoked session receives nothing");
         let active = HashSet::from([session]);
@@ -476,6 +589,7 @@ mod tests {
             Uuid::from_u128(4),
             Some(&audience),
             Some(&active),
+            None,
         );
         assert_eq!(live.try_recv().unwrap().item_id, Uuid::from_u128(4));
     }
@@ -497,6 +611,7 @@ mod tests {
             Uuid::from_u128(4),
             None,
             None,
+            None,
         );
         hub.publish_profile_title(owner);
         let event = owner_live.try_recv().unwrap();
@@ -513,6 +628,7 @@ mod tests {
             board_id: Uuid::nil(),
             item_id: Uuid::nil(),
             kind: ChangeKind::ItemRenamed,
+            cell: None,
         };
         let frame = event_frame(&event);
         assert!(frame.len() >= FLUSH);
