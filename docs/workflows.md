@@ -2,6 +2,13 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+## 2026-12-15 — support board main table
+
+| Check | Result and limits |
+|---|---|
+| Jump into completed items | Browser release on 5086 showed outlined checkboxes, thin bars in Item and empty data cells, then populated the same grid. Windows release on 5085 showed loaded rows after a deep drag. Both used local pgrust. The original host retained its old browser assets. |
+| Desktop alignment | Title, tab underline, New item and group rail shared a 40 px inset on Windows and in the integrated browser. Mobile inset unchanged. No Android, standalone Chrome, automated checks or comparative timings. |
+
 ## 2026-12-14 — Live copy and 500 MiB files
 
 | Check | Result and limits |

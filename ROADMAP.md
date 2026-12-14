@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-15 — Main table loading rows and alignment
+
+Compared Tuesday's board inset and Monday's completed items loading rows. Windows and browser releases showed the aligned title, tabs and grid. The integrated browser showed variable-width Item bars and empty cells after a large jump, then loaded tickets. Windows had populated by capture. UI session `/root/ui` and platform session `/root/platform` ran. The owner's Monday example superseded the initial per-cell design. Android and automated tests were skipped for visual review. No percentage change.
+
 ### 2026-12-14 — Owner-directed live copy and file capacity
 
 The shared Rust picker, upload validation, store constraints and native/browser downloads admit 500 MiB; previews keep their independent decode limits. UI subagent session `/root/existing_file_ui` and cross-platform session `/root/existing_file_platforms` ran concurrently. Locked Windows/server and WebAssembly builds pass, as do five file-client checks, the composer check, GPUI picker admission/retention and preview-limit checks. An actual 11 MiB upload/download returned matching SHA-256. Android was not built or observed for this owner-directed data operation; no parity percentages change.

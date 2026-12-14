@@ -1039,9 +1039,7 @@ impl Table {
                         cx,
                     )
                 } else {
-                    self.render_loading_row(
-                        id, slot, ordinal, subitem, height, width, offset, tracks, cx,
-                    )
+                    self.render_loading_row(id, slot, ordinal, height, width, offset, tracks, cx)
                 };
                 let mut grid =
                     self.group_grid(group, offset, height, !subitem, false, false, row, cx);
@@ -1730,7 +1728,6 @@ impl Table {
         group: &str,
         index: usize,
         ordinal: usize,
-        subitem: bool,
         row_height: Pixels,
         width: Pixels,
         horizontal_offset: f32,
@@ -1738,6 +1735,8 @@ impl Table {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let title = self.read.preview_title(ordinal);
+        // Stable across repaints and independent of how quickly pages arrive.
+        let bar_width = 100 + ((ordinal as u32).wrapping_mul(0x9e37_79b9) >> 25);
         let name = div()
             .id(("loading-item", index))
             .role(Role::Cell)
@@ -1746,23 +1745,14 @@ impl Table {
             .flex_1()
             .min_w_0()
             .items_center()
-            .map(|name| match title {
-                Some(title) => name
-                    .pl(gpui_kit::rems(if subitem || self.read.is_name_only() {
-                        0.5
-                    } else {
-                        2.5
-                    }))
-                    .pr_2()
-                    .child(div().min_w_0().truncate().text_sm().child(title.to_owned())),
-                None => name.pl_2().child(
-                    div()
-                        .h_3()
-                        .w_24()
-                        .rounded_md()
-                        .bg(cx.theme().muted_foreground.opacity(0.24)),
-                ),
-            });
+            .px(gpui_kit::px(10.))
+            .child(
+                div()
+                    .h(gpui_kit::px(7.))
+                    .w(gpui_kit::px(bar_width as f32))
+                    .max_w_full()
+                    .bg(cx.theme().foreground.opacity(0.08)),
+            );
         div()
             .id(key(format!("loading-row-{group}-{index}")))
             .role(Role::Row)
@@ -1775,6 +1765,15 @@ impl Table {
             .child(
                 self.blank_column_cells(
                     BoardRow::new(name)
+                        .leading(
+                            selection_cell().child(
+                                div()
+                                    .size_4()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(cx.theme().border),
+                            ),
+                        )
                         .presentation(self.presentation)
                         .viewport_width(width)
                         .horizontal_offset(horizontal_offset),

@@ -3510,19 +3510,20 @@ impl Render for Workspace {
                             )),
                         );
                     }
+                    let (left, _) = crate::board_chrome::board_content_insets(self.presentation);
+                    let mut heading = div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .pl(rems(left))
+                        .child(header);
+                    if !name_only && let Some(table) = &self.table {
+                        heading = heading.child(
+                            table.update(cx, |table, cx| table.desktop_view_navigation(window, cx)),
+                        );
+                    }
                     content = content
-                        .child(header)
-                        .children(
-                            (!name_only)
-                                .then(|| {
-                                    self.table.as_ref().map(|table| {
-                                        table.update(cx, |table, cx| {
-                                            table.desktop_view_navigation(window, cx)
-                                        })
-                                    })
-                                })
-                                .flatten(),
-                        )
+                        .child(heading)
                         .children(self.table.clone())
                         .children(self.item_screen.as_ref().map(|screen| {
                             let available = screen.read(cx).pane_available();

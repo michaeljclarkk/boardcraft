@@ -879,7 +879,7 @@ pub(crate) fn board_content_insets(presentation: UiPresentation) -> (f32, f32) {
     if presentation.is_touch() {
         (1., 0.)
     } else {
-        (1.5, 1.5)
+        (2.5, 1.5)
     }
 }
 fn board_row_viewport(
