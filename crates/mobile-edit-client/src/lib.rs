@@ -26,6 +26,11 @@ pub use conversations::{
     PostSeenRequest, SavePost, WorkspaceChatChannel, WorkspaceChatDetail, WorkspaceChatMessage,
     WorkspaceChatPage,
 };
+mod scheduled;
+pub use scheduled::{
+    SCHEDULED_PAGE_SIZE, SCHEDULED_POST_FORMAT, SchedulePostInput, ScheduledPost,
+    ScheduledPostPage, ScheduledPostState,
+};
 pub mod gql;
 pub use files::{
     FILE_PAGE_SIZE, FileEntry, FilePage, MAXIMUM_FILE_BYTES, MAXIMUM_STORED_FILE_BYTES,

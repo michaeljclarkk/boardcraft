@@ -3,7 +3,7 @@ use crate::{ApiError, ApiResult, access};
 use boardcraft_board::{BoardId, ItemId, store::conversations as posts};
 use boardcraft_mobile_edit_client::{
     ChangePost, ConversationPage, ConversationPost, ConversationReplies, LinkedUpdate, PostAction,
-    PostMentionTarget, PostReaction, SavePost,
+    PostMentionTarget, PostReaction, SavePost, SchedulePostInput,
 };
 use postgres::Client;
 use tiny_http::Method;
@@ -21,7 +21,7 @@ pub(super) fn route(
         .ok_or(404u16)?
         .split('/')
         .collect();
-    if !(2..=3).contains(&parts.len()) {
+    if !(2..=4).contains(&parts.len()) {
         return Err(404.into());
     }
     let board = parts[0].parse().ok().and_then(BoardId::new).ok_or(404u16)?;
@@ -29,9 +29,13 @@ pub(super) fn route(
     let write = req.method() == &Method::Post;
     let linked_read = req.method() == &Method::Get && parts.get(2) == Some(&"linked");
     let replies_read = req.method() == &Method::Get && parts.get(2) == Some(&"replies");
+    let scheduled = parts.get(2) == Some(&"scheduled");
+    if parts.len() == 4 && !scheduled {
+        return Err(404.into());
+    }
     let mut tx = db
         .build_transaction()
-        .isolation_level(if linked_read || replies_read {
+        .isolation_level(if linked_read || replies_read || (scheduled && !write) {
             postgres::IsolationLevel::RepeatableRead
         } else {
             postgres::IsolationLevel::ReadCommitted
@@ -50,6 +54,108 @@ pub(super) fn route(
         },
     )?;
     let owner = account.role == boardcraft_account::Role::Owner;
+    if scheduled {
+        let action = parts.get(3).copied();
+        let body = match (req.method(), action) {
+            (Method::Get, None) => {
+                let offset = match query_parameter(query, "offset") {
+                    Some(value) => value.parse::<u32>().map_err(|_| 400u16)?,
+                    None => 0,
+                };
+                let page = crate::scheduled_updates::list(
+                    &mut tx,
+                    board.as_uuid(),
+                    item.as_uuid(),
+                    account.id,
+                    owner,
+                    offset,
+                )
+                .map_err(error)?;
+                serde_json::to_vec(&page).map_err(|_| 503u16)?
+            }
+            (Method::Post, None) => {
+                let input: SchedulePostInput = crate::read_json_limit(req, 512 * 1024)?;
+                let post = crate::scheduled_updates::schedule_rich(
+                    &mut tx,
+                    board.as_uuid(),
+                    item.as_uuid(),
+                    account.id,
+                    &input,
+                )
+                .map_err(error)?;
+                serde_json::to_vec(&post).map_err(|_| 503u16)?
+            }
+            (Method::Post, Some("cancel")) => {
+                let input: ScheduledRevision = crate::read_json(req)?;
+                let post = crate::scheduled_updates::cancel(
+                    &mut tx,
+                    board.as_uuid(),
+                    item.as_uuid(),
+                    input.id,
+                    input.revision,
+                    account.id,
+                    owner,
+                )
+                .map_err(error)?;
+                serde_json::to_vec(&post).map_err(|_| 503u16)?
+            }
+            (Method::Post, Some("retry")) => {
+                let input: ScheduledRetry = crate::read_json(req)?;
+                let post = crate::scheduled_updates::retry(
+                    &mut tx,
+                    board.as_uuid(),
+                    item.as_uuid(),
+                    input.id,
+                    input.revision,
+                    &input.scheduled_at,
+                    account.id,
+                    owner,
+                )
+                .map_err(error)?;
+                serde_json::to_vec(&post).map_err(|_| 503u16)?
+            }
+            (Method::Post, Some("edit")) => {
+                let input: ScheduledEdit = crate::read_json_limit(req, 512 * 1024)?;
+                let post = crate::scheduled_updates::edit(
+                    &mut tx,
+                    board.as_uuid(),
+                    item.as_uuid(),
+                    input.id,
+                    input.expected_revision,
+                    &input.html,
+                    &input.format,
+                    account.id,
+                    owner,
+                )
+                .map_err(error)?;
+                serde_json::to_vec(&post).map_err(|_| 503u16)?
+            }
+            (Method::Post, Some("publish")) => {
+                let input: ScheduledRevision = crate::read_json(req)?;
+                let (post, due) = crate::scheduled_updates::prepare_publish_now(
+                    &mut tx,
+                    board.as_uuid(),
+                    item.as_uuid(),
+                    input.id,
+                    input.revision,
+                    account.id,
+                    owner,
+                )
+                .map_err(error)?;
+                tx.commit().map_err(|_| 503u16)?;
+                let post = if due {
+                    crate::scheduled_updates::publish_one(db, input.id).map_err(|_| 503u16)?;
+                    crate::scheduled_updates::read_one(db, input.id).map_err(|_| 503u16)?
+                } else {
+                    post
+                };
+                return Ok((serde_json::to_vec(&post).map_err(|_| 503u16)?, None));
+            }
+            _ => return Err(404.into()),
+        };
+        tx.commit().map_err(|_| 503u16)?;
+        return Ok((body, None));
+    }
     if linked_read {
         let target = query
             .strip_prefix("post_id=")
@@ -285,6 +391,30 @@ fn query_parameter<'a>(query: &'a str, name: &str) -> Option<&'a str> {
         let (key, value) = pair.split_once('=')?;
         (key == name).then_some(value)
     })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduledRevision {
+    id: uuid::Uuid,
+    revision: i32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduledRetry {
+    id: uuid::Uuid,
+    revision: i32,
+    scheduled_at: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduledEdit {
+    id: uuid::Uuid,
+    expected_revision: i32,
+    html: String,
+    format: String,
 }
 
 fn error(error: posts::ConversationError) -> ApiError {

@@ -34,6 +34,7 @@ use uuid::Uuid;
 
 mod activity;
 mod extraction;
+mod scheduled;
 mod updates;
 // File previews use the same embedded reference faces, including when opened
 // from a Files column before an item editor has been mounted.
@@ -145,6 +146,7 @@ pub(crate) enum ItemTab {
     Files,
     ItemCard,
     Activity,
+    Scheduled,
 }
 
 impl ItemTab {
@@ -157,6 +159,7 @@ impl ItemTab {
             Self::Files => "Files",
             Self::ItemCard => "Item Card",
             Self::Activity => "Activity log",
+            Self::Scheduled => "Scheduled",
         }
     }
 
@@ -167,6 +170,7 @@ impl ItemTab {
             Self::Files => "mobile-item-tab-files",
             Self::ItemCard => "mobile-item-tab-item-card",
             Self::Activity => "item-pane-activity",
+            Self::Scheduled => "item-pane-scheduled",
         }
     }
 }
@@ -533,6 +537,7 @@ pub struct ItemScreen {
     scroll: ScrollHandle,
     updates: Entity<updates::Updates>,
     activity: Entity<activity::Activity>,
+    scheduled: Entity<scheduled::Scheduled>,
     _updates_subscription: Subscription,
     _updates_events: Subscription,
 }
@@ -563,6 +568,9 @@ impl ItemScreen {
         let updates = cx.new(|cx| updates::Updates::new(session.clone(), board, item, window, cx));
         let activity =
             cx.new(|cx| activity::Activity::new(session.clone(), board, item, window, cx));
+        let scheduled = cx.new(|cx| {
+            scheduled::Scheduled::new(session.clone(), board, item, updates.clone(), window, cx)
+        });
         let updates_subscription = cx.observe(&updates, |_, _, cx| cx.notify());
         let updates_events =
             cx.subscribe_in(
@@ -657,6 +665,7 @@ impl ItemScreen {
             scroll: ScrollHandle::new(),
             updates,
             activity,
+            scheduled,
             _updates_subscription: updates_subscription,
             _updates_events: updates_events,
         };
@@ -787,6 +796,9 @@ impl ItemScreen {
         } else if tab == ItemTab::Activity && entering {
             self.activity
                 .update(cx, |activity, cx| activity.activate(window, cx));
+        } else if tab == ItemTab::Scheduled && entering {
+            self.scheduled
+                .update(cx, |scheduled, cx| scheduled.activate(window, cx));
         }
         cx.notify();
     }
@@ -818,6 +830,7 @@ impl ItemScreen {
                 ItemPanelTab::Updates => ItemTab::Updates,
                 ItemPanelTab::Files => ItemTab::Files,
                 ItemPanelTab::Activity => ItemTab::Activity,
+                ItemPanelTab::Scheduled => ItemTab::Scheduled,
             }
         };
         self.select_panel_tab(tab, window, cx);
@@ -841,6 +854,7 @@ impl ItemScreen {
                 ItemTab::Files => Some(ItemPanelTab::Files),
                 ItemTab::Updates => Some(ItemPanelTab::Updates),
                 ItemTab::Activity => Some(ItemPanelTab::Activity),
+                ItemTab::Scheduled => Some(ItemPanelTab::Scheduled),
                 _ => None,
             },
         };
@@ -860,6 +874,9 @@ impl ItemScreen {
             } else if tab == ItemTab::Activity && entering {
                 self.activity
                     .update(cx, |activity, cx| activity.activate(window, cx));
+            } else if tab == ItemTab::Scheduled && entering {
+                self.scheduled
+                    .update(cx, |scheduled, cx| scheduled.activate(window, cx));
             } else if tab == ItemTab::Updates {
                 self.updates
                     .update(cx, |updates, cx| updates.activate(window, cx));
@@ -1554,6 +1571,8 @@ impl ItemScreen {
     pub(crate) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.activity
             .update(cx, |activity, cx| activity.refresh(window, cx));
+        self.scheduled
+            .update(cx, |scheduled, cx| scheduled.refresh(window, cx));
         if self.loading {
             return;
         }
@@ -1591,6 +1610,10 @@ impl ItemScreen {
                         }
                         if matches!(screen.tab, ItemTab::Files) {
                             screen.load_files(window, cx);
+                        } else if matches!(screen.tab, ItemTab::Scheduled) {
+                            screen
+                                .scheduled
+                                .update(cx, |scheduled, cx| scheduled.activate(window, cx));
                         } else if matches!(screen.tab, ItemTab::Updates) || !screen.desktop {
                             screen.updates.update(cx, |updates, cx| updates.refresh(window, cx));
                         }
@@ -2849,6 +2872,7 @@ impl ItemScreen {
             ItemTab::Files => self.files_body(cx).into_any_element(),
             ItemTab::ItemCard => self.item_card_body(cx).into_any_element(),
             ItemTab::Activity => self.activity.clone().into_any_element(),
+            ItemTab::Scheduled => self.scheduled.clone().into_any_element(),
         }
     }
 
@@ -2874,6 +2898,7 @@ impl ItemScreen {
             match self.rich_tab {
                 ItemTab::Files => self.files_body(cx).into_any_element(),
                 ItemTab::Activity => self.activity.clone().into_any_element(),
+                ItemTab::Scheduled => self.scheduled.clone().into_any_element(),
                 _ => self.updates.clone().into_any_element(),
             }
         } else {
@@ -3043,6 +3068,15 @@ impl ItemScreen {
                         "desktop-item-activity",
                         "Activity log".to_owned(),
                         ItemTab::Activity,
+                    ))
+                    .child(tab(
+                        if rich_mobile {
+                            "mobile-rich-scheduled"
+                        } else {
+                            "desktop-item-scheduled"
+                        },
+                        "Scheduled".to_owned(),
+                        ItemTab::Scheduled,
                     )),
             )
             .children(
@@ -7628,6 +7662,48 @@ mod tests {
             assert!(events.borrow().is_empty());
             assert!(!window.has_active_sheet(cx));
             assert_eq!(fixture.calls.get(), 2);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn desktop_item_panel_places_scheduled_after_activity_and_loads_on_enter(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = Fixture::new([Ok(snapshot())]);
+        let (window, screen) = visit(cx, fixture);
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.resize(size(px(1000.), px(820.)));
+            window.bounds_changed(cx);
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.render_frame(cx);
+            let activity = window.find("desktop-item-activity").bounds();
+            let scheduled = window.find("desktop-item-scheduled").bounds();
+            assert!(
+                activity.left() < scheduled.left(),
+                "Scheduled follows Activity log"
+            );
+            assert_eq!(
+                window.find("desktop-item-scheduled").label(),
+                Some("Scheduled")
+            );
+            assert!(window.try_find("scheduled-updates-error").is_none());
+            window.click("desktop-item-scheduled", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(screen.read(cx).tab, ItemTab::Scheduled);
+            assert!(
+                window
+                    .find("scheduled-updates-error")
+                    .label()
+                    .unwrap()
+                    .starts_with("Scheduled updates could not load.")
+            );
+            assert!(window.find("scheduled-updates-retry").visible());
         })
         .unwrap();
     }

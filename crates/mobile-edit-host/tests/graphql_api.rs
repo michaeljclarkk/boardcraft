@@ -9508,3 +9508,488 @@ fn bounded_conversation_reply_pages_exclude_deleted_and_validate() {
     assert_eq!(attached.files[0].name, "reply.txt");
     assert_eq!(attached.files[0].post_id, Some(attached_id));
 }
+
+#[test]
+fn scheduled_update_management_list_visibility_conflicts_and_rich_publish() {
+    use boardcraft_mobile_edit_client::{
+        ChangePost, EditClient, EditError, PostAction, SavePost, SchedulePostInput,
+        ScheduledPostState,
+    };
+    let f = Fixture::with_titles(["Scheduled", "Other"]);
+    let owner = f.seed_account("scheduled-owner", "password", Role::Owner);
+    let _member = f.seed_account("scheduled-member", "password", Role::Member);
+    f.set_creator(owner);
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Scheduled',0,true,true)",
+        &[&workspace, &owner],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Scheduled',position=0,kind='main' WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    let native =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let owner_token = sign_in(&f.schema.config, "scheduled-owner", "password").unwrap();
+    let member_token = sign_in(&f.schema.config, "scheduled-member", "password").unwrap();
+    let owner_client = EditClient::with_bearer(native.port, owner_token.encoded()).unwrap();
+    let member_client = EditClient::with_bearer(native.port, member_token.encoded()).unwrap();
+    let future = |db: &mut postgres::Client, minutes: i32| -> String {
+        db.query_one(
+            "SELECT to_char((clock_timestamp() + ($1::int * interval '1 minute'))
+                AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",
+            &[&minutes],
+        )
+        .unwrap()
+        .get(0)
+    };
+    let item_revision = |db: &mut postgres::Client| -> i64 {
+        db.query_one(
+            "SELECT revision FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&f.board, &FIRST],
+        )
+        .unwrap()
+        .get(0)
+    };
+
+    let owner1_id = Uuid::new_v4();
+    let owner1_input = SchedulePostInput {
+        id: owner1_id,
+        parent_id: None,
+        expected_revision: 1,
+        html: "<p><b>Planned</b> update</p>".into(),
+        format: "html".into(),
+        scheduled_at: future(&mut db, 60),
+    };
+    let owner1 = owner_client
+        .schedule_post(f.board, FIRST, owner1_input.clone())
+        .unwrap();
+    assert_eq!(owner1.state, ScheduledPostState::Pending);
+    assert_eq!(owner1.revision, 1);
+    assert_eq!(owner1.author_id, owner);
+    assert!(owner1.html.contains("<b>Planned</b>"));
+    assert_eq!(owner1.body_format, "html");
+    assert_eq!(owner1.parent_id, None);
+    assert!(owner1.published_at.is_none());
+    assert_eq!(owner1.automatic_attempts, 0);
+    assert_eq!(item_revision(&mut db), 2);
+    assert_eq!(
+        owner_client
+            .schedule_post(f.board, FIRST, owner1_input.clone())
+            .unwrap(),
+        owner1,
+        "identical schedule identity and content replay the accepted intent"
+    );
+    assert_eq!(item_revision(&mut db), 2);
+    let mut conflicting = owner1_input.clone();
+    conflicting.html = "<p>Different</p>".into();
+    assert_eq!(
+        owner_client.schedule_post(f.board, FIRST, conflicting),
+        Err(EditError::Conflict)
+    );
+    let mut past = owner1_input.clone();
+    past.id = Uuid::new_v4();
+    past.scheduled_at = future(&mut db, -60);
+    assert_eq!(
+        owner_client.schedule_post(f.board, FIRST, past),
+        Err(EditError::InvalidDraft)
+    );
+    let mut too_far = owner1_input.clone();
+    too_far.id = Uuid::new_v4();
+    too_far.scheduled_at = future(&mut db, 60 * 24 * 370);
+    assert_eq!(
+        owner_client.schedule_post(f.board, FIRST, too_far),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(item_revision(&mut db), 2);
+
+    let root = SavePost {
+        id: Uuid::new_v4(),
+        parent_id: None,
+        item_revision: 2,
+        body: "Root".into(),
+        body_format: "markdown".into(),
+        attachments: Vec::new(),
+    };
+    let page = owner_client.save_post(f.board, FIRST, &root).unwrap();
+    assert_eq!(page.item_revision, 3);
+    let owner2_input = SchedulePostInput {
+        id: Uuid::new_v4(),
+        parent_id: Some(root.id),
+        expected_revision: 3,
+        html: "<p>Reply draft</p>".into(),
+        format: "html".into(),
+        scheduled_at: future(&mut db, 120),
+    };
+    let owner2 = owner_client
+        .schedule_post(f.board, FIRST, owner2_input)
+        .unwrap();
+    assert_eq!(owner2.parent_id, Some(root.id));
+    let member1_input = SchedulePostInput {
+        id: Uuid::new_v4(),
+        parent_id: None,
+        expected_revision: 4,
+        html: "<p>Member plan</p>".into(),
+        format: "html".into(),
+        scheduled_at: future(&mut db, 180),
+    };
+    let member1 = member_client
+        .schedule_post(f.board, FIRST, member1_input)
+        .unwrap();
+    assert_eq!(item_revision(&mut db), 5);
+
+    let owner_list = owner_client
+        .read_scheduled_updates(f.board, FIRST, 0)
+        .unwrap();
+    assert_eq!(
+        owner_list
+            .posts
+            .iter()
+            .map(|post| post.id)
+            .collect::<Vec<_>>(),
+        [owner1.id, owner2.id, member1.id]
+    );
+    assert!(!owner_list.has_more);
+    let member_list = member_client
+        .read_scheduled_updates(f.board, FIRST, 0)
+        .unwrap();
+    assert_eq!(
+        member_list
+            .posts
+            .iter()
+            .map(|post| post.id)
+            .collect::<Vec<_>>(),
+        [member1.id]
+    );
+
+    let edited = owner_client
+        .edit_scheduled_post(
+            f.board,
+            FIRST,
+            owner2.id,
+            owner2.revision,
+            "<p>Edited <b>reply</b></p>".into(),
+            "html".into(),
+        )
+        .unwrap();
+    assert_eq!(edited.revision, 2);
+    assert!(edited.html.contains("Edited"));
+    assert_eq!(edited.body_source, "<p>Edited <b>reply</b></p>");
+    assert_eq!(edited.body_format, "html");
+    assert_eq!(item_revision(&mut db), 6);
+    assert_eq!(
+        owner_client.edit_scheduled_post(
+            f.board,
+            FIRST,
+            owner2.id,
+            owner2.revision,
+            "<p>Stale</p>".into(),
+            "html".into(),
+        ),
+        Err(EditError::Conflict)
+    );
+    assert!(matches!(
+        owner_client.edit_scheduled_post(
+            f.board,
+            FIRST,
+            owner2.id,
+            edited.revision,
+            "<p>Bad format</p>".into(),
+            "unknown".into(),
+        ),
+        Err(EditError::PostContent(_))
+    ));
+
+    assert_eq!(
+        member_client.cancel_scheduled_post(f.board, FIRST, member1.id, 99),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(
+        member_client.cancel_scheduled_post(f.board, FIRST, owner1.id, owner1.revision),
+        Err(EditError::PermissionDenied)
+    );
+    let cancelled = member_client
+        .cancel_scheduled_post(f.board, FIRST, member1.id, member1.revision)
+        .unwrap();
+    assert_eq!(cancelled.state, ScheduledPostState::Cancelled);
+    assert_eq!(cancelled.html, "");
+    assert_eq!(cancelled.body_source, "");
+    assert_eq!(cancelled.error, None);
+    assert_eq!(cancelled.next_attempt_at, None);
+    assert_eq!(cancelled.revision, 2);
+    assert_eq!(item_revision(&mut db), 7);
+    assert_eq!(
+        member_client
+            .cancel_scheduled_post(f.board, FIRST, member1.id, member1.revision)
+            .unwrap(),
+        cancelled,
+        "repeated cancellation is idempotent even with an older revision"
+    );
+    assert_eq!(item_revision(&mut db), 7);
+    assert_eq!(
+        owner_client.edit_scheduled_post(
+            f.board,
+            FIRST,
+            member1.id,
+            cancelled.revision,
+            "<p>No</p>".into(),
+            "html".into(),
+        ),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(
+        owner_client.publish_scheduled_post(f.board, FIRST, member1.id, cancelled.revision),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(
+        owner_client.retry_scheduled_post(
+            f.board,
+            FIRST,
+            member1.id,
+            cancelled.revision,
+            future(&mut db, 240),
+        ),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(
+        member_client
+            .read_scheduled_updates(f.board, FIRST, 0)
+            .unwrap()
+            .posts
+            .len(),
+        0,
+        "cancelled rows leave the pending/failed list"
+    );
+
+    let past_retry = future(&mut db, -5);
+    assert_eq!(
+        owner_client.retry_scheduled_post(f.board, FIRST, owner2.id, edited.revision, past_retry,),
+        Err(EditError::InvalidDraft)
+    );
+    let retry_time = future(&mut db, 300);
+    let retried = owner_client
+        .retry_scheduled_post(
+            f.board,
+            FIRST,
+            owner2.id,
+            edited.revision,
+            retry_time.clone(),
+        )
+        .unwrap();
+    assert_eq!(retried.state, ScheduledPostState::Pending);
+    assert_eq!(retried.scheduled_at, retry_time);
+    assert_eq!(
+        retried.next_attempt_at.as_deref(),
+        Some(retry_time.as_str())
+    );
+    assert_eq!(retried.automatic_attempts, 0);
+    assert_eq!(retried.error, None);
+    assert_eq!(retried.revision, 3);
+    assert_eq!(item_revision(&mut db), 8);
+    assert_eq!(
+        owner_client.retry_scheduled_post(
+            f.board,
+            FIRST,
+            owner2.id,
+            edited.revision,
+            future(&mut db, 360),
+        ),
+        Err(EditError::Conflict)
+    );
+
+    // Deleting the replied-to root invalidates rescheduling its pending reply.
+    let deleted_root = owner_client
+        .change_post(
+            f.board,
+            FIRST,
+            &ChangePost {
+                id: root.id,
+                item_revision: 8,
+                action: PostAction::Delete,
+                value: true,
+                reaction: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(deleted_root.item_revision, 9);
+    assert_eq!(
+        owner_client.retry_scheduled_post(
+            f.board,
+            FIRST,
+            owner2.id,
+            retried.revision,
+            future(&mut db, 420),
+        ),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(item_revision(&mut db), 9);
+
+    // Publish now: rich source/rendered HTML publish through the real item update and keep the returned state.
+    let published = owner_client
+        .publish_scheduled_post(f.board, FIRST, owner1.id, owner1.revision)
+        .unwrap();
+    assert_eq!(published.state, ScheduledPostState::Published);
+    assert_eq!(published.revision, 3);
+    assert!(published.published_at.is_some());
+    assert_eq!(published.error, None);
+    assert_eq!(item_revision(&mut db), 10);
+    let conversation = owner_client.read_conversation(f.board, FIRST, 0).unwrap();
+    let live_post = conversation
+        .posts
+        .iter()
+        .find(|post| post.id == owner1.id)
+        .expect("publish now creates the item update");
+    assert!(
+        live_post
+            .html
+            .as_deref()
+            .is_some_and(|html| html.contains("Planned"))
+    );
+    assert!(live_post.body.contains("Planned"));
+    assert_eq!(
+        owner_client
+            .publish_scheduled_post(f.board, FIRST, owner1.id, 999)
+            .unwrap(),
+        published,
+        "publishing an already-published row is an idempotent return"
+    );
+    assert_eq!(item_revision(&mut db), 10);
+    assert_eq!(
+        owner_client.cancel_scheduled_post(f.board, FIRST, owner1.id, published.revision),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(
+        member_client.publish_scheduled_post(f.board, FIRST, owner1.id, published.revision),
+        Err(EditError::PermissionDenied)
+    );
+    let owner_after_publish = owner_client
+        .read_scheduled_updates(f.board, FIRST, 0)
+        .unwrap();
+    assert_eq!(
+        owner_after_publish
+            .posts
+            .iter()
+            .map(|post| post.id)
+            .collect::<Vec<_>>(),
+        [owner2.id]
+    );
+
+    // Bulk pending/failed rows exercise the 50-row page and owner/member visibility.
+    let mut bulk = Vec::new();
+    for n in 0..52 {
+        let id = Uuid::new_v4();
+        let when: String = db
+            .query_one(
+                "SELECT to_char((clock_timestamp() + (($1::int) * interval '1 minute'))
+                    AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",
+                &[&(500 + n)],
+            )
+            .unwrap()
+            .get(0);
+        db.execute(
+            "INSERT INTO scheduled_updates(
+                id,board_id,item_id,author_id,body,body_source,body_format,scheduled_at,state,next_attempt_at)
+             VALUES($1,$2,$3,$4,$5,$5,'markdown',$6::text::timestamptz,'pending',$6::text::timestamptz)",
+            &[&id, &f.board, &FIRST, &owner, &format!("Bulk {n}"), &when],
+        )
+        .unwrap();
+        bulk.push(id);
+    }
+    let failed_id = bulk[0];
+    db.execute(
+        "UPDATE scheduled_updates
+         SET state='failed',error='Publishing failed',automatic_attempts=2,next_attempt_at=NULL
+         WHERE id=$1",
+        &[&failed_id],
+    )
+    .unwrap();
+    let first_page = owner_client
+        .read_scheduled_updates(f.board, FIRST, 0)
+        .unwrap();
+    assert_eq!(first_page.posts.len(), 50);
+    assert!(first_page.has_more);
+    let expected_ids: Vec<Uuid> = db
+        .query(
+            "SELECT id FROM scheduled_updates
+             WHERE board_id=$1 AND item_id=$2 AND author_id=$3
+               AND state IN ('pending','failed')
+             ORDER BY scheduled_at,id",
+            &[&f.board, &FIRST, &owner],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(
+        first_page
+            .posts
+            .iter()
+            .map(|post| post.id)
+            .collect::<Vec<_>>(),
+        expected_ids[..50]
+    );
+    let failed = first_page
+        .posts
+        .iter()
+        .find(|post| post.id == failed_id)
+        .unwrap();
+    assert_eq!(failed.state, ScheduledPostState::Failed);
+    assert_eq!(failed.error.as_deref(), Some("Publishing failed"));
+    assert_eq!(failed.automatic_attempts, 2);
+    let second_page = owner_client
+        .read_scheduled_updates(f.board, FIRST, 50)
+        .unwrap();
+    assert_eq!(
+        second_page
+            .posts
+            .iter()
+            .map(|post| post.id)
+            .collect::<Vec<_>>(),
+        expected_ids[50..]
+    );
+    assert!(!second_page.has_more);
+    let beyond = owner_client
+        .read_scheduled_updates(f.board, FIRST, 100)
+        .unwrap();
+    assert!(beyond.posts.is_empty());
+    assert!(!beyond.has_more);
+    assert_eq!(
+        owner_client.read_scheduled_updates(f.board, FIRST, 100_001),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        member_client
+            .read_scheduled_updates(f.board, FIRST, 0)
+            .unwrap()
+            .posts
+            .len(),
+        0
+    );
+    let failed_revision = failed.revision;
+    let retried_failed = owner_client
+        .retry_scheduled_post(
+            f.board,
+            FIRST,
+            failed_id,
+            failed_revision,
+            future(&mut db, 700),
+        )
+        .unwrap();
+    assert_eq!(retried_failed.state, ScheduledPostState::Pending);
+    assert_eq!(retried_failed.automatic_attempts, 0);
+    assert_eq!(retried_failed.error, None);
+    assert_eq!(retried_failed.revision, failed_revision + 1);
+
+    let pending_bulk = bulk[1];
+    assert_eq!(
+        owner_client.publish_scheduled_post(f.board, FIRST, pending_bulk, 999),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(
+        member_client.publish_scheduled_post(f.board, FIRST, pending_bulk, 1),
+        Err(EditError::PermissionDenied)
+    );
+}

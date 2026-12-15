@@ -522,6 +522,80 @@ fn build(
             &[],
             Some(json!({"boardId":board,"itemId":item,"rootId":query.required("root_id")?,"offset":query.int("offset", 0)?})),
         ),
+        ("GET", ["navigation", "conversations", _board, item, "scheduled"]) => call(
+            "scheduledPosts", "query",
+            &[("itemId", "UUID!"), ("offset", "Int!")],
+            &[],
+            Some(json!({"itemId":item,"offset":query.int("offset", 0)?})),
+        ),
+        ("POST", ["navigation", "conversations", _board, item, "scheduled"]) => {
+            let body = body.ok_or(EditError::InvalidDraft)?;
+            call(
+                "schedulePost", "mutation",
+                &[("input", "SchedulePostInput!")],
+                &[],
+                Some(json!({"input": {
+                    "id": body.get("id").cloned().ok_or(EditError::InvalidDraft)?,
+                    "itemId": item,
+                    "parentId": body.get("parent_id").cloned().unwrap_or(Value::Null),
+                    "expectedRevision": body.get("expected_revision").cloned().ok_or(EditError::InvalidDraft)?,
+                    "html": body.get("html").cloned().ok_or(EditError::InvalidDraft)?,
+                    "format": body.get("format").cloned().unwrap_or(json!("html")),
+                    "scheduledAt": body.get("scheduled_at").cloned().ok_or(EditError::InvalidDraft)?,
+                }})),
+            )
+        }
+        ("POST", ["navigation", "conversations", _board, _item, "scheduled", "cancel"]) => {
+            let body = body.ok_or(EditError::InvalidDraft)?;
+            call(
+                "cancelScheduledPost", "mutation",
+                &[("id", "UUID!"), ("revision", "Int!")],
+                &[],
+                Some(json!({
+                    "id": body.get("id").cloned().ok_or(EditError::InvalidDraft)?,
+                    "revision": body.get("revision").cloned().ok_or(EditError::InvalidDraft)?,
+                })),
+            )
+        }
+        ("POST", ["navigation", "conversations", _board, _item, "scheduled", "retry"]) => {
+            let body = body.ok_or(EditError::InvalidDraft)?;
+            call(
+                "retryScheduledPost", "mutation",
+                &[("id", "UUID!"), ("revision", "Int!"), ("scheduledAt", "String!")],
+                &[],
+                Some(json!({
+                    "id": body.get("id").cloned().ok_or(EditError::InvalidDraft)?,
+                    "revision": body.get("revision").cloned().ok_or(EditError::InvalidDraft)?,
+                    "scheduledAt": body.get("scheduled_at").cloned().ok_or(EditError::InvalidDraft)?,
+                })),
+            )
+        }
+        ("POST", ["navigation", "conversations", _board, _item, "scheduled", "publish"]) => {
+            let body = body.ok_or(EditError::InvalidDraft)?;
+            call(
+                "publishScheduledPost", "mutation",
+                &[("id", "UUID!"), ("revision", "Int!")],
+                &[],
+                Some(json!({
+                    "id": body.get("id").cloned().ok_or(EditError::InvalidDraft)?,
+                    "revision": body.get("revision").cloned().ok_or(EditError::InvalidDraft)?,
+                })),
+            )
+        }
+        ("POST", ["navigation", "conversations", _board, _item, "scheduled", "edit"]) => {
+            let body = body.ok_or(EditError::InvalidDraft)?;
+            call(
+                "editScheduledPost", "mutation",
+                &[("input", "EditScheduledPostInput!")],
+                &[],
+                Some(json!({"input": {
+                    "id": body.get("id").cloned().ok_or(EditError::InvalidDraft)?,
+                    "expectedRevision": body.get("expected_revision").cloned().ok_or(EditError::InvalidDraft)?,
+                    "html": body.get("html").cloned().ok_or(EditError::InvalidDraft)?,
+                    "format": body.get("format").cloned().unwrap_or(json!("html")),
+                }})),
+            )
+        }
         ("POST", ["navigation", "conversations", board, item, "email"]) => call(
             "issueItemUpdateEmailAddress", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!")], &[],
             Some(json!({"boardId":board,"itemId":item})),
@@ -1458,6 +1532,16 @@ fn selection_for(field: &str) -> Option<&'static str> {
         ),
         "conversationReplies" => Some(
             "{boardId itemId itemRevision rootId replyCount offset hasMore posts{id parentId authorId authorName body html bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned replyCount canEdit historical reactions{kind count selected people}}}",
+        ),
+        "scheduledPosts" => Some(
+            "{posts{id itemId parentId authorId html bodySource bodyFormat scheduledAt state revision createdAt publishedAt nextAttemptAt attempts automaticAttempts error} hasMore}",
+        ),
+        "schedulePost"
+        | "cancelScheduledPost"
+        | "retryScheduledPost"
+        | "editScheduledPost"
+        | "publishScheduledPost" => Some(
+            "{id itemId parentId authorId html bodySource bodyFormat scheduledAt state revision createdAt publishedAt nextAttemptAt attempts automaticAttempts error}",
         ),
         "submitBoardForm" => Some(
             "{submissionId boardId viewId itemId formRevision successTitle successMessage submitAgain}",
@@ -3077,6 +3161,100 @@ mod tests {
         ] {
             let call = translate("GET", &path, None).unwrap();
             assert!(call.document.contains("replyCount"), "{path}");
+        }
+    }
+
+    #[test]
+    fn scheduled_management_translates_and_decodes_posts() {
+        use crate::{SchedulePostInput, ScheduledPost, ScheduledPostPage, ScheduledPostState};
+        let board = Uuid::from_u128(921);
+        let item = Uuid::from_u128(922);
+        let id = Uuid::from_u128(923);
+        let read = translate(
+            "GET",
+            &format!("/navigation/conversations/{board}/{item}/scheduled?offset=50"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(read.field, "scheduledPosts");
+        assert_eq!(read.variables["itemId"], json!(item.to_string()));
+        assert_eq!(read.variables["offset"], json!(50));
+        assert!(read.document.contains("bodySource"));
+        let post_json = json!({
+            "id":id,"itemId":item,"parentId":null,"authorId":Uuid::from_u128(924),
+            "html":"<p>Hi</p>","bodySource":"<p>Hi</p>","bodyFormat":"html",
+            "scheduledAt":"2026-12-17T00:00:00.000000Z","state":"pending","revision":1,
+            "createdAt":"2026-12-16T00:00:00.000000Z","publishedAt":null,
+            "nextAttemptAt":"2026-12-17T00:00:00.000000Z","attempts":0,
+            "automaticAttempts":0,"error":null
+        });
+        let response = json!({"data":{"scheduledPosts":{"posts":[post_json],"hasMore":false}}});
+        let (page, _) = decode::<ScheduledPostPage>(&read, &response).unwrap();
+        assert_eq!(page.posts[0].id, id);
+        assert_eq!(page.posts[0].state, ScheduledPostState::Pending);
+        assert!(page.checked(item).is_ok());
+
+        let input = SchedulePostInput {
+            id,
+            parent_id: None,
+            expected_revision: 1,
+            html: "<p>Hi</p>".into(),
+            format: "html".into(),
+            scheduled_at: "2026-12-17T00:00:00Z".into(),
+        };
+        let body = serde_json::to_value(&input).unwrap();
+        let call = translate(
+            "POST",
+            &format!("/navigation/conversations/{board}/{item}/scheduled"),
+            Some(&body),
+        )
+        .unwrap();
+        assert_eq!(call.field, "schedulePost");
+        assert_eq!(call.variables["input"]["itemId"], json!(item.to_string()));
+        assert_eq!(call.variables["input"]["expectedRevision"], json!(1));
+        assert_eq!(
+            call.variables["input"]["scheduledAt"],
+            json!(input.scheduled_at)
+        );
+        let response = json!({"data":{"schedulePost":post_json.clone()}});
+        let (post, _) = decode::<ScheduledPost>(&call, &response).unwrap();
+        assert_eq!(post.id, id);
+        assert_eq!(post.state, ScheduledPostState::Pending);
+
+        for (suffix, field, body) in [
+            (
+                "cancel",
+                "cancelScheduledPost",
+                json!({"id": id, "revision": 2}),
+            ),
+            (
+                "retry",
+                "retryScheduledPost",
+                json!({"id": id, "revision": 2, "scheduled_at": "2026-12-17T00:00:00Z"}),
+            ),
+            (
+                "publish",
+                "publishScheduledPost",
+                json!({"id": id, "revision": 2}),
+            ),
+            (
+                "edit",
+                "editScheduledPost",
+                json!({"id": id, "expected_revision": 2, "html": "<p>New</p>", "format": "html"}),
+            ),
+        ] {
+            let call = translate(
+                "POST",
+                &format!("/navigation/conversations/{board}/{item}/scheduled/{suffix}"),
+                Some(&body),
+            )
+            .unwrap();
+            assert_eq!(call.field, field);
+            let mut data = serde_json::Map::new();
+            data.insert(field.to_string(), post_json.clone());
+            let response = json!({"data": Value::Object(data)});
+            let (post, _) = decode::<ScheduledPost>(&call, &response).unwrap();
+            assert_eq!(post.id, id);
         }
     }
 }

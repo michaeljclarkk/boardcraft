@@ -1,10 +1,460 @@
 //! Due scheduled updates become one durable item update and one receipt.
 //! [Boardcraft] The publisher is the only writer that turns an intent into a
 //! visible post; replaying a published receipt is a no-op.
+use boardcraft_board::store::conversations::{ConversationError, content};
+use boardcraft_mobile_edit_client::{
+    SchedulePostInput, ScheduledPost, ScheduledPostPage, ScheduledPostState,
+};
 use postgres::{Client, Transaction};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 pub const MAXIMUM_AUTOMATIC_ATTEMPTS: i32 = 5;
+
+const SCHEDULED_COLUMNS: &str = "id,item_id,parent_id,author_id,html,body_source,body_format,
+    to_char(scheduled_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS scheduled_at,
+    state,revision,
+    to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at,
+    to_char(published_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS published_at,
+    to_char(next_attempt_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS next_attempt_at,
+    attempts,automatic_attempts,error,board_id";
+
+fn present(row: &postgres::Row) -> ScheduledPost {
+    let state = match row.get::<_, String>("state").as_str() {
+        "published" => ScheduledPostState::Published,
+        "cancelled" => ScheduledPostState::Cancelled,
+        "failed" => ScheduledPostState::Failed,
+        _ => ScheduledPostState::Pending,
+    };
+    ScheduledPost {
+        id: row.get("id"),
+        item_id: row.get("item_id"),
+        parent_id: row.get("parent_id"),
+        author_id: row.get("author_id"),
+        html: row.get("html"),
+        body_source: row.get("body_source"),
+        body_format: row.get("body_format"),
+        scheduled_at: row.get("scheduled_at"),
+        state,
+        revision: u32::try_from(row.get::<_, i32>("revision")).unwrap_or(0),
+        created_at: row.get("created_at"),
+        published_at: row.get("published_at"),
+        next_attempt_at: row.get("next_attempt_at"),
+        attempts: u32::try_from(row.get::<_, i32>("attempts")).unwrap_or(0),
+        automatic_attempts: u32::try_from(row.get::<_, i32>("automatic_attempts")).unwrap_or(0),
+        error: row.get("error"),
+    }
+}
+
+fn load_post(tx: &mut Transaction<'_>, id: Uuid) -> Result<ScheduledPost, ConversationError> {
+    let row = tx
+        .query_opt(
+            &format!("SELECT {SCHEDULED_COLUMNS} FROM scheduled_updates WHERE id=$1"),
+            &[&id],
+        )?
+        .ok_or(ConversationError::Missing)?;
+    Ok(present(&row))
+}
+
+pub fn read_one(db: &mut Client, id: Uuid) -> Result<ScheduledPost, postgres::Error> {
+    let row = db.query_one(
+        &format!("SELECT {SCHEDULED_COLUMNS} FROM scheduled_updates WHERE id=$1"),
+        &[&id],
+    )?;
+    Ok(present(&row))
+}
+
+fn lock_item(tx: &mut Transaction<'_>, board: Uuid, item: Uuid) -> Result<i64, ConversationError> {
+    tx.query_opt(
+        "SELECT i.revision FROM board_items i JOIN board_groups g
+         ON (g.board_id,g.id)=(i.board_id,i.group_id)
+         WHERE i.board_id=$1 AND i.id=$2 AND i.state=0 AND g.active
+         FOR UPDATE OF i FOR SHARE OF g",
+        &[&board, &item],
+    )?
+    .map(|row| row.get(0))
+    .ok_or(ConversationError::Missing)
+}
+
+fn bump_item_revision(
+    tx: &mut Transaction<'_>,
+    board: Uuid,
+    item: Uuid,
+) -> Result<(), ConversationError> {
+    tx.execute(
+        "UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2",
+        &[&board, &item],
+    )?;
+    Ok(())
+}
+
+fn owned_row(
+    tx: &mut Transaction<'_>,
+    board: Uuid,
+    item: Uuid,
+    id: Uuid,
+    actor: Uuid,
+    owner: bool,
+) -> Result<postgres::Row, ConversationError> {
+    let row = tx
+        .query_opt(
+            &format!("SELECT {SCHEDULED_COLUMNS} FROM scheduled_updates WHERE id=$1 FOR UPDATE"),
+            &[&id],
+        )?
+        .ok_or(ConversationError::Missing)?;
+    if row.get::<_, Uuid>("board_id") != board || row.get::<_, Uuid>("item_id") != item {
+        return Err(ConversationError::Missing);
+    }
+    if row.get::<_, Uuid>("author_id") != actor && !owner {
+        return Err(ConversationError::Forbidden);
+    }
+    Ok(row)
+}
+
+fn validate_when(tx: &mut Transaction<'_>, when: &str) -> Result<(), ConversationError> {
+    tx.batch_execute("SAVEPOINT scheduled_when")
+        .map_err(ConversationError::Database)?;
+    let checked = tx.query_one(
+        "SELECT ($1::text::timestamptz > clock_timestamp())
+            AND ($1::text::timestamptz <= clock_timestamp() + interval '1 year')",
+        &[&when],
+    );
+    let valid = match checked {
+        Ok(row) => row.get::<_, bool>(0),
+        Err(_) => {
+            tx.batch_execute("ROLLBACK TO SAVEPOINT scheduled_when")
+                .map_err(ConversationError::Database)?;
+            false
+        }
+    };
+    tx.batch_execute("RELEASE SAVEPOINT scheduled_when")
+        .map_err(ConversationError::Database)?;
+    if valid {
+        Ok(())
+    } else {
+        Err(ConversationError::Invalid)
+    }
+}
+
+fn same_instant(
+    tx: &mut Transaction<'_>,
+    when: &str,
+    stored: &str,
+) -> Result<bool, ConversationError> {
+    tx.batch_execute("SAVEPOINT scheduled_when")
+        .map_err(ConversationError::Database)?;
+    let result = tx.query_one(
+        "SELECT $1::text::timestamptz = $2::text::timestamptz",
+        &[&when, &stored],
+    );
+    let same = match result {
+        Ok(row) => Some(row.get::<_, Option<bool>>(0).unwrap_or(false)),
+        Err(_) => {
+            tx.batch_execute("ROLLBACK TO SAVEPOINT scheduled_when")
+                .map_err(ConversationError::Database)?;
+            None
+        }
+    };
+    tx.batch_execute("RELEASE SAVEPOINT scheduled_when")
+        .map_err(ConversationError::Database)?;
+    Ok(same.unwrap_or(false))
+}
+
+fn mention_names(tx: &mut Transaction<'_>) -> Result<HashMap<String, String>, ConversationError> {
+    let mut names: HashMap<String, String> = tx
+        .query("SELECT id::text,username FROM accounts WHERE active", &[])?
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    if tx
+        .query_one("SELECT to_regclass('teams') IS NOT NULL", &[])?
+        .get::<_, bool>(0)
+    {
+        names.extend(
+            tx.query("SELECT 'team:'||id::text,name FROM teams", &[])?
+                .into_iter()
+                .map(|row| (row.get(0), row.get(1))),
+        );
+    }
+    Ok(names)
+}
+
+pub fn list(
+    tx: &mut Transaction<'_>,
+    board: Uuid,
+    item: Uuid,
+    actor: Uuid,
+    owner: bool,
+    offset: u32,
+) -> Result<ScheduledPostPage, ConversationError> {
+    if offset > 100_000 {
+        return Err(ConversationError::Invalid);
+    }
+    let active: bool = tx
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM board_items i JOIN board_groups g
+             ON (g.board_id,g.id)=(i.board_id,i.group_id)
+             WHERE i.board_id=$1 AND i.id=$2 AND i.state=0 AND g.active)",
+            &[&board, &item],
+        )?
+        .get(0);
+    if !active {
+        return Err(ConversationError::Missing);
+    }
+    let rows = tx.query(
+        &format!(
+            "SELECT {SCHEDULED_COLUMNS} FROM scheduled_updates
+             WHERE board_id=$1 AND item_id=$2
+               AND ($3::boolean OR author_id=$4)
+               AND state IN ('pending','failed')
+             ORDER BY scheduled_at,id LIMIT 51 OFFSET $5"
+        ),
+        &[&board, &item, &owner, &actor, &i64::from(offset)],
+    )?;
+    let has_more = rows.len() > 50;
+    Ok(ScheduledPostPage {
+        posts: rows.iter().take(50).map(present).collect(),
+        has_more,
+    })
+}
+
+pub fn schedule_rich(
+    tx: &mut Transaction<'_>,
+    board: Uuid,
+    item: Uuid,
+    author: Uuid,
+    input: &SchedulePostInput,
+) -> Result<ScheduledPost, ConversationError> {
+    if input.id.is_nil() || !matches!(input.format.as_str(), "markdown" | "html" | "editor") {
+        return Err(ConversationError::Invalid);
+    }
+    let item_revision = lock_item(tx, board, item)?;
+    let source = content::normalize_source(&input.html).map_err(ConversationError::Content)?;
+    if let Some(row) = tx.query_opt(
+        &format!("SELECT {SCHEDULED_COLUMNS} FROM scheduled_updates WHERE id=$1 FOR UPDATE"),
+        &[&input.id],
+    )? {
+        let same_when = same_instant(
+            tx,
+            &input.scheduled_at,
+            &row.get::<_, String>("scheduled_at"),
+        )?;
+        let state = row.get::<_, String>("state");
+        let matches = row.get::<_, Uuid>("board_id") == board
+            && row.get::<_, Uuid>("item_id") == item
+            && row.get::<_, Option<Uuid>>("parent_id") == input.parent_id
+            && row.get::<_, Uuid>("author_id") == author
+            && row.get::<_, String>("body_source") == source
+            && row.get::<_, String>("body_format") == input.format
+            && same_when
+            && state != "cancelled";
+        if !matches {
+            return Err(ConversationError::Conflict);
+        }
+        return Ok(present(&row));
+    }
+    validate_when(tx, &input.scheduled_at)?;
+    if input.expected_revision < 1 || input.expected_revision > item_revision {
+        return Err(ConversationError::Conflict);
+    }
+    let exists: bool = tx
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM item_updates WHERE id=$1)",
+            &[&input.id],
+        )?
+        .get(0);
+    if exists {
+        return Err(ConversationError::Conflict);
+    }
+    if let Some(parent) = input.parent_id {
+        let valid: bool = tx
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM item_updates
+                 WHERE id=$1 AND board_id=$2 AND item_id=$3
+                   AND parent_id IS NULL AND NOT deleted)",
+                &[&parent, &board, &item],
+            )?
+            .get(0);
+        if !valid {
+            return Err(ConversationError::Invalid);
+        }
+    }
+    let names = mention_names(tx)?;
+    let rendered = content::render(&source, &input.format, &names, &HashMap::new(), None)
+        .map_err(ConversationError::Content)?;
+    tx.execute(
+        "INSERT INTO scheduled_updates(
+            id,board_id,item_id,parent_id,author_id,body,html,body_source,body_format,mention_ids,
+            scheduled_at,state,next_attempt_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$6,$8,$9,$10::text::timestamptz,'pending',$10::text::timestamptz)",
+        &[
+            &input.id,
+            &board,
+            &item,
+            &input.parent_id,
+            &author,
+            &rendered.source,
+            &rendered.html,
+            &input.format,
+            &rendered.mention_ids,
+            &input.scheduled_at,
+        ],
+    )?;
+    bump_item_revision(tx, board, item)?;
+    load_post(tx, input.id)
+}
+
+pub fn cancel(
+    tx: &mut Transaction<'_>,
+    board: Uuid,
+    item: Uuid,
+    id: Uuid,
+    revision: i32,
+    actor: Uuid,
+    owner: bool,
+) -> Result<ScheduledPost, ConversationError> {
+    let row = owned_row(tx, board, item, id, actor, owner)?;
+    if row.get::<_, String>("state") == "cancelled" {
+        return Ok(present(&row));
+    }
+    if row.get::<_, i32>("revision") != revision {
+        return Err(ConversationError::Conflict);
+    }
+    if row.get::<_, String>("state") == "published" {
+        return Err(ConversationError::Conflict);
+    }
+    tx.execute(
+        "UPDATE scheduled_updates
+         SET state='cancelled',next_attempt_at=NULL,html='',body_source='',mention_ids='{}',error=NULL,
+             revision=revision+1
+         WHERE id=$1",
+        &[&id],
+    )?;
+    bump_item_revision(tx, board, item)?;
+    load_post(tx, id)
+}
+
+pub fn retry(
+    tx: &mut Transaction<'_>,
+    board: Uuid,
+    item: Uuid,
+    id: Uuid,
+    revision: i32,
+    scheduled_at: &str,
+    actor: Uuid,
+    owner: bool,
+) -> Result<ScheduledPost, ConversationError> {
+    validate_when(tx, scheduled_at)?;
+    let row = owned_row(tx, board, item, id, actor, owner)?;
+    if row.get::<_, i32>("revision") != revision {
+        return Err(ConversationError::Conflict);
+    }
+    let state = row.get::<_, String>("state");
+    if !matches!(state.as_str(), "pending" | "failed") {
+        return Err(ConversationError::Conflict);
+    }
+    lock_item(tx, board, item)?;
+    if let Some(parent) = row.get::<_, Option<Uuid>>("parent_id") {
+        let valid: bool = tx
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM item_updates
+                 WHERE id=$1 AND board_id=$2 AND item_id=$3 AND NOT deleted)",
+                &[&parent, &board, &item],
+            )?
+            .get(0);
+        if !valid {
+            return Err(ConversationError::Invalid);
+        }
+    }
+    tx.execute(
+        "UPDATE scheduled_updates
+         SET scheduled_at=$2::text::timestamptz,next_attempt_at=$2::text::timestamptz,state='pending',
+             automatic_attempts=0,error=NULL,revision=revision+1
+         WHERE id=$1",
+        &[&id, &scheduled_at],
+    )?;
+    bump_item_revision(tx, board, item)?;
+    load_post(tx, id)
+}
+
+pub fn edit(
+    tx: &mut Transaction<'_>,
+    board: Uuid,
+    item: Uuid,
+    id: Uuid,
+    expected_revision: i32,
+    html: &str,
+    format: &str,
+    actor: Uuid,
+    owner: bool,
+) -> Result<ScheduledPost, ConversationError> {
+    if !matches!(format, "markdown" | "html" | "editor") {
+        return Err(ConversationError::Content(content::RenderError::Format));
+    }
+    let row = owned_row(tx, board, item, id, actor, owner)?;
+    if row.get::<_, i32>("revision") != expected_revision {
+        return Err(ConversationError::Conflict);
+    }
+    let state = row.get::<_, String>("state");
+    if !matches!(state.as_str(), "pending" | "failed") {
+        return Err(ConversationError::Conflict);
+    }
+    lock_item(tx, board, item)?;
+    let names = mention_names(tx)?;
+    let previous = row.get::<_, String>("html");
+    let rendered = content::render(
+        html,
+        format,
+        &names,
+        &HashMap::new(),
+        (!previous.is_empty()).then_some(previous.as_str()),
+    )
+    .map_err(ConversationError::Content)?;
+    tx.execute(
+        "UPDATE scheduled_updates
+         SET body=$2,html=$3,body_source=$2,body_format=$4,mention_ids=$5,revision=revision+1
+         WHERE id=$1",
+        &[
+            &id,
+            &rendered.source,
+            &rendered.html,
+            &format,
+            &rendered.mention_ids,
+        ],
+    )?;
+    bump_item_revision(tx, board, item)?;
+    load_post(tx, id)
+}
+
+/// Make a pending/failed row due without publishing it inside the caller's transaction.
+pub fn prepare_publish_now(
+    tx: &mut Transaction<'_>,
+    board: Uuid,
+    item: Uuid,
+    id: Uuid,
+    revision: i32,
+    actor: Uuid,
+    owner: bool,
+) -> Result<(ScheduledPost, bool), ConversationError> {
+    let row = owned_row(tx, board, item, id, actor, owner)?;
+    let state = row.get::<_, String>("state");
+    if state == "published" {
+        return Ok((present(&row), false));
+    }
+    if row.get::<_, i32>("revision") != revision {
+        return Err(ConversationError::Conflict);
+    }
+    if state == "cancelled" {
+        return Err(ConversationError::Conflict);
+    }
+    tx.execute(
+        "UPDATE scheduled_updates
+         SET next_attempt_at=now(),state='pending',automatic_attempts=0,revision=revision+1
+         WHERE id=$1",
+        &[&id],
+    )?;
+    Ok((load_post(tx, id)?, true))
+}
 
 pub fn publish_due(db: &mut Client) -> Result<usize, postgres::Error> {
     let ids: Vec<Uuid> = db
@@ -36,10 +486,10 @@ pub fn publish_due(db: &mut Client) -> Result<usize, postgres::Error> {
 
 /// One lock, one post identity and one receipt commit together. The item must
 /// still be active on the same board; a removed item fails permanently.
-fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
+pub fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
     let mut tx = db.transaction()?;
     let row = tx.query_opt(
-        "SELECT board_id,item_id,parent_id,author_id,body,revision
+        "SELECT board_id,item_id,parent_id,author_id,body,body_source,body_format,html,mention_ids,revision
          FROM scheduled_updates
          WHERE id=$1 AND state IN ('pending','failed')
            AND automatic_attempts < $2
@@ -56,7 +506,11 @@ fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
     let parent: Option<Uuid> = row.get(2);
     let author: Uuid = row.get(3);
     let body: String = row.get(4);
-    let revision: i32 = row.get(5);
+    let body_source: String = row.get(5);
+    let body_format: String = row.get(6);
+    let html: String = row.get(7);
+    let mention_ids: Vec<String> = row.get(8);
+    let revision: i32 = row.get(9);
     let active: bool = tx
         .query_one(
             "SELECT EXISTS(SELECT 1 FROM board_items WHERE board_id=$1 AND id=$2 AND state=0)",
@@ -79,7 +533,8 @@ fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
         let owned: bool = tx
             .query_one(
                 "SELECT EXISTS(SELECT 1 FROM item_updates
-                 WHERE id=$1 AND board_id=$2 AND item_id=$3)",
+                 WHERE id=$1 AND board_id=$2 AND item_id=$3
+                   AND parent_id IS NULL AND NOT deleted)",
                 &[&parent, &board, &item],
             )?
             .get(0);
@@ -98,9 +553,19 @@ fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
     }
     // The scheduled identity is the post identity, so a lost response or a
     // retried claim can never publish the same update twice.
+    let rich = !body_source.is_empty() && !html.is_empty();
+    let published_body = if rich { &body_source } else { &body };
+    let published_format = if rich {
+        body_format.clone()
+    } else {
+        "markdown".to_string()
+    };
+    let published_html = rich.then(|| html.clone());
+    let published_mentions: Vec<String> = if rich { mention_ids } else { Vec::new() };
     tx.execute(
-        "INSERT INTO item_updates(id,board_id,item_id,parent_id,author_id,body,source_id)
-         VALUES($1,$2,$3,$4,$5,$6,$7)
+        "INSERT INTO item_updates(
+            id,board_id,item_id,parent_id,author_id,body,source_id,body_format,rendered_html,mention_ids)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
          ON CONFLICT(id) DO NOTHING",
         &[
             &id,
@@ -108,16 +573,23 @@ fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
             &item,
             &parent,
             &author,
-            &body,
+            &published_body,
             &format!("scheduled:{id}"),
+            &published_format,
+            &published_html,
+            &published_mentions,
         ],
     )?;
     tx.execute(
         "UPDATE scheduled_updates
          SET state='published',attempts=attempts+1,automatic_attempts=automatic_attempts+1,
-             next_attempt_at=NULL,error=NULL,revision=revision+1
+             published_at=clock_timestamp(),next_attempt_at=NULL,error=NULL,revision=revision+1
          WHERE id=$1 AND revision=$2",
         &[&id, &revision],
+    )?;
+    tx.execute(
+        "UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2",
+        &[&board, &item],
     )?;
     tx.commit()?;
     Ok(true)
@@ -153,8 +625,8 @@ pub fn schedule(
     let delay_seconds = delay_seconds.max(0);
     tx.execute(
         "INSERT INTO scheduled_updates(
-            id,board_id,item_id,author_id,body,scheduled_at,state,next_attempt_at)
-         VALUES($1,$2,$3,$4,$5,now()+($6::int * interval '1 second'),'pending',
+            id,board_id,item_id,author_id,body,body_source,body_format,scheduled_at,state,next_attempt_at)
+         VALUES($1,$2,$3,$4,$5,$5,'markdown',now()+($6::int * interval '1 second'),'pending',
                 now()+($6::int * interval '1 second'))",
         &[&id, &board, &item, &author, &body, &delay_seconds],
     )?;
@@ -187,6 +659,10 @@ mod tests {
             let mut tx = db.transaction().unwrap();
             tx.batch_execute(include_str!("../migrations/0011_scheduled_updates.sql"))
                 .unwrap();
+            tx.batch_execute(include_str!(
+                "../migrations/0015_scheduled_update_management.sql"
+            ))
+            .unwrap();
             tx.commit().unwrap();
             Self { config, schema }
         }

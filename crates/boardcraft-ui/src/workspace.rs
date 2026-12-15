@@ -319,6 +319,7 @@ pub enum ItemPanelTab {
     Updates,
     Files,
     Activity,
+    Scheduled,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

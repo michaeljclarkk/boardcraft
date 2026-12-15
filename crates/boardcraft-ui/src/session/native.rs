@@ -1215,6 +1215,61 @@ impl BoardTransport for NativeSessionTransport {
     ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationReplies> {
         self.request(move |c| c.read_conversation_replies(b, i, root, o))
     }
+    fn read_scheduled_updates(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        o: u32,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPostPage> {
+        self.request(move |c| c.read_scheduled_updates(b, i, o))
+    }
+    fn cancel_scheduled_post(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        id: Uuid,
+        r: u32,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        self.request(move |c| c.cancel_scheduled_post(b, i, id, r))
+    }
+    fn retry_scheduled_post(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        id: Uuid,
+        r: u32,
+        scheduled_at: String,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        self.request(move |c| c.retry_scheduled_post(b, i, id, r, scheduled_at))
+    }
+    fn publish_scheduled_post(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        id: Uuid,
+        r: u32,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        self.request(move |c| c.publish_scheduled_post(b, i, id, r))
+    }
+    fn edit_scheduled_post(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        id: Uuid,
+        expected_revision: u32,
+        html: String,
+        format: String,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        self.request(move |c| c.edit_scheduled_post(b, i, id, expected_revision, html, format))
+    }
+    fn schedule_post(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        input: boardcraft_mobile_edit_client::SchedulePostInput,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        self.request(move |c| c.schedule_post(b, i, input))
+    }
     fn post_seen(
         &self,
         input: boardcraft_mobile_edit_client::PostSeenRequest,

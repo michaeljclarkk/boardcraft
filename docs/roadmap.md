@@ -6,7 +6,7 @@ Updated 2026-12-16. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Files and conversations, 2026-12-16 — 92%.** Bounded reply paging is now verified in Chrome, Windows and the dedicated Pixel: roots with more than 100 replies show `Load more replies ({reply_count})`, load the next oldest-first page and hide the control when complete. Finish the Pixel clipboard readback and rendered Markdown selection, then close scheduled updates, configured inbound email and native database/media variants. [Latest evidence](workflows.md#2026-12-16--bounded-reply-paging).
+**Files and conversations, 2026-12-16 — 93%.** Bounded reply paging and scheduled-update management are now live-verified in Chrome, Windows and the dedicated Pixel. Next finish scheduled content editing and composer-side scheduling (including draft/scheduled-time retention and the single scheduled attachment), then the Pixel clipboard readback and rendered Markdown selection, configured inbound email and native database/media variants. [Latest evidence](workflows.md#2026-12-16--scheduled-updates-management).
 
 **Previous checkpoint, 2026-12-14.** Native text previews reached 84%. [Earlier observations](workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint).
 

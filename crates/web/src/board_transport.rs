@@ -793,6 +793,136 @@ impl BoardTransport for BrowserSessionTransport {
             replies.checked(b, i, root, offset)
         })
     }
+    fn read_scheduled_updates(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<ScheduledPostPage> {
+        let s = self.clone();
+        Box::pin(async move {
+            let page: ScheduledPostPage = session::navigation_request(
+                &s.binding,
+                "GET",
+                &format!("/navigation/conversations/{b}/{i}/scheduled?offset={o}"),
+                None,
+                &s.executor,
+            )
+            .await?;
+            page.checked(i)
+        })
+    }
+    fn cancel_scheduled_post(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        id: Uuid,
+        r: u32,
+    ) -> BoardFuture<ScheduledPost> {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = serde_json::to_string(&serde_json::json!({"id": id, "revision": r}))
+                .map_err(|_| EditError::InvalidDraft)?;
+            let post: ScheduledPost = session::navigation_request(
+                &s.binding,
+                "POST",
+                &format!("/navigation/conversations/{b}/{i}/scheduled/cancel"),
+                Some(body),
+                &s.executor,
+            )
+            .await?;
+            post.checked(i, id)
+        })
+    }
+    fn retry_scheduled_post(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        id: Uuid,
+        r: u32,
+        scheduled_at: String,
+    ) -> BoardFuture<ScheduledPost> {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = serde_json::to_string(&serde_json::json!({
+                "id": id, "revision": r, "scheduled_at": scheduled_at
+            }))
+            .map_err(|_| EditError::InvalidDraft)?;
+            let post: ScheduledPost = session::navigation_request(
+                &s.binding,
+                "POST",
+                &format!("/navigation/conversations/{b}/{i}/scheduled/retry"),
+                Some(body),
+                &s.executor,
+            )
+            .await?;
+            post.checked(i, id)
+        })
+    }
+    fn publish_scheduled_post(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        id: Uuid,
+        r: u32,
+    ) -> BoardFuture<ScheduledPost> {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = serde_json::to_string(&serde_json::json!({"id": id, "revision": r}))
+                .map_err(|_| EditError::InvalidDraft)?;
+            let post: ScheduledPost = session::navigation_request(
+                &s.binding,
+                "POST",
+                &format!("/navigation/conversations/{b}/{i}/scheduled/publish"),
+                Some(body),
+                &s.executor,
+            )
+            .await?;
+            post.checked(i, id)
+        })
+    }
+    fn edit_scheduled_post(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        id: Uuid,
+        expected_revision: u32,
+        html: String,
+        format: String,
+    ) -> BoardFuture<ScheduledPost> {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = serde_json::to_string(&serde_json::json!({
+                "id": id, "expected_revision": expected_revision, "html": html, "format": format
+            }))
+            .map_err(|_| EditError::InvalidDraft)?;
+            let post: ScheduledPost = session::navigation_request(
+                &s.binding,
+                "POST",
+                &format!("/navigation/conversations/{b}/{i}/scheduled/edit"),
+                Some(body),
+                &s.executor,
+            )
+            .await?;
+            post.checked(i, id)
+        })
+    }
+    fn schedule_post(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        input: SchedulePostInput,
+    ) -> BoardFuture<ScheduledPost> {
+        let s = self.clone();
+        Box::pin(async move {
+            input.validate()?;
+            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
+            let post: ScheduledPost = session::navigation_request(
+                &s.binding,
+                "POST",
+                &format!("/navigation/conversations/{b}/{i}/scheduled"),
+                Some(body),
+                &s.executor,
+            )
+            .await?;
+            post.checked(i, input.id)
+        })
+    }
     fn post_seen(
         &self,
         input: boardcraft_mobile_edit_client::PostSeenRequest,

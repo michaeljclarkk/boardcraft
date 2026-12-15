@@ -339,6 +339,61 @@ pub trait BoardTransport: AutomationTransport {
     ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationReplies> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn read_scheduled_updates(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: u32,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPostPage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn cancel_scheduled_post(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: u32,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn retry_scheduled_post(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: u32,
+        _: String,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn publish_scheduled_post(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: u32,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn edit_scheduled_post(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: u32,
+        _: String,
+        _: String,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn schedule_post(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: boardcraft_mobile_edit_client::SchedulePostInput,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn item_update_email(&self, _: Uuid, _: Uuid) -> BoardFuture<String> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -1911,6 +1966,84 @@ pub(crate) async fn read_conversation_replies(
         .transport
         .read_conversation_replies(board, item, root, offset)
         .await
+}
+pub(crate) async fn read_scheduled_updates(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    offset: u32,
+    _: &BackgroundExecutor,
+) -> Result<boardcraft_mobile_edit_client::ScheduledPostPage, EditError> {
+    binding
+        .transport
+        .read_scheduled_updates(board, item, offset)
+        .await
+}
+pub(crate) async fn cancel_scheduled_post(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    id: Uuid,
+    revision: u32,
+    _: &BackgroundExecutor,
+) -> Result<boardcraft_mobile_edit_client::ScheduledPost, EditError> {
+    binding
+        .transport
+        .cancel_scheduled_post(board, item, id, revision)
+        .await
+}
+pub(crate) async fn retry_scheduled_post(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    id: Uuid,
+    revision: u32,
+    scheduled_at: String,
+    _: &BackgroundExecutor,
+) -> Result<boardcraft_mobile_edit_client::ScheduledPost, EditError> {
+    binding
+        .transport
+        .retry_scheduled_post(board, item, id, revision, scheduled_at)
+        .await
+}
+pub(crate) async fn publish_scheduled_post(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    id: Uuid,
+    revision: u32,
+    _: &BackgroundExecutor,
+) -> Result<boardcraft_mobile_edit_client::ScheduledPost, EditError> {
+    binding
+        .transport
+        .publish_scheduled_post(board, item, id, revision)
+        .await
+}
+#[allow(dead_code)]
+pub(crate) async fn edit_scheduled_post(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    id: Uuid,
+    expected_revision: u32,
+    html: String,
+    format: String,
+    _: &BackgroundExecutor,
+) -> Result<boardcraft_mobile_edit_client::ScheduledPost, EditError> {
+    binding
+        .transport
+        .edit_scheduled_post(board, item, id, expected_revision, html, format)
+        .await
+}
+#[allow(dead_code)]
+pub(crate) async fn schedule_post(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    input: boardcraft_mobile_edit_client::SchedulePostInput,
+    _: &BackgroundExecutor,
+) -> Result<boardcraft_mobile_edit_client::ScheduledPost, EditError> {
+    binding.transport.schedule_post(board, item, input).await
 }
 pub(crate) async fn read_linked_update(
     binding: &Session,

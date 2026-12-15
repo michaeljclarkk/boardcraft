@@ -43,7 +43,7 @@ mod seen;
 mod structured;
 use composer::{Mark, MarkKind, Mention};
 
-fn post_text_style(native: bool, cx: &gpui_kit::App) -> TextViewStyle {
+pub(super) fn post_text_style(native: bool, cx: &gpui_kit::App) -> TextViewStyle {
     let style = TextViewStyle::default()
         .table_head(gpui_kit::StyleRefinement::default().text_color(cx.theme().foreground));
     if native {
@@ -68,6 +68,10 @@ fn post_text_style(native: bool, cx: &gpui_kit::App) -> TextViewStyle {
     } else {
         style
     }
+}
+
+pub(super) fn scheduled_plain_text(html: &str) -> String {
+    structured::Document::native_display(html)
 }
 
 /// One table composition for editable and accepted rich update content.

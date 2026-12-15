@@ -16,7 +16,7 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Files and conversations, 2026-12-16 — 92%.** The latest Windows/browser/Pixel observations supersede the 84% checkpoint. Overall progress rounds to 62%. Bounded reply paging, live chat polling, Viewer read-only presentation, row update-count badges and selection copy are observed across the current builds; the remaining area gaps stay open. [Current detail](docs/roadmap.md#next-task).
+**Files and conversations, 2026-12-16 — 93%.** The latest Windows/browser/Pixel observations supersede the 84% checkpoint. Overall progress rounds to 62%. Bounded reply paging, scheduled-update management, live chat polling, Viewer read-only presentation, row update-count badges and selection copy are observed across the current builds; the remaining area gaps stay open. [Current detail](docs/roadmap.md#next-task).
 
 **Files and Updates validation, second PC, 2026-12-13.** The current owner goal is verified80%. Checkpoint80888b6 passes80 item and52 Files checks on this PC; matching fixture data are prepared and the dedicated Android APK is installed. The owner opened live reference app and requested the prepared local reference app host be stopped to reduce resources; it is off. Physical Escape stopped Computer Use before live composer/file acceptance, so Files stays70%. [Current observations and setup](docs/workflows.md#2026-12-13--files-and-updates-validation-on-the-second-pc).
 
@@ -31,6 +31,10 @@ Packets 01–57 are the historical port index below; they are reference material
 **Owner acceptance and stop, 2026-12-02.** The Owner personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: the reference mobile app does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+### 2026-12-16 — Scheduled updates management
+
+The shared item panel now has a Scheduled tab backed by host/client operations for pending/failed listing (50 per page, visibility and order rules), rich schedule/edit, cancel, retry/reschedule, and publish-now through the durable publisher. The UI shows rendered cards, errors, publish/delete/reschedule actions, load-more and retry; successful actions refresh Updates. Six GPUI tests, the tab wiring test, two client tests, the PostgreSQL management test and both legacy publisher tests pass, with an all-targets workspace check. Temporarily seeded rows verified: Chrome published a scheduled update into the feed; Windows canceled a row after the confirmation and retried/rescheduled a failed row; the Pixel's rich-mobile Scheduled tab published a row into Updates. Probe rows were removed. Files **92→93%**, UI **55→56%**, Android **46→47%**; overall remains **62%**. Built-in subagents `files-ui` and `files-platform` ran concurrently. Rich scheduled content editing, composer scheduling, scheduled file attachments and several earlier gaps remain open. [Evidence](docs/workflows.md#2026-12-16--scheduled-updates-management).
 
 ### 2026-12-16 — Bounded reply paging
 

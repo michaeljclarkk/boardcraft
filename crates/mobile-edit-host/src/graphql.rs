@@ -1197,6 +1197,22 @@ impl Query {
         )?)
     }
 
+    fn scheduled_posts(
+        context: &GraphqlContext,
+        item_id: Uuid,
+        #[graphql(default = 0)] offset: i32,
+    ) -> FieldResult<GqlScheduledPostPage> {
+        if offset < 0 {
+            return Err(bad_input());
+        }
+        let board = scheduled_item_board(context, item_id)?;
+        payload(context.call(
+            Method::Get,
+            format!("/navigation/conversations/{board}/{item_id}/scheduled?offset={offset}"),
+            None,
+        )?)
+    }
+
     fn conversation_replies(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -2387,6 +2403,95 @@ impl Mutation {
         })
     }
 
+    fn schedule_post(
+        context: &GraphqlContext,
+        input: GqlSchedulePostInput,
+    ) -> FieldResult<GqlScheduledPost> {
+        if input.id.is_nil() || input.item_id.is_nil() {
+            return Err(bad_input());
+        }
+        let board = scheduled_item_board(context, input.item_id)?;
+        let body = serde_json::json!({
+            "id": input.id,
+            "parent_id": input.parent_id,
+            "expected_revision": input.expected_revision,
+            "html": input.html,
+            "format": input.format.unwrap_or_else(|| "html".into()),
+            "scheduled_at": input.scheduled_at,
+        });
+        payload(context.call(
+            Method::Post,
+            format!(
+                "/navigation/conversations/{board}/{}/scheduled",
+                input.item_id
+            ),
+            Some(&body),
+        )?)
+    }
+
+    fn cancel_scheduled_post(
+        context: &GraphqlContext,
+        id: Uuid,
+        revision: i32,
+    ) -> FieldResult<GqlScheduledPost> {
+        let (board, item) = scheduled_location(context, id)?;
+        let body = serde_json::json!({"id": id, "revision": revision});
+        payload(context.call(
+            Method::Post,
+            format!("/navigation/conversations/{board}/{item}/scheduled/cancel"),
+            Some(&body),
+        )?)
+    }
+
+    fn retry_scheduled_post(
+        context: &GraphqlContext,
+        id: Uuid,
+        revision: i32,
+        scheduled_at: String,
+    ) -> FieldResult<GqlScheduledPost> {
+        let (board, item) = scheduled_location(context, id)?;
+        let body = serde_json::json!({
+            "id": id, "revision": revision, "scheduled_at": scheduled_at
+        });
+        payload(context.call(
+            Method::Post,
+            format!("/navigation/conversations/{board}/{item}/scheduled/retry"),
+            Some(&body),
+        )?)
+    }
+
+    fn edit_scheduled_post(
+        context: &GraphqlContext,
+        input: GqlEditScheduledPostInput,
+    ) -> FieldResult<GqlScheduledPost> {
+        let (board, item) = scheduled_location(context, input.id)?;
+        let body = serde_json::json!({
+            "id": input.id,
+            "expected_revision": input.expected_revision,
+            "html": input.html,
+            "format": input.format.unwrap_or_else(|| "html".into()),
+        });
+        payload(context.call(
+            Method::Post,
+            format!("/navigation/conversations/{board}/{item}/scheduled/edit"),
+            Some(&body),
+        )?)
+    }
+
+    fn publish_scheduled_post(
+        context: &GraphqlContext,
+        id: Uuid,
+        revision: i32,
+    ) -> FieldResult<GqlScheduledPost> {
+        let (board, item) = scheduled_location(context, id)?;
+        let body = serde_json::json!({"id": id, "revision": revision});
+        payload(context.call(
+            Method::Post,
+            format!("/navigation/conversations/{board}/{item}/scheduled/publish"),
+            Some(&body),
+        )?)
+    }
+
     fn start_monday_capture(
         context: &GraphqlContext,
         input: GqlStartMondayCapture,
@@ -2946,6 +3051,53 @@ struct GqlScheduledUpdate {
     state: String,
 }
 
+#[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
+struct GqlScheduledPost {
+    id: Uuid,
+    item_id: Uuid,
+    parent_id: Option<Uuid>,
+    author_id: Uuid,
+    html: String,
+    body_source: String,
+    body_format: String,
+    scheduled_at: String,
+    state: String,
+    revision: i32,
+    created_at: String,
+    published_at: Option<String>,
+    next_attempt_at: Option<String>,
+    attempts: i32,
+    automatic_attempts: i32,
+    error: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
+struct GqlScheduledPostPage {
+    posts: Vec<GqlScheduledPost>,
+    has_more: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, juniper::GraphQLInputObject)]
+#[graphql(name = "SchedulePostInput")]
+struct GqlSchedulePostInput {
+    id: Uuid,
+    item_id: Uuid,
+    parent_id: Option<Uuid>,
+    expected_revision: i32,
+    html: String,
+    format: Option<String>,
+    scheduled_at: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, juniper::GraphQLInputObject)]
+#[graphql(name = "EditScheduledPostInput")]
+struct GqlEditScheduledPostInput {
+    id: Uuid,
+    expected_revision: i32,
+    html: String,
+    format: Option<String>,
+}
+
 #[derive(serde::Serialize, juniper::GraphQLInputObject)]
 #[graphql(name = "StartPalTurnInput")]
 struct GqlStartPalTurn {
@@ -3065,6 +3217,25 @@ fn internal() -> FieldError<DefaultScalarValue> {
         "We couldn't complete that request. Please try again.",
         graphql_value!({ "http": 500 }),
     )
+}
+
+fn scheduled_item_board(context: &GraphqlContext, item: Uuid) -> FieldResult<Uuid> {
+    let mut db = context.db.lock().map_err(|_| internal())?;
+    db.query_opt("SELECT board_id FROM board_items WHERE id=$1", &[&item])
+        .map_err(|_| internal())?
+        .map(|row| row.get(0))
+        .ok_or_else(|| status_error(ApiError::Status(404)))
+}
+
+fn scheduled_location(context: &GraphqlContext, id: Uuid) -> FieldResult<(Uuid, Uuid)> {
+    let mut db = context.db.lock().map_err(|_| internal())?;
+    db.query_opt(
+        "SELECT board_id,item_id FROM scheduled_updates WHERE id=$1",
+        &[&id],
+    )
+    .map_err(|_| internal())?
+    .map(|row| (row.get(0), row.get(1)))
+    .ok_or_else(|| status_error(ApiError::Status(404)))
 }
 
 fn table_error(error: boardcraft_board::views::ViewError) -> FieldError {

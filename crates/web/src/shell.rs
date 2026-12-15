@@ -638,6 +638,7 @@ fn item_tab(search: &str) -> Result<Option<ItemPanelTab>, ()> {
             Some("updates") => Ok(Some(ItemPanelTab::Updates)),
             Some("files") => Ok(Some(ItemPanelTab::Files)),
             Some("activity") => Ok(Some(ItemPanelTab::Activity)),
+            Some("scheduled") => Ok(Some(ItemPanelTab::Scheduled)),
             _ => Err(()),
         };
     }
@@ -670,6 +671,7 @@ fn item_address(destination: BoardDestination, item: Uuid, focus: ItemPanelFocus
             ItemPanelTab::Updates => "?itemTab=updates",
             ItemPanelTab::Files => "?itemTab=files",
             ItemPanelTab::Activity => "?itemTab=activity",
+            ItemPanelTab::Scheduled => "?itemTab=scheduled",
         });
     }
     path
