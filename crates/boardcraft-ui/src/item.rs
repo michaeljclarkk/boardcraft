@@ -593,11 +593,7 @@ impl ItemScreen {
                         screen.rich_tab = ItemTab::Updates;
                         screen.select_tab(ItemTab::Updates, window, cx);
                     }
-                    updates::UpdatesEvent::PostScheduled => {
-                        screen
-                            .scheduled
-                            .update(cx, |scheduled, cx| scheduled.refresh(window, cx));
-                    }
+                    updates::UpdatesEvent::PostScheduled => {}
                     updates::UpdatesEvent::OpenScheduled => {
                         screen.choose_panel_tab(ItemTab::Scheduled, window, cx);
                     }
@@ -805,6 +801,8 @@ impl ItemScreen {
             self.activity
                 .update(cx, |activity, cx| activity.activate(window, cx));
         } else if tab == ItemTab::Scheduled && entering {
+            self.updates
+                .update(cx, |updates, cx| updates.activate(window, cx));
             self.scheduled
                 .update(cx, |scheduled, cx| scheduled.activate(window, cx));
         }
@@ -883,6 +881,8 @@ impl ItemScreen {
                 self.activity
                     .update(cx, |activity, cx| activity.activate(window, cx));
             } else if tab == ItemTab::Scheduled && entering {
+                self.updates
+                    .update(cx, |updates, cx| updates.activate(window, cx));
                 self.scheduled
                     .update(cx, |scheduled, cx| scheduled.activate(window, cx));
             } else if tab == ItemTab::Updates {
@@ -1619,6 +1619,9 @@ impl ItemScreen {
                         if matches!(screen.tab, ItemTab::Files) {
                             screen.load_files(window, cx);
                         } else if matches!(screen.tab, ItemTab::Scheduled) {
+                            screen
+                                .updates
+                                .update(cx, |updates, cx| updates.activate(window, cx));
                             screen
                                 .scheduled
                                 .update(cx, |scheduled, cx| scheduled.activate(window, cx));

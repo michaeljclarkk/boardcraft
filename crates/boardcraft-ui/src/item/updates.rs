@@ -4,7 +4,7 @@ use boardcraft_mobile_edit_client::{
     ChangePost, ConversationPage, ConversationPost, DirectoryUser, EditError, FileEntry,
     LinkedUpdate, MAX_POST_ATTACHMENTS, MAXIMUM_FILE_BYTES, POST_ATTACHMENTS_LIMIT,
     POST_BODY_LIMIT, POST_PAGE_SIZE, PostAction, PostAttachment, PostMentionTarget, SavePost,
-    SchedulePostInput,
+    SchedulePostInput, ScheduledPost, ScheduledPostState,
 };
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -489,6 +489,13 @@ struct NativeOrigin {
     scroll: gpui_kit::Point<gpui_kit::Pixels>,
 }
 
+#[derive(Clone)]
+struct ScheduledEdit {
+    id: Uuid,
+    revision: u32,
+    key: String,
+}
+
 pub(super) struct Updates {
     session: Session,
     board: Uuid,
@@ -542,6 +549,7 @@ pub(super) struct Updates {
     schedule_menu: Option<String>,
     schedule_custom: Option<String>,
     scheduled_notice: bool,
+    scheduled_edit: Option<ScheduledEdit>,
     reaction_picker: Option<Uuid>,
     reaction_hover: Option<Uuid>,
     reaction_leave: Option<Task<()>>,
@@ -933,6 +941,7 @@ impl Updates {
             schedule_menu: None,
             schedule_custom: None,
             scheduled_notice: false,
+            scheduled_edit: None,
             reaction_search,
             reaction_picker: None,
             reaction_hover: None,
@@ -3359,7 +3368,284 @@ impl Updates {
         }
     }
 
+    pub(super) fn scheduled_edit_id(&self) -> Option<Uuid> {
+        self.scheduled_edit.as_ref().map(|edit| edit.id)
+    }
+
+    pub(super) fn begin_scheduled_edit(
+        &mut self,
+        post: ScheduledPost,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_write() || self.writing {
+            return;
+        }
+        if !matches!(
+            post.state,
+            ScheduledPostState::Pending | ScheduledPostState::Failed
+        ) {
+            return;
+        }
+        let key = format!("scheduled-{}", post.id);
+        if let Some(previous) = self.scheduled_edit.take() {
+            if previous.key != key {
+                self.drafts.remove(&previous.key);
+                self.controls.remove(&previous.key);
+                self.histories.remove(&previous.key);
+            }
+        }
+        let source = if post.body_format == "editor" {
+            post.body_source.clone()
+        } else if post.html.trim().is_empty() {
+            post.body_source.clone()
+        } else {
+            post.html.clone()
+        };
+        let format = if post.body_format == "editor" {
+            "editor"
+        } else {
+            "html"
+        };
+        if !self.drafts.contains_key(&key) {
+            let mut draft = Draft::blank(post.id, post.parent_id, 0);
+            draft.editing = true;
+            draft.rich = true;
+            (draft.body, draft.marks, draft.mentions) = composer::from_html(&source);
+            draft.accepted_source = Some(source);
+            draft.accepted_format = Some(format.to_owned());
+            draft.ensure_document();
+            self.drafts.insert(key.clone(), draft);
+            self.histories.remove(&key);
+            self.controls.remove(&key);
+        }
+        self.scheduled_edit = Some(ScheduledEdit {
+            id: post.id,
+            revision: post.revision,
+            key: key.clone(),
+        });
+        self.activate_control(&key, window, cx);
+        if let Some(draft) = self.drafts.get_mut(&self.editor) {
+            draft.rich = true;
+            draft.ensure_document();
+        }
+        self.expanded = true;
+        self.conflict = false;
+        self.error = None;
+        self.active_marks.clear();
+        self.mention_query = None;
+        self.link_range = None;
+        self.show_formatting = true;
+        self.schedule_menu = None;
+        self.schedule_custom = None;
+        let body = self.drafts[&self.editor].content();
+        self.input.update(cx, |input, cx| {
+            input.set_auto_grow(1, 100_000, cx);
+            input.set_placeholder("", window, cx);
+            input.set_value(body, window, cx);
+            let length = input.value().len();
+            input.set_selected_range(length..length, cx);
+            input.focus(window, cx);
+        });
+        self.decorate(cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_scheduled_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.scheduled_edit.take() else {
+            return;
+        };
+        self.drafts.remove(&edit.key);
+        self.controls.remove(&edit.key);
+        self.histories.remove(&edit.key);
+        self.error = None;
+        self.conflict = false;
+        self.persist(cx);
+        self.cancel_editor(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn refresh_scheduled_edit(&mut self, posts: &[ScheduledPost]) {
+        let Some(edit) = self.scheduled_edit.as_ref() else {
+            return;
+        };
+        match posts.iter().find(|post| post.id == edit.id) {
+            Some(post)
+                if matches!(
+                    post.state,
+                    ScheduledPostState::Pending | ScheduledPostState::Failed
+                ) =>
+            {
+                if let Some(edit) = self.scheduled_edit.as_mut() {
+                    edit.revision = post.revision;
+                }
+            }
+            _ => {
+                self.error = Some(
+                    "This scheduled update changed. Your draft is retained; refresh scheduled updates and retry."
+                        .into(),
+                );
+            }
+        }
+    }
+
+    fn submit_scheduled_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_composition(window, cx);
+        if !self.can_write() || self.writing || self.conflict || self.native_preview(&self.editor) {
+            return;
+        }
+        let Some(edit) = self.scheduled_edit.clone() else {
+            return;
+        };
+        if self.editor != edit.key {
+            return;
+        }
+        let Some(draft) = self.drafts.get(&self.editor).cloned() else {
+            return;
+        };
+        if !draft.has_text() {
+            self.error = Some("Write an update or attach a file before saving.".into());
+            cx.notify();
+            return;
+        }
+        let body = draft.source();
+        if body.encode_utf16().count() > POST_BODY_LIMIT {
+            self.error = Some("Updates are limited to 100,000 characters of source.".into());
+            cx.notify();
+            return;
+        }
+        let format = draft
+            .accepted_format
+            .clone()
+            .map(|format| {
+                if format == "plain" {
+                    "html".to_owned()
+                } else {
+                    format
+                }
+            })
+            .unwrap_or_else(|| "editor".to_owned());
+        self.writing = true;
+        self.error = None;
+        let (session, board, item, key) = (
+            self.session.clone(),
+            self.board,
+            self.item,
+            self.editor.clone(),
+        );
+        let executor = cx.background_executor().clone();
+        self.write = Some(cx.spawn_in(window, async move |owner, cx| {
+            let result = crate::session::edit_scheduled_post(
+                &session,
+                board,
+                item,
+                edit.id,
+                edit.revision,
+                body,
+                format,
+                &executor,
+            )
+            .await;
+            let _ = owner.update_in(cx, |view, window, cx| {
+                view.writing = false;
+                view.write = None;
+                match result {
+                    Ok(_) => {
+                        if view
+                            .scheduled_edit
+                            .as_ref()
+                            .is_some_and(|current| current.id == edit.id)
+                        {
+                            view.scheduled_edit = None;
+                        }
+                        view.drafts.remove(&key);
+                        view.histories.remove(&key);
+                        view.controls.remove(&key);
+                        if view.editor == key {
+                            view.editor_selection = None;
+                            view.editor_drag_anchor = None;
+                            view.cancel_editor(window, cx);
+                        }
+                        view.conflict = false;
+                        view.error = None;
+                        view.persist(cx);
+                        view.load(0, window, cx);
+                        cx.emit(UpdatesEvent::PostScheduled);
+                    }
+                    Err(error) => {
+                        let conflict = error == EditError::Conflict;
+                        view.conflict = conflict;
+                        view.error = Some(if conflict {
+                            "This scheduled update changed. Your draft is retained; refresh scheduled updates and retry."
+                                .into()
+                        } else if let EditError::PostContent(reason) = error {
+                            reason.message().into()
+                        } else {
+                            format!(
+                                "Could not save scheduled update. Your draft is retained. {}",
+                                crate::home::reason(&error)
+                            )
+                        });
+                        if conflict {
+                            cx.emit(UpdatesEvent::PostScheduled);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn scheduled_editor(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(edit) = self.scheduled_edit.as_ref() else {
+            return div().into_any_element();
+        };
+        let mut column = div()
+            .id("scheduled-edit-panel")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .min_w_0()
+            .child(self.composer(&edit.key, window, cx));
+        if let Some(error) = &self.error {
+            column = column.child(
+                div()
+                    .id("scheduled-edit-error")
+                    .test_support()
+                    .role(gpui_kit::Role::Alert)
+                    .aria_label(error.clone())
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .text_color(cx.theme().danger)
+                    .child(error.clone())
+                    .child(
+                        Button::new("scheduled-edit-retry")
+                            .label("Refresh scheduled updates")
+                            .disabled(self.loading || self.writing)
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(UpdatesEvent::PostScheduled)),
+                            ),
+                    ),
+            );
+        }
+        column.into_any_element()
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scheduled_edit.is_some() && self.editor == self.scheduled_edit.as_ref().unwrap().key
+        {
+            self.submit_scheduled_edit(window, cx);
+            return;
+        }
         self.finish_composition(window, cx);
         if !self.can_write() || self.writing || self.conflict || self.native_preview(&self.editor) {
             return;
@@ -4984,7 +5270,13 @@ impl Updates {
             if !view.activate_command(&key, generation, "updates-cancel", window, cx) {
                 return;
             }
-            if !rich || view.drafts.get(&key).is_some_and(|draft| draft.editing) {
+            if view
+                .scheduled_edit
+                .as_ref()
+                .is_some_and(|edit| edit.key == key)
+            {
+                view.cancel_scheduled_edit(window, cx);
+            } else if !rich || view.drafts.get(&key).is_some_and(|draft| draft.editing) {
                 view.cancel_editor(window, cx);
             } else {
                 cx.notify();
@@ -6054,7 +6346,11 @@ impl Updates {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mention = self.composer_mention(key, rich, disabled, cx);
-        let attach = self.composer_attach(key, rich, disabled, cx);
+        let scheduled_edit = self
+            .scheduled_edit
+            .as_ref()
+            .is_some_and(|edit| edit.key == key);
+        let attach = self.composer_attach(key, rich, disabled || scheduled_edit, cx);
         let formatting = self.composer_formatting(key, rich, collapsed, disabled, cx);
         let preview = self.native_preview(key);
         let schedulable = draft.is_some_and(|draft| !draft.editing) && !preview;

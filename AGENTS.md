@@ -97,7 +97,8 @@ If `main` moved, `git pull --rebase` and push again. Never force-push.
 - Rust tests: only the focused checks for the rule you touched. Do not build test infrastructure.
 - If a visual check cannot run, say what you could not see. Do not invent an alternative.
 - Update the affected area port percentages only after verified user-visible work. Consolidating code alone does not earn parity credit; reassess overclaimed percentages when the audit finds missing or unverified UI.
-- **Build output is disposable, never an archive.** `target*` directories, packaged APKs/executables, screenshots, evidence trees and scratch AVDs exist for the current check only; nothing is retained for rollback. Delete superseded APKs as you build, set no `CARGO_TARGET_DIR` variant without deleting it afterwards, and remove any `target-*`, `*-evidence`, `*-build` or scratch AVD directory in the same session that created it. Keep only the newest APK per ABI and the one dedicated boardcraft AVD.
+- **Reuse Cargo build directories.** Check free space before large builds and review disk growth at the end of the session. Use the existing target directory for each workspace and build only the profiles needed for verification. Keep current builds and reusable dependencies. Follow the [Cargo disk cleanup guidance](docs/development.md#cargo-disk-cleanup) for obsolete release output and stale incremental caches. Never interrupt an active build or clear its files to reclaim space.
+- **Build output is disposable, never an archive.** Keep nothing for rollback. Delete superseded APKs as you build. Remove temporary `CARGO_TARGET_DIR` variants, `target-*`, `*-evidence`, `*-build` directories, screenshots and scratch AVDs in the same session that created them once they are idle. Keep only the newest APK per ABI and the one dedicated boardcraft AVD.
 
 ## Commands
 

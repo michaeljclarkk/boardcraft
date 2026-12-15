@@ -13,8 +13,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task,
-    TestSupportExt, Window, div, px,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, TestSupportExt, Window, div, px,
 };
 use uuid::Uuid;
 
@@ -37,6 +37,8 @@ pub(super) struct Scheduled {
     rescheduling: Option<Uuid>,
     reschedule_input: Entity<InputState>,
     reschedule_error: Option<String>,
+    _updates_observe: Subscription,
+    _updates_events: Subscription,
 }
 
 impl Scheduled {
@@ -50,6 +52,16 @@ impl Scheduled {
     ) -> Self {
         let reschedule_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("2026-12-20T09:00:00Z"));
+        let updates_observe = cx.observe(&updates, |_, _, cx| cx.notify());
+        let updates_events = cx.subscribe_in(
+            &updates,
+            window,
+            |view: &mut Scheduled, _, event: &updates::UpdatesEvent, window, cx| {
+                if matches!(event, updates::UpdatesEvent::PostScheduled) {
+                    view.refresh(window, cx);
+                }
+            },
+        );
         Self {
             session,
             board,
@@ -67,6 +79,8 @@ impl Scheduled {
             rescheduling: None,
             reschedule_input,
             reschedule_error: None,
+            _updates_observe: updates_observe,
+            _updates_events: updates_events,
         }
     }
 
@@ -118,6 +132,9 @@ impl Scheduled {
                             }
                         }
                         view.has_more = page.has_more;
+                        let posts = view.posts.clone();
+                        view.updates
+                            .update(cx, |updates, _| updates.refresh_scheduled_edit(&posts));
                     }
                     Err(error) => {
                         view.error = Some(format!(
@@ -133,7 +150,7 @@ impl Scheduled {
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>, work: Work) {
-        if self.busy {
+        if self.busy || !self.updates.read(cx).write_permission().unwrap_or(false) {
             return;
         }
         self.busy = true;
@@ -213,6 +230,9 @@ impl Scheduled {
     }
 
     fn reschedule(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.updates.read(cx).write_permission().unwrap_or(false) {
+            return;
+        }
         let Some(post) = self.posts.iter().find(|post| post.id == id) else {
             return;
         };
@@ -258,6 +278,9 @@ impl Scheduled {
     }
 
     fn delete(&mut self, post: ScheduledPost, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.updates.read(cx).write_permission().unwrap_or(false) {
+            return;
+        }
         let owner = cx.weak_entity();
         let id = post.id;
         let revision = post.revision;
@@ -402,8 +425,10 @@ fn timestamp(session: &Session, raw: &str) -> Option<String> {
 }
 
 impl Render for Scheduled {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let can_write = self.updates.read(cx).write_permission().unwrap_or(false);
+        let editing_id = self.updates.read(cx).scheduled_edit_id();
         if self.posts.is_empty() && self.error.is_none() {
             let loading = self.loading || !self.loaded;
             return div()
@@ -549,6 +574,20 @@ impl Render for Scheduled {
                 .child(body);
             let failed = post.state == ScheduledPostState::Failed;
             let revision = post.revision;
+            let editing_this = editing_id == Some(id);
+            let locked = self.busy || !can_write || editing_this;
+            let editable = matches!(
+                post.state,
+                ScheduledPostState::Pending | ScheduledPostState::Failed
+            ) && can_write
+                && !self.busy
+                && !editing_this;
+            let content = if editing_this {
+                self.updates
+                    .update(cx, |updates, cx| updates.scheduled_editor(window, cx))
+            } else {
+                body.into_any_element()
+            };
             let mut card = div()
                 .id(SharedString::from(format!("scheduled-update-{id}")))
                 .test_support()
@@ -583,7 +622,21 @@ impl Render for Scheduled {
                                 .child(time),
                         ),
                 )
-                .child(body);
+                .child(content);
+            if let Some(file) = post.files.first() {
+                card = card.child(
+                    div()
+                        .id(SharedString::from(format!("scheduled-attachment-{id}")))
+                        .test_support()
+                        .aria_label(format!("{} {}", file.name, file.id))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(12.))
+                        .text_color(muted)
+                        .child(format!("Attachment: {}", file.name)),
+                );
+            }
             if let Some(error) = post.error.as_deref().filter(|error| !error.is_empty()) {
                 card = card.child(
                     div()
@@ -595,10 +648,11 @@ impl Render for Scheduled {
                         .child(error.to_owned()),
                 );
             }
-            if self.rescheduling == Some(id) {
+            if self.rescheduling == Some(id) && !editing_this {
                 card = card.child(self.reschedule_panel(post, cx));
             }
             let delete_post = post.clone();
+            let edit_post = post.clone();
             card = card.child(
                 div()
                     .flex()
@@ -611,7 +665,7 @@ impl Render for Scheduled {
                             } else {
                                 "Post update"
                             })
-                            .disabled(self.busy)
+                            .disabled(locked)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.publish(id, revision, window, cx)
                             })),
@@ -619,8 +673,16 @@ impl Render for Scheduled {
                     .child(
                         Button::new(SharedString::from(format!("scheduled-edit-{id}")))
                             .label("Edit")
-                            .disabled(true)
-                            .tooltip("Editing scheduled updates is not available yet."),
+                            .disabled(!editable)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.rescheduling = None;
+                                view.reschedule_error = None;
+                                let post = edit_post.clone();
+                                view.updates.update(cx, |updates, cx| {
+                                    updates.begin_scheduled_edit(post, window, cx)
+                                });
+                                cx.notify();
+                            })),
                     )
                     .child(
                         Button::new(SharedString::from(format!("scheduled-reschedule-{id}")))
@@ -629,7 +691,7 @@ impl Render for Scheduled {
                             } else {
                                 "Reschedule"
                             })
-                            .disabled(self.busy)
+                            .disabled(locked)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.reschedule(id, window, cx)
                             })),
@@ -637,7 +699,7 @@ impl Render for Scheduled {
                     .child(
                         Button::new(SharedString::from(format!("scheduled-delete-{id}")))
                             .label("Delete")
-                            .disabled(self.busy)
+                            .disabled(locked)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.delete(delete_post.clone(), window, cx)
                             })),
@@ -676,7 +738,7 @@ mod tests {
         AnyWindowHandle, Bounds, TestAppContext, WindowBounds, WindowOptions, size,
         test::TestWindowExt,
     };
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::rc::Rc;
 
@@ -693,6 +755,9 @@ mod tests {
         reads: RefCell<Vec<u32>>,
         actions: RefCell<Vec<Action>>,
         conversation_reads: RefCell<usize>,
+        can_write: Cell<bool>,
+        edits: RefCell<Vec<(Uuid, u32, String, String)>>,
+        edit_results: RefCell<VecDeque<Result<ScheduledPost, EditError>>>,
     }
 
     impl Transport {
@@ -703,6 +768,9 @@ mod tests {
                 reads: RefCell::new(Vec::new()),
                 actions: RefCell::new(Vec::new()),
                 conversation_reads: RefCell::new(0),
+                can_write: Cell::new(true),
+                edits: RefCell::new(Vec::new()),
+                edit_results: RefCell::new(VecDeque::new()),
             })
         }
     }
@@ -819,7 +887,20 @@ mod tests {
         }
         fn read_conversation(&self, _: Uuid, _: Uuid, _: u32) -> BoardFuture<ConversationPage> {
             *self.conversation_reads.borrow_mut() += 1;
-            Box::pin(async { Err(EditError::Transport) })
+            let can_write = self.can_write.get();
+            Box::pin(async move {
+                Ok(ConversationPage {
+                    board_id: Uuid::from_u128(1),
+                    item_id: Uuid::from_u128(2),
+                    item_revision: 1,
+                    total_count: 0,
+                    offset: 0,
+                    has_more: false,
+                    can_write,
+                    mention_targets: Vec::new(),
+                    posts: Vec::new(),
+                })
+            })
         }
         fn read_scheduled_updates(
             &self,
@@ -885,6 +966,32 @@ mod tests {
                 .unwrap_or(Err(EditError::Transport));
             Box::pin(async move { result })
         }
+        fn edit_scheduled_post(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            id: Uuid,
+            expected_revision: u32,
+            html: String,
+            format: String,
+        ) -> BoardFuture<ScheduledPost> {
+            self.edits
+                .borrow_mut()
+                .push((id, expected_revision, html.clone(), format.clone()));
+            let result = self
+                .edit_results
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| {
+                    let mut saved = post(id.as_u128(), None, ScheduledPostState::Pending);
+                    saved.revision = expected_revision + 1;
+                    saved.html = html;
+                    saved.body_source = saved.html.clone();
+                    saved.body_format = format;
+                    Ok(saved)
+                });
+            Box::pin(async move { result })
+        }
     }
 
     fn post(id: u128, parent: Option<u128>, state: ScheduledPostState) -> ScheduledPost {
@@ -935,6 +1042,10 @@ mod tests {
                     let item = Uuid::from_u128(2);
                     let updates = cx
                         .new(|cx| updates::Updates::new(session.clone(), board, item, window, cx));
+                    updates.update(cx, |updates, cx| {
+                        updates.use_desktop(cx);
+                        updates.activate(window, cx);
+                    });
                     cx.new(|cx| Scheduled::new(session, board, item, updates, window, cx))
                 },
             )
@@ -1050,7 +1161,7 @@ mod tests {
                     .label(),
                 Some("Post reply")
             );
-            assert_eq!(
+            assert_ne!(
                 window
                     .find(format!("scheduled-edit-{}", Uuid::from_u128(10)))
                     .disabled(),
@@ -1150,7 +1261,7 @@ mod tests {
         start(cx, window, &view);
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(*transport.conversation_reads.borrow(), 0);
+            assert_eq!(*transport.conversation_reads.borrow(), 1);
             window.click(format!("scheduled-publish-{}", Uuid::from_u128(10)), cx);
         })
         .unwrap();
@@ -1162,7 +1273,7 @@ mod tests {
                 &[Action::Publish(Uuid::from_u128(10), 1)]
             );
             assert_eq!(&*transport.reads.borrow(), &[0, 0]);
-            assert_eq!(*transport.conversation_reads.borrow(), 1);
+            assert_eq!(*transport.conversation_reads.borrow(), 2);
             assert_eq!(
                 window.find("scheduled-updates-heading").label(),
                 Some("Scheduled updates 1")
@@ -1191,7 +1302,7 @@ mod tests {
                 ]
             );
             assert_eq!(&*transport.reads.borrow(), &[0, 0, 0]);
-            assert_eq!(*transport.conversation_reads.borrow(), 2);
+            assert_eq!(*transport.conversation_reads.borrow(), 3);
             assert_eq!(
                 window.find("scheduled-updates-empty-title").label(),
                 Some("Schedule updates for later")
@@ -1362,6 +1473,315 @@ mod tests {
             assert_eq!(
                 window.find("scheduled-updates-empty-title").label(),
                 Some("Schedule updates for later")
+            );
+        })
+        .unwrap();
+    }
+
+    fn edit_key(id: Uuid) -> String {
+        format!("scheduled-{id}")
+    }
+
+    #[gpui_kit::test]
+    fn scheduled_edit_initializes_from_editor_source_and_saves_exact_payload(
+        cx: &mut TestAppContext,
+    ) {
+        let transport = Transport::new();
+        let mut source_post = post(10, None, ScheduledPostState::Pending);
+        source_post.body_format = "editor".into();
+        source_post.body_source = "<p>Source <strong>one</strong></p>".into();
+        source_post.html = "<p>Different rendered</p>".into();
+        source_post.revision = 7;
+        transport
+            .pages
+            .borrow_mut()
+            .push_back(Ok(page(vec![source_post.clone()], false)));
+        let mut saved = source_post.clone();
+        saved.revision = 8;
+        saved.html = "<p>Saved source</p>".into();
+        saved.body_source = "<p>Saved source</p>".into();
+        transport
+            .pages
+            .borrow_mut()
+            .push_back(Ok(page(vec![saved], false)));
+        let (window, view) = visit(cx, transport.clone());
+        start(cx, window, &view);
+        let id = Uuid::from_u128(10);
+        let key = edit_key(id);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_ne!(
+                window.find(format!("scheduled-edit-{id}")).disabled(),
+                Some(true)
+            );
+            window.click(format!("scheduled-edit-{id}"), cx);
+            window.render_frame(cx);
+            assert!(window.find(format!("{key}-updates-composer")).visible());
+            assert!(window.try_find(format!("scheduled-content-{id}")).is_none());
+            window.click(format!("{key}-updates-submit"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                &*transport.edits.borrow(),
+                &[(
+                    id,
+                    7,
+                    "<p>Source <strong>one</strong></p>".to_owned(),
+                    "editor".to_owned()
+                )]
+            );
+            assert!(window.try_find(format!("{key}-updates-composer")).is_none());
+            assert!(window.find(format!("scheduled-content-{id}")).visible());
+            assert!(
+                window
+                    .find(format!("scheduled-content-{id}"))
+                    .label()
+                    .unwrap()
+                    .contains("Saved source")
+            );
+            assert_eq!(&*transport.reads.borrow(), &[0, 0]);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn scheduled_edit_cancel_leaves_row_and_payload_untouched(cx: &mut TestAppContext) {
+        let transport = Transport::new();
+        let mut row = post(10, None, ScheduledPostState::Failed);
+        row.body_format = "html".into();
+        row.html = "<p>Cancel me intact</p>".into();
+        transport
+            .pages
+            .borrow_mut()
+            .push_back(Ok(page(vec![row], false)));
+        let (window, view) = visit(cx, transport.clone());
+        start(cx, window, &view);
+        let id = Uuid::from_u128(10);
+        let key = edit_key(id);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_ne!(
+                window.find(format!("scheduled-edit-{id}")).disabled(),
+                Some(true)
+            );
+            window.click(format!("scheduled-edit-{id}"), cx);
+            window.render_frame(cx);
+            assert!(window.find(format!("{key}-updates-composer")).visible());
+            window.click(format!("{key}-updates-cancel"), cx);
+            window.render_frame(cx);
+            assert!(window.try_find(format!("{key}-updates-composer")).is_none());
+            assert!(
+                window
+                    .find(format!("scheduled-content-{id}"))
+                    .label()
+                    .unwrap()
+                    .contains("Cancel me intact")
+            );
+            assert!(transport.edits.borrow().is_empty());
+            assert_eq!(&*transport.reads.borrow(), &[0]);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn scheduled_edit_failure_retains_draft_and_error_then_retry_saves(cx: &mut TestAppContext) {
+        let transport = Transport::new();
+        let mut row = post(10, None, ScheduledPostState::Pending);
+        row.body_format = "editor".into();
+        row.body_source = "<p>Keep draft</p>".into();
+        transport
+            .pages
+            .borrow_mut()
+            .push_back(Ok(page(vec![row.clone()], false)));
+        transport
+            .edit_results
+            .borrow_mut()
+            .push_back(Err(EditError::Transport));
+        let mut saved = row.clone();
+        saved.revision = 2;
+        saved.html = "<p>Keep draft edited</p>".into();
+        transport
+            .pages
+            .borrow_mut()
+            .push_back(Ok(page(vec![saved], false)));
+        let (window, view) = visit(cx, transport.clone());
+        start(cx, window, &view);
+        let id = Uuid::from_u128(10);
+        let key = edit_key(id);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(format!("scheduled-edit-{id}"), cx);
+            window.render_frame(cx);
+            window.click(format!("{key}-input-state"), cx);
+            window.input(" edited", cx);
+            window.render_frame(cx);
+            window.click(format!("{key}-updates-submit"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find("scheduled-edit-error")
+                    .label()
+                    .unwrap()
+                    .starts_with("Could not save scheduled update. Your draft is retained.")
+            );
+            assert!(window.find(format!("{key}-updates-composer")).visible());
+            window.click(format!("{key}-updates-submit"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(transport.edits.borrow().len(), 2);
+            assert!(transport.edits.borrow()[1].2.contains("edited"));
+            assert!(window.try_find(format!("{key}-updates-composer")).is_none());
+            assert!(window.find(format!("scheduled-content-{id}")).visible());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn scheduled_edit_conflict_refreshes_revision_and_retry_succeeds(cx: &mut TestAppContext) {
+        let transport = Transport::new();
+        let mut first = post(10, None, ScheduledPostState::Pending);
+        first.body_format = "editor".into();
+        first.body_source = "<p>Initial</p>".into();
+        first.revision = 1;
+        let mut second = first.clone();
+        second.revision = 2;
+        let mut third = first.clone();
+        third.revision = 3;
+        third.html = "<p>Final</p>".into();
+        for row in [first, second, third] {
+            transport
+                .pages
+                .borrow_mut()
+                .push_back(Ok(page(vec![row], false)));
+        }
+        transport
+            .edit_results
+            .borrow_mut()
+            .push_back(Err(EditError::Conflict));
+        let (window, view) = visit(cx, transport.clone());
+        start(cx, window, &view);
+        let id = Uuid::from_u128(10);
+        let key = edit_key(id);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(format!("scheduled-edit-{id}"), cx);
+            window.render_frame(cx);
+            window.click(format!("{key}-updates-submit"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find("scheduled-edit-error")
+                    .label()
+                    .unwrap()
+                    .starts_with("This scheduled update changed.")
+            );
+            assert!(window.find(format!("{key}-updates-composer")).visible());
+            assert_eq!(&*transport.reads.borrow(), &[0, 0]);
+            window.click(format!("{key}-updates-submit"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let edits = transport.edits.borrow();
+            assert_eq!(edits.len(), 2);
+            assert_eq!(edits[0].1, 1);
+            assert_eq!(edits[1].1, 2);
+            drop(edits);
+            assert!(window.try_find(format!("{key}-updates-composer")).is_none());
+            assert!(
+                window
+                    .find(format!("scheduled-content-{id}"))
+                    .label()
+                    .unwrap()
+                    .contains("Final")
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn scheduled_read_only_disables_all_management_actions(cx: &mut TestAppContext) {
+        let transport = Transport::new();
+        transport.can_write.set(false);
+        transport.pages.borrow_mut().push_back(Ok(page(
+            vec![post(10, None, ScheduledPostState::Pending)],
+            false,
+        )));
+        let (window, view) = visit(cx, transport.clone());
+        start(cx, window, &view);
+        let id = Uuid::from_u128(10);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            for suffix in ["publish", "edit", "reschedule", "delete"] {
+                assert_eq!(
+                    window.find(format!("scheduled-{suffix}-{id}")).disabled(),
+                    Some(true),
+                    "{suffix} is disabled for a read-only item"
+                );
+            }
+            assert!(transport.edits.borrow().is_empty());
+            let _ = &view;
+            let _ = cx;
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn scheduled_attachment_is_displayed_with_its_id_while_editing(cx: &mut TestAppContext) {
+        let transport = Transport::new();
+        let file_id = Uuid::from_u128(700);
+        let mut row = post(10, None, ScheduledPostState::Pending);
+        row.files = vec![boardcraft_mobile_edit_client::FileEntry::new(
+            file_id,
+            "photo.png".into(),
+            4,
+            "image/png".into(),
+            Uuid::from_u128(3),
+            "2026-12-16T00:00:00Z".into(),
+            Some(Uuid::from_u128(10)),
+            false,
+        )];
+        transport
+            .pages
+            .borrow_mut()
+            .push_back(Ok(page(vec![row], false)));
+        let (window, view) = visit(cx, transport.clone());
+        start(cx, window, &view);
+        let id = Uuid::from_u128(10);
+        let key = edit_key(id);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let attachment = window.find(format!("scheduled-attachment-{id}"));
+            assert!(attachment.label().unwrap().contains("photo.png"));
+            assert!(attachment.label().unwrap().contains(&file_id.to_string()));
+            window.click(format!("scheduled-edit-{id}"), cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find(format!("scheduled-attachment-{id}"))
+                    .label()
+                    .unwrap()
+                    .contains(&file_id.to_string())
+            );
+            assert_eq!(
+                window.find(format!("{key}-updates-attach")).disabled(),
+                Some(true),
+                "scheduled editing cannot add attachments"
             );
         })
         .unwrap();

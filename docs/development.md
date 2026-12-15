@@ -70,6 +70,15 @@ Use `install -r` for subsequent builds to preserve Android sign-in, Keystore sta
 
 Keep all three clients open against the same server while exercising existing screens. Restart only that server, using the same database, then check the same board and accepted changes. Browser session bindings are in memory and require sign-in after restart; native sessions remain in PostgreSQL. Missing product surfaces stay documented gaps.
 
+## Cargo disk cleanup
+
+Check free space on the build drive before large builds and again when finishing. Reuse the configured target directories. Build a release profile only when the task needs it. Keep all implemented product features enabled.
+
+1. If usage grows quickly, measure the actual output directories. Check `target` (including the WASM target), `android/target`, `tools/target` and `tools/android/target` where present. Check for a configured `toolHome` or `CARGO_TARGET_DIR` override. Count each directory once.
+2. Confirm the exact path and whether a build, running app or another session needs it. Leave active or uncertain outputs alone and report any deferred cleanup. Never stop a build to free space.
+3. Once idle, remove superseded temporary outputs, unused release builds and stale `incremental` directories for profiles or targets no longer in use. Keep current binaries, reusable dependencies and active development caches. Avoid blanket `cargo clean` and preserve the shared Cargo registry and Git caches.
+4. Recheck free space after cleanup. Report what was removed and how much space was recovered.
+
 ## Historical focused-development commands
 
 The sections below record earlier disposable/legacy journeys, not the current full-app loop. The desktop Workbench/recovery/seed/native-smoke paths have been retired, and the current browser no longer supports the passwordless disposable-viewer binding. Use the persistent loop above and current shared Workspace tests instead.

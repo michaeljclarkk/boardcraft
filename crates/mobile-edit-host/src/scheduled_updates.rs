@@ -656,13 +656,13 @@ pub fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
     let _file_size: Option<i64> = row.get(13);
     let file_content_type: Option<String> = row.get(14);
     let _inline_width: i32 = row.get(15);
-    let active: bool = tx
-        .query_one(
-            "SELECT EXISTS(SELECT 1 FROM board_items WHERE board_id=$1 AND id=$2 AND state=0)",
+    let current_revision: Option<i64> = tx
+        .query_opt(
+            "SELECT revision FROM board_items WHERE board_id=$1 AND id=$2 AND state=0",
             &[&board, &item],
         )?
-        .get(0);
-    if !active {
+        .map(|row| row.get(0));
+    let Some(item_revision) = current_revision else {
         tx.execute(
             "UPDATE scheduled_updates
              SET state='failed',attempts=attempts+1,automatic_attempts=automatic_attempts+1,
@@ -677,7 +677,7 @@ pub fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
         )?;
         tx.commit()?;
         return Ok(false);
-    }
+    };
     if let Some(parent) = parent {
         let owned: bool = tx
             .query_one(
@@ -722,55 +722,94 @@ pub fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
         tx.commit()?;
         return Ok(false);
     }
-    // The scheduled identity is the post identity, so a lost response or a
-    // retried claim can never publish the same update twice.
-    let rich = !body_source.is_empty() && !html.is_empty();
-    let published_body = if rich { &body_source } else { &body };
-    let published_format = if rich {
-        body_format.clone()
+    // Reuse the normal accepted-update boundary so mentions, notifications,
+    // automations, rendering and item-revision advancement are the same as a
+    // normally authored update. The post identity remains the scheduled id and
+    // the savepoint keeps validation/DB failures recoverable in this transaction.
+    let published_body = if body_source.is_empty() {
+        body
     } else {
-        "markdown".to_string()
+        body_source
     };
-    let published_html = rich.then(|| html.clone());
-    let published_mentions: Vec<String> = if rich { mention_ids } else { Vec::new() };
-    tx.execute(
-        "INSERT INTO item_updates(
-            id,board_id,item_id,parent_id,author_id,body,source_id,body_format,rendered_html,mention_ids)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-         ON CONFLICT(id) DO NOTHING",
-        &[
-            &id,
-            &board,
-            &item,
-            &parent,
-            &author,
-            &published_body,
-            &format!("scheduled:{id}"),
-            &published_format,
-            &published_html,
-            &published_mentions,
-        ],
-    )?;
-    if let (Some(file_id), Some(file_name), Some(file_content), Some(file_content_type)) =
-        (file_id, file_name, file_content, file_content_type)
-    {
+    let published_format = if published_body.is_empty() || html.is_empty() {
+        "markdown".to_string()
+    } else {
+        body_format
+    };
+    let _ = (mention_ids, file_content_type, _file_size, _inline_width);
+    let attachments = match (file_id, file_name, file_content) {
+        (Some(id), Some(name), Some(content)) => {
+            vec![boardcraft_board::store::conversations::PostAttachment { id, name, content }]
+        }
+        _ => Vec::new(),
+    };
+    tx.batch_execute("SAVEPOINT scheduled_publish")?;
+    let saved = boardcraft_board::store::conversations::save(
+        &mut tx,
+        boardcraft_board::BoardId::new(board).expect("scheduled board"),
+        boardcraft_board::ItemId::new(item).expect("scheduled item"),
+        author,
+        false,
+        &boardcraft_board::store::conversations::SavePost {
+            id,
+            parent_id: parent,
+            item_revision,
+            body: published_body,
+            body_format: published_format,
+            attachments,
+        },
+    );
+    if let Err(error) = saved {
+        tx.batch_execute("ROLLBACK TO SAVEPOINT scheduled_publish")?;
+        tx.batch_execute("RELEASE SAVEPOINT scheduled_publish")?;
+        let (message, retry) = match error {
+            ConversationError::Content(error) => (error.message().to_string(), false),
+            ConversationError::Database(error) => {
+                log::error!(
+                    "scheduled update {} publish sqlstate={:?}",
+                    id,
+                    error.code()
+                );
+                (
+                    "Publishing could not be completed. Your scheduled content is retained. Retry or choose another time."
+                        .to_string(),
+                    true,
+                )
+            }
+            ConversationError::Invalid => (
+                "The scheduled update was rejected. Review its content and retry.".to_string(),
+                false,
+            ),
+            ConversationError::Forbidden => (
+                "The author can no longer publish this scheduled update.".to_string(),
+                false,
+            ),
+            ConversationError::Conflict => (
+                "This scheduled update changed. Reload before continuing.".to_string(),
+                false,
+            ),
+            ConversationError::Missing => (
+                "The item or replied-to update is no longer available.".to_string(),
+                false,
+            ),
+        };
         tx.execute(
-            "INSERT INTO column_files(id,board_id,item_id,owner_id,name,size,content_type,content,post_id)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
-             ON CONFLICT (id) DO NOTHING",
-            &[
-                &file_id,
-                &board,
-                &item,
-                &author,
-                &file_name,
-                &(file_content.len() as i64),
-                &file_content_type,
-                &file_content,
-                &id,
-            ],
+            "UPDATE scheduled_updates
+             SET state='failed',attempts=attempts+1,automatic_attempts=automatic_attempts+1,
+                 next_attempt_at=CASE WHEN $3::boolean AND automatic_attempts+1 < $4
+                     THEN now() + (power(2, automatic_attempts) * interval '1 minute') ELSE NULL END,
+                 error=$2,revision=revision+1
+             WHERE id=$1",
+            &[&id, &message, &retry, &MAXIMUM_AUTOMATIC_ATTEMPTS],
         )?;
+        tx.execute(
+            "UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2",
+            &[&board, &item],
+        )?;
+        tx.commit()?;
+        return Ok(false);
     }
+    tx.batch_execute("RELEASE SAVEPOINT scheduled_publish")?;
     tx.execute(
         "UPDATE scheduled_updates
          SET state='published',attempts=attempts+1,automatic_attempts=automatic_attempts+1,
@@ -778,10 +817,6 @@ pub fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
              revision=revision+1
          WHERE id=$1 AND revision=$2",
         &[&id, &revision],
-    )?;
-    tx.execute(
-        "UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2",
-        &[&board, &item],
     )?;
     tx.commit()?;
     Ok(true)
@@ -862,6 +897,14 @@ mod tests {
             ))
             .unwrap();
             store::migrate(&mut db).unwrap();
+            db.batch_execute(concat!(
+                include_str!("../../account/migrations/0001_account_session.sql"),
+                "\n",
+                include_str!("../../account/migrations/0002_owner.sql"),
+                "\n",
+                include_str!("../../account/migrations/0003_teams.sql")
+            ))
+            .unwrap();
             let mut tx = db.transaction().unwrap();
             tx.batch_execute(include_str!("../migrations/0011_scheduled_updates.sql"))
                 .unwrap();

@@ -10310,3 +10310,377 @@ fn scheduled_attachment_survives_edit_retry_and_publishes_real_file() {
     );
     assert_eq!(item_revision(&mut db), 9);
 }
+
+#[test]
+fn scheduled_publish_reuses_conversation_side_effects_and_current_mentions() {
+    use boardcraft_board::automation;
+    use boardcraft_mobile_edit_client::{
+        EditClient, PostAttachment, SavePost, SchedulePostInput, ScheduledPostState,
+    };
+    let f = Fixture::with_titles(["Side effects", "Side effects"]);
+    let owner = f.seed_account("effects-owner", "password", Role::Owner);
+    let peer = f.seed_account("effects-peer", "password", Role::Member);
+    f.set_creator(owner);
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Effects',0,true,true)",
+        &[&workspace, &owner],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Effects',position=0,kind='main' WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    let mut rules = db.transaction().unwrap();
+    for (kind, name, title, message) in [
+        (
+            automation::TriggerKind::PersonMentioned,
+            "Mention side effect",
+            "You were mentioned",
+            "You were mentioned in a local item update or reply.",
+        ),
+        (
+            automation::TriggerKind::UpdatePosted,
+            "Update side effect",
+            "Posted",
+            "A new update",
+        ),
+        (
+            automation::TriggerKind::ReplyPosted,
+            "Reply side effect",
+            "Replied",
+            "A new reply",
+        ),
+    ] {
+        let input = automation::SaveInput {
+            id: format!("custom-{}", Uuid::new_v4().simple()),
+            expected_revision: 0,
+            name: name.into(),
+            enabled: true,
+            definition: automation::Definition {
+                trigger: automation::Trigger {
+                    kind,
+                    column_id: None,
+                    value: None,
+                    previous_value: None,
+                },
+                conditions: Vec::new(),
+                conditions_mode: automation::ConditionMode::All,
+                action_groups: Vec::new(),
+                actions: vec![automation::Action {
+                    kind: automation::ActionKind::Notify,
+                    column_id: None,
+                    value: None,
+                    person_ids: vec![if kind == automation::TriggerKind::PersonMentioned {
+                        peer.to_string()
+                    } else if kind == automation::TriggerKind::UpdatePosted {
+                        peer.to_string()
+                    } else {
+                        owner.to_string()
+                    }],
+                    days: 0,
+                    recipient: Some(if kind == automation::TriggerKind::PersonMentioned {
+                        automation::Recipient::TriggerPeople
+                    } else {
+                        automation::Recipient::People
+                    }),
+                    title: Some(title.into()),
+                    message: Some(message.into()),
+                    date_basis: None,
+                }],
+            },
+        };
+        automation::save(&mut rules, f.board, &input, owner).unwrap();
+    }
+    rules.commit().unwrap();
+    let future = |db: &mut postgres::Client, minutes: i32| -> String {
+        db.query_one(
+            "SELECT to_char((clock_timestamp() + ($1::int * interval '1 minute'))
+                AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",
+            &[&minutes],
+        )
+        .unwrap()
+        .get(0)
+    };
+    let item_revision = |db: &mut postgres::Client, item: Uuid| -> i64 {
+        db.query_one(
+            "SELECT revision FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&f.board, &item],
+        )
+        .unwrap()
+        .get(0)
+    };
+    let native =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let owner_token = sign_in(&f.schema.config, "effects-owner", "password").unwrap();
+    let owner_client = EditClient::with_bearer(native.port, owner_token.encoded()).unwrap();
+    let mention = |id: Uuid, label: &str| {
+        format!("<span data-type=\"mention\" data-id=\"{id}\">@{label}</span>")
+    };
+    let root_id = Uuid::new_v4();
+    let root_attachment = Uuid::new_v4();
+    let scheduled_root = owner_client
+        .schedule_post(
+            f.board,
+            FIRST,
+            SchedulePostInput {
+                id: root_id,
+                parent_id: None,
+                expected_revision: 1,
+                html: format!("<p>Scheduled root {}</p>", mention(peer, "effects-peer")),
+                format: "html".into(),
+                scheduled_at: future(&mut db, 60),
+                attachments: vec![PostAttachment {
+                    id: root_attachment,
+                    name: "root.txt".into(),
+                    content: b"scheduled root attachment".to_vec(),
+                }],
+            },
+        )
+        .unwrap();
+    assert_eq!(scheduled_root.files.len(), 1);
+    assert_eq!(item_revision(&mut db, FIRST), 2);
+    db.execute(
+        "UPDATE accounts SET username='effects-peer-renamed' WHERE id=$1",
+        &[&peer],
+    )
+    .unwrap();
+    let normal_root_id = Uuid::new_v4();
+    let normal_root_attachment = Uuid::new_v4();
+    let normal_root = owner_client
+        .save_post(
+            f.board,
+            SECOND,
+            &SavePost {
+                id: normal_root_id,
+                parent_id: None,
+                item_revision: 1,
+                body: format!("<p>Scheduled root {}</p>", mention(peer, "effects-peer")),
+                body_format: "html".into(),
+                attachments: vec![PostAttachment {
+                    id: normal_root_attachment,
+                    name: "root.txt".into(),
+                    content: b"scheduled root attachment".to_vec(),
+                }],
+            },
+        )
+        .unwrap();
+    assert_eq!(normal_root.item_revision, 2);
+    let published_root = owner_client
+        .publish_scheduled_post(f.board, FIRST, root_id, scheduled_root.revision)
+        .unwrap();
+    assert_eq!(published_root.state, ScheduledPostState::Published);
+    assert_eq!(item_revision(&mut db, FIRST), 3);
+    let scheduled_page = owner_client.read_conversation(f.board, FIRST, 0).unwrap();
+    let scheduled_root_post = scheduled_page
+        .posts
+        .iter()
+        .find(|post| post.id == root_id)
+        .unwrap();
+    let normal_page = owner_client.read_conversation(f.board, SECOND, 0).unwrap();
+    let normal_root_post = normal_page
+        .posts
+        .iter()
+        .find(|post| post.id == normal_root_id)
+        .unwrap();
+    let scheduled_html = scheduled_root_post.html.as_deref().unwrap();
+    assert!(
+        scheduled_html.contains("@effects-peer-renamed"),
+        "historical source is re-rendered with the current mention name: {scheduled_html}"
+    );
+    assert_eq!(scheduled_html, normal_root_post.html.as_deref().unwrap());
+
+    let peer_token = sign_in(&f.schema.config, "effects-peer-renamed", "password").unwrap();
+    let peer_client = EditClient::with_bearer(native.port, peer_token.encoded()).unwrap();
+    let reply_attachment = Uuid::new_v4();
+    let normal_reply_attachment = Uuid::new_v4();
+    let scheduled_reply_id = Uuid::new_v4();
+    let reply_input = SchedulePostInput {
+        id: scheduled_reply_id,
+        parent_id: Some(root_id),
+        expected_revision: item_revision(&mut db, FIRST),
+        html: format!("<p>Scheduled reply {}</p>", mention(owner, "effects-owner")),
+        format: "html".into(),
+        scheduled_at: future(&mut db, 70),
+        attachments: vec![PostAttachment {
+            id: reply_attachment,
+            name: "reply.txt".into(),
+            content: b"scheduled reply attachment".to_vec(),
+        }],
+    };
+    let scheduled_reply = peer_client
+        .schedule_post(f.board, FIRST, reply_input)
+        .unwrap();
+    let published_reply = peer_client
+        .publish_scheduled_post(f.board, FIRST, scheduled_reply_id, scheduled_reply.revision)
+        .unwrap();
+    assert_eq!(published_reply.state, ScheduledPostState::Published);
+    let normal_reply_id = Uuid::new_v4();
+    peer_client
+        .save_post(
+            f.board,
+            SECOND,
+            &SavePost {
+                id: normal_reply_id,
+                parent_id: Some(normal_root_id),
+                item_revision: 2,
+                body: format!("<p>Scheduled reply {}</p>", mention(owner, "effects-owner")),
+                body_format: "html".into(),
+                attachments: vec![PostAttachment {
+                    id: normal_reply_attachment,
+                    name: "reply.txt".into(),
+                    content: b"scheduled reply attachment".to_vec(),
+                }],
+            },
+        )
+        .unwrap();
+    let scheduled_page = owner_client.read_conversation(f.board, FIRST, 0).unwrap();
+    let normal_page = owner_client.read_conversation(f.board, SECOND, 0).unwrap();
+    let scheduled_reply_post = scheduled_page
+        .posts
+        .iter()
+        .find(|post| post.id == scheduled_reply_id)
+        .unwrap();
+    let normal_reply_post = normal_page
+        .posts
+        .iter()
+        .find(|post| post.id == normal_reply_id)
+        .unwrap();
+    assert_eq!(
+        scheduled_reply_post.html, normal_reply_post.html,
+        "scheduled replies render like normally saved replies"
+    );
+
+    let notification_counts = |db: &mut postgres::Client, item: Uuid| {
+        db.query(
+            "SELECT kind,title,message,recipient_id,count(*)::bigint
+             FROM notification_deliveries WHERE item_id=$1
+             GROUP BY kind,title,message,recipient_id
+             ORDER BY kind,title,message,recipient_id",
+            &[&item],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<_, String>(0),
+                row.get::<_, String>(1),
+                row.get::<_, String>(2),
+                row.get::<_, Uuid>(3),
+                row.get::<_, i64>(4),
+            )
+        })
+        .collect::<Vec<_>>()
+    };
+    let run_counts = |db: &mut postgres::Client, item: Uuid| {
+        db.query(
+            "SELECT rule_name,outcome,count(*)::bigint
+             FROM automation_runs WHERE item_id=$1
+             GROUP BY rule_name,outcome
+             ORDER BY rule_name,outcome",
+            &[&item],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<_, String>(0),
+                row.get::<_, String>(1),
+                row.get::<_, i64>(2),
+            )
+        })
+        .collect::<Vec<_>>()
+    };
+    let scheduled_notifications = notification_counts(&mut db, FIRST);
+    let normal_notifications = notification_counts(&mut db, SECOND);
+    assert_eq!(
+        scheduled_notifications, normal_notifications,
+        "scheduled root/reply notifications match normally saved equivalents"
+    );
+    assert!(
+        scheduled_notifications
+            .iter()
+            .any(|(kind, title, _, recipient, count)| {
+                kind == "mention"
+                    && title == "You were mentioned"
+                    && *recipient == peer
+                    && *count == 1
+            }),
+        "root mention notification is delivered once: {scheduled_notifications:?}"
+    );
+    assert!(
+        scheduled_notifications
+            .iter()
+            .any(|(kind, title, _, recipient, count)| {
+                kind == "reply" && title == "New reply" && *recipient == owner && *count == 1
+            }),
+        "reply notification is delivered once: {scheduled_notifications:?}"
+    );
+    let scheduled_runs = run_counts(&mut db, FIRST);
+    let normal_runs = run_counts(&mut db, SECOND);
+    assert_eq!(
+        scheduled_runs, normal_runs,
+        "conversation automation runs match normally saved equivalents"
+    );
+    assert!(scheduled_runs.iter().all(|(_, _, count)| *count >= 1));
+    assert!(
+        scheduled_runs
+            .iter()
+            .any(|(name, outcome, _)| name == "Update side effect" && outcome == "succeeded")
+    );
+    assert!(
+        scheduled_runs
+            .iter()
+            .any(|(name, outcome, _)| name == "Reply side effect" && outcome == "succeeded")
+    );
+    assert!(
+        scheduled_runs
+            .iter()
+            .any(|(name, outcome, _)| name == "Mention side effect" && outcome == "succeeded")
+    );
+    let file_count = |db: &mut postgres::Client, item: Uuid| -> i64 {
+        db.query_one(
+            "SELECT count(*) FROM column_files WHERE item_id=$1 AND NOT deleted",
+            &[&item],
+        )
+        .unwrap()
+        .get(0)
+    };
+    assert_eq!(file_count(&mut db, FIRST), 2);
+    assert_eq!(file_count(&mut db, SECOND), 2);
+
+    let before_replay = (
+        notification_counts(&mut db, FIRST),
+        run_counts(&mut db, FIRST),
+        file_count(&mut db, FIRST),
+        owner_client
+            .read_conversation(f.board, FIRST, 0)
+            .unwrap()
+            .posts
+            .len(),
+    );
+    let replayed = owner_client
+        .publish_scheduled_post(f.board, FIRST, root_id, 99)
+        .unwrap();
+    assert_eq!(replayed.state, ScheduledPostState::Published);
+    let peer_replay = peer_client
+        .publish_scheduled_post(f.board, FIRST, scheduled_reply_id, 99)
+        .unwrap();
+    assert_eq!(peer_replay.state, ScheduledPostState::Published);
+    let after_replay = (
+        notification_counts(&mut db, FIRST),
+        run_counts(&mut db, FIRST),
+        file_count(&mut db, FIRST),
+        owner_client
+            .read_conversation(f.board, FIRST, 0)
+            .unwrap()
+            .posts
+            .len(),
+    );
+    assert_eq!(
+        after_replay, before_replay,
+        "idempotent publish replay adds no notifications, automations, files or posts"
+    );
+}
