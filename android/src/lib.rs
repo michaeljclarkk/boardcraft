@@ -248,6 +248,7 @@ impl BoardView {
                     WorkspaceEvent::BoardChanged(_)
                     | WorkspaceEvent::LinkedItemChanged { .. }
                     | WorkspaceEvent::MyWorkOpened
+                    | WorkspaceEvent::ChatsOpened(_)
                     | WorkspaceEvent::OpenWindow(_) => {}
                 }
             },

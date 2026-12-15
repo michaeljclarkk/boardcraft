@@ -145,17 +145,20 @@ impl Assets {
 /// Shared destinations are served the app shell so a reload or cold link can
 /// reach the wasm client.
 fn is_app_route(path: &str) -> bool {
-    if path == MY_WORK_WEB_PATH {
+    if path == MY_WORK_WEB_PATH || path == "/web/chats" {
         return true;
+    }
+    let valid = |segment: &str| {
+        uuid::Uuid::parse_str(segment)
+            .is_ok_and(|id| !id.is_nil() && id.to_string().eq_ignore_ascii_case(segment))
+    };
+    if let Some(id) = path.strip_prefix("/web/chats/workspaces/") {
+        return valid(id);
     }
     let Some(rest) = path.strip_prefix("/web/boards/") else {
         return false;
     };
     let mut parts = rest.split('/');
-    let valid = |segment: &str| {
-        uuid::Uuid::parse_str(segment)
-            .is_ok_and(|id| !id.is_nil() && id.to_string().eq_ignore_ascii_case(segment))
-    };
     if !parts.next().is_some_and(valid) {
         return false;
     }

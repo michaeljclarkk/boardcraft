@@ -42,13 +42,18 @@ pub(super) fn write_text(text: String) -> futures::future::LocalBoxFuture<'stati
 
 struct CopyEvents {
     window: web_sys::Window,
+    keydown: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
     copy: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
     cut: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
 }
 
 impl Drop for CopyEvents {
     fn drop(&mut self) {
-        for (name, callback) in [("copy", &self.copy), ("cut", &self.cut)] {
+        for (name, callback) in [
+            ("copy", &self.copy),
+            ("cut", &self.cut),
+            ("keydown", &self.keydown),
+        ] {
             let _ = self.window.remove_event_listener_with_callback_and_bool(
                 name,
                 callback.as_ref().unchecked_ref(),
@@ -95,7 +100,32 @@ pub(super) fn copy_events(accept: RichCopyCallback) -> Option<Box<dyn std::any::
     }
     let window = web_sys::window()?;
     let copy = listener(accept.clone(), false);
-    let cut = listener(accept, true);
+    let cut = listener(accept.clone(), true);
+    // Canvas selections have no browser selection range. Some hosts consume
+    // the key without dispatching a copy event. Use the trusted key gesture
+    // for plain selections, leaving rich clipboard formats to the copy event.
+    let keydown = wasm_bindgen::closure::Closure::new(move |event: web_sys::Event| {
+        let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>() else {
+            return;
+        };
+        if !(key.ctrl_key() || key.meta_key())
+            || key.alt_key()
+            || key.shift_key()
+            || !key.key().eq_ignore_ascii_case("c")
+            || key.is_composing()
+        {
+            return;
+        }
+        if let Some(payload) = accept(false)
+            && payload.html.is_none()
+            && !payload.text.is_empty()
+        {
+            let write = write_text(payload.text);
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = write.await;
+            });
+        }
+    });
     window
         .add_event_listener_with_callback_and_bool("copy", copy.as_ref().unchecked_ref(), true)
         .ok()?;
@@ -110,7 +140,21 @@ pub(super) fn copy_events(accept: RichCopyCallback) -> Option<Box<dyn std::any::
         );
         return None;
     }
-    Some(Box::new(CopyEvents { window, copy, cut }))
+    let events = CopyEvents {
+        window,
+        copy,
+        cut,
+        keydown,
+    };
+    events
+        .window
+        .add_event_listener_with_callback_and_bool(
+            "keydown",
+            events.keydown.as_ref().unchecked_ref(),
+            true,
+        )
+        .ok()?;
+    Some(Box::new(events))
 }
 
 struct PickerInput {

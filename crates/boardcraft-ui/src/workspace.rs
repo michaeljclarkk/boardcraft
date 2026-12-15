@@ -52,6 +52,7 @@ use std::{future::Future, pin::Pin, rc::Rc};
 use uuid::Uuid;
 
 mod board_organization;
+mod chats;
 pub(crate) mod desktop;
 mod item_import;
 mod mobile_browse;
@@ -121,6 +122,37 @@ impl BoardDestination {
 pub trait WorkspaceTransport {
     fn has_secondary_windows(&self) -> bool {
         true
+    }
+    fn workspace_chats(
+        &self,
+        _: i32,
+        _: i32,
+        _: String,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::WorkspaceChatPage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn workspace_chat(
+        &self,
+        _: Uuid,
+        _: Option<i32>,
+        _: i32,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::WorkspaceChatDetail> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn send_workspace_chat_message(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: String,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::WorkspaceChatMessage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
+    fn delete_workspace_chat_message(
+        &self,
+        _: Uuid,
+        _: Uuid,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::WorkspaceChatMessage> {
+        Box::pin(async { Err(EditError::Transport) })
     }
     fn list_boards(&self) -> WorkspaceFuture<Vec<BoardRecord>>;
     fn create_board(&self, _: CreateBoard) -> WorkspaceFuture<BoardSummary> {
@@ -304,6 +336,7 @@ pub enum WorkspaceEvent {
         focus: ItemPanelFocus,
     },
     MyWorkOpened,
+    ChatsOpened(Option<Uuid>),
     LogOut,
     SessionRejected,
     OpenWindow(String),
@@ -323,6 +356,7 @@ enum Page {
     ManageWorkspace,
     WorkspaceDirectory,
     MyWork,
+    Chats,
     Failed,
 }
 
@@ -385,6 +419,7 @@ pub struct Workspace {
     inbox_search_open: bool,
     inbox_swipe: Rc<std::cell::RefCell<InboxSwipe>>,
     return_to_inbox: Option<(Uuid, Uuid)>,
+    chats: chats::Chats,
     my_work: Entity<MyWork>,
     my_work_opened: bool,
     return_to_my_work: bool,
@@ -447,6 +482,7 @@ impl Workspace {
             NavigationEvent::Refresh => view.refresh(w, cx),
             NavigationEvent::Manage(workspace) => view.manage_workspace(*workspace, w, cx),
             NavigationEvent::BrowseWorkspaces => view.browse_workspaces(w, cx),
+            NavigationEvent::Chats => view.open_workspace_chats(None, w, cx),
             NavigationEvent::MyWork => view.open_my_work(w, cx),
             NavigationEvent::BoardAction { board, action } => {
                 view.board_row_action(*board, *action, w, cx)
@@ -587,6 +623,7 @@ impl Workspace {
             board_state: None,
             board_recovery: None,
             board_integrations: None,
+            chats: chats::Chats::new(window, cx),
             page: Page::Loading,
             message: String::new(),
             pending: false,
@@ -2902,7 +2939,13 @@ impl Workspace {
                 return true;
             }
         }
-        if matches!(self.page, Page::Inbox | Page::Activity) {
+        if matches!(self.page, Page::Chats) && self.dismiss_chat(window, cx) {
+            return true;
+        }
+        if matches!(self.page, Page::Inbox | Page::Activity | Page::Chats) {
+            if matches!(self.page, Page::Chats) && !self.presentation.is_touch() {
+                cx.emit(WorkspaceEvent::BoardChanged(self.destination));
+            }
             let returns_to_item = matches!(self.page, Page::Activity)
                 && self.item_screen.as_ref().is_some_and(|screen| {
                     let screen = screen.read(cx);
@@ -2924,7 +2967,8 @@ impl Workspace {
                 } else {
                     Page::Board
                 };
-            } else if self.presentation.is_touch() && matches!(self.page, Page::Inbox) {
+            } else if self.presentation.is_touch() && matches!(self.page, Page::Inbox | Page::Chats)
+            {
                 // Notifications is a tab, so Back returns to Home rather than
                 // the last board the reader happened to open.
                 self.open_home(cx);
@@ -3684,6 +3728,20 @@ impl Render for Workspace {
                     .min_h_0()
                     .child(self.render_workspace_directory(cx));
             }
+            Page::Chats => {
+                body_owns_scroll = true;
+                body = body
+                    .flex_1()
+                    .min_h_0()
+                    .when(touch, |b| {
+                        b.pt(safe_top).pb(if self.chats.directory() {
+                            px(84.)
+                        } else {
+                            self.safe_bottom
+                        })
+                    })
+                    .child(self.render_chats(cx));
+            }
             Page::MyWork => {
                 body_owns_scroll = true;
                 body = body
@@ -3863,6 +3921,7 @@ impl Render for Workspace {
                 | Page::AppSettings
                 | Page::ManageWorkspace
                 | Page::WorkspaceDirectory
+                | Page::Chats
                 | Page::MyWork
         ) && !(touch && matches!(self.page, Page::Inbox))
         {
@@ -3875,10 +3934,12 @@ impl Render for Workspace {
         let chrome = !touch && !name_only;
         let tab_bar = (touch
             && (matches!(self.page, Page::Home | Page::Inbox)
+                || matches!(self.page, Page::Chats) && self.chats.directory()
                 || matches!(self.page, Page::MyWork) && !self.my_work.read(cx).overlay_open()))
         .then(|| {
             let selected = match self.page {
                 Page::Inbox => ShellTab::Notifications,
+                Page::Chats => ShellTab::Chats,
                 Page::MyWork => ShellTab::MyWork,
                 _ => ShellTab::Home,
             };
@@ -3896,6 +3957,7 @@ impl Render for Workspace {
                                 view.open_inbox(w, cx);
                             }
                         }
+                        ShellTab::Chats => view.open_workspace_chats(None, w, cx),
                         ShellTab::MyWork => view.open_my_work(w, cx),
                     },
                 )),

@@ -43,6 +43,7 @@ pub(crate) enum NavigationEvent {
     Refresh,
     Manage(Uuid),
     BrowseWorkspaces,
+    Chats,
     MyWork,
     BoardAction { board: Uuid, action: BoardRowAction },
     ArchivedBoards,
@@ -446,7 +447,11 @@ impl Navigation {
                             .w_full()
                             .h_12()
                             .px_0()
-                            .disabled(true)
+                            .disabled(self.busy || label != "Chats")
+                            .on_click(cx.listener(|nav, _, _, cx| {
+                                nav.drawer_open = false;
+                                cx.emit(NavigationEvent::Chats);
+                            }))
                             .accessibility_label(label)
                             .child(
                                 div()

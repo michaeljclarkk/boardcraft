@@ -771,6 +771,23 @@ impl BoardTransport for BrowserSessionTransport {
             page.checked(b, i, o)
         })
     }
+    fn post_seen(
+        &self,
+        input: boardcraft_mobile_edit_client::PostSeenRequest,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::PostSeenPage> {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
+            session::navigation_request(
+                &s.binding,
+                "POST",
+                "/navigation/conversations/seen",
+                Some(body),
+                &s.executor,
+            )
+            .await
+        })
+    }
     fn read_linked_update(&self, b: Uuid, i: Uuid, p: Uuid) -> BoardFuture<LinkedUpdate> {
         let s = self.clone();
         Box::pin(async move {
@@ -940,6 +957,81 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
                 "PUT",
                 &format!("/navigation/boards/{board}/integrations"),
                 Some(body),
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn workspace_chats(
+        &self,
+        skip: i32,
+        take: i32,
+        search: String,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<WorkspaceChatPage> {
+        let s = self.clone();
+        Box::pin(async move {
+            let variables = serde_json::json!({"skip": skip, "take": take, "search": search});
+            session::navigation_request(
+                &s.binding,
+                "POST",
+                "/navigation/chats/list",
+                Some(variables.to_string()),
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn workspace_chat(
+        &self,
+        workspace: Uuid,
+        before: Option<i32>,
+        take: i32,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<WorkspaceChatDetail> {
+        let s = self.clone();
+        Box::pin(async move {
+            let variables = serde_json::json!({"workspaceId": workspace, "beforeSequence": before, "take": take});
+            session::navigation_request(
+                &s.binding,
+                "POST",
+                "/navigation/chats/read",
+                Some(variables.to_string()),
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn send_workspace_chat_message(
+        &self,
+        workspace: Uuid,
+        client_id: Uuid,
+        text: String,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<WorkspaceChatMessage> {
+        let s = self.clone();
+        Box::pin(async move {
+            let variables = serde_json::json!({"workspaceId": workspace, "clientMessageId": client_id, "text": text});
+            session::navigation_request(
+                &s.binding,
+                "POST",
+                "/navigation/chats/send",
+                Some(variables.to_string()),
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn delete_workspace_chat_message(
+        &self,
+        workspace: Uuid,
+        message: Uuid,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<WorkspaceChatMessage> {
+        let s = self.clone();
+        Box::pin(async move {
+            let variables = serde_json::json!({"workspaceId": workspace, "messageId": message});
+            session::navigation_request(
+                &s.binding,
+                "POST",
+                "/navigation/chats/delete",
+                Some(variables.to_string()),
                 &s.executor,
             )
             .await

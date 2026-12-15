@@ -14,12 +14,16 @@ mod archive;
 mod automation;
 mod columns;
 mod conversations;
+#[path = "../../board/src/store/conversations/reactions.rs"]
+mod reactions;
+pub use reactions::REACTIONS;
 mod directory;
 mod files;
 pub use conversations::{
     ChangePost, ConversationPage, ConversationPost, LinkedUpdate, MAX_POST_ATTACHMENTS,
     POST_ATTACHMENTS_LIMIT, POST_BODY_LIMIT, POST_PAGE_SIZE, PostAction, PostAttachment,
-    PostContentError, PostMentionTarget, PostReaction, SavePost,
+    PostContentError, PostMentionTarget, PostReaction, PostReader, PostSeenPage, PostSeenRequest,
+    SavePost, WorkspaceChatChannel, WorkspaceChatDetail, WorkspaceChatMessage, WorkspaceChatPage,
 };
 pub mod gql;
 pub use files::{

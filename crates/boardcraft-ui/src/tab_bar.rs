@@ -9,6 +9,7 @@ use std::rc::Rc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShellTab {
     Home,
+    Chats,
     MyWork,
     Notifications,
 }
@@ -64,6 +65,16 @@ impl RenderOnce for ShellTabBar {
                 "mobile-tab-home",
                 "Home",
                 gpui_kit::assets::IconName::House,
+                None,
+                self.on_selected.clone(),
+            ))
+            .child(slot(
+                p,
+                ShellTab::Chats,
+                self.selected,
+                "mobile-tab-chats",
+                "Chats",
+                gpui_kit::assets::IconName::MessageCircle,
                 None,
                 self.on_selected.clone(),
             ))

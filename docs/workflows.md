@@ -2,6 +2,18 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+## 2026-12-15 — Files, Updates and workspace chats
+
+| Workflow | Observed result and limits |
+|---|---|
+| Attachments and preview | Desktop and browser checks passed for upload, download, removal, image, PDF, JSON, CSV, TSV and Markdown display, switching modes and fallback messages. Inline TXT passed. |
+| Rendered copy | The owner verified Ctrl+C in Windows and the browser. In the separate integrated-browser check, selecting a CSV cell and pressing **Copy selection** put both `Riverwalk` and `Café terrace` on the clipboard in separate checks. The simulated Ctrl+C shortcut left the virtual clipboard unchanged. Rendered Markdown and cross-cell selection remain unverified. |
+| Updates and replies | Desktop and browser checks covered create, edit, pin, delete, replies, independent drafts and opening attachments. The integrated browser showed an inline PDF first page and individual JSON, CSV and TSV cards. Ctrl+Enter triggered empty-update validation. Successful keyboard submission with content remains unverified. |
+| Linked updates | A direct browser link opened the target post. Top-level timestamps now target the shared item panel. Verify that gesture on Windows. Open item in new tab still uses the default browser. |
+| Reactions and readers | Like and unlike passed. Hovering Like displayed six quick choices. More reactions opened the catalogue and searching for rocket filtered it to the matching emoji. Seen by showed one reader with a relative timestamp. Switching votes and checking participant counts across accounts remain open. |
+| Workspace chats | The integrated browser filtered the directory to one workspace, opened its chat, copied the matching URL and restored the same conversation after reload. Draft retention, older messages and retry were reported working. A Viewer login returned `canSend = false` for the shared chat. Live delivery, send shortcuts, deletion permissions and the read-only UI still need checks with two accounts. |
+| Platform coverage | Windows desktop, host and browser builds passed. Test compilation encountered existing host fixtures missing `SavedItem.group_id`. No new Android observations. Files and conversations advances from 84% to 90%. Other areas are unchanged. |
+
 ## 2026-12-15 — support board main table
 
 | Check | Result and limits |

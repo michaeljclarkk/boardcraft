@@ -1028,7 +1028,15 @@ impl TextPreview {
                                 .when(!native && index.is_some() && column != 0, |value| {
                                     value.max_h(font_size * 5.6).overflow_hidden()
                                 })
-                                .child(text.clone().test_text(text)),
+                                .child(
+                                    gpui_kit::base::SelectableText::new(
+                                        SharedString::from(format!(
+                                            "file-cell-text-{index:?}-{column}"
+                                        )),
+                                        text.clone(),
+                                    )
+                                    .test_text(text),
+                                ),
                         )
                         .into_any_element()
                 }))
@@ -1119,25 +1127,43 @@ fn paragraph_element(
     paragraph: &Paragraph,
     id: String,
     context: &RenderContext,
-    window: &mut Window,
-    cx: &mut App,
+    _window: &mut Window,
+    _cx: &mut App,
 ) -> AnyElement {
-    let block = BlockNode::Paragraph(paragraph.clone());
-    window.with_text_style(
-        Some(gpui_kit::TextStyleRefinement {
-            color: Some(context.style().foreground()),
-            ..Default::default()
-        }),
-        |window| {
-            block.render_with_id(
-                id,
-                FlowPosition::at(&[&block], 0, true).first(true).last(true),
-                context,
-                window,
-                cx,
-            )
-        },
-    )
+    // The inert projection already flattened links and images into literal
+    // text. Use those same UTF-8 offsets for selection and painted marks.
+    let mut text = String::new();
+    let mut highlights = Vec::new();
+    for node in paragraph.children() {
+        let start = text.len();
+        text.push_str(node.text());
+        for (range, mark) in node.mark_runs() {
+            highlights.push((
+                start + range.start..start + range.end,
+                gpui_kit::HighlightStyle {
+                    font_weight: mark.bold.then_some(FontWeight::BOLD),
+                    font_style: mark.italic.then_some(gpui_kit::FontStyle::Italic),
+                    background_color: mark
+                        .highlight
+                        .or_else(|| mark.code.then(|| context.style().code_background())),
+                    strikethrough: mark.strikethrough.then_some(gpui_kit::StrikethroughStyle {
+                        thickness: px(1.),
+                        color: None,
+                    }),
+                    underline: mark.underline.then_some(gpui_kit::UnderlineStyle {
+                        thickness: px(1.),
+                        color: None,
+                        wavy: false,
+                    }),
+                    ..Default::default()
+                },
+            ));
+        }
+    }
+    gpui_kit::base::SelectableText::new(SharedString::from(id), text.clone())
+        .highlights(highlights)
+        .test_text(text)
+        .into_any_element()
 }
 
 fn markdown_flow(

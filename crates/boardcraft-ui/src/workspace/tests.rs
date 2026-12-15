@@ -1014,7 +1014,7 @@ fn mobile_launch_without_a_destination_opens_home_and_its_tab_bar(cx: &mut TestA
         assert!(window.try_find("mobile-home-name").is_some());
         assert!(window.try_find("mobile-tab-home").is_some());
         assert!(window.try_find("mobile-tab-notifications").is_some());
-        assert!(window.try_find("mobile-tab-chats").is_none());
+        assert!(window.try_find("mobile-tab-chats").is_some());
         assert!(window.try_find("back-to-board").is_none());
         window.click("mobile-tab-notifications", cx);
     })

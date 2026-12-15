@@ -38,6 +38,8 @@ use uuid::Uuid;
 pub(super) mod composer;
 mod display;
 mod editor;
+mod reactions;
+mod seen;
 mod structured;
 use composer::{Mark, MarkKind, Mention};
 
@@ -219,6 +221,7 @@ struct PendingAttachment {
 
 pub(super) enum UpdatesEvent {
     OpenFile(FileEntry),
+    OpenPost(Uuid),
     PostAccepted,
     CloseLinked,
 }
@@ -459,6 +462,14 @@ pub(super) struct Updates {
     mention_query: Option<(usize, String)>,
     mention_index: usize,
     link: Entity<InputState>,
+    reaction_picker: Option<Uuid>,
+    reaction_hover: Option<Uuid>,
+    reaction_leave: Option<Task<()>>,
+    reaction_search: Entity<InputState>,
+    reaction_category: Option<&'static str>,
+    reaction_limit: usize,
+    seen: BTreeMap<Uuid, seen::Receipt>,
+    readers: Option<Uuid>,
     link_range: Option<std::ops::Range<usize>>,
     pending_write: bool,
     rich_mobile: bool,
@@ -472,6 +483,7 @@ pub(super) struct Updates {
     block_geometries: BTreeMap<Uuid, Rc<editor::Geometry>>,
     media_images: BTreeMap<Uuid, Option<(gpui_kit::ImageSource, f32)>>,
     media_tasks: BTreeMap<Uuid, Task<()>>,
+    documents: BTreeMap<Uuid, crate::groups::files::InlineDocument>,
     media_resizing: Option<MediaResize>,
 }
 
@@ -753,6 +765,13 @@ impl Updates {
         controls.insert("new".into(), control);
         drafts.insert("new".into(), draft);
         let link = cx.new(|cx| InputState::new(window, cx).placeholder("https://"));
+        let reaction_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search reactions"));
+        cx.subscribe(&reaction_search, |view, _, _: &InputEvent, cx| {
+            view.reaction_limit = 60;
+            cx.notify();
+        })
+        .detach();
         let owner = cx.weak_entity();
         let paste_context = window.to_async(cx);
         let rich_paste_events = session.subscribe_rich_paste(Rc::new(move |paste| {
@@ -826,6 +845,14 @@ impl Updates {
             mention_query: None,
             mention_index: 0,
             link,
+            reaction_search,
+            reaction_picker: None,
+            reaction_hover: None,
+            reaction_leave: None,
+            reaction_category: None,
+            reaction_limit: 60,
+            seen: BTreeMap::new(),
+            readers: None,
             link_range: None,
             pending_write: false,
             rich_mobile: false,
@@ -839,6 +866,7 @@ impl Updates {
             block_geometries: BTreeMap::new(),
             media_images: BTreeMap::new(),
             media_tasks: BTreeMap::new(),
+            documents: BTreeMap::new(),
             media_resizing: None,
         };
         view
@@ -857,6 +885,7 @@ impl Updates {
             self.picking = false;
             self.media_images.clear();
             self.media_tasks.clear();
+            self.documents.clear();
             self.media_resizing = None;
             self.editor_selection = None;
             self.editor_drag_anchor = None;
@@ -930,6 +959,13 @@ impl Updates {
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.readers.take().is_some()
+            || self.reaction_picker.take().is_some()
+            || self.reaction_hover.take().is_some()
+        {
+            cx.notify();
+            return true;
+        }
         if self.writing || self.pending_rich {
             return true;
         }
@@ -1034,6 +1070,10 @@ impl Updates {
         }
         self.pick = None;
         self.rich_origin = None;
+        self.readers = None;
+        self.reaction_picker = None;
+        self.reaction_hover = None;
+        self.seen.clear();
         self.picking = false;
         self.rich_mobile = false;
         self.thread = None;
@@ -1926,8 +1966,9 @@ impl Updates {
         self.media_images.retain(|id, _| {
             referenced.contains(id) && (staged.contains(id) || accepted.contains(id))
         });
+        self.documents.retain(|id, _| accepted.contains(id));
         self.media_tasks.retain(|id, _| {
-            referenced.contains(id) && (staged.contains(id) || accepted.contains(id))
+            accepted.contains(id) || (referenced.contains(id) && staged.contains(id))
         });
         let wanted = self.journal_wanted();
         {
@@ -3198,21 +3239,24 @@ impl Updates {
 
     fn change(
         &mut self,
-        post: ConversationPost,
+        id: Uuid,
         action: PostAction,
         value: bool,
+        reaction: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.can_write() || self.writing {
             return;
         }
+        self.reaction_picker = None;
+        self.reaction_hover = None;
         let input = ChangePost {
-            id: post.id,
+            id,
             item_revision: self.page.as_ref().unwrap().item_revision,
             action,
             value,
-            reaction: (action == PostAction::React).then(|| "like".into()),
+            reaction,
         };
         self.writing = true;
         self.error = None;
@@ -3261,7 +3305,7 @@ impl Updates {
                                 view.histories.remove(&key);
                             }
                         }
-                        if action == PostAction::Delete && view.thread == Some(post.id) {
+                        if action == PostAction::Delete && view.thread == Some(id) {
                             view.thread = None;
                         }
                         view.page = Some(page);
@@ -3303,7 +3347,7 @@ impl Updates {
                 .ok_text("Delete")
                 .on_ok(move |_, window, cx| {
                     let _ = owner.update(cx, |view, cx| {
-                        view.change(post.clone(), PostAction::Delete, true, window, cx)
+                        view.change(post.id, PostAction::Delete, true, None, window, cx)
                     });
                     true
                 })
@@ -4107,6 +4151,9 @@ impl Updates {
         } else if self.media_tasks.contains_key(&id) {
             media = media.child(Spinner::new());
         }
+        if let Some(file) = accepted.filter(|f| !f.content_type.starts_with("image/")) {
+            media = media.child(self.accepted_document(file, cx));
+        }
         let size = if size == 0 {
             String::new()
         } else if size < 1024 {
@@ -4373,7 +4420,11 @@ impl Updates {
                             view.choose_mention(person.clone(), window, cx);
                             cx.stop_propagation();
                         }
-                    } else if view.rich_presentation() && !action.secondary {
+                    } else if action.secondary {
+                        view.submit(window,cx);
+                        cx.stop_propagation();
+                        window.prevent_default();
+                    } else if view.rich_presentation() {
                         let code = view.drafts.get(&view.editor).and_then(|draft| draft.document.as_ref())
                             .is_some_and(|document| matches!(document.active_node(), structured::Node::Text { tag, .. } if tag == "pre"));
                         if !code {
@@ -4438,6 +4489,14 @@ impl Updates {
                     let normalized_key = event.keystroke.key.to_lowercase();
                     let key = normalized_key.as_str();
                     if key=="enter" && view.native_composing(window,cx) {return;}
+                    if key=="enter" && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+                        && !event.keystroke.modifiers.shift && !event.keystroke.modifiers.alt
+                        && view.mention_query.is_none() && view.link_range.is_none() {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        if !event.is_held { view.submit(window,cx); }
+                        return;
+                    }
                     if view.rich_presentation() && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
                         && matches!(key, "z" | "я" | "y") && view.link_range.is_none() {
                         view.restore_history(key == "y" || event.keystroke.modifiers.shift, window, cx);
@@ -5583,7 +5642,6 @@ impl Updates {
             .iter()
             .find(|reaction| reaction.kind == "like");
         let selected = liked.is_some_and(|reaction| reaction.selected);
-        let count = liked.map_or(0, |reaction| reaction.count);
         let initials = post
             .author_name
             .split_whitespace()
@@ -5620,7 +5678,14 @@ impl Updates {
                         PopupMenuItem::new(if pin { "Unpin" } else { "Pin to top" }).on_click(
                             move |_, window, cx| {
                                 let _ = pin_owner.update(cx, |view, cx| {
-                                    view.change(pin_post.clone(), PostAction::Pin, !pin, window, cx)
+                                    view.change(
+                                        pin_post.id,
+                                        PostAction::Pin,
+                                        !pin,
+                                        None,
+                                        window,
+                                        cx,
+                                    )
                                 });
                             },
                         ),
@@ -5632,7 +5697,6 @@ impl Updates {
                     });
                 }))
             });
-        let like_post = post.clone();
         let reply_post = post.clone();
         let body = div()
             .id(SharedString::from(format!("update-{id}")))
@@ -5718,11 +5782,29 @@ impl Updates {
                                     .text_xs()
                                     .when(self.rich_presentation(), |time| time.text_size(px(13.)))
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "{time}{}{}",
-                                        if post.edited { " · Edited" } else { "" },
-                                        if post.pinned { " · Pinned" } else { "" }
-                                    )),
+                                    .flex()
+                                    .items_baseline()
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("update-time-{id}")))
+                                            .test_support()
+                                            .child(time)
+                                            .when(!is_reply && self.rich_presentation(), |link| {
+                                                link.role(gpui_kit::Role::Link)
+                                                    .aria_label(format!(
+                                                        "Open update from {}",
+                                                        post.created_at
+                                                    ))
+                                                    .cursor_pointer()
+                                                    .hover(|style| style.underline())
+                                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                                        cx.emit(UpdatesEvent::OpenPost(id));
+                                                        cx.stop_propagation();
+                                                    }))
+                                            }),
+                                    )
+                                    .when(post.edited, |row| row.child(" · Edited"))
+                                    .when(post.pinned, |row| row.child(" · Pinned")),
                             ),
                     )
                     .when(post.can_edit, |header| header.child(options)),
@@ -5767,30 +5849,20 @@ impl Updates {
                         .into_any_element()
                 },
             )
-            .children(post.files.iter().map(|file| {
-                let file = file.clone();
-                Button::new(SharedString::from(format!("update-file-{id}-{}", file.id)))
-                    .outline()
-                    .child(paperclip(18.))
-                    .label(file.name.clone())
-                    .accessibility_label(format!("Open attachment {}", file.name))
-                    .on_click(
-                        cx.listener(move |_, _, _, cx| {
-                            cx.emit(UpdatesEvent::OpenFile(file.clone()))
-                        }),
-                    )
-            }))
-            .when(count > 0, |card| {
-                card.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(Icon::new(gpui_kit::assets::IconName::ThumbsUp).size(px(16.)))
-                        .child(count.to_string()),
-                )
+            .children(self.post_attachments(post, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(self.reaction_chips(post, cx))
+                    .child(self.seen_trigger(id, cx)),
+            )
+            .when(self.readers == Some(id), |card| {
+                card.child(self.reader_list(id, cx))
+            })
+            .when(self.reaction_picker == Some(id), |card| {
+                card.child(self.reaction_choices(post, cx))
             })
             .child(
                 div()
@@ -5810,21 +5882,44 @@ impl Updates {
                     .when(self.rich_presentation() && is_reply, |footer| {
                         footer.border_0()
                     })
-                    .child(
-                        Button::new(SharedString::from(format!("update-like-{id}")))
-                            .ghost()
-                            .label(if selected { "Liked" } else { "Like" })
-                            .disabled(disabled)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.change(
-                                    like_post.clone(),
-                                    PostAction::React,
-                                    !selected,
-                                    window,
-                                    cx,
-                                )
-                            })),
-                    )
+                    .when(!post.historical, |footer| {
+                        footer.child(
+                            div()
+                                .id(SharedString::from(format!("like-trigger-{id}")))
+                                .relative()
+                                .when(self.rich_presentation() && !disabled, |el| {
+                                    el.on_hover(cx.listener(move |view, over, _, cx| {
+                                        view.hover_reactions(id, *over, cx)
+                                    }))
+                                    .when(
+                                        self.reaction_hover == Some(id)
+                                            && self.reaction_picker.is_none(),
+                                        |el| el.child(self.quick_reactions(post, cx)),
+                                    )
+                                })
+                                .child(
+                                    Button::new(SharedString::from(format!("update-like-{id}")))
+                                        .ghost()
+                                        .label("Like")
+                                        .selected(selected)
+                                        .disabled(disabled)
+                                        .on_click(cx.listener(move |view, _, window, cx| {
+                                            if !view.rich_presentation() {
+                                                view.toggle_reactions(id, window, cx);
+                                            } else {
+                                                view.change(
+                                                    id,
+                                                    PostAction::React,
+                                                    !selected,
+                                                    Some("like".into()),
+                                                    window,
+                                                    cx,
+                                                )
+                                            }
+                                        })),
+                                ),
+                        )
+                    })
                     .child(
                         Button::new(SharedString::from(format!("update-reply-{id}")))
                             .ghost()
@@ -6345,6 +6440,7 @@ mod tests {
                         edited: false,
                         pinned: false,
                         can_edit: true,
+                        historical: false,
                         reactions: Vec::new(),
                     })
                     .collect::<Vec<_>>();
@@ -6432,6 +6528,7 @@ mod tests {
             edited: false,
             pinned: false,
             can_edit: true,
+            historical: false,
             reactions: Vec::new(),
         };
         cx.update_window(window, |_, window, cx| {
@@ -6808,6 +6905,7 @@ mod tests {
                     edited: false,
                     pinned: false,
                     can_edit: true,
+                    historical: false,
                     reactions: Vec::new(),
                 };
                 let page = view.page.as_mut().unwrap();
@@ -6887,6 +6985,7 @@ mod tests {
                     edited: false,
                     pinned: false,
                     can_edit: true,
+                    historical: false,
                     reactions: Vec::new(),
                 };
                 view.page.as_mut().unwrap().posts = vec![post(a), post(b)];
@@ -7289,6 +7388,7 @@ mod tests {
                     edited: false,
                     pinned: false,
                     can_edit: true,
+                    historical: false,
                     reactions: Vec::new(),
                 };
                 view.page.as_mut().unwrap().posts.push(post.clone());
@@ -8349,6 +8449,7 @@ mod tests {
             edited: false,
             pinned: false,
             can_edit: true,
+            historical: false,
             reactions: Vec::new(),
         };
         cx.update_window(window, |_, window, cx| {
@@ -8539,6 +8640,7 @@ mod tests {
                     edited: false,
                     pinned: false,
                     can_edit: true,
+                    historical: false,
                     reactions: Vec::new(),
                 };
                 view.page.as_mut().unwrap().posts.push(post.clone());
@@ -8619,6 +8721,7 @@ mod tests {
                     edited: false,
                     pinned: false,
                     can_edit: true,
+                    historical: false,
                     reactions: Vec::new(),
                 };
                 view.page.as_mut().unwrap().posts.push(post.clone());

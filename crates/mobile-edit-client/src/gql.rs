@@ -111,6 +111,39 @@ fn build(
             &[],
             Some(json!({ "boardId": board, "id": id, "revision": query.int("revision", 0)? })),
         ),
+        ("POST", ["navigation", "conversations", "seen"]) => call(
+            "postSeen", "mutation",
+            &[("boardId","UUID!"),("itemId","UUID!"),("postId","UUID!"),("offset","Int!"),("mark","Boolean!")],
+            &[],body.cloned(),
+        ),
+        ("POST", ["navigation", "chats", "list"]) => call(
+            "workspaceChats",
+            "query",
+            &[("skip", "Int!"), ("take", "Int!"), ("search", "String")],
+            &[],
+            body.cloned(),
+        ),
+        ("POST", ["navigation", "chats", "read"]) => call(
+            "workspaceChat",
+            "query",
+            &[("workspaceId", "UUID!"), ("beforeSequence", "Int"), ("take", "Int!")],
+            &[],
+            body.cloned(),
+        ),
+        ("POST", ["navigation", "chats", "send"]) => call(
+            "sendWorkspaceChatMessage",
+            "mutation",
+            &[("input", "SendWorkspaceChatMessageInput!")],
+            &[],
+            Some(json!({"input": body})),
+        ),
+        ("POST", ["navigation", "chats", "delete"]) => call(
+            "deleteWorkspaceChatMessage",
+            "mutation",
+            &[("workspaceId", "UUID!"), ("messageId", "UUID!")],
+            &[],
+            body.cloned(),
+        ),
         ("GET", ["navigation", "workspaces", workspace, "details"]) => call(
             "workspaceDetails",
             "query",
@@ -1340,6 +1373,16 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "csvImport" | "csvImports" | "validateItemImport" | "importSpreadsheetItems" => {
             Some(ITEM_IMPORT)
         }
+        "postSeen" => Some("{count readers{personId displayName seenAt} hasMore}"),
+        "workspaceChats" => Some(
+            "{channels{workspaceId name canSend latestMessageText latestMessageAt} hasMore nextSkip}",
+        ),
+        "workspaceChat" => Some(
+            "{channel{workspaceId name canSend latestMessageText latestMessageAt} messages{id workspaceId sequence authorId authorName text createdAt deletedAt canDelete} hasMore nextBeforeSequence}",
+        ),
+        "sendWorkspaceChatMessage" | "deleteWorkspaceChatMessage" => {
+            Some("{id workspaceId sequence authorId authorName text createdAt deletedAt canDelete}")
+        }
         "workspaceDetails" => Some(WORKSPACE_DETAILS),
         "createBoard" => Some("{id workspaceId name}"),
         "home" => Some(HOME),
@@ -1402,10 +1445,10 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "users" => Some("{id username email role active teams}"),
         "boardFileColumn" | "itemFiles" => Some(FILE_PAGE),
         "linkedUpdate" => Some(
-            "{boardId itemId itemRevision targetPostId posts{id parentId authorId authorName body html bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned canEdit reactions{kind count selected}}}",
+            "{boardId itemId itemRevision targetPostId posts{id parentId authorId authorName body html bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned canEdit historical reactions{kind count selected people}}}",
         ),
         "itemConversation" | "saveItemPost" | "changeItemPost" => Some(
-            "{boardId itemId itemRevision totalCount offset hasMore canWrite mentionTargets{id label kind canMention} posts{id parentId authorId authorName body html bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned canEdit reactions{kind count selected}}}",
+            "{boardId itemId itemRevision totalCount offset hasMore canWrite mentionTargets{id label kind canMention} posts{id parentId authorId authorName body html bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned canEdit historical reactions{kind count selected people}}}",
         ),
         "submitBoardForm" => Some(
             "{submissionId boardId viewId itemId formRevision successTitle successMessage submitAgain}",
@@ -1742,6 +1785,9 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
         let data = serde_json::from_str(json).map_err(|_| EditError::Transport)?;
         return Ok((data, Meta::default()));
     }
+    if call.field == "workspaceChat" && payload.is_null() {
+        return Err(EditError::Missing);
+    }
     let search_revision = if matches!(call.field, "board" | "mainTableWindow")
         && (call.variables["filters"].is_object()
             || call
@@ -1768,7 +1814,7 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
     let value = cell_payloads_to_client_wire(graphql_keys_to_snake(value));
     let value = if matches!(
         call.field,
-        "createMyWorkItem" | "visualReport" | "chartReport"
+        "createMyWorkItem" | "visualReport" | "chartReport" | "workspaceChats" | "workspaceChat"
     ) {
         // These DTOs retain `name`; table snapshots project item names to `title`.
         value

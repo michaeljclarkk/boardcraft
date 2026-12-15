@@ -572,6 +572,15 @@ impl ItemScreen {
                     updates::UpdatesEvent::OpenFile(file) => {
                         screen.open_file_preview(file, window, cx)
                     }
+                    updates::UpdatesEvent::OpenPost(post) => {
+                        let focus = ItemPanelFocus {
+                            post_id: Some(*post),
+                            tab: None,
+                        };
+                        screen.focus.focus(window, cx);
+                        screen.open_target(focus, window, cx);
+                        cx.emit(ItemScreenEvent::LocationChanged(focus));
+                    }
                     updates::UpdatesEvent::PostAccepted => {
                         screen.rich_tab = ItemTab::Updates;
                         screen.select_tab(ItemTab::Updates, window, cx);
@@ -3793,6 +3802,7 @@ mod tests {
                         edited: false,
                         pinned: false,
                         can_edit: true,
+                        historical: false,
                         reactions: Vec::new(),
                     });
                 if input.parent_id.is_none() {
@@ -4931,6 +4941,7 @@ mod tests {
             edited: false,
             pinned: false,
             can_edit: true,
+            historical: false,
             reactions: Vec::new(),
         };
         fixture.conversation.borrow_mut().total_count = 101;
@@ -5076,6 +5087,7 @@ mod tests {
             edited: false,
             pinned: false,
             can_edit: true,
+            historical: false,
             reactions: Vec::new(),
         };
         let linked = boardcraft_mobile_edit_client::LinkedUpdate {
@@ -6334,6 +6346,7 @@ mod tests {
                 edited: false,
                 pinned: false,
                 can_edit: true,
+                historical: false,
                 reactions: Vec::new(),
             },
         );
@@ -6582,6 +6595,7 @@ mod tests {
                 edited: false,
                 pinned: false,
                 can_edit: true,
+                historical: false,
                 reactions: Vec::new(),
             },
         );
@@ -6766,6 +6780,7 @@ mod tests {
                 edited: false,
                 pinned: false,
                 can_edit: true,
+                historical: false,
                 reactions: Vec::new(),
             },
         );
@@ -6868,6 +6883,7 @@ mod tests {
                 edited: false,
                 pinned: false,
                 can_edit: true,
+                historical: false,
                 reactions: Vec::new(),
             },
         );
@@ -6949,6 +6965,7 @@ mod tests {
                 edited: false,
                 pinned: false,
                 can_edit: true,
+                historical: false,
                 reactions: Vec::new(),
             },
         );

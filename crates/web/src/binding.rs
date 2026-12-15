@@ -163,6 +163,7 @@ fn draft_key(key: &str) -> Result<(), ()> {
     } else if let Some(suffix) = key
         .strip_prefix("item-import:")
         .or_else(|| key.strip_prefix("item-entry:"))
+        .or_else(|| key.strip_prefix("workspace-chat:"))
         .or_else(|| key.strip_prefix("bulk-status:"))
     {
         (suffix, 2)

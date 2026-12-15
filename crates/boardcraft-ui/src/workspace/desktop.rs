@@ -529,8 +529,13 @@ impl Workspace {
                             .child(label("Explore"))
                             .child(row("desktop-pal", "Pal", IconName::Sparkles).disabled(true))
                             .child(
-                                row("desktop-chats", "Chats", IconName::MessageCircle)
-                                    .disabled(true),
+                                row("desktop-chats", "Chats", IconName::MessageCircle).on_click(
+                                    cx.listener(|view, _, w, cx| {
+                                        view.desktop.account_open = false;
+                                        view.desktop.theme_menu_open = false;
+                                        view.open_workspace_chats(None, w, cx);
+                                    }),
+                                ),
                             )
                             .child(
                                 row("desktop-catch-up", "Catch up", IconName::Inbox).disabled(true),

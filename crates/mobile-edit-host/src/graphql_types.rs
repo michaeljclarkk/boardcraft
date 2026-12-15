@@ -2291,3 +2291,61 @@ pub(crate) struct GqlReorderReceipt {
     pub item_id: Uuid,
     pub board_id: Uuid,
 }
+
+#[derive(GraphQLObject)]
+#[graphql(name = "WorkspaceChatChannel")]
+pub(super) struct ChatChannel {
+    pub workspace_id: Uuid,
+    pub name: String,
+    pub can_send: bool,
+    pub latest_message_text: Option<String>,
+    pub latest_message_at: Option<String>,
+}
+#[derive(GraphQLObject)]
+#[graphql(name = "WorkspaceChatMessage")]
+pub(super) struct ChatMessage {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub sequence: i32,
+    pub author_id: String,
+    pub author_name: String,
+    pub text: String,
+    pub created_at: String,
+    pub deleted_at: Option<String>,
+    pub can_delete: bool,
+}
+#[derive(GraphQLObject)]
+#[graphql(name = "WorkspaceChatPage")]
+pub(super) struct ChatPage {
+    pub channels: Vec<ChatChannel>,
+    pub has_more: bool,
+    pub next_skip: Option<i32>,
+}
+#[derive(GraphQLObject)]
+#[graphql(name = "WorkspaceChatDetail")]
+pub(super) struct ChatDetail {
+    pub channel: ChatChannel,
+    pub messages: Vec<ChatMessage>,
+    pub has_more: bool,
+    pub next_before_sequence: Option<i32>,
+}
+#[derive(GraphQLInputObject)]
+#[graphql(name = "SendWorkspaceChatMessageInput")]
+pub(super) struct ChatSend {
+    pub workspace_id: Uuid,
+    pub client_message_id: Uuid,
+    pub text: String,
+}
+
+#[derive(GraphQLObject)]
+pub(super) struct PostReader {
+    pub person_id: Uuid,
+    pub display_name: String,
+    pub seen_at: String,
+}
+#[derive(GraphQLObject)]
+pub(super) struct PostSeenPage {
+    pub count: i32,
+    pub readers: Vec<PostReader>,
+    pub has_more: bool,
+}

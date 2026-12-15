@@ -16,7 +16,7 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Owner cutoff, 2026-12-14; paused.** The Owner requested stopping implementation here, committing/pushing main and updating verified percentages: Files84%, UI53%, Android44%, overall61%. Native text-preview displays and rendering fixes are verified; rendered selection/Copy, native database/media previews, advanced Updates and workspace chat remain. No automatic continuation until The Owner requests it. The broader100% goal is incomplete. [Checkpoint evidence and limits](docs/workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint).
+**Files and conversations, 2026-12-15 — 90%.** The latest Windows and browser observations supersede the 84% checkpoint. Overall progress rounds to 61%. The next open check is [rendered Markdown and cross-cell selection](docs/roadmap.md#next-task).
 
 **Files and Updates validation, second PC, 2026-12-13.** The current owner goal is verified80%. Checkpoint80888b6 passes80 item and52 Files checks on this PC; matching fixture data are prepared and the dedicated Android APK is installed. The owner opened live reference app and requested the prepared local reference app host be stopped to reduce resources; it is off. Physical Escape stopped Computer Use before live composer/file acceptance, so Files stays70%. [Current observations and setup](docs/workflows.md#2026-12-13--files-and-updates-validation-on-the-second-pc).
 
@@ -31,6 +31,12 @@ Packets 01–57 are the historical port index below; they are reference material
 **Owner acceptance and stop, 2026-12-02.** The Owner personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: the reference mobile app does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+### 2026-12-15 — Files, Updates and workspace chats
+
+Files and conversations rose from 84% to 90%. The owner verified keyboard copy in Windows and the browser, plus inline TXT. The integrated browser displayed the first PDF page, copied selected CSV values with the button, filtered reactions, showed reader details and reopened a workspace chat from its copied URL. Ctrl+Enter reached validation on an empty update. The latest Android changes have no live observations. [Detailed checks and remaining gaps](docs/workflows.md#2026-12-15--files-updates-and-workspace-chats).
+
+Parallel Codex sessions were UI `/root/ui` and cross-platform `/root/cross` for workspace chats, then UI `/root/ui_fixes` and cross-platform `/root/cross_fixes` for inline attachments and linked updates. The integrated browser was unavailable to `/root/browser_verify`, so the main session performed the browser checks.
 
 ### 2026-12-15 — Main table loading rows and alignment
 

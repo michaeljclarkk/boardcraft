@@ -200,6 +200,7 @@ impl Shell {
                     if let Some(view) = &shell.workspace {
                         view.update(cx, |view, cx| match browser_address() {
                             BrowserAddress::MyWork => view.open_my_work(w, cx),
+                            BrowserAddress::Chats(id) => view.open_workspace_chats(id, w, cx),
                             BrowserAddress::Board(board) => {
                                 view.navigate_history(Some(board), w, cx)
                             }
@@ -362,7 +363,7 @@ impl Shell {
             BrowserAddress::Board(board)
             | BrowserAddress::LinkedItem(board, _, _)
             | BrowserAddress::Unavailable(board) => Some(board),
-            BrowserAddress::Home | BrowserAddress::MyWork => None,
+            BrowserAddress::Home | BrowserAddress::MyWork | BrowserAddress::Chats(_) => None,
         };
         let workspace = cx.new(|cx| {
             Workspace::new(
@@ -426,6 +427,10 @@ impl Shell {
                         }
                     }
                     WorkspaceEvent::MyWorkOpened => push_address(MY_WORK_WEB_PATH),
+                    WorkspaceEvent::ChatsOpened(id) => match id {
+                        Some(id) => push_address(&format!("/web/chats/workspaces/{id}")),
+                        None => push_address("/web/chats"),
+                    },
                     WorkspaceEvent::LogOut => shell.logout(w, cx),
                     WorkspaceEvent::SessionRejected => shell.check(w, cx),
                     WorkspaceEvent::OpenWindow(address) => {
@@ -448,6 +453,9 @@ impl Shell {
                 }
             }));
         match address {
+            BrowserAddress::Chats(id) => {
+                workspace.update(cx, |view, cx| view.open_workspace_chats(id, w, cx));
+            }
             BrowserAddress::MyWork => {
                 workspace.update(cx, |view, cx| view.open_my_work(w, cx));
             }
@@ -548,6 +556,7 @@ enum BrowserAddress {
     LinkedItem(BoardDestination, Uuid, ItemPanelFocus),
     Unavailable(BoardDestination),
     MyWork,
+    Chats(Option<Uuid>),
 }
 
 fn browser_address() -> BrowserAddress {
@@ -561,6 +570,15 @@ fn browser_address() -> BrowserAddress {
 }
 
 fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
+    if path == "/web/chats" {
+        return BrowserAddress::Chats(None);
+    }
+    if let Some(id) = path
+        .strip_prefix("/web/chats/workspaces/")
+        .and_then(address_uuid)
+    {
+        return BrowserAddress::Chats(Some(id));
+    }
     if path == MY_WORK_WEB_PATH {
         return BrowserAddress::MyWork;
     }

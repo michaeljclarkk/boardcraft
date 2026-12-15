@@ -22,7 +22,7 @@ use boardcraft_mobile_edit_client::{
     SetColumnState, StatusCell, StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels,
     StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile, UploadItemFile,
     ViewFacets, ViewFacetsQuery, ViewFilters, ViewPrincipal, VisualQuery, VisualReport,
-    WorkspaceDetails,
+    WorkspaceChatDetail, WorkspaceChatMessage, WorkspaceChatPage, WorkspaceDetails,
 };
 use boardcraft_mobile_edit_client::{
     ChangeTimeSession, ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
@@ -598,6 +598,7 @@ impl NativeSessionTransport {
         } else if let Some(suffix) = key
             .strip_prefix("item-import:")
             .or_else(|| key.strip_prefix("item-entry:"))
+            .or_else(|| key.strip_prefix("workspace-chat:"))
             .or_else(|| key.strip_prefix("bulk-status:"))
         {
             (suffix, 2)
@@ -1205,6 +1206,12 @@ impl BoardTransport for NativeSessionTransport {
     ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
         self.request(move |c| c.read_conversation(b, i, o))
     }
+    fn post_seen(
+        &self,
+        input: boardcraft_mobile_edit_client::PostSeenRequest,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::PostSeenPage> {
+        self.request(move |client| client.post_seen(input))
+    }
     fn read_linked_update(
         &self,
         b: Uuid,
@@ -1381,6 +1388,37 @@ impl WorkspaceTransport for NativeSessionTransport {
     }
     fn archived_boards(&self, workspace: Uuid) -> WorkspaceFuture<Vec<BoardRecord>> {
         self.request(move |client| client.archived_boards(workspace))
+    }
+    fn workspace_chats(
+        &self,
+        skip: i32,
+        take: i32,
+        search: String,
+    ) -> WorkspaceFuture<WorkspaceChatPage> {
+        self.request(move |client| client.workspace_chats(skip, take, search))
+    }
+    fn workspace_chat(
+        &self,
+        workspace: Uuid,
+        before: Option<i32>,
+        take: i32,
+    ) -> WorkspaceFuture<WorkspaceChatDetail> {
+        self.request(move |client| client.workspace_chat(workspace, before, take))
+    }
+    fn send_workspace_chat_message(
+        &self,
+        workspace: Uuid,
+        client_id: Uuid,
+        text: String,
+    ) -> WorkspaceFuture<WorkspaceChatMessage> {
+        self.request(move |client| client.send_workspace_chat_message(workspace, client_id, text))
+    }
+    fn delete_workspace_chat_message(
+        &self,
+        workspace: Uuid,
+        message: Uuid,
+    ) -> WorkspaceFuture<WorkspaceChatMessage> {
+        self.request(move |client| client.delete_workspace_chat_message(workspace, message))
     }
     fn workspace_details(&self, workspace: Uuid) -> WorkspaceFuture<WorkspaceDetails> {
         self.request(move |client| client.workspace_details(workspace))

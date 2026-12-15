@@ -1,6 +1,65 @@
-//! Item update and reply contracts shared by every client.
+//! Item update, reply and workspace chat contracts shared by every client.
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostSeenRequest {
+    pub board_id: Uuid,
+    pub item_id: Uuid,
+    pub post_id: Uuid,
+    pub offset: i32,
+    pub mark: bool,
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct PostReader {
+    pub person_id: Uuid,
+    pub display_name: String,
+    pub seen_at: String,
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct PostSeenPage {
+    pub count: i32,
+    pub readers: Vec<PostReader>,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceChatChannel {
+    pub workspace_id: Uuid,
+    pub name: String,
+    pub can_send: bool,
+    pub latest_message_text: Option<String>,
+    pub latest_message_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceChatMessage {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub sequence: i32,
+    pub author_id: String,
+    pub author_name: String,
+    pub text: String,
+    pub created_at: String,
+    pub deleted_at: Option<String>,
+    pub can_delete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceChatPage {
+    pub channels: Vec<WorkspaceChatChannel>,
+    pub has_more: bool,
+    pub next_skip: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceChatDetail {
+    pub channel: WorkspaceChatChannel,
+    pub messages: Vec<WorkspaceChatMessage>,
+    pub has_more: bool,
+    pub next_before_sequence: Option<i32>,
+}
 
 pub const POST_PAGE_SIZE: u32 = 100;
 pub const POST_BODY_LIMIT: usize = 100_000;
@@ -67,6 +126,8 @@ pub struct PostAttachment {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostReaction {
+    #[serde(default)]
+    pub people: Vec<String>,
     pub kind: String,
     pub count: u32,
     pub selected: bool,
@@ -74,6 +135,8 @@ pub struct PostReaction {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationPost {
+    #[serde(default)]
+    pub historical: bool,
     pub id: Uuid,
     pub parent_id: Option<Uuid>,
     pub author_id: Uuid,
@@ -318,6 +381,58 @@ pub struct ChangePost {
 
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
+    pub fn post_seen(&self, request: PostSeenRequest) -> Result<PostSeenPage, crate::EditError> {
+        self.gql_as(
+            "POST",
+            "/navigation/conversations/seen",
+            Some(serde_json::json!(request)),
+        )
+        .map(|(page, _)| page)
+    }
+    pub fn workspace_chats(
+        &self,
+        skip: i32,
+        take: i32,
+        search: String,
+    ) -> Result<WorkspaceChatPage, crate::EditError> {
+        let variables = serde_json::json!({"skip": skip, "take": take, "search": search});
+        self.gql_as("POST", "/navigation/chats/list", Some(variables))
+            .map(|(page, _)| page)
+    }
+
+    pub fn workspace_chat(
+        &self,
+        workspace: Uuid,
+        before: Option<i32>,
+        take: i32,
+    ) -> Result<WorkspaceChatDetail, crate::EditError> {
+        let variables =
+            serde_json::json!({"workspaceId": workspace, "beforeSequence": before, "take": take});
+        self.gql_as("POST", "/navigation/chats/read", Some(variables))
+            .map(|(page, _)| page)
+    }
+
+    pub fn send_workspace_chat_message(
+        &self,
+        workspace: Uuid,
+        client_id: Uuid,
+        text: String,
+    ) -> Result<WorkspaceChatMessage, crate::EditError> {
+        let variables = serde_json::json!({"workspaceId": workspace, "clientMessageId": client_id, "text": text});
+        self.gql_as("POST", "/navigation/chats/send", Some(variables))
+            .map(|(page, _)| page)
+    }
+
+    pub fn delete_workspace_chat_message(
+        &self,
+        workspace: Uuid,
+        message: Uuid,
+    ) -> Result<WorkspaceChatMessage, crate::EditError> {
+        let variables = serde_json::json!({"workspaceId": workspace, "messageId": message});
+        self.gql_as("POST", "/navigation/chats/delete", Some(variables))
+            .map(|(page, _)| page)
+    }
+
     pub fn read_linked_update(
         &self,
         board: Uuid,
@@ -406,6 +521,7 @@ mod tests {
             edited: false,
             pinned: false,
             can_edit: true,
+            historical: false,
             reactions: vec![],
         };
         let mut reply = root.clone();

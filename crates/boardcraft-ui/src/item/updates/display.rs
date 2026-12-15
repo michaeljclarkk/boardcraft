@@ -651,6 +651,31 @@ fn image_markers(source: &str, files: &[FileEntry]) -> Vec<(Range<usize>, FileEn
     images
 }
 
+fn without_attachment_links(source: &str, files: &[FileEntry]) -> String {
+    let mut result = String::new();
+    let mut remaining = source;
+    while let Some(start) = remaining.find("<a ") {
+        result.push_str(&remaining[..start]);
+        remaining = &remaining[start..];
+        let Some(end) = structured::tag_end(remaining) else {
+            break;
+        };
+        let opening = &remaining[..=end];
+        remaining = &remaining[end + 1..];
+        if let Some(id) = composer::attribute(opening, "data-reference-attachment")
+            .and_then(|value| value.parse::<Uuid>().ok())
+            && files.iter().any(|file| file.id == id)
+            && let Some((_, tail)) = remaining.split_once("</a>")
+        {
+            remaining = tail;
+        } else {
+            result.push_str(opening);
+        }
+    }
+    result.push_str(remaining);
+    result
+}
+
 fn native_source(source: &str, files: &[FileEntry]) -> String {
     let images = image_markers(source, files);
     if images.is_empty() {
@@ -733,10 +758,11 @@ impl Updates {
                 .selectable(true)
                 .into_any_element();
         };
+        let source = without_attachment_links(source, &post.files);
         let source = if native {
-            native_source(source, &post.files)
+            native_source(&source, &post.files)
         } else {
-            source.to_owned()
+            source
         };
         let document = structured::Document::new(&source);
         let frame = Rc::new(RefCell::new(None));
@@ -920,6 +946,180 @@ impl Updates {
         }
     }
 
+    pub(super) fn post_attachments(
+        &self,
+        post: &ConversationPost,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let embedded = image_markers(post.html.as_deref().unwrap_or(&post.body), &post.files);
+        let editing = self
+            .drafts
+            .get(&self.editor)
+            .filter(|draft| {
+                self.rich_presentation() && self.expanded && draft.editing && draft.id == post.id
+            })
+            .and_then(|draft| draft.document.as_ref())
+            .map(|document| document.media_ids())
+            .unwrap_or_default();
+        post.files
+            .iter()
+            .filter(|file| !editing.contains(&file.id))
+            .filter(|file| !embedded.iter().any(|(_, image)| image.id == file.id))
+            .map(|file| {
+                if file.content_type.starts_with("image/") {
+                    self.accepted_image(
+                        format!("update-file-{}-{}", post.id, file.id).into(),
+                        "",
+                        file.clone(),
+                        cx,
+                    )
+                } else {
+                    self.accepted_document(file, cx)
+                }
+            })
+            .collect()
+    }
+
+    fn load_document(&mut self, file: FileEntry, window: &mut Window, cx: &mut Context<Self>) {
+        let id = file.id;
+        if self.documents.contains_key(&id)
+            || self.media_tasks.contains_key(&id)
+            || !self.page.as_ref().is_some_and(|page| {
+                page.posts
+                    .iter()
+                    .any(|post| post.files.iter().any(|f| f.id == id))
+            })
+        {
+            return;
+        }
+        let (session, board, item, actor) =
+            (self.session.clone(), self.board, self.item, self.actor);
+        let executor = cx.background_executor().clone();
+        let svg = cx.svg_renderer();
+        self.media_tasks.insert(
+            id,
+            cx.spawn_in(window, async move |owner, cx| {
+                let sample = match crate::session::read_item_file(
+                    &session, board, item, id, &executor,
+                )
+                .await
+                {
+                    Ok(bytes) => {
+                        executor
+                            .spawn(async move {
+                                crate::groups::files::document_sample(&file, bytes, svg)
+                            })
+                            .await
+                    }
+                    Err(_) => crate::groups::files::InlineDocument::Note(
+                        "Preview unavailable. Open the attachment to retry.".into(),
+                    ),
+                };
+                _ = owner.update(cx, |view, cx| {
+                    if view.actor == actor {
+                        view.documents.insert(id, sample);
+                        view.media_tasks.remove(&id);
+                        cx.notify();
+                    }
+                });
+            }),
+        );
+    }
+
+    pub(super) fn accepted_document(&self, file: &FileEntry, cx: &mut Context<Self>) -> AnyElement {
+        use crate::groups::files::{InlineDocument, format_file_size, inline_document};
+        let id = file.id;
+        let mut body = div()
+            .id(SharedString::from(format!("inline-document-{id}")))
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .p_2();
+        let mut hint = "Click to preview".to_owned();
+        match self.documents.get(&id) {
+            Some(InlineDocument::Page(image, count)) => {
+                hint = format!("1 / {count} · Click to preview");
+                body = body.child(
+                    gpui_kit::img(image.clone())
+                        .w_full()
+                        .h(px(295.))
+                        .object_fit(gpui_kit::ObjectFit::Contain),
+                );
+            }
+            Some(InlineDocument::Text(text)) => {
+                let excerpt = text.chars().take(4096).collect::<String>();
+                body = body.child(
+                    div()
+                        .w_full()
+                        .max_h(px(208.))
+                        .overflow_hidden()
+                        .whitespace_normal()
+                        .text_sm()
+                        .child(excerpt),
+                );
+            }
+            Some(InlineDocument::Note(note)) => body = body.child(note.clone()),
+            None if inline_document(file) => {
+                body = body.child(Spinner::new());
+                if !self.media_tasks.contains_key(&id) {
+                    let owner = cx.weak_entity();
+                    let pending = file.clone();
+                    body = body.on_prepaint(move |bounds, w, _| {
+                        let visible = bounds.intersect(&w.content_mask().bounds);
+                        if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
+                            return;
+                        }
+                        let owner = owner.clone();
+                        let file = pending.clone();
+                        w.on_next_frame(move |w, cx| {
+                            _ = owner.update(cx, |view, cx| view.load_document(file, w, cx));
+                        });
+                    });
+                }
+            }
+            None => {}
+        }
+        let file = file.clone();
+        let caption = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(super::paperclip(26.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(file.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{} · {hint}", format_file_size(file.size))),
+                    ),
+            )
+            .child("↗");
+        Button::new(SharedString::from(format!(
+            "update-file-{}-{id}",
+            file.post_id.unwrap_or_default()
+        )))
+        .outline()
+        .h_auto()
+        .w_full()
+        .min_w_0()
+        .accessibility_label(format!("Open attachment {}", file.name))
+        .child(body.child(caption))
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(UpdatesEvent::OpenFile(file.clone()))))
+        .into_any_element()
+    }
+
     fn accepted_image(
         &self,
         key: SharedString,
@@ -1048,6 +1248,7 @@ mod tests {
                             edited: false,
                             pinned: false,
                             can_edit: false,
+                            historical: false,
                             reactions: Vec::new(),
                         },
                     })

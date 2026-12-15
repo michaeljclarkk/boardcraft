@@ -1,6 +1,7 @@
 //! Item updates and direct replies. All operations share the item's write lock.
 pub mod activity;
 pub mod content;
+mod reactions;
 use crate::{BoardId, ItemId};
 use postgres::Transaction;
 use uuid::Uuid;
@@ -40,6 +41,7 @@ pub struct Post {
 }
 #[derive(Clone, Debug)]
 pub struct Reaction {
+    pub people: Vec<String>,
     pub kind: String,
     pub count: u32,
     pub selected: bool,
@@ -230,7 +232,13 @@ fn read_inner(
         AND ($4::uuid IS NULL OR id=ANY($3) OR id=$4)
         ORDER BY COALESCE(parent_id,id),parent_id NULLS FIRST,created_at,id", &[&board.as_uuid(),&item.as_uuid(),&roots,&linked])?;
     let ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
-    let reactions = db.query("SELECT post_id,kind,count(*)::bigint,bool_or(account_id=$2) FROM item_update_reactions WHERE post_id=ANY($1) GROUP BY post_id,kind ORDER BY kind", &[&ids,&actor])?;
+    let reactions = db.query(
+        "SELECT post_id,kind,count(*)::bigint,bool_or(account_id=$2),
+        array_agg(coalesce(a.username,'Unknown user') ORDER BY a.username,account_id)
+        FROM item_update_reactions r LEFT JOIN accounts a ON a.id=r.account_id
+        WHERE post_id=ANY($1) GROUP BY post_id,kind ORDER BY kind",
+        &[&ids, &actor],
+    )?;
     let file_limit = if linked.is_some() { 200_i64 } else { i64::MAX };
     let files = db.query("SELECT id,name,size,content_type,owner_id,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),post_id FROM column_files WHERE board_id=$1 AND item_id=$2 AND post_id=ANY($3) AND NOT deleted ORDER BY created_at,id LIMIT $4", &[&board.as_uuid(),&item.as_uuid(),&ids,&file_limit])?;
     let posts = rows
@@ -271,6 +279,7 @@ fn read_inner(
                         kind: reaction.get(1),
                         count: reaction.get::<_, i64>(2) as u32,
                         selected: reaction.get(3),
+                        people: reaction.get(4),
                     })
                     .collect(),
             }
@@ -712,23 +721,20 @@ pub fn change(
             )?;
         }
         Change::React { kind, value } => {
-            if !matches!(
-                kind.as_str(),
-                "like"
-                    | "love"
-                    | "laugh"
-                    | "wow"
-                    | "sad"
-                    | "angry"
-                    | "celebrate"
-                    | "thumbsup"
-                    | "heart"
-                    | "tada"
-            ) {
+            if !reactions::REACTIONS.iter().any(|entry| entry.0 == kind)
+                && (value
+                    || !matches!(
+                        kind.as_str(),
+                        "love" | "laugh" | "wow" | "sad" | "angry" | "celebrate" | "thumbsup"
+                    ))
+            {
                 return Err(ConversationError::Invalid);
             }
             let changed = if value {
-                db.execute("INSERT INTO item_update_reactions(post_id,account_id,kind) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", &[&id,&actor,&kind])?
+                // The item and post are locked. Switching a vote must also clear
+                // any extra votes retained from older multi-reaction clients.
+                let removed=db.execute("DELETE FROM item_update_reactions WHERE post_id=$1 AND account_id=$2 AND kind<>$3",&[&id,&actor,&kind])?;
+                removed + db.execute("INSERT INTO item_update_reactions(post_id,account_id,kind) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", &[&id,&actor,&kind])?
             } else {
                 db.execute("DELETE FROM item_update_reactions WHERE post_id=$1 AND account_id=$2 AND kind=$3", &[&id,&actor,&kind])?
             };

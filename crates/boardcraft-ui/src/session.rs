@@ -316,6 +316,12 @@ pub trait BoardTransport: AutomationTransport {
     ) -> BoardFuture<boardcraft_mobile_edit_client::CapturedActivityPage> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn post_seen(
+        &self,
+        _: boardcraft_mobile_edit_client::PostSeenRequest,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::PostSeenPage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn read_conversation(
         &self,
         _: Uuid,
@@ -761,11 +767,20 @@ async fn admit_item_write(state: EditState, board: Uuid) -> Result<ItemWritePerm
 }
 
 impl Session {
+    pub(crate) fn post_seen(
+        &self,
+        input: boardcraft_mobile_edit_client::PostSeenRequest,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::PostSeenPage> {
+        self.transport.post_seen(input)
+    }
     pub fn map_report(&self, board: Uuid, view: Uuid, query: MapQuery) -> BoardFuture<MapReport> {
         self.transport.map_report(board, view, query)
     }
     pub fn save_map_view(&self, board: Uuid, input: SaveMapView) -> BoardFuture<SavedView> {
         self.transport.save_map_view(board, input)
+    }
+    pub(crate) fn workspace_chat_link(&self, id: Uuid) -> String {
+        format!("{}/web/chats/workspaces/{id}", self.transport.web_origin())
     }
     pub(crate) fn view_link(&self, board: Uuid, view: Option<Uuid>) -> String {
         format!(
@@ -2292,6 +2307,12 @@ impl BoardTransport for FileFixtureTransport {
         o: u32,
     ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
         self.fallback.read_conversation(b, i, o)
+    }
+    fn post_seen(
+        &self,
+        input: boardcraft_mobile_edit_client::PostSeenRequest,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::PostSeenPage> {
+        self.fallback.post_seen(input)
     }
     fn item_update_email(&self, b: Uuid, i: Uuid) -> BoardFuture<String> {
         self.fallback.item_update_email(b, i)

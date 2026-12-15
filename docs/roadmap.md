@@ -1,14 +1,16 @@
 # Roadmap and next task
 
-Updated 2026-12-14. This file holds the one task to work on next. The delivery order lives in [ROADMAP.md](../ROADMAP.md#delivery-order-owner-direction-2026-11-28), and the dated history lives in its [progress log](../ROADMAP.md#progress-log).
+Updated 2026-12-15. This file holds the one task to work on next. The delivery order lives in [ROADMAP.md](../ROADMAP.md#delivery-order-owner-direction-2026-11-28), and the dated history lives in its [progress log](../ROADMAP.md#progress-log).
 
 **Only job:** a 1:1 Rust port of the whole product's C# and React/TSX surface. Write code, run it, test the UI with Computer Use and GPUI Kit tests. No harnesses, orchestrators, packets or new infrastructure.
 
 ## Next task
 
-**Paused by The Owner, 2026-12-14.** Cut off implementation at the native text-preview checkpoint; commit and push main, and update verified percentages. Files is84%, UI53%, Android44% (overall61%). No automatic continuation. When The Owner resumes Files/Updates toward100%, the remaining same-screen work is rendered CSV/Markdown selection and actual browser Copy, followed by native database/media variants, advanced Updates and workspace chat. The selection-control review remains unapplied and unapproved. [Checkpoint observations and limits](workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint).
+**Files and conversations, 2026-12-15 — 90%.** Verify partial selections in rendered Markdown and selections spanning CSV cells. Compare the pasted text with the highlighted range. The owner verified Ctrl+C in Windows and the browser. Check the same preview on the dedicated Pixel before closing it. [Current evidence](workflows.md#2026-12-15--files-updates-and-workspace-chats).
 
-**Previous Files/Updates direction, 2026-12-13; superseded by the cutoff above.** The owner renewed the whole-area100% goal, supplied both live browser tabs and local sign-in, authorized recovering the dedicated Pixel while the phone is unavailable, and removed the requirement to preserve old posts/images. Terra Medium handled Computer Use. Direct item gallery upload, merged-table rules and native Files presentation were implemented in that run. [Earlier observations and limits](workflows.md#2026-12-13--direct-gallery-merged-tables-and-dedicated-pixel).
+**Previous checkpoint, 2026-12-14.** Native text previews reached 84%. [Earlier observations](workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint).
+
+**Earlier Files and Updates checkpoint, 2026-12-13.** The owner renewed the whole-area100% goal, supplied both live browser tabs and local sign-in, authorized recovering the dedicated Pixel while the phone is unavailable, and removed the requirement to preserve old posts/images. Terra Medium handled Computer Use. Direct item gallery upload, merged-table rules and native Files presentation were implemented in that run. [Earlier observations and limits](workflows.md#2026-12-13--direct-gallery-merged-tables-and-dedicated-pixel).
 
 **Files/Updates small slices, 2026-12-13; 80% unchanged.** Files empty-state layout and the Activity caption gap now pass separate focused tests/builds and Windows/Chrome Computer Use. The Activity notice wording difference is the correct fixture branch, not a missing label. Android remains unobserved because USB is disconnected; keep local Reference/emulator off and preserve The Owner's three posts/images/native Aa. Continue one action at a time: direct gallery upload without a Files column remains the empty-state action gap; table widths/spans, copy variants and advanced Updates still need their own slices. [Latest result](workflows.md#2026-12-13--activity-empty-state-caption-spacing).
 

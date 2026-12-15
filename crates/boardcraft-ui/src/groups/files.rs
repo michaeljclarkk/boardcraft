@@ -659,6 +659,47 @@ fn preview_plan(content_type: &str, name: &str, size: u64) -> LoadPlan {
     }
 }
 
+/// The conversation feed opens the full Files viewer on activation. Only
+/// plain text and a bounded first PDF page need inline document bytes.
+pub(crate) enum InlineDocument {
+    Page(Arc<RenderImage>, usize),
+    Text(String),
+    Note(String),
+}
+
+pub(crate) fn inline_document(file: &FileEntry) -> bool {
+    match preview_plan(&file.content_type, &file.name, file.size) {
+        LoadPlan::Read(PreviewKind::Pdf) => true,
+        LoadPlan::Read(PreviewKind::Text) => {
+            text::format(&file.name, &file.content_type) == text::Format::Plain
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn document_sample(
+    file: &FileEntry,
+    bytes: Vec<u8>,
+    svg: SvgRenderer,
+) -> InlineDocument {
+    match preview_plan(&file.content_type, &file.name, bytes.len() as u64) {
+        LoadPlan::Read(PreviewKind::Pdf) => {
+            match pdf_page_raster(&bytes, 0, 0, "", 900., 850., 2.) {
+                Ok(page) => InlineDocument::Page(page.image, page.page_count),
+                Err(error) => InlineDocument::Note(pdf_message(error).into()),
+            }
+        }
+        LoadPlan::Read(PreviewKind::Text) => {
+            match loaded_preview(PreviewKind::Text, &file.content_type, bytes, svg) {
+                PreviewState::Text(text) => InlineDocument::Text(text),
+                PreviewState::Note(note) => InlineDocument::Note(note),
+                _ => InlineDocument::Note(UNAVAILABLE_NOTE.into()),
+            }
+        }
+        _ => InlineDocument::Note(UNAVAILABLE_NOTE.into()),
+    }
+}
+
 /// Only the gated image types with a local decoder are constructed.
 fn image_format(content_type: &str) -> Option<ImageFormat> {
     match content_type {
@@ -1136,6 +1177,8 @@ pub(crate) struct FilesCell {
     native_safe_bottom: Pixels,
     text_preview: Option<text::TextPreview>,
     text_raw: bool,
+    text_selection: Option<(Uuid, bool, String)>,
+    selection_copied: Option<bool>,
     _text_copy_events: Option<Box<dyn std::any::Any>>,
     pdf_password: Entity<InputState>,
     pdf_search: Entity<InputState>,
@@ -1350,6 +1393,8 @@ impl FilesCell {
             native_safe_bottom: px(0.),
             text_preview: None,
             text_raw: true,
+            text_selection: None,
+            selection_copied: None,
             _text_copy_events: None,
             pdf_password,
             pdf_search,
@@ -1520,6 +1565,8 @@ impl FilesCell {
         self.offset = 0;
         self.preview = None;
         self._text_copy_events = None;
+        self.text_selection = None;
+        self.selection_copied = None;
         self.text_preview = None;
         self.text_raw = true;
         self.error = None;
@@ -1572,6 +1619,8 @@ impl FilesCell {
         self.preview = None;
         self.request = None;
         self._text_copy_events = None;
+        self.text_selection = None;
+        self.selection_copied = None;
         self.text_preview = None;
         self.text_raw = true;
         self.reader = None;
@@ -1899,6 +1948,8 @@ impl FilesCell {
                 })
                 .on_click(cx.listener(move |cell, _, _, cx| {
                     cell.text_raw = is_raw;
+                    cell.text_selection = None;
+                    cell.selection_copied = None;
                     cx.notify();
                 }))
         };
@@ -1918,6 +1969,23 @@ impl FilesCell {
         )
     }
 
+    fn copy_text_selection(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(preview) = &self.preview else { return };
+        let selection = (preview.file.id, self.text_raw, text);
+        let write = self.binding.copy_text_to_clipboard(selection.2.clone(), cx);
+        self.text_selection = Some(selection.clone());
+        cx.spawn(async move |owner, cx| {
+            let copied = write.await;
+            _ = owner.update(cx, |cell, cx| {
+                if cell.text_selection.as_ref() == Some(&selection) {
+                    cell.selection_copied = Some(copied);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn text_body(&self, source: &str, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let notice = self
             .text_preview
@@ -1931,6 +1999,26 @@ impl FilesCell {
         div()
             .id("column-file-preview-text")
             .test_support()
+            .track_focus(&self.pdf_focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|cell, _, w, cx| cell.pdf_focus.focus(w, cx)),
+            )
+            .capture_key_down(cx.listener(|cell, event: &KeyDownEvent, w, cx| {
+                let key = &event.keystroke;
+                if key.key.eq_ignore_ascii_case("c")
+                    && (key.modifiers.control || key.modifiers.platform)
+                    && !key.modifiers.alt
+                    && !key.modifiers.shift
+                {
+                    let text = gpui_kit::base::TextSelection::selected_text(w, cx);
+                    if !text.is_empty() {
+                        cell.copy_text_selection(text, cx);
+                        w.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }
+            }))
             .w_full()
             .min_w_0()
             .when(self.standalone, |body| body.h_full().min_h_0())
@@ -1939,7 +2027,35 @@ impl FilesCell {
             })
             .flex()
             .flex_col()
-            .children(self.text_modes(false, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .children(self.text_modes(false, cx))
+                    .when_some(
+                        self.text_selection.as_ref().filter(|(id, raw, _)| {
+                            self.preview.as_ref().is_some_and(|p| p.file.id == *id)
+                                && self.text_raw == *raw
+                        }),
+                        |row, _| {
+                            row.child(
+                                Button::new("preview-copy-selection")
+                                    .small()
+                                    .label(match self.selection_copied {
+                                        Some(true) => "Copied",
+                                        Some(false) => "Retry copy",
+                                        None => "Copy selection",
+                                    })
+                                    .on_click(cx.listener(|cell, _, _, cx| {
+                                        if let Some((_, _, text)) = &cell.text_selection {
+                                            cell.copy_text_selection(text.clone(), cx);
+                                        }
+                                    })),
+                            )
+                        },
+                    ),
+            )
             .when(!notice.is_empty(), |body| {
                 body.child(
                     div()
@@ -1957,6 +2073,19 @@ impl FilesCell {
             .child(
                 div()
                     .id("file-text-body-scroll")
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|cell, _, w, cx| {
+                            let text = gpui_kit::base::TextSelection::selected_text(w, cx);
+                            cell.text_selection = cell
+                                .preview
+                                .as_ref()
+                                .filter(|_| !text.is_empty())
+                                .map(|preview| (preview.file.id, cell.text_raw, text));
+                            cell.selection_copied = None;
+                            cx.notify();
+                        }),
+                    )
                     .flex_1()
                     .min_h_0()
                     .w_full()
@@ -2354,6 +2483,8 @@ impl FilesCell {
                         cell.pending_preview = None;
                         cell.preview = None;
                         cell._text_copy_events = None;
+                        cell.text_selection = None;
+                        cell.selection_copied = None;
                         cell.text_preview = None;
                         cell.text_raw = true;
                         cell.zoom = 1.;
@@ -2397,6 +2528,8 @@ impl FilesCell {
         }
         if !self.standalone && self.preview.take().is_some() {
             self._text_copy_events = None;
+            self.text_selection = None;
+            self.selection_copied = None;
             self.text_preview = None;
             self.text_raw = true;
             self.video_request = None;
@@ -2418,6 +2551,8 @@ impl FilesCell {
         self.preview = None;
         self.reader = None;
         self._text_copy_events = None;
+        self.text_selection = None;
+        self.selection_copied = None;
         self.text_preview = None;
         self.text_raw = true;
         self.reset_video_surfaces();
@@ -2775,6 +2910,8 @@ impl FilesCell {
         self.native_opening = false;
         self.native_open_leases.clear();
         self.native_fallback.clear();
+        self.text_selection = None;
+        self.selection_copied = None;
         self.text_preview = None;
         self.text_raw = true;
         self.audio_scrub = false;
@@ -4889,6 +5026,8 @@ impl FilesCell {
                                 .on_click(cx.listener(|cell, _, w, cx| {
                                     cell.preview = None;
                                     cell._text_copy_events = None;
+                                    cell.text_selection = None;
+                                    cell.selection_copied = None;
                                     cell.text_preview = None;
                                     cell.text_raw = true;
                                     cell.error = None;

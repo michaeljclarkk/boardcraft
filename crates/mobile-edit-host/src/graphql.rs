@@ -41,12 +41,14 @@ use graphql_types::*;
 
 #[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
 struct GqlConversationReaction {
+    people: Vec<String>,
     kind: String,
     count: i32,
     selected: bool,
 }
 #[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
 struct GqlConversationPost {
+    historical: bool,
     id: Uuid,
     parent_id: Option<Uuid>,
     author_id: Uuid,
@@ -1530,6 +1532,49 @@ impl Query {
         Ok(records.iter().map(GqlMondayImportRecord::from).collect())
     }
 
+    fn workspace_chats(
+        context: &GraphqlContext,
+        skip: i32,
+        take: i32,
+        search: Option<String>,
+    ) -> FieldResult<ChatPage> {
+        context.with_chat(false, |tx, account| {
+            let mut channels = chat_channels(
+                tx,
+                account,
+                None,
+                skip,
+                take,
+                search.as_deref().unwrap_or(""),
+            )?;
+            let has_more = channels.len() > take as usize;
+            channels.truncate(take as usize);
+            Ok(ChatPage {
+                channels,
+                has_more,
+                next_skip: has_more.then_some(skip + take),
+            })
+        })
+    }
+    fn workspace_chat(
+        context: &GraphqlContext,
+        workspace_id: Uuid,
+        before_sequence: Option<i32>,
+        take: i32,
+    ) -> FieldResult<Option<ChatDetail>> {
+        if !(1..=100).contains(&take) || before_sequence.is_some_and(|s| s <= 0) {
+            return Err(bad_input());
+        }
+        context.with_chat(false,|tx,account|{
+            let Some(channel)=chat_channels(tx,account,Some(workspace_id),0,1,"")?.pop() else {return Ok(None)};
+            let sql=format!("SELECT {CHAT_FIELDS} FROM workspace_chat_messages WHERE workspace_id=$1 AND ($2::int IS NULL OR sequence<$2) ORDER BY sequence DESC LIMIT $3");
+            let mut messages:Vec<_>=tx.query(&sql,&[&workspace_id,&before_sequence,&i64::from(take+1)]).map_err(|_|internal())?.into_iter().map(|row|chat_message(row,account)).collect();
+            let has_more=messages.len()>take as usize;
+            messages.truncate(take as usize);
+            messages.reverse();
+            Ok(Some(ChatDetail{channel,next_before_sequence:has_more.then(||messages[0].sequence),messages,has_more}))
+        })
+    }
     fn pal_chat(context: &GraphqlContext, chat_id: Uuid) -> FieldResult<GqlPalChat> {
         let mut db = context.db.lock().map_err(|_| internal())?;
         let chat = pal::read_chat(&mut *db, context.account.id, chat_id).map_err(pal_error)?;
@@ -1721,6 +1766,90 @@ struct Mutation;
 
 #[graphql_object(context = GraphqlContext)]
 impl Mutation {
+    // A personal receipt does not edit the item or require edit access.
+    fn post_seen(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        post_id: Uuid,
+        offset: i32,
+        mark: bool,
+    ) -> FieldResult<PostSeenPage> {
+        let board = BoardId::new(board_id).ok_or_else(bad_input)?;
+        if !(0..=100000).contains(&offset) {
+            return Err(bad_input());
+        }
+        context.with_chat(false, |tx,account|{
+            access::authorize(tx,account,board,access::Operation::SelectedRead)
+                .map_err(|s|status_error(s.into()))?;
+            tx.query_opt("SELECT u.id FROM item_updates u
+                JOIN board_items i ON (i.board_id,i.id)=(u.board_id,u.item_id)
+                JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+                WHERE u.board_id=$1 AND u.item_id=$2 AND u.id=$3 AND NOT u.deleted AND i.state=0 AND g.active
+                AND (i.parent_item_id IS NULL OR EXISTS(SELECT 1 FROM board_items p
+                JOIN board_groups pg ON (pg.board_id,pg.id)=(p.board_id,p.group_id)
+                WHERE p.board_id=i.board_id AND p.id=i.parent_item_id AND p.state=0 AND pg.active FOR SHARE))
+                FOR SHARE OF u,i,g",&[&board_id,&item_id,&post_id])
+                .map_err(|_|internal())?.ok_or_else(||status_error(ApiError::Status(404)))?;
+            if mark {
+                tx.execute("INSERT INTO item_update_seen(post_id,person_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                    &[&post_id,&account.id]).map_err(|_|internal())?;
+            }
+            let count=tx.query_one("SELECT count(*)::int FROM item_update_seen WHERE post_id=$1",&[&post_id]).map_err(|_|internal())?.get(0);
+            let readers=tx.query("SELECT person_id,a.username,to_char(seen_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+                FROM item_update_seen s JOIN accounts a ON a.id=s.person_id
+                WHERE post_id=$1 ORDER BY seen_at,person_id LIMIT 50 OFFSET $2",&[&post_id,&i64::from(offset)])
+                .map_err(|_|internal())?.into_iter().map(|row|PostReader{person_id:row.get(0),display_name:row.get(1),seen_at:row.get(2)}).collect();
+            Ok(PostSeenPage{count,readers,has_more:offset+50<count})
+        })
+    }
+    fn send_workspace_chat_message(
+        context: &GraphqlContext,
+        input: ChatSend,
+    ) -> FieldResult<ChatMessage> {
+        use sha2::{Digest, Sha256};
+        let ChatSend {
+            workspace_id,
+            client_message_id: id,
+            text,
+        } = input;
+        if workspace_id.is_nil()
+            || id.is_nil()
+            || text.trim().is_empty()
+            || text.contains('\0')
+            || text.encode_utf16().count() > 10000
+        {
+            return Err(bad_input());
+        }
+        context.with_chat(true,|tx,account|{
+            let key=format!("workspace-chat-message:{}",id.simple());
+            tx.query_one("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",&[&key]).map_err(|_|internal())?;
+            lock_chat(tx,account,workspace_id)?;
+            let hash=Sha256::digest(text.as_bytes()).to_vec();
+            let lookup=format!("SELECT {CHAT_FIELDS},content_hash FROM workspace_chat_messages WHERE id=$1");
+            if let Some(row)=tx.query_opt(&lookup,&[&id]).map_err(|_|internal())?{
+                if row.get::<_,Uuid>(1)!=workspace_id || row.get::<_,Uuid>(3)!=account.id || row.get::<_,Vec<u8>>(8)!=hash{return Err(status_error(ApiError::Status(409)))}
+                return Ok(chat_message(row,account))
+            }
+            let sql=format!("INSERT INTO workspace_chat_messages(id,workspace_id,sequence,author_id,author_name,body,content_hash)
+                VALUES($1,$2,(SELECT COALESCE(max(sequence),0)+1 FROM workspace_chat_messages WHERE workspace_id=$2),
+                    $3,(SELECT username FROM accounts WHERE id=$3),$4,$5) RETURNING {CHAT_FIELDS}");
+            Ok(chat_message(tx.query_one(&sql,&[&id,&workspace_id,&account.id,&text,&hash]).map_err(|_|internal())?,account))
+        })
+    }
+    fn delete_workspace_chat_message(
+        context: &GraphqlContext,
+        workspace_id: Uuid,
+        message_id: Uuid,
+    ) -> FieldResult<ChatMessage> {
+        context.with_chat(true,|tx,account|{
+            lock_chat(tx,account,workspace_id)?;
+            let author:Uuid=tx.query_opt("SELECT author_id FROM workspace_chat_messages WHERE id=$1 AND workspace_id=$2",&[&message_id,&workspace_id]).map_err(|_|internal())?.ok_or_else(||status_error(ApiError::Status(404)))?.get(0);
+            if author!=account.id && account.role!=boardcraft_account::Role::Owner{return Err(status_error(ApiError::Status(403)))}
+            let sql=format!("UPDATE workspace_chat_messages SET body='',deleted_at=coalesce(deleted_at,clock_timestamp()) WHERE id=$1 AND workspace_id=$2 RETURNING {CHAT_FIELDS}");
+            Ok(chat_message(tx.query_one(&sql,&[&message_id,&workspace_id]).map_err(|_|internal())?,account))
+        })
+    }
     fn create_board(
         context: &GraphqlContext,
         input: GqlCreateBoard,
@@ -3339,4 +3468,110 @@ mod map_admission_tests {
             }
         }
     }
+}
+
+impl GraphqlContext {
+    fn with_chat<T>(
+        &self,
+        write: bool,
+        operation: impl FnOnce(&mut Transaction<'_>, &Account) -> FieldResult<T>,
+    ) -> FieldResult<T> {
+        if self.mode == Mode::Scoped {
+            return Err(status_error(ApiError::Status(404)));
+        }
+        let mut db = self.db.lock().map_err(|_| internal())?;
+        let mut tx = db
+            .build_transaction()
+            .isolation_level(if write {
+                postgres::IsolationLevel::ReadCommitted
+            } else {
+                postgres::IsolationLevel::RepeatableRead
+            })
+            .start()
+            .map_err(|_| internal())?;
+        let account = self
+            .actor
+            .resolve(&mut tx)
+            .map_err(|s| status_error(s.into()))?;
+        if write && account.role.is_read_only() {
+            return Err(status_error(ApiError::Status(403)));
+        }
+        let result = operation(&mut tx, &account)?;
+        tx.commit().map_err(|_| internal())?;
+        Ok(result)
+    }
+}
+
+fn chat_channels(
+    tx: &mut Transaction<'_>,
+    account: &Account,
+    workspace: Option<Uuid>,
+    skip: i32,
+    take: i32,
+    search: &str,
+) -> FieldResult<Vec<ChatChannel>> {
+    if !(1..=100).contains(&take)
+        || !(0..=100000).contains(&skip)
+        || search.encode_utf16().count() > 160
+        || search.contains('\0')
+    {
+        return Err(bad_input());
+    }
+    let sql=format!("SELECT w.id,w.name,left(m.body,160),to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+        FROM workspaces w LEFT JOIN LATERAL (
+            SELECT body,created_at FROM workspace_chat_messages WHERE workspace_id=w.id AND deleted_at IS NULL ORDER BY sequence DESC LIMIT 1
+        ) m ON true WHERE {} AND ($2::uuid IS NULL OR w.id=$2) AND strpos(lower(w.name),lower($3))>0
+        ORDER BY w.position,w.id LIMIT $4 OFFSET $5", access::workspace_visible(""));
+    Ok(tx
+        .query(
+            &sql,
+            &[
+                &account.id,
+                &workspace,
+                &search.trim(),
+                &i64::from(take + 1),
+                &i64::from(skip),
+            ],
+        )
+        .map_err(|_| internal())?
+        .into_iter()
+        .map(|r| ChatChannel {
+            workspace_id: r.get(0),
+            name: r.get(1),
+            can_send: !account.role.is_read_only(),
+            latest_message_text: r.get(2),
+            latest_message_at: r.get(3),
+        })
+        .collect())
+}
+
+const CHAT_FIELDS: &str = "id,workspace_id,sequence,author_id,author_name,body,
+    to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
+    to_char(deleted_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')";
+fn chat_message(r: postgres::Row, account: &Account) -> ChatMessage {
+    let author: Uuid = r.get(3);
+    let deleted_at: Option<String> = r.get(7);
+    ChatMessage {
+        id: r.get(0),
+        workspace_id: r.get(1),
+        sequence: r.get(2),
+        author_id: author.to_string(),
+        author_name: r.get(4),
+        text: r.get(5),
+        created_at: r.get(6),
+        can_delete: deleted_at.is_none()
+            && !account.role.is_read_only()
+            && (account.role == boardcraft_account::Role::Owner || author == account.id),
+        deleted_at,
+    }
+}
+fn lock_chat(tx: &mut Transaction<'_>, account: &Account, workspace: Uuid) -> FieldResult<()> {
+    let sql = format!(
+        "SELECT w.id FROM workspaces w WHERE w.id=$2 AND {} FOR UPDATE OF w",
+        access::workspace_visible("FOR SHARE")
+    );
+    tx.query_opt(&sql, &[&account.id, &workspace])
+        .map_err(|_| internal())?
+        .ok_or_else(|| status_error(ApiError::Status(404)))?;
+    Ok(())
 }

@@ -524,7 +524,9 @@ impl Connected {
                     WorkspaceEvent::LinkedItemChanged { destination, .. } => {
                         view.destination = Some(*destination);
                     }
-                    WorkspaceEvent::MyWorkOpened => view.destination = None,
+                    WorkspaceEvent::MyWorkOpened | WorkspaceEvent::ChatsOpened(_) => {
+                        view.destination = None
+                    }
                     WorkspaceEvent::OpenWindow(address) => {
                         if let Some(id) = address
                             .rsplit('/')

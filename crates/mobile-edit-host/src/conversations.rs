@@ -216,6 +216,7 @@ fn present_posts(
     Ok(posts
         .into_iter()
         .map(|post| ConversationPost {
+            historical: post.historical,
             id: post.id,
             parent_id: post.parent_id,
             author_id: post.author_id,
@@ -241,6 +242,7 @@ fn present_posts(
                 .reactions
                 .into_iter()
                 .map(|reaction| PostReaction {
+                    people: reaction.people,
                     kind: reaction.kind,
                     count: reaction.count,
                     selected: reaction.selected,
