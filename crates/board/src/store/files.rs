@@ -241,7 +241,7 @@ fn sanitized_name(name: &str) -> Result<String, FileError> {
     Ok(name)
 }
 
-pub(crate) fn prepare_form_file(id: Uuid, name: &str, content: &[u8]) -> Result<String, FileError> {
+pub fn prepare_form_file(id: Uuid, name: &str, content: &[u8]) -> Result<String, FileError> {
     if id.is_nil() || content.is_empty() || content.len() > MAXIMUM_BYTES {
         return Err(FileError::Invalid);
     }
@@ -512,7 +512,7 @@ fn advance(
     Ok(())
 }
 
-pub(crate) fn content_type(bytes: &[u8]) -> &'static str {
+pub fn content_type(bytes: &[u8]) -> &'static str {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "image/png"
     } else if bytes.starts_with(b"\xff\xd8\xff") {

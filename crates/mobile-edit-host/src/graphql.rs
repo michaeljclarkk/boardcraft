@@ -2411,6 +2411,22 @@ impl Mutation {
             return Err(bad_input());
         }
         let board = scheduled_item_board(context, input.item_id)?;
+        let attachments = input
+            .attachments
+            .iter()
+            .map(|file| {
+                let content = file
+                    .content
+                    .iter()
+                    .map(|byte| u8::try_from(*byte).map_err(|_| bad_input()))
+                    .collect::<FieldResult<Vec<_>>>()?;
+                Ok(serde_json::json!({
+                    "id": file.id,
+                    "name": file.name,
+                    "content": content,
+                }))
+            })
+            .collect::<FieldResult<Vec<_>>>()?;
         let body = serde_json::json!({
             "id": input.id,
             "parent_id": input.parent_id,
@@ -2418,6 +2434,7 @@ impl Mutation {
             "html": input.html,
             "format": input.format.unwrap_or_else(|| "html".into()),
             "scheduled_at": input.scheduled_at,
+            "attachments": attachments,
         });
         payload(context.call(
             Method::Post,
@@ -3069,6 +3086,8 @@ struct GqlScheduledPost {
     attempts: i32,
     automatic_attempts: i32,
     error: Option<String>,
+    #[serde(default)]
+    files: Vec<GqlFileEntry>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
@@ -3087,6 +3106,15 @@ struct GqlSchedulePostInput {
     html: String,
     format: Option<String>,
     scheduled_at: String,
+    #[serde(default)]
+    attachments: Vec<GqlScheduledAttachment>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, juniper::GraphQLInputObject)]
+struct GqlScheduledAttachment {
+    id: Uuid,
+    name: String,
+    content: Vec<i32>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, juniper::GraphQLInputObject)]
@@ -3536,7 +3564,7 @@ fn is_composer_request(request: &GraphQLRequest<DefaultScalarValue>, schema: &Sc
         return false;
     };
     operation.item.operation_type == OperationType::Mutation
-        && field.item.name.item == "saveItemPost"
+        && matches!(field.item.name.item, "saveItemPost" | "schedulePost")
 }
 
 fn is_large_map_request(request: &GraphQLRequest<DefaultScalarValue>, schema: &Schema) -> bool {

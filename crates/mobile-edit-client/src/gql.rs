@@ -542,6 +542,7 @@ fn build(
                     "html": body.get("html").cloned().ok_or(EditError::InvalidDraft)?,
                     "format": body.get("format").cloned().unwrap_or(json!("html")),
                     "scheduledAt": body.get("scheduled_at").cloned().ok_or(EditError::InvalidDraft)?,
+                    "attachments": body.get("attachments").cloned().unwrap_or_else(|| json!([])),
                 }})),
             )
         }
@@ -1534,14 +1535,14 @@ fn selection_for(field: &str) -> Option<&'static str> {
             "{boardId itemId itemRevision rootId replyCount offset hasMore posts{id parentId authorId authorName body html bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned replyCount canEdit historical reactions{kind count selected people}}}",
         ),
         "scheduledPosts" => Some(
-            "{posts{id itemId parentId authorId html bodySource bodyFormat scheduledAt state revision createdAt publishedAt nextAttemptAt attempts automaticAttempts error} hasMore}",
+            "{posts{id itemId parentId authorId html bodySource bodyFormat scheduledAt state revision createdAt publishedAt nextAttemptAt attempts automaticAttempts error files{id name size contentType ownerId createdAt postId canRemove}} hasMore}",
         ),
         "schedulePost"
         | "cancelScheduledPost"
         | "retryScheduledPost"
         | "editScheduledPost"
         | "publishScheduledPost" => Some(
-            "{id itemId parentId authorId html bodySource bodyFormat scheduledAt state revision createdAt publishedAt nextAttemptAt attempts automaticAttempts error}",
+            "{id itemId parentId authorId html bodySource bodyFormat scheduledAt state revision createdAt publishedAt nextAttemptAt attempts automaticAttempts error files{id name size contentType ownerId createdAt postId canRemove}}",
         ),
         "submitBoardForm" => Some(
             "{submissionId boardId viewId itemId formRevision successTitle successMessage submitAgain}",
@@ -3201,6 +3202,11 @@ mod tests {
             html: "<p>Hi</p>".into(),
             format: "html".into(),
             scheduled_at: "2026-12-17T00:00:00Z".into(),
+            attachments: vec![crate::PostAttachment {
+                id: Uuid::from_u128(925),
+                name: "photo.png".into(),
+                content: vec![1, 2, 3],
+            }],
         };
         let body = serde_json::to_value(&input).unwrap();
         let call = translate(
@@ -3215,6 +3221,14 @@ mod tests {
         assert_eq!(
             call.variables["input"]["scheduledAt"],
             json!(input.scheduled_at)
+        );
+        assert_eq!(
+            call.variables["input"]["attachments"][0]["name"],
+            "photo.png"
+        );
+        assert_eq!(
+            call.variables["input"]["attachments"][0]["content"],
+            json!([1, 2, 3])
         );
         let response = json!({"data":{"schedulePost":post_json.clone()}});
         let (post, _) = decode::<ScheduledPost>(&call, &response).unwrap();

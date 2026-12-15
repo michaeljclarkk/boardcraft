@@ -16,7 +16,7 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Files and conversations, 2026-12-16 — 93%.** The latest Windows/browser/Pixel observations supersede the 84% checkpoint. Overall progress rounds to 62%. Bounded reply paging, scheduled-update management, live chat polling, Viewer read-only presentation, row update-count badges and selection copy are observed across the current builds; the remaining area gaps stay open. [Current detail](docs/roadmap.md#next-task).
+**Files and conversations, 2026-12-16 — 94%.** The latest Windows/browser/Pixel observations supersede the 84% checkpoint. Overall progress rounds to 62%. Bounded reply paging, scheduled management and composer scheduling, live chat polling, Viewer read-only presentation, row update-count badges and selection copy are observed across the current builds; the remaining area gaps stay open. [Current detail](docs/roadmap.md#next-task).
 
 **Files and Updates validation, second PC, 2026-12-13.** The current owner goal is verified80%. Checkpoint80888b6 passes80 item and52 Files checks on this PC; matching fixture data are prepared and the dedicated Android APK is installed. The owner opened live reference app and requested the prepared local reference app host be stopped to reduce resources; it is off. Physical Escape stopped Computer Use before live composer/file acceptance, so Files stays70%. [Current observations and setup](docs/workflows.md#2026-12-13--files-and-updates-validation-on-the-second-pc).
 
@@ -31,6 +31,10 @@ Packets 01–57 are the historical port index below; they are reference material
 **Owner acceptance and stop, 2026-12-02.** The Owner personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: the reference mobile app does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+### 2026-12-16 — Scheduled authoring and attachments
+
+The shared composer now schedules updates/replies through a visible chevron menu with Tomorrow/Monday local-09:00 presets, custom RFC3339 time, scheduled-mode labeling, Change time/Send now instead, draft/format/attachment/time retention on failure, accepted notice and See scheduled updates routing. One scheduled attachment is validated, stored, preserved through edit/retry and published into real item files; lifecycle mutations now bump item revisions once and failures/legacy paths update revisions correctly. Five composer GPUI tests, six scheduled-view tests, two client tests, two PostgreSQL scheduled integration tests and three publisher unit tests pass; workspace all-targets check passes. Live Chrome custom time, Windows tomorrow preset and Pixel plain-composer menu all created pending rows shown together in the shared Scheduled list; temporary rows were removed. The live miss of the clipped text-glyph schedule trigger was fixed with the bundled chevron icon and all clients were rebuilt/reinstalled. Files **93→94%**, UI **56→57%**, Android **47→48%**; overall remains **62%**. Built-in subagents `files-ui` and `files-platform` ran concurrently. Scheduled content editing UI and live attachment UI verification remain open. [Evidence](docs/workflows.md#2026-12-16--scheduled-authoring-and-attachments).
 
 ### 2026-12-16 — Scheduled updates management
 

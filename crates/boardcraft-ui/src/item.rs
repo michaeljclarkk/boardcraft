@@ -593,6 +593,14 @@ impl ItemScreen {
                         screen.rich_tab = ItemTab::Updates;
                         screen.select_tab(ItemTab::Updates, window, cx);
                     }
+                    updates::UpdatesEvent::PostScheduled => {
+                        screen
+                            .scheduled
+                            .update(cx, |scheduled, cx| scheduled.refresh(window, cx));
+                    }
+                    updates::UpdatesEvent::OpenScheduled => {
+                        screen.choose_panel_tab(ItemTab::Scheduled, window, cx);
+                    }
                     updates::UpdatesEvent::CloseLinked => screen.close_linked_update(window, cx),
                 },
             );

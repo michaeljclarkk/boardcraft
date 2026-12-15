@@ -4,6 +4,7 @@ use boardcraft_mobile_edit_client::{
     ChangePost, ConversationPage, ConversationPost, DirectoryUser, EditError, FileEntry,
     LinkedUpdate, MAX_POST_ATTACHMENTS, MAXIMUM_FILE_BYTES, POST_ATTACHMENTS_LIMIT,
     POST_BODY_LIMIT, POST_PAGE_SIZE, PostAction, PostAttachment, PostMentionTarget, SavePost,
+    SchedulePostInput,
 };
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -72,6 +73,70 @@ pub(super) fn post_text_style(native: bool, cx: &gpui_kit::App) -> TextViewStyle
 
 pub(super) fn scheduled_plain_text(html: &str) -> String {
     structured::Document::native_display(html)
+}
+
+fn civil_date(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (
+        if month <= 2 { year + 1 } else { year },
+        month as u32,
+        day as u32,
+    )
+}
+
+/// Tomorrow or next Monday at 09:00 in the device's local zone, as UTC RFC3339.
+fn scheduled_preset(session: &Session, monday: bool) -> String {
+    let now = crate::inbox::now_millis();
+    let offset = i64::from(session.utc_offset_minutes().unwrap_or(0));
+    let local_minutes = now.div_euclid(60_000) + offset;
+    let day = local_minutes.div_euclid(1440);
+    let weekday = (day + 4).rem_euclid(7);
+    let add = if monday {
+        let days = (8 - weekday).rem_euclid(7);
+        if days == 0 { 7 } else { days }
+    } else {
+        1
+    };
+    let utc_seconds = ((day + add) * 1440 + 9 * 60 - offset) * 60;
+    let utc_days = utc_seconds.div_euclid(86_400);
+    let seconds = utc_seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_date(utc_days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        seconds / 3600,
+        (seconds / 60) % 60,
+        seconds % 60
+    )
+}
+
+fn display_scheduled_time(session: &Session, raw: &str) -> String {
+    let Some(instant) = crate::inbox::instant_millis(raw) else {
+        return raw.to_owned();
+    };
+    let offset = i64::from(session.utc_offset_minutes_at(instant).unwrap_or(0));
+    let local_minutes = instant.div_euclid(60_000) + offset;
+    let day = local_minutes.div_euclid(1440);
+    let (year, month, date) = civil_date(day);
+    let clock = format!(
+        "{:02}:{:02}",
+        local_minutes.rem_euclid(1440) / 60,
+        local_minutes.rem_euclid(60)
+    );
+    crate::item_value::local_timestamp_caption(
+        &format!("{year:04}-{month:02}-{date:02}"),
+        &clock,
+        &session.user_presentation(),
+        false,
+    )
+    .unwrap_or_else(|| raw.to_owned())
 }
 
 /// One table composition for editable and accepted rich update content.
@@ -227,6 +292,8 @@ pub(super) enum UpdatesEvent {
     OpenFile(FileEntry),
     OpenPost(Uuid),
     PostAccepted,
+    PostScheduled,
+    OpenScheduled,
     CloseLinked,
 }
 
@@ -253,6 +320,8 @@ struct Draft {
     accepted_format: Option<String>,
     #[serde(default)]
     document: Option<structured::Document>,
+    #[serde(default)]
+    scheduled_at: Option<String>,
 }
 
 impl Draft {
@@ -270,6 +339,7 @@ impl Draft {
             accepted_source: None,
             accepted_format: None,
             document: None,
+            scheduled_at: None,
         }
     }
 
@@ -468,6 +538,10 @@ pub(super) struct Updates {
     mention_query: Option<(usize, String)>,
     mention_index: usize,
     link: Entity<InputState>,
+    schedule_time: Entity<InputState>,
+    schedule_menu: Option<String>,
+    schedule_custom: Option<String>,
+    scheduled_notice: bool,
     reaction_picker: Option<Uuid>,
     reaction_hover: Option<Uuid>,
     reaction_leave: Option<Task<()>>,
@@ -771,6 +845,8 @@ impl Updates {
         controls.insert("new".into(), control);
         drafts.insert("new".into(), draft);
         let link = cx.new(|cx| InputState::new(window, cx).placeholder("https://"));
+        let schedule_time =
+            cx.new(|cx| InputState::new(window, cx).placeholder("2026-12-20T09:00:00Z"));
         let reaction_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search reactions"));
         cx.subscribe(&reaction_search, |view, _, _: &InputEvent, cx| {
@@ -853,6 +929,10 @@ impl Updates {
             mention_query: None,
             mention_index: 0,
             link,
+            schedule_time,
+            schedule_menu: None,
+            schedule_custom: None,
+            scheduled_notice: false,
             reaction_search,
             reaction_picker: None,
             reaction_hover: None,
@@ -3196,6 +3276,89 @@ impl Updates {
                 }))
     }
 
+    fn schedule_preset(&mut self, monday: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.schedule_menu = None;
+        let when = scheduled_preset(&self.session, monday);
+        self.schedule_at(when, window, cx);
+    }
+
+    fn schedule_at(&mut self, when: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_write() || self.writing || self.conflict || self.native_preview(&self.editor) {
+            return;
+        }
+        let Some(draft) = self.drafts.get(&self.editor).cloned() else {
+            return;
+        };
+        if draft.editing {
+            return;
+        }
+        if draft.attachments.len() > 1 {
+            self.error = Some(
+                "Scheduled updates currently accept one attachment. Send now to attach multiple files."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        if crate::inbox::instant_millis(&when)
+            .is_none_or(|instant| instant <= crate::inbox::now_millis())
+        {
+            self.error = Some("Choose a time in the future.".into());
+            cx.notify();
+            return;
+        }
+        if let Some(draft) = self.drafts.get_mut(&self.editor) {
+            draft.scheduled_at = Some(when);
+        }
+        self.persist(cx);
+        self.submit(window, cx);
+    }
+
+    fn open_schedule_custom(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.schedule_menu = None;
+        self.schedule_custom = Some(key.to_owned());
+        let value = self
+            .drafts
+            .get(key)
+            .and_then(|draft| draft.scheduled_at.clone())
+            .unwrap_or_default();
+        self.schedule_time.update(cx, |input, cx| {
+            input.set_value(value, window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn confirm_schedule_custom(&mut self, key: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.schedule_time.read(cx).value().trim().to_owned();
+        let Some(draft) = self.drafts.get(key) else {
+            return;
+        };
+        if draft.attachments.len() > 1 {
+            self.error = Some(
+                "Scheduled updates currently accept one attachment. Send now to attach multiple files."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        match crate::inbox::instant_millis(&value) {
+            Some(instant) if instant > crate::inbox::now_millis() => {
+                if let Some(draft) = self.drafts.get_mut(key) {
+                    draft.scheduled_at = Some(value);
+                }
+                self.schedule_custom = None;
+                self.error = None;
+                self.persist(cx);
+                cx.notify();
+            }
+            _ => {
+                self.error = Some("Choose a time in the future.".into());
+                cx.notify();
+            }
+        }
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_composition(window, cx);
         if !self.can_write() || self.writing || self.conflict || self.native_preview(&self.editor) {
@@ -3250,6 +3413,144 @@ impl Updates {
         }
         if draft.attachments.iter().any(|file| file.selected.is_none()) {
             self.error = Some("Reselect your retained files before posting. Your text and file selection are retained.".into());
+            cx.notify();
+            return;
+        }
+        if let Some(scheduled_at) = draft.scheduled_at.clone() {
+            if draft.attachments.len() > 1 {
+                self.error = Some(
+                    "Scheduled updates currently accept one attachment. Send now to attach multiple files."
+                        .into(),
+                );
+                cx.notify();
+                return;
+            }
+            if crate::inbox::instant_millis(&scheduled_at)
+                .is_none_or(|instant| instant <= crate::inbox::now_millis())
+            {
+                self.error = Some("Choose a time in the future.".into());
+                cx.notify();
+                return;
+            }
+            let format = draft
+                .accepted_format
+                .clone()
+                .map(|format| {
+                    if format == "plain" {
+                        "html".to_owned()
+                    } else {
+                        format
+                    }
+                })
+                .unwrap_or_else(|| {
+                    if draft.rich {
+                        "editor".to_owned()
+                    } else {
+                        "markdown".to_owned()
+                    }
+                });
+            let mut input = SchedulePostInput {
+                id: draft.id,
+                parent_id: draft.parent_id,
+                expected_revision: self.page.as_ref().unwrap().item_revision,
+                html: body,
+                format,
+                scheduled_at,
+                attachments: Vec::new(),
+            };
+            self.writing = true;
+            self.error = None;
+            let (session, board, item, key) = (
+                self.session.clone(),
+                self.board,
+                self.item,
+                self.editor.clone(),
+            );
+            let executor = cx.background_executor().clone();
+            self.write = Some(cx.spawn_in(window, async move |owner, cx| {
+                for attachment in &draft.attachments {
+                    let bytes = match attachment
+                        .selected
+                        .as_ref()
+                        .expect("checked selection")
+                        .read()
+                        .await
+                    {
+                        Ok(bytes)
+                            if bytes.len() as u64 == attachment.size
+                                && bytes.len() as u64 <= MAXIMUM_FILE_BYTES =>
+                        {
+                            bytes
+                        }
+                        _ => {
+                            let _ = owner.update_in(cx, |view, _, cx| {
+                                view.writing = false;
+                                view.write = None;
+                                if let Some(file) = view.drafts.get_mut(&key).and_then(|draft| {
+                                    draft
+                                        .attachments
+                                        .iter_mut()
+                                        .find(|file| file.id == attachment.id)
+                                }) {
+                                    file.selected = None;
+                                }
+                                view.persist(cx);
+                                view.error = Some("A selected file changed or could not be read. Reselect it and retry; your update has not been scheduled.".into());
+                                cx.notify();
+                            });
+                            return;
+                        }
+                    };
+                    input.attachments.push(PostAttachment {
+                        id: attachment.id,
+                        name: attachment.name.clone(),
+                        content: bytes,
+                    });
+                }
+                let result =
+                    crate::session::schedule_post(&session, board, item, input, &executor).await;
+                let _ = owner.update_in(cx, |view, window, cx| {
+                    view.writing = false;
+                    view.write = None;
+                    match result {
+                        Ok(_) => {
+                            if view.drafts.get(&key).is_some_and(|current| {
+                                current.source() == draft.source()
+                                    && current.id == draft.id
+                                    && current
+                                        .attachments
+                                        .iter()
+                                        .map(|file| file.id)
+                                        .eq(draft.attachments.iter().map(|file| file.id))
+                            }) {
+                                view.drafts.remove(&key);
+                                view.histories.remove(&key);
+                                view.controls.remove(&key);
+                                if view.editor == key {
+                                    view.editor_selection = None;
+                                    view.editor_drag_anchor = None;
+                                }
+                            }
+                            if view.editor == key {
+                                view.cancel_editor(window, cx);
+                            }
+                            view.schedule_menu = None;
+                            view.schedule_custom = None;
+                            view.scheduled_notice = true;
+                            view.persist(cx);
+                            view.load(0, window, cx);
+                            cx.emit(UpdatesEvent::PostScheduled);
+                        }
+                        Err(error) => {
+                            view.error = Some(format!(
+                                "Could not schedule. Your draft is retained. {}",
+                                crate::home::reason(&error)
+                            ));
+                        }
+                    }
+                    cx.notify();
+                });
+            }));
             cx.notify();
             return;
         }
@@ -4381,6 +4682,17 @@ impl Updates {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let scheduled = draft.is_some_and(|draft| draft.scheduled_at.is_some());
+        let reply = label == "Reply" || key.contains("reply-");
+        let send_label = if scheduled {
+            if reply {
+                "Schedule reply"
+            } else {
+                "Schedule update"
+            }
+        } else {
+            label
+        };
         let generation = draft.map(|draft| draft.id);
         let key = key.to_owned();
         self.command_button(
@@ -4399,16 +4711,20 @@ impl Updates {
                 button.ghost()
             }
         })
-        .when(rich, |button| button.label(label))
+        .when(rich, |button| button.label(send_label.to_owned()))
         .when(!rich, |button| {
             button.child(
                 div()
                     .text_size(px(16.))
                     .font_weight(FontWeight::BOLD)
-                    .child("Update"),
+                    .child(if scheduled { send_label } else { "Update" }),
             )
         })
-        .accessibility_label(if rich { label } else { "Update" })
+        .accessibility_label(if rich || scheduled {
+            send_label.to_owned()
+        } else {
+            "Update".to_owned()
+        })
         .when(!rich, |button| {
             button
                 .h(px(44.))
@@ -4434,6 +4750,209 @@ impl Updates {
             view.submit(window, cx)
         }))
         .into_any_element()
+    }
+
+    #[inline(never)]
+    fn composer_schedule_toggle(
+        &self,
+        key: &str,
+        reply: bool,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key_owned = key.to_owned();
+        let generation = self.drafts.get(key).map(|draft| draft.id);
+        Button::new(Self::composer_control_id("updates-schedule-summary", key))
+            .ghost()
+            .small()
+            .w(px(24.))
+            .p_0()
+            .child(Icon::new(gpui_kit::assets::IconName::ChevronDown).size(px(16.)))
+            .accessibility_label(if reply {
+                "Schedule reply"
+            } else {
+                "Schedule update"
+            })
+            .tooltip(if reply {
+                "Schedule reply"
+            } else {
+                "Schedule update"
+            })
+            .disabled(disabled)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if !view.activate_rendered_composer(&key_owned, generation, window, cx) {
+                    return;
+                }
+                view.schedule_menu = if view.schedule_menu.as_deref() == Some(key_owned.as_str()) {
+                    None
+                } else {
+                    Some(key_owned.clone())
+                };
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn composer_schedule_menu(&self, key: &str, cx: &mut Context<Self>) -> AnyElement {
+        let personal = self.session.user_presentation();
+        let morning = crate::groups::hour_caption("09:00", &personal);
+        let key_owned = key.to_owned();
+        let mut menu = div()
+            .id(Self::composer_control_id("updates-schedule-menu", key))
+            .test_support()
+            .role(gpui_kit::Role::Menu)
+            .aria_label("Schedule")
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .px(px(16.))
+            .pb(px(8.));
+        menu = menu.child(
+            Button::new("updates-schedule-tomorrow")
+                .ghost()
+                .label(format!("Tomorrow at {morning} (browser local)"))
+                .disabled(self.writing)
+                .on_click(
+                    cx.listener(|view, _, window, cx| view.schedule_preset(false, window, cx)),
+                ),
+        );
+        menu = menu.child(
+            Button::new("updates-schedule-monday")
+                .ghost()
+                .label(format!("Monday at {morning} (browser local)"))
+                .disabled(self.writing)
+                .on_click(
+                    cx.listener(|view, _, window, cx| view.schedule_preset(true, window, cx)),
+                ),
+        );
+        menu = menu.child(
+            Button::new("updates-schedule-custom")
+                .ghost()
+                .label("Custom time")
+                .disabled(self.writing)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.open_schedule_custom(&key_owned, window, cx)
+                })),
+        );
+        menu.into_any_element()
+    }
+
+    #[inline(never)]
+    fn composer_schedule_custom(
+        &self,
+        key: &str,
+        reply: bool,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key_owned = key.to_owned();
+        let label = if reply {
+            "Schedule reply"
+        } else {
+            "Schedule update"
+        };
+        div()
+            .id(Self::composer_control_id("updates-schedule-custom-panel", key))
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px(px(16.))
+            .pb(px(10.))
+            .child(div().text_size(px(12.)).child("Send at"))
+            .child(
+                Input::new(&self.schedule_time)
+                    .id(Self::composer_control_id("updates-schedule-time", key))
+                    .aria_label("Scheduled date and time")
+                    .h(px(34.)),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Enter a future time in your device's time zone as RFC3339, for example 2026-12-20T09:00:00Z."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new(Self::composer_control_id("updates-schedule-confirm", key))
+                            .label(label)
+                            .disabled(
+                                disabled || self.schedule_time.read(cx).value().trim().is_empty(),
+                            )
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.confirm_schedule_custom(&key_owned, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(Self::composer_control_id("updates-schedule-cancel", key))
+                            .label("Cancel")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.schedule_custom = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn composer_schedule_status(
+        &self,
+        key: &str,
+        draft: &Draft,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let when = draft.scheduled_at.as_deref().unwrap_or_default();
+        let formatted = display_scheduled_time(&self.session, when);
+        let key_owned = key.to_owned();
+        let change_key = key.to_owned();
+        div()
+            .id(Self::composer_control_id("updates-scheduled-at", key))
+            .test_support()
+            .role(gpui_kit::Role::Status)
+            .aria_label(format!("Send at {formatted}."))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .px(px(16.))
+            .pb(px(8.))
+            .text_size(px(12.))
+            .child(format!("Send at {formatted}."))
+            .child(
+                Button::new(Self::composer_control_id("updates-schedule-change", key))
+                    .ghost()
+                    .small()
+                    .label("Change time")
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.open_schedule_custom(&change_key, window, cx)
+                    })),
+            )
+            .child(
+                Button::new(Self::composer_control_id("updates-schedule-now", key))
+                    .ghost()
+                    .small()
+                    .label("Send now instead")
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(draft) = view.drafts.get_mut(&key_owned) {
+                            draft.scheduled_at = None;
+                        }
+                        view.schedule_menu = None;
+                        view.schedule_custom = None;
+                        view.error = None;
+                        view.persist(cx);
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
     }
 
     #[inline(never)]
@@ -5538,6 +6057,8 @@ impl Updates {
         let attach = self.composer_attach(key, rich, disabled, cx);
         let formatting = self.composer_formatting(key, rich, collapsed, disabled, cx);
         let preview = self.native_preview(key);
+        let schedulable = draft.is_some_and(|draft| !draft.editing) && !preview;
+        let reply = label == "Reply" || key.contains("reply-");
         let mut tools = div()
             .flex()
             .items_center()
@@ -5557,6 +6078,9 @@ impl Updates {
                     tools = tools.child(self.composer_cancel(key, true, cx));
                 }
                 tools = tools.child(self.composer_submit(key, draft, true, label, disabled, cx));
+                if schedulable {
+                    tools = tools.child(self.composer_schedule_toggle(key, reply, disabled, cx));
+                }
             }
         } else {
             tools = tools
@@ -5566,6 +6090,9 @@ impl Updates {
                 .child(formatting);
             if !preview {
                 tools = tools.child(attach);
+            }
+            if schedulable {
+                tools = tools.child(self.composer_schedule_toggle(key, reply, disabled, cx));
             }
         }
         tools.into_any_element()
@@ -5722,6 +6249,17 @@ impl Updates {
         }
         if !reply || !collapsed {
             children.push(self.composer_footer(key, draft, rich, collapsed, label, disabled, cx));
+        }
+        if !collapsed && draft.is_some_and(|draft| !draft.editing) && !self.native_preview(key) {
+            if self.schedule_menu.as_deref() == Some(key) {
+                children.push(self.composer_schedule_menu(key, cx));
+            }
+            if self.schedule_custom.as_deref() == Some(key) {
+                children.push(self.composer_schedule_custom(key, reply, disabled, cx));
+            }
+            if let Some(draft) = draft.filter(|draft| draft.scheduled_at.is_some()) {
+                children.push(self.composer_schedule_status(key, draft, disabled, cx));
+            }
         }
         if rich && !collapsed {
             if let Some(draft) =
@@ -6158,6 +6696,27 @@ impl Render for Updates {
                             .label("Refresh updates")
                             .disabled(self.loading || self.writing)
                             .on_click(cx.listener(|view, _, window, cx| view.load(0, window, cx))),
+                    ),
+            );
+        }
+        if self.scheduled_notice {
+            feed = feed.child(
+                div()
+                    .id("updates-scheduled-notice")
+                    .test_support()
+                    .role(gpui_kit::Role::Status)
+                    .aria_label("Your message is scheduled.")
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child("Your message is scheduled.")
+                    .child(
+                        Button::new("updates-see-scheduled")
+                            .label("See scheduled updates")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(UpdatesEvent::OpenScheduled)),
+                            ),
                     ),
             );
         }
@@ -9783,6 +10342,545 @@ mod tests {
                     .try_find(format!("updates-more-replies-{root}"))
                     .is_none()
             );
+        })
+        .unwrap();
+    }
+
+    struct ScheduleTransport {
+        scheduled: RefCell<Vec<SchedulePostInput>>,
+        results: RefCell<VecDeque<Result<boardcraft_mobile_edit_client::ScheduledPost, EditError>>>,
+        pages: RefCell<usize>,
+    }
+
+    impl ScheduleTransport {
+        fn new() -> Rc<Self> {
+            Rc::new(Self {
+                scheduled: RefCell::new(Vec::new()),
+                results: RefCell::new(VecDeque::new()),
+                pages: RefCell::new(0),
+            })
+        }
+    }
+
+    fn synthetic_scheduled(
+        input: &SchedulePostInput,
+    ) -> boardcraft_mobile_edit_client::ScheduledPost {
+        boardcraft_mobile_edit_client::ScheduledPost {
+            id: input.id,
+            item_id: Uuid::from_u128(2),
+            parent_id: input.parent_id,
+            author_id: Uuid::from_u128(3),
+            html: input.html.clone(),
+            body_source: String::new(),
+            body_format: input.format.clone(),
+            scheduled_at: input.scheduled_at.clone(),
+            state: boardcraft_mobile_edit_client::ScheduledPostState::Pending,
+            revision: 1,
+            created_at: "2026-12-16T00:00:00Z".into(),
+            published_at: None,
+            next_attempt_at: None,
+            attempts: 0,
+            automatic_attempts: 0,
+            error: None,
+            files: Vec::new(),
+        }
+    }
+
+    impl AutomationTransport for ScheduleTransport {
+        fn catalog(&self, _: Uuid) -> AutomationFuture<AutomationCatalog> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn rules(&self, _: Uuid, _: bool, _: i64) -> AutomationFuture<Vec<AutomationRule>> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn history(
+            &self,
+            _: Uuid,
+            _: Option<String>,
+            _: i64,
+        ) -> AutomationFuture<AutomationHistory> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn save(&self, _: Uuid, _: SaveAutomationRule) -> AutomationFuture<AutomationRule> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn set_enabled(
+            &self,
+            _: Uuid,
+            _: String,
+            _: i64,
+            _: bool,
+        ) -> AutomationFuture<AutomationRule> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn set_archived(
+            &self,
+            _: Uuid,
+            _: String,
+            _: i64,
+            _: bool,
+        ) -> AutomationFuture<AutomationRule> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+    }
+
+    impl BoardTransport for ScheduleTransport {
+        fn table(&self, _: Uuid) -> BoardFuture<boardcraft_mobile_edit_client::MainTableRead> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn command(
+            &self,
+            _: Uuid,
+            _: boardcraft_mobile_edit_client::TableCommand,
+        ) -> BoardFuture<()> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn recovery(
+            &self,
+            _: Uuid,
+            _: boardcraft_mobile_edit_client::RecoveryRequest,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::ArchiveRead> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn name_for_retry(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedItem> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn rename(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: boardcraft_mobile_edit_client::NameEdit,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedItem> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn read_status(&self, _: Uuid) -> BoardFuture<boardcraft_mobile_edit_client::StatusTable> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn set_status(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: boardcraft_mobile_edit_client::StatusEdit,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::StatusCell> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn read_status_labels(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::StatusLabels> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn save_status_label(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: String,
+            _: boardcraft_mobile_edit_client::StatusLabelEdit,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedStatusLabel> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn read_label_draft(&self, _: String) -> BoardFuture<Option<String>> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn update_label_draft(
+            &self,
+            _: String,
+            _: Option<String>,
+            _: Option<String>,
+        ) -> BoardFuture<bool> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn read_conversation(&self, _: Uuid, _: Uuid, _: u32) -> BoardFuture<ConversationPage> {
+            *self.pages.borrow_mut() += 1;
+            Box::pin(async {
+                Ok(ConversationPage {
+                    board_id: Uuid::from_u128(1),
+                    item_id: Uuid::from_u128(2),
+                    item_revision: 1,
+                    total_count: 0,
+                    offset: 0,
+                    has_more: false,
+                    can_write: true,
+                    mention_targets: Vec::new(),
+                    posts: Vec::new(),
+                })
+            })
+        }
+        fn schedule_post(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            input: SchedulePostInput,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+            let result = self
+                .results
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| Ok(synthetic_scheduled(&input)));
+            self.scheduled.borrow_mut().push(input);
+            Box::pin(async move { result })
+        }
+    }
+
+    fn open_custom_schedule(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        updates: &Entity<Updates>,
+        key: &str,
+        value: &str,
+    ) {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(
+                Updates::composer_control_id("updates-schedule-summary", key),
+                cx,
+            );
+            window.render_frame(cx);
+            window.click("updates-schedule-custom", cx);
+            window.render_frame(cx);
+            window.click(
+                Updates::composer_control_id("updates-schedule-time", key),
+                cx,
+            );
+            window.input(value, cx);
+            window.click(
+                Updates::composer_control_id("updates-schedule-confirm", key),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let _ = updates;
+    }
+
+    #[gpui_kit::test]
+    fn scheduled_composer_preset_payload_refreshes_updates_and_shows_status(
+        cx: &mut TestAppContext,
+    ) {
+        let transport = ScheduleTransport::new();
+        let session = Session::new(transport.clone());
+        let expected = scheduled_preset(&session, false);
+        let (window, updates) = visit_with_session(cx, session);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("input-state", cx);
+            window.input("Plan tomorrow", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let draft_id = cx
+            .update_window(window, |_, _, cx| updates.read(cx).drafts["new"].id)
+            .unwrap();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("updates-schedule-summary", cx);
+            window.render_frame(cx);
+            let tomorrow = window.find("updates-schedule-tomorrow");
+            assert!(tomorrow.label().unwrap().starts_with("Tomorrow at "));
+            assert!(tomorrow.label().unwrap().contains("(browser local)"));
+            assert!(
+                window
+                    .find("updates-schedule-monday")
+                    .label()
+                    .unwrap()
+                    .starts_with("Monday at ")
+            );
+            assert_eq!(
+                window.find("updates-schedule-custom").label(),
+                Some("Custom time")
+            );
+            assert!(window.find("updates-schedule-menu").visible());
+            window.click("updates-schedule-tomorrow", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let inputs = transport.scheduled.borrow();
+            assert_eq!(inputs.len(), 1);
+            let input = &inputs[0];
+            assert_eq!(input.id, draft_id);
+            assert_eq!(input.parent_id, None);
+            assert_eq!(input.expected_revision, 1);
+            assert_eq!(input.scheduled_at, expected);
+            assert_eq!(input.format, "editor");
+            assert!(input.html.contains("Plan tomorrow"));
+            assert!(input.attachments.is_empty());
+            drop(inputs);
+            let state = updates.read(cx);
+            assert!(state.error.is_none());
+            assert!(state.drafts["new"].body.is_empty());
+            assert!(state.scheduled_notice);
+            assert_eq!(
+                window.find("updates-scheduled-notice").label(),
+                Some("Your message is scheduled.")
+            );
+            assert!(window.find("updates-see-scheduled").visible());
+            assert_eq!(*transport.pages.borrow(), 1);
+            assert!(window.try_find("updates-schedule-menu").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn scheduled_composer_reply_custom_time_uses_root_id_and_revision(cx: &mut TestAppContext) {
+        let transport = ScheduleTransport::new();
+        let (window, updates) = visit_with_session(cx, Session::new(transport.clone()));
+        let root = Uuid::from_u128(REPLY_ROOT);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                let mut page = reply_page_with(Uuid::from_u128(1), Uuid::from_u128(2), 4, 0, 0);
+                page.posts = vec![reply_root(0)];
+                view.page = Some(page);
+                view.set_context(
+                    "Item".into(),
+                    "Board".into(),
+                    vec![DirectoryUser {
+                        id: Uuid::from_u128(3),
+                        username: "Alice".into(),
+                        email: "alice@example.invalid".into(),
+                        role: "Member".into(),
+                        active: true,
+                        teams: Vec::new(),
+                    }],
+                    cx,
+                );
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click(format!("update-reply-{root}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let key = cx
+            .update_window(window, |_, _, cx| updates.read(cx).editor.clone())
+            .unwrap();
+        assert!(key.starts_with("reply-"));
+        let draft_id = cx
+            .update_window(window, |_, _, cx| updates.read(cx).drafts[&key].id)
+            .unwrap();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(Updates::composer_control_id("input-state", &key), cx);
+            window.input("Reply plan", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        open_custom_schedule(cx, window, &updates, &key, "2099-05-06T07:08:09Z");
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find(Updates::composer_control_id("updates-submit", &key))
+                    .label(),
+                Some("Schedule reply")
+            );
+            assert!(window.try_find("updates-scheduled-notice").is_none());
+            window.click(Updates::composer_control_id("updates-submit", &key), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let inputs = transport.scheduled.borrow();
+            assert_eq!(inputs.len(), 1);
+            let input = &inputs[0];
+            assert_eq!(input.id, draft_id);
+            assert_eq!(input.parent_id, Some(root));
+            assert_eq!(input.expected_revision, 4);
+            assert_eq!(input.scheduled_at, "2099-05-06T07:08:09Z");
+            assert_eq!(input.format, "editor");
+            assert!(input.html.contains("Reply plan"));
+            drop(inputs);
+            let state = updates.read(cx);
+            assert!(state.error.is_none());
+            assert!(state.drafts.get(&key).is_none());
+            assert!(state.scheduled_notice);
+            assert!(window.find("updates-see-scheduled").visible());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn scheduled_composer_custom_time_validates_and_send_now_clears_scheduled_mode(
+        cx: &mut TestAppContext,
+    ) {
+        let transport = ScheduleTransport::new();
+        let (window, updates) = visit_with_session(cx, Session::new(transport.clone()));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("input-state", cx);
+            window.input("Custom plan", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("updates-schedule-summary", cx);
+            window.render_frame(cx);
+            window.click("updates-schedule-custom", cx);
+            window.render_frame(cx);
+            window.click("updates-schedule-time", cx);
+            window.input("not-a-time", cx);
+            window.click("updates-schedule-confirm", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("updates-error").label(),
+                Some("Choose a time in the future.")
+            );
+            assert_eq!(window.find("updates-submit").label(), Some("Update"));
+            assert!(updates.read(cx).schedule_custom.is_some());
+            window.click("updates-schedule-time", cx);
+            window.press("secondary-a", cx);
+            window.input("2000-01-01T00:00:00Z", cx);
+            window.click("updates-schedule-confirm", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("updates-error").label(),
+                Some("Choose a time in the future.")
+            );
+            assert_eq!(window.find("updates-submit").label(), Some("Update"));
+            window.click("updates-schedule-time", cx);
+            window.press("secondary-a", cx);
+            window.input("2099-03-04T05:06:07Z", cx);
+            window.click("updates-schedule-confirm", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("updates-submit").label(),
+                Some("Schedule update")
+            );
+            assert!(window.find("updates-scheduled-at").visible());
+            assert!(transport.scheduled.borrow().is_empty());
+            window.click("updates-schedule-change", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("updates-schedule-time").value(),
+                Some("2099-03-04T05:06:07Z")
+            );
+            window.click("updates-schedule-cancel", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("updates-submit").label(),
+                Some("Schedule update")
+            );
+            window.click("updates-schedule-now", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("updates-submit").label(), Some("Update"));
+            assert!(window.try_find("updates-scheduled-at").is_none());
+            assert_eq!(updates.read(cx).drafts["new"].body, "Custom plan");
+            assert!(transport.scheduled.borrow().is_empty());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn scheduled_composer_failure_retains_draft_and_scheduled_time(cx: &mut TestAppContext) {
+        let transport = ScheduleTransport::new();
+        transport
+            .results
+            .borrow_mut()
+            .push_back(Err(EditError::Transport));
+        let (window, updates) = visit_with_session(cx, Session::new(transport.clone()));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("input-state", cx);
+            window.input("Keep me", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        open_custom_schedule(cx, window, &updates, "new", "2099-06-07T08:09:10Z");
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("updates-submit", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find("updates-error")
+                    .label()
+                    .unwrap()
+                    .starts_with("Could not schedule. Your draft is retained.")
+            );
+            let state = updates.read(cx);
+            assert_eq!(state.drafts["new"].body, "Keep me");
+            assert_eq!(
+                state.drafts["new"].scheduled_at.as_deref(),
+                Some("2099-06-07T08:09:10Z")
+            );
+            assert_eq!(
+                window.find("updates-submit").label(),
+                Some("Schedule update")
+            );
+            assert!(window.find("updates-scheduled-at").visible());
+            assert!(!state.writing);
+            window.click("updates-submit", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(transport.scheduled.borrow().len(), 2);
+            let state = updates.read(cx);
+            assert!(state.error.is_none());
+            assert!(state.drafts["new"].body.is_empty());
+            assert!(state.scheduled_notice);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn scheduled_composer_rejects_more_than_one_attachment_and_keeps_draft(
+        cx: &mut TestAppContext,
+    ) {
+        let transport = ScheduleTransport::new();
+        let (window, updates) = visit_with_session(cx, Session::new(transport.clone()));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("input-state", cx);
+            window.input("Two files", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                let draft = view.drafts.get_mut("new").unwrap();
+                for name in ["one.txt", "two.txt"] {
+                    draft.attachments.push(PendingAttachment {
+                        id: Uuid::new_v4(),
+                        name: name.into(),
+                        size: 1,
+                        selected: Some(crate::session::SelectedFile::new(
+                            name.into(),
+                            1,
+                            || Box::pin(async { Ok(b"x".to_vec()) }),
+                        )),
+                    });
+                }
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("updates-schedule-summary", cx);
+            window.render_frame(cx);
+            window.click("updates-schedule-tomorrow", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("updates-error").label(),
+                Some("Scheduled updates currently accept one attachment. Send now to attach multiple files.")
+            );
+            assert!(transport.scheduled.borrow().is_empty());
+            let state = updates.read(cx);
+            assert_eq!(state.drafts["new"].body, "Two files");
+            assert_eq!(state.drafts["new"].attachments.len(), 2);
+            assert!(state.drafts["new"].scheduled_at.is_none());
         })
         .unwrap();
     }

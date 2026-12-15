@@ -1,4 +1,5 @@
 //! Durable scheduled item updates: pending/failed management and rich authoring.
+use crate::{FileEntry, PostAttachment};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -36,6 +37,8 @@ pub struct ScheduledPost {
     pub attempts: u32,
     pub automatic_attempts: u32,
     pub error: Option<String>,
+    #[serde(default)]
+    pub files: Vec<FileEntry>,
 }
 
 impl ScheduledPost {
@@ -47,6 +50,11 @@ impl ScheduledPost {
             || self.revision == 0
             || self.scheduled_at.is_empty()
             || self.created_at.is_empty()
+            || self.files.len() > 1
+            || self
+                .files
+                .iter()
+                .any(|file| file.clone().checked().is_err() || file.post_id != Some(self.id))
         {
             Err(crate::EditError::Transport)
         } else {
@@ -95,6 +103,8 @@ pub struct SchedulePostInput {
     #[serde(default = "default_format")]
     pub format: String,
     pub scheduled_at: String,
+    #[serde(default)]
+    pub attachments: Vec<PostAttachment>,
 }
 
 impl SchedulePostInput {
@@ -105,6 +115,15 @@ impl SchedulePostInput {
                 .is_some_and(|parent| parent.is_nil() || parent == self.id)
             || self.expected_revision < 1
             || self.scheduled_at.trim().is_empty()
+            || self.attachments.len() > 1
+            || self.attachments.iter().any(|file| {
+                file.id.is_nil()
+                    || file.content.is_empty()
+                    || file.content.len() as u64 > crate::MAXIMUM_FILE_BYTES
+                    || file.name.trim().is_empty()
+                    || file.name.contains('\0')
+                    || file.name.encode_utf16().count() > 240
+            })
         {
             Err(crate::EditError::InvalidDraft)
         } else {
@@ -252,6 +271,7 @@ mod tests {
             attempts: 0,
             automatic_attempts: 0,
             error: None,
+            files: Vec::new(),
         }
     }
 
@@ -300,6 +320,7 @@ mod tests {
             "expected_revision": 1,
             "html": "<p>Hi</p>",
             "scheduled_at": "2026-12-17T00:00:00Z"
+            ,"attachments": []
         }))
         .unwrap();
         assert_eq!(input.format, SCHEDULED_POST_FORMAT);

@@ -7,7 +7,8 @@ mod columns;
 pub(crate) use columns::chart_values;
 pub(crate) use columns::valid_location_coordinate;
 pub(crate) use columns::{PROGRESS_VALUE, exact_number, valid_date};
-pub(crate) use files::{attach_form_file, prepare_form_file};
+pub(crate) use files::attach_form_file;
+pub use files::{content_type, prepare_form_file};
 mod connections;
 pub use connections::{
     ConnectionCell, ConnectionConfig, ConnectionError, ConnectionLink, SaveBoardConnections,

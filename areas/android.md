@@ -2,12 +2,14 @@
 id: android
 name: Android
 order: 16
-percent: 47
+percent: 48
 code: crates/boardcraft-ui/src, android/src
 ---
 # Android
 
 the reference mobile app's phone screens: native Home (Rise and shine), Chats (Pal), My Work, Notifications and the item screen; the board keeps the reference app's board content with a native top bar and dock; More is deprecated into App Settings. Each screen is built once in the shared UI and presented only on mobile. Boardcraft's Android target is only the dedicated Pixel 10 AVD `Reference_Test_Pixel_16G` at `emulator-5556`; the old `Rustday_Edit_X64` emulator and every other device are not boardcraft targets.
+
+2026-12-16 — **47% → 48%.** The rebuilt signed APK's plain update composer now shows the schedule chevron. On the dedicated Pixel, a typed draft offered the Tomorrow/Monday/Custom time menu; choosing Tomorrow 09:00 created the scheduled row. After entering the rich-mobile item presentation, Updates showed `Your message is scheduled.` with `See scheduled updates`, and Scheduled listed the Windows, Pixel and Chrome authored rows in scheduled-time order. Temporary rows were removed. Rich-mobile composer scheduling and scheduled content editing remain without separate live observations. [Evidence](../docs/workflows.md#2026-12-16--scheduled-authoring-and-attachments).
 
 2026-12-16 — **46% → 47%.** The rebuilt signed APK's rich-mobile item presentation (opened with Aa from the update composer) shows the Scheduled tab with pending/failed rows. On the dedicated Pixel, Post update published a scheduled probe, reduced the scheduled count and made the rendered update appear in Updates. The plain four-tab phone strip remains Columns/Updates/Files/Item Card; composer scheduling and mobile scheduled editing remain open. [Evidence](../docs/workflows.md#2026-12-16--scheduled-updates-management).
 

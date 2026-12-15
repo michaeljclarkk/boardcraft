@@ -9563,6 +9563,7 @@ fn scheduled_update_management_list_visibility_conflicts_and_rich_publish() {
         html: "<p><b>Planned</b> update</p>".into(),
         format: "html".into(),
         scheduled_at: future(&mut db, 60),
+        attachments: Vec::new(),
     };
     let owner1 = owner_client
         .schedule_post(f.board, FIRST, owner1_input.clone())
@@ -9623,6 +9624,7 @@ fn scheduled_update_management_list_visibility_conflicts_and_rich_publish() {
         html: "<p>Reply draft</p>".into(),
         format: "html".into(),
         scheduled_at: future(&mut db, 120),
+        attachments: Vec::new(),
     };
     let owner2 = owner_client
         .schedule_post(f.board, FIRST, owner2_input)
@@ -9635,6 +9637,7 @@ fn scheduled_update_management_list_visibility_conflicts_and_rich_publish() {
         html: "<p>Member plan</p>".into(),
         format: "html".into(),
         scheduled_at: future(&mut db, 180),
+        attachments: Vec::new(),
     };
     let member1 = member_client
         .schedule_post(f.board, FIRST, member1_input)
@@ -9992,4 +9995,318 @@ fn scheduled_update_management_list_visibility_conflicts_and_rich_publish() {
         member_client.publish_scheduled_post(f.board, FIRST, pending_bulk, 1),
         Err(EditError::PermissionDenied)
     );
+}
+
+#[test]
+fn scheduled_attachment_survives_edit_retry_and_publishes_real_file() {
+    use boardcraft_mobile_edit_client::{
+        EditClient, EditError, PostAttachment, SchedulePostInput, ScheduledPostState,
+    };
+    let f = Fixture::with_titles(["Attached", "Other"]);
+    let owner = f.seed_account("attached-owner", "password", Role::Owner);
+    f.set_creator(owner);
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Attached',0,true,true)",
+        &[&workspace, &owner],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Attached',position=0,kind='main' WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    let native =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "attached-owner", "password").unwrap();
+    let client = EditClient::with_bearer(native.port, token.encoded()).unwrap();
+    let future = |db: &mut postgres::Client, minutes: i32| -> String {
+        db.query_one(
+            "SELECT to_char((clock_timestamp() + ($1::int * interval '1 minute'))
+                AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",
+            &[&minutes],
+        )
+        .unwrap()
+        .get(0)
+    };
+    let item_revision = |db: &mut postgres::Client| -> i64 {
+        db.query_one(
+            "SELECT revision FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&f.board, &FIRST],
+        )
+        .unwrap()
+        .get(0)
+    };
+
+    let photo_id = Uuid::new_v4();
+    let photo_bytes = b"\x89PNG\r\n\x1a\nscheduled-png-preview".to_vec();
+    let photo = PostAttachment {
+        id: photo_id,
+        name: "photo.png".into(),
+        content: photo_bytes.clone(),
+    };
+    let first_input = SchedulePostInput {
+        id: Uuid::new_v4(),
+        parent_id: None,
+        expected_revision: 1,
+        html: "<p>Attached <b>photo</b></p>".into(),
+        format: "html".into(),
+        scheduled_at: future(&mut db, 90),
+        attachments: vec![photo.clone()],
+    };
+    let first = client
+        .schedule_post(f.board, FIRST, first_input.clone())
+        .unwrap();
+    assert_eq!(first.state, ScheduledPostState::Pending);
+    assert_eq!(item_revision(&mut db), 2);
+    assert_eq!(first.files.len(), 1);
+    assert_eq!(first.files[0].id, photo_id);
+    assert_eq!(first.files[0].name, "photo.png");
+    assert_eq!(first.files[0].size, photo_bytes.len() as u64);
+    assert_eq!(first.files[0].content_type, "image/png");
+    assert_eq!(first.files[0].owner_id, owner);
+    assert_eq!(first.files[0].post_id, Some(first.id));
+    let marker = format!("data-reference-attachment=\"{photo_id}\"");
+    assert!(first.html.contains(&marker));
+    assert!(first.body_source.contains(&marker));
+    assert!(
+        client
+            .read_item_files(f.board, FIRST, 0)
+            .unwrap()
+            .files
+            .iter()
+            .all(|file| file.id != photo_id),
+        "an unpublished scheduled attachment stays out of the item gallery"
+    );
+    assert_eq!(
+        client.schedule_post(f.board, FIRST, first_input).unwrap(),
+        first,
+        "replaying the same scheduled attachment is idempotent"
+    );
+    assert_eq!(item_revision(&mut db), 2);
+    let duplicate_input = SchedulePostInput {
+        id: Uuid::new_v4(),
+        parent_id: None,
+        expected_revision: 2,
+        html: "<p>Two files</p>".into(),
+        format: "html".into(),
+        scheduled_at: future(&mut db, 91),
+        attachments: vec![
+            photo.clone(),
+            PostAttachment {
+                id: Uuid::new_v4(),
+                name: "second.txt".into(),
+                content: b"second".to_vec(),
+            },
+        ],
+    };
+    assert_eq!(
+        client.schedule_post(f.board, FIRST, duplicate_input.clone()),
+        Err(EditError::InvalidDraft),
+        "only one attachment is supported"
+    );
+    // Editing the source without re-sending the marker preserves the staged attachment.
+    let edited = client
+        .edit_scheduled_post(
+            f.board,
+            FIRST,
+            first.id,
+            first.revision,
+            "<p>Edited photo</p>".into(),
+            "html".into(),
+        )
+        .unwrap();
+    assert_eq!(edited.revision, 2);
+    assert!(edited.html.contains("Edited"));
+    assert!(edited.html.contains(&marker));
+    assert!(edited.body_source.contains(&marker));
+    assert_eq!(edited.files.len(), 1);
+    assert_eq!(edited.files[0].id, photo_id);
+    assert_eq!(item_revision(&mut db), 3);
+    assert_eq!(
+        client.edit_scheduled_post(
+            f.board,
+            FIRST,
+            first.id,
+            first.revision,
+            "<p>Stale edit</p>".into(),
+            "html".into(),
+        ),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(item_revision(&mut db), 3);
+
+    let published = client
+        .publish_scheduled_post(f.board, FIRST, first.id, edited.revision)
+        .unwrap();
+    assert_eq!(published.state, ScheduledPostState::Published);
+    assert_eq!(published.revision, 4);
+    assert_eq!(item_revision(&mut db), 4);
+    assert_eq!(published.files.len(), 1);
+    assert_eq!(published.files[0].id, photo_id);
+    assert_eq!(
+        client.read_item_file(f.board, FIRST, photo_id).unwrap(),
+        photo_bytes,
+        "the published attachment keeps its exact bytes for preview/download"
+    );
+    let gallery = client.read_item_files(f.board, FIRST, 0).unwrap();
+    let gallery_file = gallery
+        .files
+        .iter()
+        .find(|file| file.id == photo_id)
+        .expect("published attachment is an item file");
+    assert_eq!(gallery_file.post_id, Some(first.id));
+    assert_eq!(gallery_file.name, "photo.png");
+    let conversation = client.read_conversation(f.board, FIRST, 0).unwrap();
+    let post = conversation
+        .posts
+        .iter()
+        .find(|post| post.id == first.id)
+        .unwrap();
+    assert!(
+        post.html
+            .as_deref()
+            .is_some_and(|html| { html.contains("Edited") && html.contains(&marker) })
+    );
+    assert_eq!(post.files.len(), 1);
+    assert_eq!(post.files[0].id, photo_id);
+    assert_eq!(post.files[0].post_id, Some(first.id));
+    assert_eq!(
+        client
+            .publish_scheduled_post(f.board, FIRST, first.id, 999)
+            .unwrap(),
+        published,
+        "publishing an already-published attachment row does not bump revision again"
+    );
+    assert_eq!(item_revision(&mut db), 4);
+
+    // Failed retry keeps the staged bytes until publication.
+    let notes_id = Uuid::new_v4();
+    let notes_bytes = b"second scheduled attachment bytes".to_vec();
+    let second = client
+        .schedule_post(
+            f.board,
+            FIRST,
+            SchedulePostInput {
+                id: Uuid::new_v4(),
+                parent_id: None,
+                expected_revision: 4,
+                html: "<p>Notes file</p>".into(),
+                format: "html".into(),
+                scheduled_at: future(&mut db, 100),
+                attachments: vec![PostAttachment {
+                    id: notes_id,
+                    name: "notes.txt".into(),
+                    content: notes_bytes.clone(),
+                }],
+            },
+        )
+        .unwrap();
+    assert_eq!(second.files.len(), 1);
+    assert_eq!(second.files[0].content_type, "application/octet-stream");
+    assert_eq!(item_revision(&mut db), 5);
+    db.execute(
+        "UPDATE scheduled_updates
+         SET state='failed',error='Temporary failure',automatic_attempts=1,
+             next_attempt_at=NULL,attempts=1
+         WHERE id=$1",
+        &[&second.id],
+    )
+    .unwrap();
+    let failed = client
+        .read_scheduled_updates(f.board, FIRST, 0)
+        .unwrap()
+        .posts
+        .into_iter()
+        .find(|post| post.id == second.id)
+        .unwrap();
+    assert_eq!(failed.state, ScheduledPostState::Failed);
+    assert_eq!(failed.files.len(), 1);
+    let retry_time = future(&mut db, 200);
+    let retried = client
+        .retry_scheduled_post(
+            f.board,
+            FIRST,
+            second.id,
+            failed.revision,
+            retry_time.clone(),
+        )
+        .unwrap();
+    assert_eq!(retried.state, ScheduledPostState::Pending);
+    assert_eq!(retried.scheduled_at, retry_time);
+    assert_eq!(retried.automatic_attempts, 0);
+    assert_eq!(retried.error, None);
+    assert_eq!(retried.revision, failed.revision + 1);
+    assert_eq!(retried.files.len(), 1);
+    assert_eq!(retried.files[0].id, notes_id);
+    assert_eq!(item_revision(&mut db), 6);
+    let second_published = client
+        .publish_scheduled_post(f.board, FIRST, second.id, retried.revision)
+        .unwrap();
+    assert_eq!(second_published.state, ScheduledPostState::Published);
+    assert_eq!(item_revision(&mut db), 7);
+    assert_eq!(
+        client.read_item_file(f.board, FIRST, notes_id).unwrap(),
+        notes_bytes
+    );
+    let conversation = client.read_conversation(f.board, FIRST, 0).unwrap();
+    let second_post = conversation
+        .posts
+        .iter()
+        .find(|post| post.id == second.id)
+        .unwrap();
+    assert_eq!(second_post.files.len(), 1);
+    assert_eq!(second_post.files[0].name, "notes.txt");
+
+    // Cancel clears the staged bytes and leaves the item revision bumped exactly once.
+    let cancelled_file = Uuid::new_v4();
+    let third = client
+        .schedule_post(
+            f.board,
+            FIRST,
+            SchedulePostInput {
+                id: Uuid::new_v4(),
+                parent_id: None,
+                expected_revision: 7,
+                html: "<p>Cancelled file</p>".into(),
+                format: "html".into(),
+                scheduled_at: future(&mut db, 300),
+                attachments: vec![PostAttachment {
+                    id: cancelled_file,
+                    name: "cancel.txt".into(),
+                    content: b"cancel me".to_vec(),
+                }],
+            },
+        )
+        .unwrap();
+    assert_eq!(item_revision(&mut db), 8);
+    let cancelled = client
+        .cancel_scheduled_post(f.board, FIRST, third.id, third.revision)
+        .unwrap();
+    assert_eq!(cancelled.state, ScheduledPostState::Cancelled);
+    assert_eq!(item_revision(&mut db), 9);
+    let content_cleared: bool = db
+        .query_one(
+            "SELECT file_content IS NULL FROM scheduled_updates WHERE id=$1",
+            &[&third.id],
+        )
+        .unwrap()
+        .get(0);
+    assert!(content_cleared);
+    let still_unpublished: bool = db
+        .query_one(
+            "SELECT NOT EXISTS(SELECT 1 FROM column_files WHERE id=$1)",
+            &[&cancelled_file],
+        )
+        .unwrap()
+        .get(0);
+    assert!(still_unpublished);
+    assert_eq!(
+        client
+            .cancel_scheduled_post(f.board, FIRST, third.id, third.revision)
+            .unwrap(),
+        cancelled
+    );
+    assert_eq!(item_revision(&mut db), 9);
 }

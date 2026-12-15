@@ -2,12 +2,14 @@
 id: ui
 name: UI components
 order: 12
-percent: 56
+percent: 57
 code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
 
 GPUI Kit controls, layout, theme, dialogs, keyboard and focus. The entire shared application UI lives in `boardcraft-ui`: screens, composition, retained drafts, controls and platform presentation conditions. Windows and browser present the reference app's desktop layout; Android presents the reference mobile app's phone screens from the same components.
+
+2026-12-16 — **56% → 57%.** The shared composer footer now exposes a working schedule dropdown in rich desktop, rich-mobile and non-rich presentations. It offers Tomorrow/Monday 09:00 local presets, Custom time validation, scheduled-mode submit text and status, Change time/Send now instead, draft/time retention, the accepted notice and See scheduled updates routing. The visible trigger now uses the bundled ChevronDown icon after a live check caught a missing text glyph/clipped arrow. Five focused composer tests and existing draft/recovery regressions pass; live Chrome, Windows and Pixel authoring confirmed the shared controls. [Evidence](../docs/workflows.md#2026-12-16--scheduled-authoring-and-attachments).
 
 2026-12-16 — **55% → 56%.** The shared item panel now has a Scheduled tab after Activity log. Its paged scheduled-updates view shows rendered content, time, state/error and Post update/reply, Delete confirmation, Retry/Reschedule inline date entry and load-more controls. Successful actions refresh the same shared Updates entity. Six new GPUI tests and the tab-placement wiring test pass; live observations cover Chrome, Windows and the Pixel rich-mobile presentation. The Edit button is explicitly disabled pending an editing slice, and composer-side scheduling is not yet connected. [Evidence](../docs/workflows.md#2026-12-16--scheduled-updates-management).
 

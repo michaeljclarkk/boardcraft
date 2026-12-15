@@ -905,6 +905,7 @@ mod tests {
             attempts: 0,
             automatic_attempts: 0,
             error: None,
+            files: Vec::new(),
         }
     }
 

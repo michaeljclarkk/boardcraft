@@ -6,7 +6,7 @@ Updated 2026-12-16. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Files and conversations, 2026-12-16 — 93%.** Bounded reply paging and scheduled-update management are now live-verified in Chrome, Windows and the dedicated Pixel. Next finish scheduled content editing and composer-side scheduling (including draft/scheduled-time retention and the single scheduled attachment), then the Pixel clipboard readback and rendered Markdown selection, configured inbound email and native database/media variants. [Latest evidence](workflows.md#2026-12-16--scheduled-updates-management).
+**Files and conversations, 2026-12-16 — 94%.** Bounded replies, scheduled management and composer-side scheduling are now live-verified in Chrome, Windows and the dedicated Pixel; one scheduled attachment is implemented and tested at the API/storage boundary. Next finish the real scheduled content editing UI and live attachment verification, then the Pixel clipboard readback and rendered Markdown selection, configured inbound email and native database/media variants. [Latest evidence](workflows.md#2026-12-16--scheduled-authoring-and-attachments).
 
 **Previous checkpoint, 2026-12-14.** Native text previews reached 84%. [Earlier observations](workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint).
 

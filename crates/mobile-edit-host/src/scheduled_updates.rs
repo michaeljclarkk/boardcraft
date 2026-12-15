@@ -2,10 +2,13 @@
 //! [Boardcraft] The publisher is the only writer that turns an intent into a
 //! visible post; replaying a published receipt is a no-op.
 use boardcraft_board::store::conversations::{ConversationError, content};
+use boardcraft_board::store::{content_type, prepare_form_file};
 use boardcraft_mobile_edit_client::{
-    SchedulePostInput, ScheduledPost, ScheduledPostPage, ScheduledPostState,
+    FileEntry, PostAttachment, SchedulePostInput, ScheduledPost, ScheduledPostPage,
+    ScheduledPostState,
 };
 use postgres::{Client, Transaction};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -17,7 +20,8 @@ const SCHEDULED_COLUMNS: &str = "id,item_id,parent_id,author_id,html,body_source
     to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at,
     to_char(published_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS published_at,
     to_char(next_attempt_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS next_attempt_at,
-    attempts,automatic_attempts,error,board_id";
+    attempts,automatic_attempts,error,board_id,
+    file_id,file_name,file_size,file_content_type,file_sha256,inline_width";
 
 fn present(row: &postgres::Row) -> ScheduledPost {
     let state = match row.get::<_, String>("state").as_str() {
@@ -26,23 +30,48 @@ fn present(row: &postgres::Row) -> ScheduledPost {
         "failed" => ScheduledPostState::Failed,
         _ => ScheduledPostState::Pending,
     };
+    let id: Uuid = row.get("id");
+    let author_id: Uuid = row.get("author_id");
+    let created_at: String = row.get("created_at");
+    let file_id: Option<Uuid> = row.get("file_id");
+    let files = match (
+        file_id,
+        row.get::<_, Option<String>>("file_name"),
+        row.get::<_, Option<i64>>("file_size"),
+        row.get::<_, Option<String>>("file_content_type"),
+    ) {
+        (Some(file_id), Some(name), Some(size), Some(content_type)) if size > 0 => {
+            vec![FileEntry::new(
+                file_id,
+                name,
+                size as u64,
+                content_type,
+                author_id,
+                created_at.clone(),
+                Some(id),
+                false,
+            )]
+        }
+        _ => Vec::new(),
+    };
     ScheduledPost {
-        id: row.get("id"),
+        id,
         item_id: row.get("item_id"),
         parent_id: row.get("parent_id"),
-        author_id: row.get("author_id"),
+        author_id,
         html: row.get("html"),
         body_source: row.get("body_source"),
         body_format: row.get("body_format"),
         scheduled_at: row.get("scheduled_at"),
         state,
         revision: u32::try_from(row.get::<_, i32>("revision")).unwrap_or(0),
-        created_at: row.get("created_at"),
+        created_at,
         published_at: row.get("published_at"),
         next_attempt_at: row.get("next_attempt_at"),
         attempts: u32::try_from(row.get::<_, i32>("attempts")).unwrap_or(0),
         automatic_attempts: u32::try_from(row.get::<_, i32>("automatic_attempts")).unwrap_or(0),
         error: row.get("error"),
+        files,
     }
 }
 
@@ -218,6 +247,38 @@ pub fn list(
     })
 }
 
+const SCHEDULED_INLINE_WIDTH: u16 = 480;
+
+struct ScheduledFile {
+    id: Uuid,
+    name: String,
+    content_type: String,
+    content: Vec<u8>,
+    size: i64,
+    sha256: Vec<u8>,
+}
+
+fn scheduled_file(
+    attachments: &[PostAttachment],
+) -> Result<Option<ScheduledFile>, ConversationError> {
+    if attachments.len() > 1 {
+        return Err(ConversationError::Invalid);
+    }
+    let Some(file) = attachments.first() else {
+        return Ok(None);
+    };
+    let name = prepare_form_file(file.id, &file.name, &file.content)
+        .map_err(|_| ConversationError::Invalid)?;
+    Ok(Some(ScheduledFile {
+        id: file.id,
+        name,
+        content_type: content_type(&file.content).to_string(),
+        content: file.content.clone(),
+        size: file.content.len() as i64,
+        sha256: Sha256::digest(&file.content).to_vec(),
+    }))
+}
+
 pub fn schedule_rich(
     tx: &mut Transaction<'_>,
     board: Uuid,
@@ -229,7 +290,15 @@ pub fn schedule_rich(
         return Err(ConversationError::Invalid);
     }
     let item_revision = lock_item(tx, board, item)?;
-    let source = content::normalize_source(&input.html).map_err(ConversationError::Content)?;
+    let attachment = scheduled_file(&input.attachments)?;
+    let local = attachment.as_ref().map(|file| content::LocalFile {
+        name: file.name.clone(),
+        content_type: file.content_type.clone(),
+    });
+    let mut source = content::normalize_source(&input.html).map_err(ConversationError::Content)?;
+    if let (Some(file), Some(local)) = (&attachment, &local) {
+        source = content::append_file(&source, file.id, local, SCHEDULED_INLINE_WIDTH);
+    }
     if let Some(row) = tx.query_opt(
         &format!("SELECT {SCHEDULED_COLUMNS} FROM scheduled_updates WHERE id=$1 FOR UPDATE"),
         &[&input.id],
@@ -240,6 +309,14 @@ pub fn schedule_rich(
             &row.get::<_, String>("scheduled_at"),
         )?;
         let state = row.get::<_, String>("state");
+        let same_file = match (&attachment, row.get::<_, Option<Uuid>>("file_id")) {
+            (None, None) => true,
+            (Some(file), Some(id)) if file.id == id => {
+                row.get::<_, Option<Vec<u8>>>("file_sha256").as_deref()
+                    == Some(file.sha256.as_slice())
+            }
+            _ => false,
+        };
         let matches = row.get::<_, Uuid>("board_id") == board
             && row.get::<_, Uuid>("item_id") == item
             && row.get::<_, Option<Uuid>>("parent_id") == input.parent_id
@@ -247,6 +324,7 @@ pub fn schedule_rich(
             && row.get::<_, String>("body_source") == source
             && row.get::<_, String>("body_format") == input.format
             && same_when
+            && same_file
             && state != "cancelled";
         if !matches {
             return Err(ConversationError::Conflict);
@@ -279,14 +357,49 @@ pub fn schedule_rich(
             return Err(ConversationError::Invalid);
         }
     }
+    if let Some(file) = &attachment {
+        let file_exists: bool = tx
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM column_files WHERE id=$1)",
+                &[&file.id],
+            )?
+            .get(0);
+        let scheduled_exists: bool = tx
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM scheduled_updates WHERE file_id=$1 AND id<>$2)",
+                &[&file.id, &input.id],
+            )?
+            .get(0);
+        if file_exists || scheduled_exists {
+            return Err(ConversationError::Conflict);
+        }
+    }
     let names = mention_names(tx)?;
-    let rendered = content::render(&source, &input.format, &names, &HashMap::new(), None)
+    let mut files = HashMap::new();
+    if let (Some(file), Some(local)) = (&attachment, &local) {
+        files.insert(file.id, local.clone());
+    }
+    let rendered = content::render(&source, &input.format, &names, &files, None)
         .map_err(ConversationError::Content)?;
+    let (file_id, file_name, file_content, file_size, file_content_type, file_sha256) =
+        match &attachment {
+            Some(file) => (
+                Some(file.id),
+                Some(file.name.as_str()),
+                Some(&file.content),
+                Some(file.size),
+                Some(file.content_type.as_str()),
+                Some(&file.sha256),
+            ),
+            None => (None, None, None, None, None, None),
+        };
     tx.execute(
         "INSERT INTO scheduled_updates(
             id,board_id,item_id,parent_id,author_id,body,html,body_source,body_format,mention_ids,
-            scheduled_at,state,next_attempt_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$6,$8,$9,$10::text::timestamptz,'pending',$10::text::timestamptz)",
+            scheduled_at,state,next_attempt_at,
+            file_id,file_name,file_content,file_size,file_content_type,file_sha256,inline_width)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$6,$8,$9,$10::text::timestamptz,'pending',$10::text::timestamptz,
+                $11,$12,$13,$14,$15,$16,$17)",
         &[
             &input.id,
             &board,
@@ -298,6 +411,13 @@ pub fn schedule_rich(
             &input.format,
             &rendered.mention_ids,
             &input.scheduled_at,
+            &file_id,
+            &file_name,
+            &file_content,
+            &file_size,
+            &file_content_type,
+            &file_sha256,
+            &(SCHEDULED_INLINE_WIDTH as i32),
         ],
     )?;
     bump_item_revision(tx, board, item)?;
@@ -325,7 +445,8 @@ pub fn cancel(
     }
     tx.execute(
         "UPDATE scheduled_updates
-         SET state='cancelled',next_attempt_at=NULL,html='',body_source='',mention_ids='{}',error=NULL,
+         SET state='cancelled',next_attempt_at=NULL,html='',body_source='',mention_ids='{}',
+             error=NULL,file_content=NULL,
              revision=revision+1
          WHERE id=$1",
         &[&id],
@@ -402,11 +523,28 @@ pub fn edit(
     lock_item(tx, board, item)?;
     let names = mention_names(tx)?;
     let previous = row.get::<_, String>("html");
+    let file_id = row.get::<_, Option<Uuid>>("file_id");
+    let file_name = row.get::<_, Option<String>>("file_name");
+    let file_content_type = row.get::<_, Option<String>>("file_content_type");
+    let inline_width = u16::try_from(row.get::<_, i32>("inline_width").clamp(80, 1200))
+        .unwrap_or(SCHEDULED_INLINE_WIDTH);
+    let mut files = HashMap::new();
+    let mut source = content::normalize_source(html).map_err(ConversationError::Content)?;
+    if let (Some(file_id), Some(file_name), Some(file_content_type)) =
+        (file_id, file_name, file_content_type)
+    {
+        let local = content::LocalFile {
+            name: file_name,
+            content_type: file_content_type,
+        };
+        source = content::append_file(&source, file_id, &local, inline_width);
+        files.insert(file_id, local);
+    }
     let rendered = content::render(
-        html,
+        &source,
         format,
         &names,
-        &HashMap::new(),
+        &files,
         (!previous.is_empty()).then_some(previous.as_str()),
     )
     .map_err(ConversationError::Content)?;
@@ -489,7 +627,8 @@ pub fn publish_due(db: &mut Client) -> Result<usize, postgres::Error> {
 pub fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
     let mut tx = db.transaction()?;
     let row = tx.query_opt(
-        "SELECT board_id,item_id,parent_id,author_id,body,body_source,body_format,html,mention_ids,revision
+        "SELECT board_id,item_id,parent_id,author_id,body,body_source,body_format,html,mention_ids,revision,
+                file_id,file_name,file_content,file_size,file_content_type,inline_width
          FROM scheduled_updates
          WHERE id=$1 AND state IN ('pending','failed')
            AND automatic_attempts < $2
@@ -511,6 +650,12 @@ pub fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
     let html: String = row.get(7);
     let mention_ids: Vec<String> = row.get(8);
     let revision: i32 = row.get(9);
+    let file_id: Option<Uuid> = row.get(10);
+    let file_name: Option<String> = row.get(11);
+    let file_content: Option<Vec<u8>> = row.get(12);
+    let _file_size: Option<i64> = row.get(13);
+    let file_content_type: Option<String> = row.get(14);
+    let _inline_width: i32 = row.get(15);
     let active: bool = tx
         .query_one(
             "SELECT EXISTS(SELECT 1 FROM board_items WHERE board_id=$1 AND id=$2 AND state=0)",
@@ -525,6 +670,10 @@ pub fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
                  error='The item is no longer active on this board.'
              WHERE id=$1",
             &[&id],
+        )?;
+        tx.execute(
+            "UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2",
+            &[&board, &item],
         )?;
         tx.commit()?;
         return Ok(false);
@@ -547,9 +696,31 @@ pub fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
                  WHERE id=$1",
                 &[&id],
             )?;
+            tx.execute(
+                "UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2",
+                &[&board, &item],
+            )?;
             tx.commit()?;
             return Ok(false);
         }
+    }
+    if file_id.is_some()
+        && (file_name.is_none() || file_content.is_none() || file_content_type.is_none())
+    {
+        tx.execute(
+            "UPDATE scheduled_updates
+             SET state='failed',attempts=attempts+1,automatic_attempts=automatic_attempts+1,
+                 next_attempt_at=NULL,revision=revision+1,
+                 error='The scheduled attachment is unavailable. Retry or attach it again.'
+             WHERE id=$1",
+            &[&id],
+        )?;
+        tx.execute(
+            "UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2",
+            &[&board, &item],
+        )?;
+        tx.commit()?;
+        return Ok(false);
     }
     // The scheduled identity is the post identity, so a lost response or a
     // retried claim can never publish the same update twice.
@@ -580,10 +751,31 @@ pub fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
             &published_mentions,
         ],
     )?;
+    if let (Some(file_id), Some(file_name), Some(file_content), Some(file_content_type)) =
+        (file_id, file_name, file_content, file_content_type)
+    {
+        tx.execute(
+            "INSERT INTO column_files(id,board_id,item_id,owner_id,name,size,content_type,content,post_id)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+             ON CONFLICT (id) DO NOTHING",
+            &[
+                &file_id,
+                &board,
+                &item,
+                &author,
+                &file_name,
+                &(file_content.len() as i64),
+                &file_content_type,
+                &file_content,
+                &id,
+            ],
+        )?;
+    }
     tx.execute(
         "UPDATE scheduled_updates
          SET state='published',attempts=attempts+1,automatic_attempts=automatic_attempts+1,
-             published_at=clock_timestamp(),next_attempt_at=NULL,error=NULL,revision=revision+1
+             published_at=clock_timestamp(),next_attempt_at=NULL,error=NULL,file_content=NULL,
+             revision=revision+1
          WHERE id=$1 AND revision=$2",
         &[&id, &revision],
     )?;
@@ -597,16 +789,24 @@ pub fn publish_one(db: &mut Client, id: Uuid) -> Result<bool, postgres::Error> {
 
 fn mark_failed(db: &mut Client, id: Uuid, error: &postgres::Error) -> Result<(), postgres::Error> {
     log::error!("scheduled update {} failed sqlstate={:?}", id, error.code());
-    db.execute(
+    if let Some(row) = db.query_opt(
         "UPDATE scheduled_updates
          SET state='failed',attempts=attempts+1,automatic_attempts=automatic_attempts+1,
              next_attempt_at=CASE WHEN automatic_attempts+1 >= $2 THEN NULL
                  ELSE now() + (power(2, automatic_attempts) * interval '1 minute') END,
              error='Publishing could not be completed. Your scheduled content is retained. Retry or choose another time.',
              revision=revision+1
-         WHERE id=$1 AND state IN ('pending','failed')",
+         WHERE id=$1 AND state IN ('pending','failed')
+         RETURNING board_id,item_id",
         &[&id, &MAXIMUM_AUTOMATIC_ATTEMPTS],
-    )?;
+    )? {
+        let board: Uuid = row.get(0);
+        let item: Uuid = row.get(1);
+        db.execute(
+            "UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2",
+            &[&board, &item],
+        )?;
+    }
     Ok(())
 }
 
@@ -623,13 +823,19 @@ pub fn schedule(
     delay_seconds: i32,
 ) -> Result<(), postgres::Error> {
     let delay_seconds = delay_seconds.max(0);
-    tx.execute(
+    let inserted = tx.execute(
         "INSERT INTO scheduled_updates(
             id,board_id,item_id,author_id,body,body_source,body_format,scheduled_at,state,next_attempt_at)
          VALUES($1,$2,$3,$4,$5,$5,'markdown',now()+($6::int * interval '1 second'),'pending',
                 now()+($6::int * interval '1 second'))",
         &[&id, &board, &item, &author, &body, &delay_seconds],
     )?;
+    if inserted > 0 {
+        tx.execute(
+            "UPDATE board_items SET revision=revision+1 WHERE board_id=$1 AND id=$2",
+            &[&board, &item],
+        )?;
+    }
     Ok(())
 }
 
@@ -661,6 +867,10 @@ mod tests {
                 .unwrap();
             tx.batch_execute(include_str!(
                 "../migrations/0015_scheduled_update_management.sql"
+            ))
+            .unwrap();
+            tx.batch_execute(include_str!(
+                "../migrations/0016_scheduled_update_files.sql"
             ))
             .unwrap();
             tx.commit().unwrap();
@@ -783,6 +993,81 @@ mod tests {
                 .unwrap()
                 .get::<_, i64>(0),
             0
+        );
+    }
+
+    #[test]
+    fn lifecycle_publish_and_mark_failed_bump_item_revision_once() {
+        let fixture = Fixture::new();
+        let mut db = fixture.client();
+        let (board, item, author) = seed(&mut db);
+        let revision = |db: &mut Client| -> i64 {
+            db.query_one(
+                "SELECT revision FROM board_items WHERE board_id=$1 AND id=$2",
+                &[&board, &item],
+            )
+            .unwrap()
+            .get(0)
+        };
+        let before = revision(&mut db);
+        let legacy = Uuid::new_v4();
+        let mut tx = db.transaction().unwrap();
+        schedule(&mut tx, legacy, board, item, author, "Legacy body", 0).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            revision(&mut db),
+            before + 1,
+            "legacy schedule bumps the item revision once"
+        );
+        let bad = Uuid::new_v4();
+        let file = Uuid::new_v4();
+        db.execute(
+            "INSERT INTO scheduled_updates(
+                id,board_id,item_id,author_id,body,html,body_source,body_format,mention_ids,
+                scheduled_at,state,next_attempt_at,file_id,file_name,file_content,file_size,
+                file_content_type,file_sha256,inline_width)
+             VALUES($1,$2,$3,$4,'<p>x</p>','<p>x</p>','<p>x</p>','html','{}',now(),'pending',now(),
+                    $5,$6,$7,1,'image/png',$8,480)",
+            &[
+                &bad,
+                &board,
+                &item,
+                &author,
+                &file,
+                &"a".repeat(300),
+                &vec![1u8],
+                &vec![0u8; 32],
+            ],
+        )
+        .unwrap();
+        assert_eq!(publish_due(&mut db).unwrap(), 1);
+        let row = db
+            .query_one(
+                "SELECT state,published_at IS NOT NULL,next_attempt_at IS NULL,body_format,html,
+                        body_source
+                 FROM scheduled_updates WHERE id=$1",
+                &[&legacy],
+            )
+            .unwrap();
+        assert_eq!(row.get::<_, String>(0), "published");
+        assert!(row.get::<_, bool>(1));
+        assert!(row.get::<_, bool>(2));
+        assert_eq!(row.get::<_, String>(3), "markdown");
+        assert_eq!(row.get::<_, String>(4), "");
+        assert_eq!(row.get::<_, String>(5), "Legacy body");
+        let failed = db
+            .query_one(
+                "SELECT state,error IS NOT NULL,revision FROM scheduled_updates WHERE id=$1",
+                &[&bad],
+            )
+            .unwrap();
+        assert_eq!(failed.get::<_, String>(0), "failed");
+        assert!(failed.get::<_, bool>(1));
+        assert_eq!(failed.get::<_, i32>(2), 2);
+        assert_eq!(
+            revision(&mut db),
+            before + 3,
+            "one bump for legacy schedule, one for publish success, one for mark_failed"
         );
     }
 }
