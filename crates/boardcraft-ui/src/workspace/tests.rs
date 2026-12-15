@@ -4087,6 +4087,7 @@ fn large_saved_view_pages_its_combined_filters_and_returns_to_main_table(cx: &mu
                     format!("Board item {ordinal}")
                 },
                 revision: 1,
+                update_count: 0,
             })
             .collect::<Vec<_>>();
         let status = StatusTable {

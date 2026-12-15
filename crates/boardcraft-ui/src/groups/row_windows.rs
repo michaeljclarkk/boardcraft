@@ -1853,6 +1853,7 @@ mod tests {
                     title: format!("Row {ordinal}"),
                     revision: 1,
                     parent_item_id: None,
+                    update_count: 0,
                 })
                 .collect(),
             columns: columns.clone(),
@@ -1938,6 +1939,7 @@ mod tests {
                     title: format!("Item {id}"),
                     revision: 1,
                     parent_item_id: None,
+                    update_count: 0,
                 })
                 .collect(),
             columns: columns.clone(),
@@ -2189,6 +2191,7 @@ mod tests {
                 title: title.into(),
                 revision: 1,
                 parent_item_id: None,
+                update_count: 0,
             }],
             columns,
             status: None,
@@ -2219,6 +2222,7 @@ mod tests {
                     title: format!("Item {id}"),
                     revision: 1,
                     parent_item_id: None,
+                    update_count: 0,
                 })
                 .collect(),
             columns: columns.clone(),
@@ -2319,6 +2323,7 @@ mod tests {
                     title: title.into(),
                     revision: 1,
                     parent_item_id: None,
+                    update_count: 0,
                 }],
                 columns,
                 status: None,
@@ -2388,6 +2393,7 @@ mod tests {
             id,
             title: title.into(),
             revision: 1,
+            update_count: 0,
         });
         let columns = super::super::columns::tests::snapshot(160);
         let initial = TableWindow {
@@ -2499,6 +2505,7 @@ mod tests {
             id,
             title: title.into(),
             revision: 1,
+            update_count: 0,
         });
         let initial = TableWindow {
             offset: 0,

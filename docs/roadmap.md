@@ -6,7 +6,7 @@ Updated 2026-12-15. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Files and conversations, 2026-12-15 — 90%.** The rebuilt Windows and Chrome clients now copy partial CSV cross-cell ranges and rendered Markdown ranges in reading order, verified against the highlighted text. Finish the Pixel check (clipboard readback and rendered Markdown selection), then close the remaining conversations and transport gaps: live two-account workspace-chat polling and Viewer presentation, bounded replies, row update-count badges, scheduled updates, configured inbound email and native database/media variants. [Latest evidence](workflows.md#2026-12-15--preview-selection-order-and-workspace-chat-recovery).
+**Files and conversations, 2026-12-15 — 91%.** The rebuilt Windows, Chrome and dedicated Pixel now show live root update counts on row Updates bubbles, and Windows/Chrome copy partial CSV and rendered Markdown ranges in reading order; live Chrome-admin/Windows-Viewer chat polling also passed. Finish the Pixel clipboard readback and rendered Markdown selection, then close bounded/off-page replies, scheduled updates, configured inbound email and native database/media variants. [Latest evidence](workflows.md#2026-12-15--row-update-count-badges).
 
 **Previous checkpoint, 2026-12-14.** Native text previews reached 84%. [Earlier observations](workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint).
 

@@ -113,12 +113,16 @@ fn main() -> io::Result<()> {
         let rows = [
             SavedItem {
                 parent_item_id: None,
+                group_id: None,
+                update_count: 0,
                 id: FIRST,
                 title: "Review sketch".into(),
                 revision: 1,
             },
             SavedItem {
                 parent_item_id: None,
+                group_id: None,
+                update_count: 0,
                 id: SECOND,
                 title: title.into(),
                 revision,

@@ -7835,6 +7835,7 @@ pub(super) mod tests {
                     id: Uuid::from_u128(59),
                     revision: 1,
                     title: "Ink".into(),
+                    update_count: 0,
                 },
                 SavedItem {
                     group_id: None,
@@ -7842,6 +7843,7 @@ pub(super) mod tests {
                     id: item,
                     revision: 1,
                     title: "Sketch".into(),
+                    update_count: 0,
                 },
             ],
             columns: read.clone(),
@@ -7858,6 +7860,7 @@ pub(super) mod tests {
                 id: item,
                 revision: 2,
                 title: "Revised Sketch".into(),
+                update_count: 0,
             }],
             columns: ColumnTable {
                 cells: vec![
@@ -7944,6 +7947,7 @@ pub(super) mod tests {
             id,
             title: title.into(),
             revision: 1,
+            update_count: 0,
         });
         let columns = snapshot(160);
         let initial = TableWindow {
@@ -8100,6 +8104,7 @@ pub(super) mod tests {
             id: item,
             title: "Sketch".into(),
             revision: 1,
+            update_count: 0,
         };
         let first = TableWindow {
             offset: 0,
@@ -8112,6 +8117,7 @@ pub(super) mod tests {
                 id: other,
                 title: "Paper".into(),
                 revision: 1,
+                update_count: 0,
             })
             .chain(std::iter::once(sketch.clone()))
             .chain((100..146).map(|id| SavedItem {
@@ -8120,6 +8126,7 @@ pub(super) mod tests {
                 id: Uuid::from_u128(id),
                 title: format!("Existing row {id}"),
                 revision: 1,
+                update_count: 0,
             }))
             .collect(),
             columns: columns.clone(),
@@ -8156,6 +8163,7 @@ pub(super) mod tests {
                     id: Uuid::from_u128(id),
                     title: format!("Later match {id}"),
                     revision: 1,
+                    update_count: 0,
                 })
                 .collect(),
             columns: ColumnTable {
@@ -8264,6 +8272,7 @@ pub(super) mod tests {
             id,
             title: title.into(),
             revision: 1,
+            update_count: 0,
         };
         let edited = row(item, "Edited row");
         let following: Vec<_> = (remaining > 0)
@@ -8970,6 +8979,7 @@ pub(super) mod tests {
                 id: item,
                 revision: 2,
                 title: "Ink".into(),
+                update_count: 0,
             }],
             columns: ColumnTable {
                 cells: vec![result(2, Some("4.40"), None)],

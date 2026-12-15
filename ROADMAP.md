@@ -16,7 +16,7 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Files and conversations, 2026-12-15 — 90%.** The latest Windows/browser observations supersede the 84% checkpoint. Overall progress rounds to 61%. Partial CSV cross-cell and rendered Markdown copying now works in reading order on Windows and Chrome; the Pixel check and remaining area gaps stay open. [Current detail](docs/roadmap.md#next-task).
+**Files and conversations, 2026-12-15 — 91%.** The latest Windows/browser/Pixel observations supersede the 84% checkpoint. Overall progress rounds to 61%. Partial CSV cross-cell and rendered Markdown copying works in reading order on Windows and Chrome; live chat polling, Viewer read-only presentation and row update-count badges are now observed; the remaining area gaps stay open. [Current detail](docs/roadmap.md#next-task).
 
 **Files and Updates validation, second PC, 2026-12-13.** The current owner goal is verified80%. Checkpoint80888b6 passes80 item and52 Files checks on this PC; matching fixture data are prepared and the dedicated Android APK is installed. The owner opened live reference app and requested the prepared local reference app host be stopped to reduce resources; it is off. Physical Escape stopped Computer Use before live composer/file acceptance, so Files stays70%. [Current observations and setup](docs/workflows.md#2026-12-13--files-and-updates-validation-on-the-second-pc).
 
@@ -31,6 +31,10 @@ Packets 01–57 are the historical port index below; they are reference material
 **Owner acceptance and stop, 2026-12-02.** The Owner personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: the reference mobile app does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+### 2026-12-15 — Row update-count badges
+
+Shared `SavedItem.update_count` now counts non-deleted root updates and travels through board store, cached table pages, selections, realtime, GraphQL and all three clients. The shared row Updates bubble shows a theme-aware numeric badge only when positive, exposes `<count> updates`, and still opens the Updates pane with the `Open updates` tooltip. Focused GPUI (desktop/mobile), client decode/document and PostgreSQL/native/browser integration checks pass. Rebuilt Chrome and Windows on Software Development show 2, 2, 8, 1, 3, 1 and no badge on the zero row; Windows click opens Updates. The rebuilt signed x86_64 APK on the dedicated Pixel (`Tuesday_Test_Pixel_16G`, emulator-5556) shows the same counts. Files **90→91%**, UI **53→54%**, Android **44→45%**; overall still 61%. Built-in subagents `files-ui` and `files-platform` ran concurrently. [Evidence and remaining gaps](docs/workflows.md#2026-12-15--row-update-count-badges).
 
 ### 2026-12-15 — Preview selection order and workspace chat recovery
 

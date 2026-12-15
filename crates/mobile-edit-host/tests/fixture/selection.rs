@@ -140,6 +140,8 @@ fn rows(items: &[(u128, &str)]) -> Vec<SavedItem> {
         .iter()
         .map(|&(n, title)| SavedItem {
             parent_item_id: None,
+            group_id: None,
+            update_count: 0,
             id: Uuid::from_u128(n),
             title: title.into(),
             revision: 1,

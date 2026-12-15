@@ -3626,6 +3626,7 @@ mod tests {
                     revision: 1,
                     parent_item_id: None,
                     group_id: Some("work".into()),
+                    update_count: 0,
                 })),
                 names_saved: Rc::new(RefCell::new(Vec::new())),
                 activity_calls: Rc::new(RefCell::new(Vec::new())),

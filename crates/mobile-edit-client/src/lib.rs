@@ -134,6 +134,9 @@ pub struct SavedItem {
     pub parent_item_id: Option<Uuid>,
     #[serde(default)]
     pub group_id: Option<String>,
+    /// Root item updates which are not deleted, as shown on the row bubble.
+    #[serde(default, alias = "updateCount")]
+    pub update_count: u32,
 }
 
 pub const BOARD_ACCESS_HEADER: &str = "boardcraft-board-access";

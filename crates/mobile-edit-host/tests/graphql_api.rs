@@ -9062,3 +9062,179 @@ fn host_send(
 > {
     client.send_workspace_chat_message(workspace, Uuid::new_v4(), text.into())
 }
+
+#[test]
+fn main_table_rows_carry_live_root_update_counts() {
+    use boardcraft_mobile_edit_client::{
+        ChangePost, EditClient, PostAction, SavePost, TableViewQuery,
+    };
+    let f = Fixture::with_titles(["Counted", "Other"]);
+    let owner = f.seed_account("badge-owner", "password", Role::Owner);
+    f.set_creator(owner);
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Badges',0,true,true)",
+        &[&workspace, &owner],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Badges',position=0,kind='main' WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    let native =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "badge-owner", "password").unwrap();
+    let client = EditClient::with_bearer(native.port, token.encoded()).unwrap();
+    let query = TableViewQuery::default();
+    let count_in_window = |window: &boardcraft_mobile_edit_client::TableWindow, item: Uuid| {
+        window
+            .items
+            .iter()
+            .find(|row| row.id == item)
+            .map(|row| row.update_count)
+            .unwrap()
+    };
+
+    // Populate the accepted table cache before any posts exist.
+    let initial = client.read_table_window(f.board, &query, 0, 48).unwrap();
+    assert_eq!(count_in_window(&initial, FIRST), 0);
+    assert_eq!(count_in_window(&initial, SECOND), 0);
+
+    let root = SavePost {
+        id: Uuid::new_v4(),
+        parent_id: None,
+        item_revision: 1,
+        body: "Root update".into(),
+        body_format: "markdown".into(),
+        attachments: Vec::new(),
+    };
+    let accepted = client.save_post(f.board, FIRST, &root).unwrap();
+    assert_eq!(accepted.item_revision, 2);
+
+    // The cached table row is rebuilt from the item revision and sees the root post.
+    let after_root = client.read_table_window(f.board, &query, 0, 48).unwrap();
+    assert_eq!(count_in_window(&after_root, FIRST), 1);
+    assert_eq!(count_in_window(&after_root, SECOND), 0);
+
+    let reply = SavePost {
+        id: Uuid::new_v4(),
+        parent_id: Some(root.id),
+        item_revision: 2,
+        body: "Direct reply".into(),
+        body_format: "markdown".into(),
+        attachments: Vec::new(),
+    };
+    let accepted = client.save_post(f.board, FIRST, &reply).unwrap();
+    assert_eq!(accepted.item_revision, 3);
+    let after_reply = client.read_table_window(f.board, &query, 0, 48).unwrap();
+    assert_eq!(
+        count_in_window(&after_reply, FIRST),
+        1,
+        "replies are not root updates"
+    );
+
+    let second_root = SavePost {
+        id: Uuid::new_v4(),
+        parent_id: None,
+        item_revision: 3,
+        body: "Second root update".into(),
+        body_format: "markdown".into(),
+        attachments: Vec::new(),
+    };
+    let accepted = client.save_post(f.board, FIRST, &second_root).unwrap();
+    assert_eq!(accepted.item_revision, 4);
+    let after_second = client.read_table_window(f.board, &query, 0, 48).unwrap();
+    assert_eq!(count_in_window(&after_second, FIRST), 2);
+
+    // Single-item/realtime, group selection, range selection and the board snapshot
+    // all carry the same real count instead of dropping the row badge.
+    let single = client.read_main_table_item(f.board, FIRST).unwrap();
+    assert_eq!(single.update_count, 2);
+    assert_eq!(single.revision, 4);
+    let structure = client.read_table_structure(f.board, &query).unwrap();
+    let selection = structure
+        .view_groups()
+        .iter()
+        .filter_map(|group| {
+            client
+                .read_table_group_selection(f.board, &query, &group.id)
+                .ok()
+        })
+        .find(|selection| selection.items.iter().any(|row| row.id == FIRST))
+        .expect("the first row is selected by one of its view groups");
+    assert_eq!(
+        selection
+            .items
+            .iter()
+            .find(|row| row.id == FIRST)
+            .unwrap()
+            .update_count,
+        2
+    );
+    let range = client
+        .read_table_range_selection(f.board, &query, FIRST, SECOND)
+        .unwrap();
+    assert_eq!(
+        range
+            .items
+            .iter()
+            .find(|row| row.id == FIRST)
+            .unwrap()
+            .update_count,
+        2
+    );
+    assert_eq!(
+        client
+            .read_selected_board(f.board)
+            .unwrap()
+            .iter()
+            .find(|row| row.id == FIRST)
+            .unwrap()
+            .update_count,
+        2
+    );
+    let single_id = SECOND;
+    assert_eq!(
+        client
+            .read_main_table_item(f.board, single_id)
+            .unwrap()
+            .update_count,
+        0
+    );
+
+    let delete_root = ChangePost {
+        id: root.id,
+        item_revision: 4,
+        action: PostAction::Delete,
+        value: true,
+        reaction: None,
+    };
+    let deleted = client.change_post(f.board, FIRST, &delete_root).unwrap();
+    assert_eq!(deleted.item_revision, 5);
+    let after_delete = client.read_table_window(f.board, &query, 0, 48).unwrap();
+    assert_eq!(
+        count_in_window(&after_delete, FIRST),
+        1,
+        "deleted root updates are excluded"
+    );
+    assert_eq!(
+        client
+            .read_main_table_item(f.board, FIRST)
+            .unwrap()
+            .update_count,
+        1
+    );
+
+    let delete_second = ChangePost {
+        id: second_root.id,
+        item_revision: 5,
+        action: PostAction::Delete,
+        value: true,
+        reaction: None,
+    };
+    client.change_post(f.board, FIRST, &delete_second).unwrap();
+    let final_window = client.read_table_window(f.board, &query, 0, 48).unwrap();
+    assert_eq!(count_in_window(&final_window, FIRST), 0);
+}

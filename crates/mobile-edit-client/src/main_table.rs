@@ -1232,6 +1232,7 @@ mod tests {
             id: Uuid::from_u128(1),
             title: "Moved".into(),
             revision: 4,
+            update_count: 0,
         };
         let sibling = SavedItem {
             parent_item_id: None,
@@ -1239,6 +1240,7 @@ mod tests {
             id: Uuid::from_u128(2),
             title: "Sibling".into(),
             revision: 2,
+            update_count: 0,
         };
         let mut read = snapshot([2, 1, 2], 10);
         read.replace_loaded_items("before", vec![item.clone()]);
@@ -1285,6 +1287,7 @@ mod tests {
                     id,
                     title: "Review".into(),
                     revision: 1,
+                    update_count: 0,
                 })
                 .collect(),
             groups: Vec::new(),
@@ -1329,6 +1332,7 @@ mod tests {
                     id,
                     title: "Review".into(),
                     revision: 1,
+                    update_count: 0,
                 })
                 .collect(),
             groups: vec![
@@ -1370,6 +1374,7 @@ mod tests {
             id: Uuid::from_u128(7),
             title: "Same title".into(),
             revision: 2,
+            update_count: 0,
         };
         let last = SavedItem {
             parent_item_id: None,
@@ -1422,6 +1427,7 @@ mod tests {
                 id: Uuid::from_u128(59),
                 title: "Review".into(),
                 revision: 3,
+                update_count: 0,
             },
             SavedItem {
                 parent_item_id: None,
@@ -1429,6 +1435,7 @@ mod tests {
                 id: Uuid::from_u128(61),
                 title: "Review".into(),
                 revision: 7,
+                update_count: 0,
             },
         ];
         let read = MainTableRead::from_flat_response(rows.clone(), true).unwrap();

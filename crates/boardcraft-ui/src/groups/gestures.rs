@@ -3,11 +3,11 @@ use super::columns::ColumnViewport;
 use super::*;
 use crate::BoardRow;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::ElementExt;
+use gpui_kit::base::{ElementExt, TestTextExt};
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::{Sizable, WindowExt, button::ButtonVariants, label::Label};
 use gpui_kit::{
-    AnyElement, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId,
+    AnyElement, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId, FontWeight,
     GlobalElementId, InspectorElementId, KeyDownEvent, LayoutId, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Style, TouchDragEvent, TouchPhase,
     canvas, point, px, relative, size,
@@ -1805,6 +1805,7 @@ impl Table {
             return div().h(row_height).into_any_element();
         };
         let title = name_row.read(cx).accepted_title().to_owned();
+        let update_count = name_row.read(cx).update_count();
         let subitem_count = self.item_subitem_count(item_id, cx);
         let checked = self.selection.contains(&item_id);
         let hover = if checked {
@@ -1964,7 +1965,26 @@ impl Table {
                             .child(name_row.clone()),
                     )
                     .children((!name_only).then(|| {
-                        Button::new(key(format!("item-updates-{item_id}")))
+                        let ring = cx.theme().ring;
+                        let hover_fg = cx.theme().accent_foreground;
+                        let hover_bg: gpui_kit::Background = cx.theme().tokens.accent.into();
+                        let hover_bg = if cx.theme().mode.is_dark() {
+                            hover_bg.opacity(0.5)
+                        } else {
+                            hover_bg
+                        };
+                        let active_bg: gpui_kit::Background =
+                            cx.theme().tokens.button_active.into();
+                        let disabled_fg = cx.theme().muted_foreground.opacity(0.5);
+                        let disabled = self.exact_commands_blocked(cx);
+                        let mut bubble = div()
+                            .id(key(format!("updates-bubble-{item_id}")))
+                            .test_support()
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(20.))
                             .child(
                                 canvas(
                                     |_, _, _| (),
@@ -2017,19 +2037,56 @@ impl Table {
                                     },
                                 )
                                 .size(px(20.)),
-                            )
-                            .small()
-                            .ghost()
+                            );
+                        if update_count > 0 {
+                            // The reference's `.conversation-count` bubble: a
+                            // 13px pill hung from the icon's lower-right edge.
+                            bubble = bubble.child(
+                                div()
+                                    .id(key(format!("updates-count-{item_id}")))
+                                    .test_support()
+                                    .test_text(update_count.to_string())
+                                    .absolute()
+                                    .left(px(13.))
+                                    .top(px(11.))
+                                    .min_w(px(13.))
+                                    .h(px(13.))
+                                    .px(px(2.))
+                                    .rounded(px(7.))
+                                    .bg(cx.theme().muted_foreground)
+                                    .text_color(cx.theme().background)
+                                    .text_size(px(10.))
+                                    .line_height(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_center()
+                                    .child(update_count.to_string()),
+                            );
+                        }
+                        gpui_kit::base::Button::new(key(format!("item-updates-{item_id}")))
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
                             .when(touch, |button| {
                                 button
-                                    .large()
                                     .min_h(gpui_kit::rems(2.75))
                                     .min_w(gpui_kit::rems(2.75))
                             })
+                            .when(!touch, |button| button.w(px(34.)).h(px(24.)))
+                            .rounded(cx.theme().radius)
+                            .text_color(cx.theme().secondary_foreground)
+                            .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
+                            .active(move |style| style.bg(active_bg))
+                            .focus_visible(move |style| style.border_1().border_color(ring))
+                            .when(disabled, |button| button.text_color(disabled_fg))
                             .accessibility_label(format!("Open updates for {title}"))
                             .accessibility_id(format!("updates-{item_id}"))
-                            .tooltip("Open updates")
-                            .disabled(self.exact_commands_blocked(cx))
+                            .aria_description(format!("{update_count} updates"))
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("Open updates")
+                                    .build(window, cx)
+                            })
+                            .disabled(disabled)
+                            .child(bubble)
                             .on_click(cx.listener(move |table, _, _, cx| {
                                 cx.emit(OpenUpdates {
                                     board: table.board,

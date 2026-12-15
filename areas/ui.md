@@ -2,12 +2,14 @@
 id: ui
 name: UI components
 order: 12
-percent: 53
+percent: 54
 code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
 
 GPUI Kit controls, layout, theme, dialogs, keyboard and focus. The entire shared application UI lives in `boardcraft-ui`: screens, composition, retained drafts, controls and platform presentation conditions. Windows and browser present the reference app's desktop layout; Android presents the reference mobile app's phone screens from the same components.
+
+2026-12-15 — **53% → 54%.** Shared table Updates bubbles now carry a theme-aware numeric badge when the root update count is positive and expose the `N updates` description while keeping the existing tooltip, focus/disabled states and click route. The changes live in the shared Rust UI and were observed in Chrome, Windows and Android; focused desktop/mobile GPUI tests pass. [Evidence](../docs/workflows.md#2026-12-15--row-update-count-badges).
 
 2026-12-14 checkpoint: **52 →53%** for the observed shared CSV/TSV, lossless JSON and inert Markdown preview displays, native presentation conditions and linked-entry outline/routing corrections. Windows, browser and the dedicated Pixel run the same FilesCell. Rendered CSV/Markdown selection and actual browser Copy remain gaps; no completed-preview claim. The Owner requested commit/push and a stop here. [Verification and limits](../docs/workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint).
 

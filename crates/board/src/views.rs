@@ -318,13 +318,14 @@ pub fn create_kanban_item(
         &[&input.id.to_string()],
     )
     .map_err(ViewError::Database)?;
-    if let Some(prior) = db.query_opt("SELECT board_id,created_by,parent_item_id,group_id,title,revision FROM board_items WHERE id=$1 FOR UPDATE", &[&input.id]).map_err(ViewError::Database)? {
+    if let Some(prior) = db.query_opt("SELECT board_id,created_by,parent_item_id,group_id,title,revision,coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=board_items.board_id AND u.item_id=board_items.id AND u.parent_id IS NULL AND NOT u.deleted),0) FROM board_items WHERE id=$1 FOR UPDATE", &[&input.id]).map_err(ViewError::Database)? {
         if prior.get::<_,Uuid>(0) != board.as_uuid() || prior.get::<_,Option<Uuid>>(1) != Some(account)
             || prior.get::<_,Option<Uuid>>(2).is_some() {
             return Err(ViewError::Conflict);
         }
         return Ok(store::GroupItem { created:false, group_id:prior.get(3), item:store::StoredItem {
             id:item,title:prior.get(4),revision:prior.get(5),parent_item_id:None,
+            update_count: u32::try_from(prior.get::<_, i32>(6)).unwrap_or(0),
         }});
     }
     let saved = list(db, board, account)?

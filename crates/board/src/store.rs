@@ -929,6 +929,8 @@ pub struct StoredItem {
     pub revision: i64,
     /// Set when this row is a subitem; roots have none.
     pub parent_item_id: Option<uuid::Uuid>,
+    /// Root item updates which are not deleted, as shown on the row bubble.
+    pub update_count: u32,
 }
 
 pub enum CreateError {
@@ -960,6 +962,11 @@ fn group_item(row: postgres::Row, id: ItemId, created: bool) -> GroupItem {
             title: row.get("title"),
             revision: row.get("revision"),
             parent_item_id: row.get("parent_item_id"),
+            update_count: row
+                .try_get::<_, i32>("update_count")
+                .ok()
+                .and_then(|count| u32::try_from(count).ok())
+                .unwrap_or(0),
         },
     }
 }
@@ -993,7 +1000,7 @@ pub fn create_group_item(
     let created = inserted.is_some();
     let row = match inserted {
         Some(row) => row,
-        None => tx.query_opt("SELECT i.group_id,i.title,i.revision,i.parent_item_id FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.id=$1 AND i.board_id=$2 AND creation_group_id=$3 AND created_by=$4 AND creation_title=$5 AND i.parent_item_id IS NULL AND g.active AND i.state=0 FOR SHARE",
+        None => tx.query_opt("SELECT i.group_id,i.title,i.revision,i.parent_item_id,coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) AS update_count FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.id=$1 AND i.board_id=$2 AND creation_group_id=$3 AND created_by=$4 AND creation_title=$5 AND i.parent_item_id IS NULL AND g.active AND i.state=0 FOR SHARE",
             &[&item.0,&board.0,&group,&creator,&title]).map_err(Database)?.ok_or(Collision)?,
     };
     Ok(group_item(row, item, created))
@@ -1036,7 +1043,7 @@ pub fn create_subitem(
         Some(row) => row,
         None => tx
             .query_opt(
-                "SELECT i.group_id,i.title,i.revision,i.parent_item_id FROM board_items i
+                "SELECT i.group_id,i.title,i.revision,i.parent_item_id,coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) AS update_count FROM board_items i
                  JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
                  WHERE i.id=$1 AND i.board_id=$2 AND creation_group_id=$3 AND created_by=$4
                    AND creation_title=$5 AND i.parent_item_id=$6 AND g.active AND i.state=0 FOR SHARE",
@@ -1122,7 +1129,8 @@ pub fn move_group_item_with_previous(
 ) -> Result<(GroupItem, String, Vec<MovedChild>), MoveError> {
     use MoveError::*;
     lock_structure_writer(tx, board).map_err(Database)?;
-    let mut row = tx.query_opt("SELECT i.group_id,i.title,i.revision,i.group_revision,i.parent_item_id FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0 FOR UPDATE OF i FOR SHARE OF g", &[&board.0,&item.0]).map_err(Database)?.ok_or(MissingItem)?;
+    let mut row = tx.query_opt("SELECT i.group_id,i.title,i.revision,i.group_revision,i.parent_item_id,coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) AS update_count FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0 FOR UPDATE OF i FOR SHARE OF g", &[&board.0,&item.0]).map_err(Database)?.ok_or(MissingItem)?;
+    let update_count = u32::try_from(row.get::<_, i32>("update_count")).unwrap_or(0);
     tx.query_opt(
         "SELECT id FROM board_groups WHERE board_id=$1 AND id=$2 AND active FOR SHARE",
         &[&board.0, &destination],
@@ -1138,7 +1146,9 @@ pub fn move_group_item_with_previous(
         row = tx.query_one("UPDATE board_items SET group_id=$3,revision=revision+1,group_revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING group_id,title,revision,parent_item_id", &[&board.0,&item.0,&destination]).map_err(Database)?;
         moved_children = cascade_children(tx, board, &[item.0], destination).map_err(Database)?;
     }
-    Ok((group_item(row, item, false), previous, moved_children))
+    let mut saved = group_item(row, item, false);
+    saved.item.update_count = update_count;
+    Ok((saved, previous, moved_children))
 }
 
 pub fn load_items(
@@ -1147,7 +1157,8 @@ pub fn load_items(
 ) -> Result<Option<Vec<StoredItem>>, Error> {
     // One snapshot; the outer join distinguishes an empty board from an absent one.
     let rows = client.query(
-        "SELECT i.id, i.title, i.revision, i.parent_item_id FROM boards b
+        "SELECT i.id, i.title, i.revision, i.parent_item_id,
+                coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) FROM boards b
          LEFT JOIN board_groups g ON g.board_id=b.id AND g.active
          LEFT JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id) AND i.state=0
          LEFT JOIN board_items p ON (p.board_id,p.id)=(i.board_id,i.parent_item_id)
@@ -1167,6 +1178,7 @@ pub fn load_items(
                 title: row.try_get(1)?,
                 revision: row.try_get(2)?,
                 parent_item_id: row.try_get(3)?,
+                update_count: u32::try_from(row.try_get::<_, i32>(4)?).unwrap_or(0),
             });
         }
     }
@@ -1216,7 +1228,8 @@ pub fn load_main_table(
     let rows = client
         .query(
             "SELECT g.id, g.name, i.id, i.title, i.revision, b.revision, g.colour, g.revision,
-                coalesce(v.revision,1), f.group_id IS NOT NULL, i.parent_item_id FROM boards b
+                coalesce(v.revision,1), f.group_id IS NOT NULL, i.parent_item_id,
+                coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) FROM boards b
          LEFT JOIN main_tables v ON v.board_id=b.id
          LEFT JOIN board_groups g ON g.board_id=b.id AND g.active
          LEFT JOIN main_table_folds f ON (f.board_id,f.group_id)=(g.board_id,g.id)
@@ -1261,6 +1274,7 @@ pub fn load_main_table(
                 title: row.get(3),
                 revision: row.get(4),
                 parent_item_id,
+                update_count: u32::try_from(row.get::<_, i32>(11)).unwrap_or(0),
             });
             group.item_count += 1;
             if parent_item_id.is_some() {
@@ -1481,17 +1495,19 @@ pub fn load_main_table_window_with_filters(
         format!(
             "{PRIMARY_MAIN_TABLE_STATUS}, ranked AS (
                 SELECT i.id,i.title,i.revision,i.parent_item_id,
+                       coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) AS update_count,
                        row_number() OVER (ORDER BY {MAIN_TABLE_ROW_ORDER}) - 1 AS ordinal
                 {matching}
              )
-             SELECT id,title,revision,parent_item_id,ordinal FROM ranked WHERE id=$6"
+             SELECT id,title,revision,parent_item_id,ordinal,update_count FROM ranked WHERE id=$6"
         )
     } else {
         parameters.push(&offset);
         parameters.push(&limit);
         format!(
             "{PRIMARY_MAIN_TABLE_STATUS}
-             SELECT i.id,i.title,i.revision,i.parent_item_id {matching}
+             SELECT i.id,i.title,i.revision,i.parent_item_id,
+                    coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) AS update_count {matching}
              ORDER BY {MAIN_TABLE_ROW_ORDER} OFFSET $6 LIMIT $7"
         )
     };
@@ -1510,6 +1526,11 @@ pub fn load_main_table_window_with_filters(
             title: row.get(1),
             revision: row.get(2),
             parent_item_id: row.get(3),
+            update_count: if item.is_some() {
+                u32::try_from(row.get::<_, i32>(5)).unwrap_or(0)
+            } else {
+                u32::try_from(row.get::<_, i32>(4)).unwrap_or(0)
+            },
         })
         .collect();
     Ok((version.get(0), version.get(1), offset, items))
@@ -1526,7 +1547,8 @@ pub fn load_main_table_group_selection(
     let rows = client
         .query(
             format!(
-                "SELECT b.revision,coalesce(v.revision,1),i.id,i.title,i.revision,i.parent_item_id
+                "SELECT b.revision,coalesce(v.revision,1),i.id,i.title,i.revision,i.parent_item_id,
+                        coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0)
                  FROM board_groups g
                  JOIN boards b ON b.id=g.board_id
                  LEFT JOIN main_tables v ON v.board_id=b.id
@@ -1552,6 +1574,7 @@ pub fn load_main_table_group_selection(
                 title: row.get(3),
                 revision: row.get(4),
                 parent_item_id: row.get(5),
+                update_count: u32::try_from(row.get::<_, i32>(6)).unwrap_or(0),
             })
         })
         .collect();
@@ -1615,6 +1638,7 @@ pub fn load_main_table_range_selection(
             format!(
                 "WITH ordered AS (
                      SELECT i.id,i.title,i.revision,g.id AS group_id,
+                            coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) AS update_count,
                             count(*) OVER (PARTITION BY g.id) AS group_count,
                             row_number() OVER (ORDER BY
                                 CASE WHEN $5::uuid IS NULL THEN g.position END,
@@ -1632,7 +1656,7 @@ pub fn load_main_table_range_selection(
                      SELECT min(ordinal) AS first,max(ordinal) AS last,count(*) AS found
                      FROM ordered WHERE id IN ($3,$4)
                  )
-                 SELECT id,title,revision,group_count,group_id FROM ordered,bounds
+                 SELECT id,title,revision,group_count,group_id,update_count FROM ordered,bounds
                  WHERE found=$6 AND ordinal BETWEEN first AND last ORDER BY ordinal LIMIT $7"
             )
             .as_str(),
@@ -1662,6 +1686,7 @@ pub fn load_main_table_range_selection(
             title: row.get(1),
             revision: row.get(2),
             parent_item_id: parent,
+            update_count: u32::try_from(row.get::<_, i32>(5)).unwrap_or(0),
         })
         .collect();
     let groups = if parent.is_none() {
@@ -1715,7 +1740,8 @@ pub fn current_item(
 ) -> Result<StoredItem, SaveError> {
     client
         .query_opt(
-            "SELECT i.title,i.revision,i.parent_item_id FROM board_items i JOIN board_groups g
+            "SELECT i.title,i.revision,i.parent_item_id,
+                    coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) FROM board_items i JOIN board_groups g
              ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0",
             &[&board.0, &item.0],
         )
@@ -1726,6 +1752,7 @@ pub fn current_item(
                     title: r.try_get(0)?,
                     revision: r.try_get(1)?,
                     parent_item_id: r.try_get(2)?,
+                    update_count: u32::try_from(r.try_get::<_, i32>(3)?).unwrap_or(0),
                 })
             })
             .transpose()
@@ -1846,7 +1873,8 @@ fn save_title_with_previous(
     lock_structure_writer(&mut tx, board).map_err(fault)?;
     let row = tx
         .query_opt(
-            "SELECT i.title,i.revision,i.parent_item_id FROM board_items i JOIN board_groups g
+            "SELECT i.title,i.revision,i.parent_item_id,
+                    coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) FROM board_items i JOIN board_groups g
              ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0
              FOR UPDATE OF i FOR SHARE OF g",
             &[&board.0, &item.0],
@@ -1869,6 +1897,7 @@ fn save_title_with_previous(
         title: current.clone(),
         revision,
         parent_item_id: row.try_get(2).map_err(fault)?,
+        update_count: u32::try_from(row.try_get::<_, i32>(3).map_err(fault)?).unwrap_or(0),
     };
     if title != saved.title {
         let updated = tx.query_one(

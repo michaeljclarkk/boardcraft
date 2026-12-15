@@ -7701,6 +7701,8 @@ fn web_and_native_replay_an_item_at_the_end_of_a_large_group() {
         saved,
         SavedItem {
             parent_item_id: None,
+            group_id: None,
+            update_count: 0,
             id,
             title: title.trim().into(),
             revision: 1,
@@ -7883,6 +7885,8 @@ use fixture::{FIRST, Fixture, SECOND};
 fn rows(second: &str, revision: i64) -> [SavedItem; 2] {
     [(FIRST, "Review", 1), (SECOND, second, revision)].map(|(id, title, revision)| SavedItem {
         parent_item_id: None,
+        group_id: None,
+        update_count: 0,
         id,
         title: title.into(),
         revision,

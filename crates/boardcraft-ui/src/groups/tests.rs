@@ -251,6 +251,7 @@ fn a_window_fills_item_slots_and_a_click_tracks_the_reordered_row(cx: &mut TestA
             id,
             revision: 1,
             title: format!("Item {id}"),
+            update_count: 0,
         });
         let mut window = boardcraft_mobile_edit_client::TableWindow {
             offset: 0,
@@ -443,6 +444,7 @@ fn restoring_on_a_large_board_reloads_the_ordered_windows(cx: &mut TestAppContex
                 id: Uuid::from_u128(id),
                 revision: 1,
                 title: format!("Item {id}"),
+                update_count: 0,
             })
             .collect(),
         columns: columns.clone(),
@@ -460,6 +462,7 @@ fn restoring_on_a_large_board_reloads_the_ordered_windows(cx: &mut TestAppContex
             id: restored,
             revision: 3,
             title: "Archived sketch".into(),
+            update_count: 0,
         },
     );
     refreshed.columns.cells.push(TypedCell {
@@ -551,6 +554,7 @@ fn group_archive_and_undo_keep_a_large_board_windowed(cx: &mut TestAppContext) {
         id: Uuid::from_u128(id),
         revision: 1,
         title: format!("Item {id}"),
+        update_count: 0,
     };
     let window = |revision, archived: bool| {
         let mut columns = super::columns::tests::snapshot(240);
@@ -673,6 +677,7 @@ fn folding_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
                     id: Uuid::from_u128(item),
                     revision: 1,
                     title: format!("Item {item}"),
+                    update_count: 0,
                 })
                 .collect(),
             columns,
@@ -804,6 +809,7 @@ fn reordering_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
                     id: Uuid::from_u128(id),
                     revision: 1,
                     title: format!("Item {id}"),
+                    update_count: 0,
                 })
                 .collect(),
             columns,
@@ -900,6 +906,7 @@ fn reordering_an_item_updates_only_its_accepted_window(cx: &mut TestAppContext) 
                     id,
                     revision: if id == first && revision == 8 { 2 } else { 1 },
                     title: format!("Item {}", id.as_u128()),
+                    update_count: 0,
                 })
                 .collect(),
             columns,
@@ -1010,6 +1017,7 @@ fn a_reorder_acknowledgement_preserves_an_already_refreshed_live_projection(
                     parent_item_id: None,
                     revision: if id == first { revision - 6 } else { 1 },
                     title: format!("Item {}", id.as_u128()),
+                    update_count: 0,
                 })
                 .collect(),
             columns,
@@ -1092,6 +1100,7 @@ fn moving_one_item_to_another_group_keeps_the_large_board_windowed(cx: &mut Test
                     parent_item_id: None,
                     revision: if id == 59 { revision - 6 } else { 1 },
                     title: format!("Item {id}"),
+                    update_count: 0,
                 })
                 .collect(),
             columns,
@@ -1180,6 +1189,7 @@ fn adding_an_item_inline_keeps_the_accepted_board_windowed(cx: &mut TestAppConte
                     id,
                     revision: 1,
                     title: title.into(),
+                    update_count: 0,
                 }],
                 columns: columns(),
                 status: None,
@@ -1210,6 +1220,7 @@ fn adding_an_item_inline_keeps_the_accepted_board_windowed(cx: &mut TestAppConte
                         id: Uuid::from_u128(item),
                         revision: 1,
                         title: format!("Item {item}"),
+                        update_count: 0,
                     })
                     .collect(),
                 columns: columns(),
@@ -1331,6 +1342,7 @@ fn editing_a_group_on_a_large_board_keeps_the_draft_after_review(cx: &mut TestAp
                     id: Uuid::from_u128(item),
                     revision: 1,
                     title: format!("Item {item}"),
+                    update_count: 0,
                 })
                 .collect(),
             columns,
@@ -1480,6 +1492,7 @@ fn moving_selected_rows_on_a_large_board_keeps_the_destination_after_review(
                     id: Uuid::from_u128(item),
                     revision: 1,
                     title: format!("Item {item}"),
+                    update_count: 0,
                 })
                 .collect(),
             columns,
@@ -1512,6 +1525,7 @@ fn moving_selected_rows_on_a_large_board_keeps_the_destination_after_review(
                         id: first,
                         revision: 2,
                         title: "Edited first item".into(),
+                        update_count: 0,
                     },
                     SavedItem {
                         group_id: None,
@@ -1519,6 +1533,7 @@ fn moving_selected_rows_on_a_large_board_keeps_the_destination_after_review(
                         id: second,
                         revision: 3,
                         title: "Edited second item".into(),
+                        update_count: 0,
                     },
                 ],
                 command(7, 1, 1),
@@ -1977,6 +1992,7 @@ fn a_peer_cell_edit_updates_only_that_item(cx: &mut TestAppContext) {
                     id: ink,
                     revision: 2,
                     title: "Ink".into(),
+                    update_count: 0,
                 },
                 columns,
                 Some(boardcraft_mobile_edit_client::StatusTable {
@@ -2361,6 +2377,7 @@ fn cross_board_selection_rejection_retains_destination_and_column_choices(cx: &m
             parent_item_id: None,
             revision: 1,
             title: "Ink".into(),
+            update_count: 0,
         }],
         columns,
         status: None,
@@ -2498,6 +2515,7 @@ fn windowed_search_keeps_the_previous_projection_until_the_requested_page_is_rea
             id: Uuid::from_u128(item),
             revision: 1,
             title: format!("Item {item}"),
+            update_count: 0,
         })
         .collect::<Vec<_>>();
     let selected = items[0].id;
@@ -2508,6 +2526,7 @@ fn windowed_search_keeps_the_previous_projection_until_the_requested_page_is_rea
         id: matched,
         revision: 3,
         title: "Shipment".into(),
+        update_count: 0,
     };
     let tag_revision = Some(Uuid::from_u128(1));
     let stale_revision = Some(Uuid::from_u128(2));
@@ -2719,6 +2738,7 @@ fn group_checkbox_selects_unloaded_roots_and_keeps_other_selections(cx: &mut Tes
         id: Uuid::from_u128(id),
         revision: 1,
         title: format!("Item {id}"),
+        update_count: 0,
     };
     let outside = item(1).id;
     let first = item(59).id;
@@ -2834,6 +2854,7 @@ fn shift_selects_unloaded_rows_in_display_order_and_can_clear_the_range(cx: &mut
         id: Uuid::from_u128(id),
         revision: 1,
         title: format!("Item {id}"),
+        update_count: 0,
     };
     let outside = item(1).id;
     let target = item(2).id;
@@ -3504,6 +3525,7 @@ fn bulk_archive_shows_an_undo_notice_and_dismisses(cx: &mut TestAppContext) {
             id: second,
             revision: 1,
             title: "Sketch".into(),
+            update_count: 0,
         }],
         columns,
         status: None,
@@ -3693,6 +3715,69 @@ fn open_updates_routes_to_the_shared_item_screen_for_each_presentation(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn row_updates_bubble_badge_and_description_follow_the_saved_item_count(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+    let item = Uuid::from_u128(59);
+    let quiet = Uuid::from_u128(61);
+    for presentation in [
+        crate::UiPresentation::Desktop,
+        crate::UiPresentation::Mobile,
+    ] {
+        let group = json!({
+            "id": "g-a",
+            "name": "Work",
+            "colour": "#443322",
+            "revision": 1,
+            "collapsed": false,
+            "items": [
+                {"id": item, "revision": 1, "title": "Ink", "updateCount": 3},
+                {"id": quiet, "revision": 1, "title": "Sketch", "updateCount": 0},
+            ]
+        });
+        let groups = serde_json::from_value(json!([group])).unwrap();
+        let read = MainTableRead::from_response(groups, 7, 1, false, false).unwrap();
+        let (window, table) = visit_read(cx, read);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&table, move |_, event: &super::OpenUpdates, _| {
+                observed.borrow_mut().push(event.item);
+            })
+        });
+        cx.update_window(window, |_, window, cx| {
+            table.update(cx, |table, cx| table.set_presentation(presentation, cx));
+            window.render_frame(cx);
+
+            let bubble = window.find(format!("updates-bubble-{item}")).bounds();
+            let open = window.find(format!("item-updates-{item}"));
+            assert_eq!(open.label(), Some("Open updates for Ink"));
+            assert_eq!(open.description(), Some("3 updates"));
+            let badge = window.find(format!("updates-count-{item}")).bounds();
+            assert_eq!(badge.size.height, px(13.));
+            assert!(badge.size.width >= px(13.));
+            assert_eq!(badge.left(), bubble.left() + px(13.));
+            assert_eq!(badge.top(), bubble.top() + px(11.));
+            assert!(
+                gpui_kit::base::test_support::texts(window)
+                    .iter()
+                    .any(|text| text.text() == "3" && text.bounds().intersects(&badge)),
+                "the badge paints the numeric count"
+            );
+
+            let quiet_open = window.find(format!("item-updates-{quiet}"));
+            assert_eq!(quiet_open.label(), Some("Open updates for Sketch"));
+            assert_eq!(quiet_open.description(), Some("0 updates"));
+            assert!(window.try_find(format!("updates-count-{quiet}")).is_none());
+            assert!(window.try_find(format!("updates-bubble-{quiet}")).is_some());
+            window.click(format!("item-updates-{item}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(&*events.borrow(), &[item]);
+    }
+}
+
+#[gpui_kit::test]
 fn owner_item_delete_opens_the_batch_dialog_with_only_that_item_selected(cx: &mut TestAppContext) {
     let item = Uuid::from_u128(59);
     let (window, table) = visit(cx, true);
@@ -3812,6 +3897,7 @@ fn visit_group_delete_with_expected(
                 id: Uuid::from_u128(59),
                 revision: 1,
                 title: "Ink".into(),
+                update_count: 0,
             },
             SavedItem {
                 group_id: None,
@@ -3819,6 +3905,7 @@ fn visit_group_delete_with_expected(
                 id: Uuid::from_u128(61),
                 revision: 1,
                 title: "Ink".into(),
+                update_count: 0,
             },
         ],
         columns,

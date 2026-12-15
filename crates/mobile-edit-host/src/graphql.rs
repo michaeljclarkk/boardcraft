@@ -299,6 +299,7 @@ impl GraphqlContext {
                         title: item.title,
                         revision: item.revision,
                         parent_item_id: item.parent_item_id,
+                        update_count: item.update_count,
                     }
                 })
                 .collect::<Vec<_>>()
@@ -316,6 +317,7 @@ impl GraphqlContext {
                     title: item.title.clone(),
                     revision: item.revision,
                     parent_item_id: item.parent_item_id,
+                    update_count: item.update_count,
                 });
             }
         }
@@ -395,6 +397,7 @@ impl GraphqlContext {
                     group_id: group_ids.get(&id).cloned().unwrap_or_default(),
                     revision: i32_revision(item.revision)?,
                     parent_item_id: item.parent_item_id,
+                    update_count: i32::try_from(item.update_count).map_err(|_| internal())?,
                 })
             })
             .collect::<FieldResult<Vec<_>>>()?;
@@ -587,6 +590,7 @@ impl GraphqlContext {
             revision: i32_revision(saved.revision)?,
             group_id: Some(group_id),
             parent_item_id,
+            update_count: i32::try_from(saved.update_count).map_err(|_| internal())?,
         })
     }
 }
@@ -930,6 +934,7 @@ impl Query {
                     revision: i32_revision(item.revision)?,
                     group_id: Some(item.group_id),
                     parent_item_id: item.parent_item_id,
+                    update_count: i32::try_from(item.update_count).map_err(|_| internal())?,
                 })
             })
             .collect::<FieldResult<_>>()?;
@@ -1006,6 +1011,7 @@ impl Query {
                     revision: i32_revision(item.revision)?,
                     group_id: Some(item.group_id),
                     parent_item_id: item.parent_item_id,
+                    update_count: i32::try_from(item.update_count).map_err(|_| internal())?,
                 })
             })
             .collect::<FieldResult<_>>()?;
@@ -1078,6 +1084,7 @@ impl Query {
                     revision: i32_revision(item.revision)?,
                     group_id: Some(item.group_id),
                     parent_item_id: item.parent_item_id,
+                    update_count: i32::try_from(item.update_count).map_err(|_| internal())?,
                 })
             })
             .collect::<FieldResult<_>>()?;

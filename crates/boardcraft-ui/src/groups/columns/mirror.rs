@@ -1172,6 +1172,7 @@ mod tests {
                 id: source,
                 revision: 1,
                 title: "Ink".into(),
+                update_count: 0,
             }],
             columns: ColumnTable {
                 cells: vec![mirror_cell("6")],

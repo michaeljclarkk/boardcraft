@@ -33,6 +33,7 @@ pub struct TableRow {
     pub revision: i64,
     pub group_id: String,
     pub parent_item_id: Option<Uuid>,
+    pub update_count: u32,
 }
 
 #[derive(Clone)]
@@ -319,6 +320,7 @@ fn row(row: postgres::Row) -> TableRow {
         revision: row.get("revision"),
         group_id: row.get("group_id"),
         parent_item_id: row.get("parent_item_id"),
+        update_count: u32::try_from(row.get::<_, i32>("update_count")).unwrap_or(0),
     }
 }
 
@@ -522,12 +524,14 @@ fn plan(
     let cte = format!(
         "WITH roots AS({roots}), members AS(
             SELECT r.id,r.title,r.revision,r.group_id,r.parent_item_id,r.position,r.created_at,
-                   r.group_id AS root_group_id,r.root_order,r.bucket FROM roots r
+                   r.group_id AS root_group_id,r.root_order,r.bucket,
+                   coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=r.board_id AND u.item_id=r.id AND u.parent_id IS NULL AND NOT u.deleted),0) AS update_count FROM roots r
             UNION ALL
             SELECT child.id,child.title,child.revision,child.group_id,child.parent_item_id,child.position,child.created_at,
-                   r.group_id AS root_group_id,r.root_order,r.bucket FROM roots r
+                   r.group_id AS root_group_id,r.root_order,r.bucket,
+                   coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=child.board_id AND u.item_id=child.id AND u.parent_id IS NULL AND NOT u.deleted),0) AS update_count FROM roots r
             JOIN board_items child ON child.board_id=r.board_id AND child.parent_item_id=r.id AND child.state=0
-         ), ordered AS(SELECT i.id,i.title,i.revision,i.group_id,i.parent_item_id,{display} AS display_id,row_number() OVER(ORDER BY {bucket_order},i.root_order,(i.parent_item_id IS NOT NULL),i.position,i.created_at NULLS FIRST,i.id)-1 AS ordinal FROM members i)"
+         ), ordered AS(SELECT i.id,i.title,i.revision,i.group_id,i.parent_item_id,{display} AS display_id,row_number() OVER(ORDER BY {bucket_order},i.root_order,(i.parent_item_id IS NOT NULL),i.position,i.created_at NULLS FIRST,i.id)-1 AS ordinal,i.update_count FROM members i)"
     );
     let today: String = db
         .query_one(

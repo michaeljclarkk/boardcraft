@@ -1458,6 +1458,7 @@ mod tests {
                     id: item,
                     revision,
                     title: title.into(),
+                    update_count: 0,
                 }
             })
             .collect();
@@ -1543,6 +1544,7 @@ mod tests {
                             id: item,
                             title: "Ink".into(),
                             revision: 2,
+                            update_count: 0,
                         },
                     )),
                     w,

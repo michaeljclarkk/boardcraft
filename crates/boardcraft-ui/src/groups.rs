@@ -2056,6 +2056,7 @@ impl Table {
                     title: card.name.clone(),
                     revision: card.revision,
                     parent_item_id: None,
+                    update_count: 0,
                 },
             );
             self.selection_groups
@@ -2079,6 +2080,7 @@ impl Table {
                 title: card.name.clone(),
                 revision: card.revision,
                 parent_item_id: None,
+                update_count: 0,
             },
         );
         self.selection_groups

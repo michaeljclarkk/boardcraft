@@ -502,6 +502,7 @@ fn wire(row: StoredItem) -> SavedItem {
         title: row.title,
         revision: row.revision,
         parent_item_id: row.parent_item_id,
+        update_count: row.update_count,
     }
 }
 

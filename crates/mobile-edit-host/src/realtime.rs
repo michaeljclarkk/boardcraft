@@ -362,6 +362,7 @@ pub(super) fn item_body(
         title: row.title,
         revision: row.revision,
         parent_item_id: row.parent_item_id,
+        update_count: row.update_count,
     })
     .expect("serializable item"))
 }
@@ -374,7 +375,8 @@ pub(super) fn current_row(
     item: ItemId,
 ) -> Result<Option<StoredItem>, postgres::Error> {
     tx.query_opt(
-        "SELECT i.title,i.revision,i.parent_item_id FROM board_items i JOIN board_groups g
+        "SELECT i.title,i.revision,i.parent_item_id,
+                coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) FROM board_items i JOIN board_groups g
          ON (g.board_id,g.id)=(i.board_id,i.group_id)
          WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0",
         &[&board.as_uuid(), &item.as_uuid()],
@@ -385,6 +387,7 @@ pub(super) fn current_row(
             title: row.get(0),
             revision: row.get(1),
             parent_item_id: row.get(2),
+            update_count: u32::try_from(row.get::<_, i32>(3)).unwrap_or(0),
         })
     })
 }

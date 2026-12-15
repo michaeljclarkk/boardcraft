@@ -37,7 +37,9 @@ pub(super) fn read(
             .map_err(|error| error.wire().0)?;
         let rows = tx
             .query(
-                "SELECT g.id,g.name,g.colour,i.id,i.title,i.revision FROM board_groups g
+                "SELECT g.id,g.name,g.colour,i.id,i.title,i.revision,
+                        coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0)
+                 FROM board_groups g
              JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
              WHERE g.board_id=$1 AND i.id=ANY($2)
              ORDER BY g.position,g.id,i.position,i.id",
@@ -61,6 +63,7 @@ pub(super) fn read(
                 title: row.get(4),
                 revision: row.get(5),
                 parent_item_id: None,
+                update_count: u32::try_from(row.get::<_, i32>(6)).unwrap_or(0),
             });
         }
         let mut labels = Vec::new();

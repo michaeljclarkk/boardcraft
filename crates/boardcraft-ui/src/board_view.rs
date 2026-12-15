@@ -90,11 +90,15 @@ impl NameRow {
     pub(super) fn parent_item_id(&self) -> Option<Uuid> {
         self.accepted.parent_item_id
     }
+    pub(super) fn update_count(&self) -> u32 {
+        self.accepted.update_count
+    }
     pub(super) fn sync(&mut self, saved: &SavedItem, editable: bool, cx: &mut Context<Self>) {
         if self.editable == editable
             && self.accepted.title == saved.title
             && self.accepted.parent_item_id == saved.parent_item_id
             && self.accepted.group_id == saved.group_id
+            && self.accepted.update_count == saved.update_count
             && !self.is_editing()
         {
             self.accepted.revision = self.accepted.revision.max(saved.revision);

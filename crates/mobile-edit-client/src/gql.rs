@@ -439,12 +439,12 @@ fn build(
         }
         ("GET", ["navigation", "boards", board, "main-table", "group-selection"]) => Ok(Call {
             field: "groupSelection",
-            document: "query($boardId:UUID!,$groupId:String!,$search:String){groupSelection(boardId:$boardId,groupId:$groupId,search:$search){groupId boardRevision viewRevision searchRevision items{id title revision parentItemId}}}".into(),
+            document: "query($boardId:UUID!,$groupId:String!,$search:String){groupSelection(boardId:$boardId,groupId:$groupId,search:$search){groupId boardRevision viewRevision searchRevision items{id title revision parentItemId updateCount}}}".into(),
             variables: json!({"boardId": board, "groupId": query.required("group")?, "search": query.get("search")}),
         }),
         ("GET", ["navigation", "boards", board, "main-table", "range-selection"]) => Ok(Call {
             field: "rangeSelection",
-            document: "query($boardId:UUID!,$anchorId:UUID!,$targetId:UUID!,$search:String){rangeSelection(boardId:$boardId,anchorId:$anchorId,targetId:$targetId,search:$search){anchorId targetId boardRevision viewRevision searchRevision items{id title revision parentItemId} groups{groupId itemIds}}}".into(),
+            document: "query($boardId:UUID!,$anchorId:UUID!,$targetId:UUID!,$search:String){rangeSelection(boardId:$boardId,anchorId:$anchorId,targetId:$targetId,search:$search){anchorId targetId boardRevision viewRevision searchRevision items{id title revision parentItemId updateCount} groups{groupId itemIds}}}".into(),
             variables: json!({"boardId": board, "anchorId": query.required("anchor")?, "targetId": query.required("target")?, "search": query.get("search")}),
         }),
         ("GET", ["navigation", "boards", board, "main-table", kind]) if matches!(*kind, "archive" | "trash") => {
@@ -1315,8 +1315,8 @@ fn call(
 }
 
 fn selection_for(field: &str) -> Option<&'static str> {
-    const ITEM: &str = "{id title revision groupId parentItemId}";
-    const SNAPSHOT: &str = "{board{id workspaceId name position revision state} groups{id boardId revision state collapsed name position color itemCount subitemCount subitemCounts{itemId count}} items{id boardId name groupId revision parentItemId}}";
+    const ITEM: &str = "{id title revision groupId parentItemId updateCount}";
+    const SNAPSHOT: &str = "{board{id workspaceId name position revision state} groups{id boardId revision state collapsed name position color itemCount subitemCount subitemCounts{itemId count}} items{id boardId name groupId revision parentItemId updateCount}}";
     const NAVIGATION: &str = "{me{id name role canAssign canMention canEditBoard profileLabel avatarDataUrl} people{id name role canAssign canMention canEditBoard profileLabel avatarDataUrl} workspaces{id name position revision state isClosed folders memberIds createdBy} boards{id workspaceId name position revision state folder accessType isTemplate favorite subscriberIds} recentWorkspaceIds favoriteBoardIds}";
     const WORKSPACE_DETAILS: &str = concat!(
         "{assets{boardId creator createdAt modifiedAt folder isTemplate favorite} ",
@@ -1495,7 +1495,7 @@ fn canonical_table_call(
     let mut variables = json!({"boardId":board,"viewId":body.get("view_id"),"viewSettings":body.get("settings").filter(|settings| !settings.is_null()).map(Value::to_string)});
     let mut declarations = String::from("$boardId:UUID!,$viewId:UUID,$viewSettings:String");
     let mut arguments = String::from("boardId:$boardId,viewId:$viewId,viewSettings:$viewSettings");
-    let rows = "items{id title revision parentItemId groupId}";
+    let rows = "items{id title revision parentItemId groupId updateCount}";
     let selection = match field {
         "board" => {
             arguments.push_str(",includeItems:false,includeColumnSummaries:true");
@@ -1584,7 +1584,7 @@ fn main_table_window_call(
     Ok(Call {
         field: "mainTableWindow",
         document: format!(
-            "query($boardId:UUID!,$offset:Int!,$limit:Int!{declarations}{item_declaration}){{mainTableWindow(boardId:$boardId,offset:$offset,limit:$limit{arguments}{item_argument}){{{stamp}offset boardRevision viewRevision items{{id title revision parentItemId}} columns{columns} status{status}}}}}"
+            "query($boardId:UUID!,$offset:Int!,$limit:Int!{declarations}{item_declaration}){{mainTableWindow(boardId:$boardId,offset:$offset,limit:$limit{arguments}{item_argument}){{{stamp}offset boardRevision viewRevision items{{id title revision parentItemId updateCount}} columns{columns} status{status}}}}}"
         ),
         variables,
     })
@@ -2947,6 +2947,82 @@ mod tests {
             EditError::from_validation_body(r#"{"code":"button_automation_required"}"#),
             EditError::ButtonAutomationRequired
         );
+    }
+
+    #[test]
+    fn saved_item_update_count_decodes_and_main_table_documents_request_it() {
+        use crate::{SavedItem, TableViewQuery};
+        let board = Uuid::from_u128(801);
+        let item = Uuid::from_u128(802);
+        let call = translate(
+            "GET",
+            &format!("/navigation/events/items/{board}/{item}"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(call.field, "mainTableItem");
+        assert!(call.document.contains("updateCount"));
+        let response = json!({"data":{"mainTableItem":{
+            "id":item,"title":"Row","revision":2,"parentItemId":null,
+            "groupId":"main","updateCount":7
+        }}});
+        let (decoded, _) = decode::<SavedItem>(&call, &response).unwrap();
+        assert_eq!(decoded.update_count, 7);
+        let legacy = json!({"data":{"mainTableItem":{
+            "id":item,"title":"Row","revision":2,"parentItemId":null,"groupId":"main"
+        }}});
+        let (decoded, _) = decode::<SavedItem>(&call, &legacy).unwrap();
+        assert_eq!(decoded.update_count, 0);
+
+        let body = serde_json::to_value(TableViewQuery::default()).unwrap();
+        for (method, path, body) in [
+            (
+                "POST",
+                format!("/navigation/boards/{board}/main-table/window/0/10"),
+                Some(body.clone()),
+            ),
+            (
+                "GET",
+                format!("/navigation/boards/{board}/main-table/window/0/10"),
+                None,
+            ),
+            (
+                "POST",
+                format!("/navigation/boards/{board}/main-table/group-selection?group=main"),
+                Some(body.clone()),
+            ),
+            (
+                "GET",
+                format!("/navigation/boards/{board}/main-table/group-selection?group=main"),
+                None,
+            ),
+            (
+                "POST",
+                format!(
+                    "/navigation/boards/{board}/main-table/range-selection?anchor={item}&target={item}"
+                ),
+                Some(body.clone()),
+            ),
+            (
+                "GET",
+                format!(
+                    "/navigation/boards/{board}/main-table/range-selection?anchor={item}&target={item}"
+                ),
+                None,
+            ),
+            ("GET", format!("/navigation/boards/{board}"), None),
+        ] {
+            let call = translate(method, &path, body.as_ref()).unwrap();
+            assert!(
+                call.document.contains("updateCount")
+                    && (call
+                        .document
+                        .contains("items{id title revision parentItemId")
+                        || call.document.contains("items{id boardId name")),
+                "{method} {path}: {}",
+                call.document
+            );
+        }
     }
 }
 

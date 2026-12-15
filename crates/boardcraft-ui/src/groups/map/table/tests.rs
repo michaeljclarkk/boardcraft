@@ -45,6 +45,7 @@ impl Board {
                 revision: 1,
                 parent_item_id: None,
                 group_id: Some("g-a".into()),
+                update_count: 0,
             })
             .collect();
         let groups = if derived {
