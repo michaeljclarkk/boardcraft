@@ -2,6 +2,16 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+## 2026-12-16 — Bounded reply paging
+
+| Check | Result and limits |
+|---|---|
+| Contract and store | `ConversationPost.reply_count` carries the total non-deleted direct replies for a root (0 on replies). The initial conversation page keeps its 100-root window and includes at most 100 oldest-first replies per root; `ConversationReplies` exposes a root's bounded 100-reply page (`offset`, `has_more`, full `reply_count`) and validates board/item/root/offset/revision. The board store validates active roots, excludes deleted replies, and hydrates reactions, rendered content and owned attachments for paged replies. The host exposes the same page over REST and GraphQL (`conversationReplies`). |
+| Shared UI | Roots with `reply_count` greater than the loaded replies render a ghost link-colored `Load more replies ({reply_count})` control after the current replies. Clicking loads the next 100-reply page through the shared `BoardTransport` method, disables the control while in flight, merges only unseen replies, updates the root total and advances the item revision. Older snapshots/revisions surface a retryable error without merging; refreshing the feed discards an in-flight page; drafts and reply order stay intact. The control hides once all replies are loaded. |
+| Focused checks | All 36 `item::updates::tests` pass, including six new reply-paging tests covering bounded 100-of-150 slicing, exact label, per-presentation visibility, failure/retry, newer revision merge, older snapshot rejection and stale-response discard. `bounded_conversation_reply_pages_exclude_deleted_and_validate` passes against PostgreSQL/native/browser GraphQL (206 replies, offsets 0/100/200/300, deleted exclusion, invalid/missing/foreign root, conflict, linked navigation beyond the slice, hydrated reactions/content and an attached reply file). Client conversation tests (3) and reply GraphQL decode test (1) pass. `cargo check --locked --workspace --all-targets` passes. |
+| Live clients | A temporary 105-reply thread under the `Test item for files` root in the persistent board showed `Load more replies (105)` in rebuilt Chrome, Windows and the dedicated Pixel after replies 1–100. Clicking loaded replies 101–105 and removed the control on all three clients; Windows/Chrome showed the replies inline, and the Pixel showed them in its Replies thread view. The 105 probe rows were removed and the board item revision advanced again afterward. |
+| Builds and limits | Current Windows/host, Trunk web bundle and signed Android x86_64 APK built successfully; the APK was installed with `install -r`. Files and conversations **91→92%**, UI components **54→55%**, Android **45→46%** (mean rounds to 62%). Built-in subagents `files-ui` and `files-platform` ran concurrently. Still open: Android clipboard readback and rendered Markdown selection, scheduled updates, configured inbound email and native database/media variants. |
+
 ## 2026-12-15 — Row update-count badges
 
 | Check | Result and limits |

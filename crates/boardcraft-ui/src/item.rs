@@ -3805,6 +3805,7 @@ mod tests {
                         can_edit: true,
                         historical: false,
                         reactions: Vec::new(),
+                        reply_count: 0,
                     });
                 if input.parent_id.is_none() {
                     page.total_count += 1;
@@ -4944,6 +4945,7 @@ mod tests {
             can_edit: true,
             historical: false,
             reactions: Vec::new(),
+            reply_count: 0,
         };
         fixture.conversation.borrow_mut().total_count = 101;
         fixture.conversation.borrow_mut().has_more = true;
@@ -5090,6 +5092,7 @@ mod tests {
             can_edit: true,
             historical: false,
             reactions: Vec::new(),
+            reply_count: 0,
         };
         let linked = boardcraft_mobile_edit_client::LinkedUpdate {
             board_id: Uuid::from_u128(BOARD),
@@ -6349,6 +6352,7 @@ mod tests {
                 can_edit: true,
                 historical: false,
                 reactions: Vec::new(),
+                reply_count: 0,
             },
         );
         fixture.conversation.borrow_mut().total_count = 1;
@@ -6598,6 +6602,7 @@ mod tests {
                 can_edit: true,
                 historical: false,
                 reactions: Vec::new(),
+                reply_count: 0,
             },
         );
         fixture.conversation.borrow_mut().total_count = 1;
@@ -6783,6 +6788,7 @@ mod tests {
                 can_edit: true,
                 historical: false,
                 reactions: Vec::new(),
+                reply_count: 0,
             },
         );
         fixture.conversation.borrow_mut().total_count = 1;
@@ -6886,6 +6892,7 @@ mod tests {
                 can_edit: true,
                 historical: false,
                 reactions: Vec::new(),
+                reply_count: 0,
             },
         );
         fixture.conversation.borrow_mut().total_count = 1;
@@ -6968,6 +6975,7 @@ mod tests {
                 can_edit: true,
                 historical: false,
                 reactions: Vec::new(),
+                reply_count: 0,
             },
         );
         fixture.conversation.borrow_mut().total_count = 1;

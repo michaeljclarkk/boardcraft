@@ -2,12 +2,14 @@
 id: android
 name: Android
 order: 16
-percent: 45
+percent: 46
 code: crates/boardcraft-ui/src, android/src
 ---
 # Android
 
 the reference mobile app's phone screens: native Home (Rise and shine), Chats (Pal), My Work, Notifications and the item screen; the board keeps the reference app's board content with a native top bar and dock; More is deprecated into App Settings. Each screen is built once in the shared UI and presented only on mobile. Boardcraft's Android target is only the dedicated Pixel 10 AVD `Reference_Test_Pixel_16G` at `emulator-5556`; the old `Rustday_Edit_X64` emulator and every other device are not boardcraft targets.
+
+2026-12-16 — **45% → 46%.** The rebuilt signed APK on the available Pixel 10 AVD shows the thread view's `Load more replies (105)` control for a 105-reply root, loads replies 101–105, and removes the control after all replies arrive. This uses the same shared Updates implementation as Windows and Chrome. [Bounded-reply evidence](../docs/workflows.md#2026-12-16--bounded-reply-paging).
 
 2026-12-15 — **44% → 45%.** The rebuilt signed APK on the available Pixel 10 AVD (`Tuesday_Test_Pixel_16G`, emulator-5556) shows the shared table's numeric Updates bubbles in the phone Software Development board (2, 2, 8, 1, 3, 1 and no badge on the zero-update row). Native CSV preview and a cross-cell highlight were also observed, but Android clipboard readback and rendered Markdown selection remain unverified. [Row-badge evidence](../docs/workflows.md#2026-12-15--row-update-count-badges).
 

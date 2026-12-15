@@ -154,6 +154,9 @@ pub struct ConversationPost {
     pub created_at: String,
     pub edited: bool,
     pub pinned: bool,
+    /// Total non-deleted direct replies for a root; zero for replies.
+    #[serde(default)]
+    pub reply_count: u32,
     pub can_edit: bool,
     pub reactions: Vec<PostReaction>,
 }
@@ -170,6 +173,18 @@ pub struct ConversationPage {
     #[serde(default)]
     pub mention_targets: Vec<PostMentionTarget>,
     /// One hundred top-level updates, pinned first/newest first, and their replies oldest first.
+    pub posts: Vec<ConversationPost>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationReplies {
+    pub board_id: Uuid,
+    pub item_id: Uuid,
+    pub item_revision: i64,
+    pub root_id: Uuid,
+    pub reply_count: u32,
+    pub offset: u32,
+    pub has_more: bool,
     pub posts: Vec<ConversationPost>,
 }
 
@@ -235,8 +250,14 @@ impl LinkedUpdate {
 }
 
 fn invalid_posts(posts: &[ConversationPost], roots: &std::collections::HashSet<Uuid>) -> bool {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     let mut ids = HashSet::new();
+    let mut included_replies = HashMap::<Uuid, usize>::new();
+    for post in posts {
+        if let Some(parent) = post.parent_id {
+            *included_replies.entry(parent).or_default() += 1;
+        }
+    }
     posts.iter().any(|p| {
         p.id.is_nil()
             || p.author_id.is_nil()
@@ -258,6 +279,10 @@ fn invalid_posts(posts: &[ConversationPost], roots: &std::collections::HashSet<U
             || !ids.insert(p.id)
             || p.parent_id
                 .is_some_and(|parent| !roots.contains(&parent) || parent == p.id)
+            || match p.parent_id {
+                None => included_replies.get(&p.id).copied().unwrap_or(0) > p.reply_count as usize,
+                Some(_) => p.reply_count != 0,
+            }
             || {
                 let mut kinds = HashSet::new();
                 p.reactions
@@ -270,13 +295,19 @@ fn invalid_posts(posts: &[ConversationPost], roots: &std::collections::HashSet<U
 impl ConversationPage {
     /// Reject a response for another record or an inconsistent page before it reaches the UI.
     pub fn checked(self, board: Uuid, item: Uuid, offset: u32) -> Result<Self, crate::EditError> {
-        use std::collections::HashSet;
+        use std::collections::{HashMap, HashSet};
         let roots: HashSet<_> = self
             .posts
             .iter()
             .filter(|p| p.parent_id.is_none())
             .map(|p| p.id)
             .collect();
+        let mut included_replies = HashMap::<Uuid, usize>::new();
+        for post in &self.posts {
+            if let Some(parent) = post.parent_id {
+                *included_replies.entry(parent).or_default() += 1;
+            }
+        }
         let expected = self.total_count.saturating_sub(offset).min(POST_PAGE_SIZE) as usize;
         let invalid = self.board_id != board
             || self.item_id != item
@@ -297,8 +328,50 @@ impl ConversationPage {
                 })
             }
             || roots.len() != expected
+            || included_replies
+                .values()
+                .any(|count| *count > POST_PAGE_SIZE as usize)
             || self.has_more
                 != (u64::from(offset) + u64::from(POST_PAGE_SIZE) < u64::from(self.total_count))
+            || invalid_posts(&self.posts, &roots);
+        if invalid {
+            Err(crate::EditError::Transport)
+        } else {
+            Ok(self)
+        }
+    }
+}
+
+impl ConversationReplies {
+    /// Reject a reply page for another root or one that is not the complete bounded slice.
+    pub fn checked(
+        self,
+        board: Uuid,
+        item: Uuid,
+        root: Uuid,
+        offset: u32,
+    ) -> Result<Self, crate::EditError> {
+        use std::collections::HashSet;
+        let roots = HashSet::from([root]);
+        let expected = if offset >= self.reply_count {
+            0
+        } else {
+            (self.reply_count - offset).min(POST_PAGE_SIZE) as usize
+        };
+        let invalid = board.is_nil()
+            || item.is_nil()
+            || root.is_nil()
+            || self.board_id != board
+            || self.item_id != item
+            || self.root_id != root
+            || self.item_revision < 1
+            || self.offset != offset
+            || offset > 100_000
+            || !offset.is_multiple_of(POST_PAGE_SIZE)
+            || self.posts.len() != expected
+            || self.posts.iter().any(|post| post.parent_id != Some(root))
+            || self.has_more
+                != (u64::from(offset) + (self.posts.len() as u64) < u64::from(self.reply_count))
             || invalid_posts(&self.posts, &roots);
         if invalid {
             Err(crate::EditError::Transport)
@@ -470,6 +543,25 @@ impl crate::EditClient {
         )?;
         page.checked(board, item, offset)
     }
+    pub fn read_conversation_replies(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        root: Uuid,
+        offset: u32,
+    ) -> Result<ConversationReplies, crate::EditError> {
+        if board.is_nil() || item.is_nil() || root.is_nil() {
+            return Err(crate::EditError::InvalidDraft);
+        }
+        let (replies, _): (ConversationReplies, _) = self.gql_as(
+            "GET",
+            &format!(
+                "/navigation/conversations/{board}/{item}/replies?root_id={root}&offset={offset}"
+            ),
+            None,
+        )?;
+        replies.checked(board, item, root, offset)
+    }
     pub fn save_post(
         &self,
         board: Uuid,
@@ -520,6 +612,7 @@ mod tests {
             created_at: "2026-12-13T00:00:00Z".into(),
             edited: false,
             pinned: false,
+            reply_count: 1,
             can_edit: true,
             historical: false,
             reactions: vec![],
@@ -528,6 +621,7 @@ mod tests {
         reply.id = Uuid::from_u128(5);
         reply.parent_id = Some(root.id);
         reply.body = "Linked reply".into();
+        reply.reply_count = 0;
         let linked = LinkedUpdate {
             board_id: board,
             item_id: item,
@@ -562,6 +656,134 @@ mod tests {
             posts: vec![root.clone()],
         };
         assert!(root_link.checked(board, item, root.id).is_ok());
+    }
+
+    #[test]
+    fn reply_pages_accept_bounded_slices_and_reject_inconsistent_results() {
+        let board = Uuid::from_u128(11);
+        let item = Uuid::from_u128(12);
+        let root = Uuid::from_u128(13);
+        let make = |id, parent_id, reply_count| ConversationPost {
+            id,
+            parent_id,
+            author_id: Uuid::from_u128(14),
+            author_name: "Author".into(),
+            body: "Post".into(),
+            html: Some("<p>Post</p>".into()),
+            body_format: "markdown".into(),
+            mention_ids: vec![],
+            files: vec![],
+            created_at: "2026-12-13T00:00:00Z".into(),
+            edited: false,
+            pinned: false,
+            reply_count,
+            can_edit: true,
+            historical: false,
+            reactions: vec![],
+        };
+        let replies = || {
+            (0..100)
+                .map(|n| make(Uuid::from_u128(1_000 + n), Some(root), 0))
+                .collect::<Vec<_>>()
+        };
+        let full = ConversationPage {
+            board_id: board,
+            item_id: item,
+            item_revision: 5,
+            total_count: 1,
+            offset: 0,
+            has_more: false,
+            can_write: true,
+            mention_targets: vec![],
+            posts: std::iter::once(make(root, None, 205))
+                .chain(replies())
+                .collect(),
+        };
+        assert!(full.clone().checked(board, item, 0).is_ok());
+        let mut short = full.clone();
+        short.posts[0].reply_count = 99;
+        assert_eq!(
+            short.checked(board, item, 0),
+            Err(crate::EditError::Transport)
+        );
+        let mut reply_count = full.clone();
+        reply_count.posts[1].reply_count = 1;
+        assert_eq!(
+            reply_count.checked(board, item, 0),
+            Err(crate::EditError::Transport)
+        );
+        let mut over_page = full;
+        over_page
+            .posts
+            .push(make(Uuid::from_u128(2_000), Some(root), 0));
+        assert_eq!(
+            over_page.checked(board, item, 0),
+            Err(crate::EditError::Transport)
+        );
+
+        let first = ConversationReplies {
+            board_id: board,
+            item_id: item,
+            item_revision: 5,
+            root_id: root,
+            reply_count: 205,
+            offset: 0,
+            has_more: true,
+            posts: replies(),
+        };
+        assert!(first.clone().checked(board, item, root, 0).is_ok());
+        let last = ConversationReplies {
+            posts: (0..5)
+                .map(|n| make(Uuid::from_u128(3_000 + n), Some(root), 0))
+                .collect(),
+            offset: 200,
+            has_more: false,
+            ..first.clone()
+        };
+        assert!(last.clone().checked(board, item, root, 200).is_ok());
+        for invalid in [
+            ConversationReplies {
+                item_revision: 0,
+                ..first.clone()
+            },
+            ConversationReplies {
+                root_id: Uuid::from_u128(99),
+                ..first.clone()
+            },
+            ConversationReplies {
+                has_more: false,
+                ..first.clone()
+            },
+            ConversationReplies {
+                posts: {
+                    let mut posts = first.posts.clone();
+                    posts.pop();
+                    posts
+                },
+                ..first.clone()
+            },
+            ConversationReplies {
+                posts: {
+                    let mut posts = first.posts.clone();
+                    posts[0].parent_id = Some(Uuid::from_u128(99));
+                    posts
+                },
+                ..first.clone()
+            },
+        ] {
+            assert_eq!(
+                invalid.checked(board, item, root, 0),
+                Err(crate::EditError::Transport)
+            );
+        }
+        assert_eq!(
+            first.clone().checked(board, item, root, 50),
+            Err(crate::EditError::Transport)
+        );
+        assert_eq!(
+            first.checked(Uuid::nil(), item, root, 0),
+            Err(crate::EditError::Transport)
+        );
     }
 
     #[test]

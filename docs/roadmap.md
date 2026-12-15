@@ -1,12 +1,12 @@
 # Roadmap and next task
 
-Updated 2026-12-15. This file holds the one task to work on next. The delivery order lives in [ROADMAP.md](../ROADMAP.md#delivery-order-owner-direction-2026-11-28), and the dated history lives in its [progress log](../ROADMAP.md#progress-log).
+Updated 2026-12-16. This file holds the one task to work on next. The delivery order lives in [ROADMAP.md](../ROADMAP.md#delivery-order-owner-direction-2026-11-28), and the dated history lives in its [progress log](../ROADMAP.md#progress-log).
 
 **Only job:** a 1:1 Rust port of the whole product's C# and React/TSX surface. Write code, run it, test the UI with Computer Use and GPUI Kit tests. No harnesses, orchestrators, packets or new infrastructure.
 
 ## Next task
 
-**Files and conversations, 2026-12-15 — 91%.** The rebuilt Windows, Chrome and dedicated Pixel now show live root update counts on row Updates bubbles, and Windows/Chrome copy partial CSV and rendered Markdown ranges in reading order; live Chrome-admin/Windows-Viewer chat polling also passed. Finish the Pixel clipboard readback and rendered Markdown selection, then close bounded/off-page replies, scheduled updates, configured inbound email and native database/media variants. [Latest evidence](workflows.md#2026-12-15--row-update-count-badges).
+**Files and conversations, 2026-12-16 — 92%.** Bounded reply paging is now verified in Chrome, Windows and the dedicated Pixel: roots with more than 100 replies show `Load more replies ({reply_count})`, load the next oldest-first page and hide the control when complete. Finish the Pixel clipboard readback and rendered Markdown selection, then close scheduled updates, configured inbound email and native database/media variants. [Latest evidence](workflows.md#2026-12-16--bounded-reply-paging).
 
 **Previous checkpoint, 2026-12-14.** Native text previews reached 84%. [Earlier observations](workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint).
 

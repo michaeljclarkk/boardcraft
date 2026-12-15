@@ -771,6 +771,28 @@ impl BoardTransport for BrowserSessionTransport {
             page.checked(b, i, o)
         })
     }
+    fn read_conversation_replies(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        root: Uuid,
+        offset: u32,
+    ) -> BoardFuture<ConversationReplies> {
+        let s = self.clone();
+        Box::pin(async move {
+            let replies: ConversationReplies = session::navigation_request(
+                &s.binding,
+                "GET",
+                &format!(
+                    "/navigation/conversations/{b}/{i}/replies?root_id={root}&offset={offset}"
+                ),
+                None,
+                &s.executor,
+            )
+            .await?;
+            replies.checked(b, i, root, offset)
+        })
+    }
     fn post_seen(
         &self,
         input: boardcraft_mobile_edit_client::PostSeenRequest,

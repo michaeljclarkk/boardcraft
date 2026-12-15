@@ -16,7 +16,7 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Files and conversations, 2026-12-15 — 91%.** The latest Windows/browser/Pixel observations supersede the 84% checkpoint. Overall progress rounds to 61%. Partial CSV cross-cell and rendered Markdown copying works in reading order on Windows and Chrome; live chat polling, Viewer read-only presentation and row update-count badges are now observed; the remaining area gaps stay open. [Current detail](docs/roadmap.md#next-task).
+**Files and conversations, 2026-12-16 — 92%.** The latest Windows/browser/Pixel observations supersede the 84% checkpoint. Overall progress rounds to 62%. Bounded reply paging, live chat polling, Viewer read-only presentation, row update-count badges and selection copy are observed across the current builds; the remaining area gaps stay open. [Current detail](docs/roadmap.md#next-task).
 
 **Files and Updates validation, second PC, 2026-12-13.** The current owner goal is verified80%. Checkpoint80888b6 passes80 item and52 Files checks on this PC; matching fixture data are prepared and the dedicated Android APK is installed. The owner opened live reference app and requested the prepared local reference app host be stopped to reduce resources; it is off. Physical Escape stopped Computer Use before live composer/file acceptance, so Files stays70%. [Current observations and setup](docs/workflows.md#2026-12-13--files-and-updates-validation-on-the-second-pc).
 
@@ -31,6 +31,10 @@ Packets 01–57 are the historical port index below; they are reference material
 **Owner acceptance and stop, 2026-12-02.** The Owner personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: the reference mobile app does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+### 2026-12-16 — Bounded reply paging
+
+Root updates now carry total `reply_count`; the initial page is bounded to 100 replies per root and a validated `ConversationReplies` endpoint supplies oldest-first 100-reply pages with `has_more`. The shared Updates UI renders `Load more replies ({reply_count})` only for overflow, disables it while loading, merges unseen replies, advances newer revisions, rejects older snapshots with retry, discards stale responses after refresh, and hides the control once complete. All 36 shared Updates tests pass (six new), as do the 206-reply host/PostgreSQL paging test, client validation/decode checks and the workspace all-targets check. A temporary 105-reply fixture verified the control and loading replies 101–105 live in Chrome, Windows and the dedicated Pixel; the probe rows were removed. Files **91→92%**, UI **54→55%**, Android **45→46%**; overall **62%**. Built-in subagents `files-ui` and `files-platform` ran concurrently. [Evidence and remaining gaps](docs/workflows.md#2026-12-16--bounded-reply-paging).
 
 ### 2026-12-15 — Row update-count badges
 

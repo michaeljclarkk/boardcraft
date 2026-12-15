@@ -2,8 +2,8 @@
 use crate::{ApiError, ApiResult, access};
 use boardcraft_board::{BoardId, ItemId, store::conversations as posts};
 use boardcraft_mobile_edit_client::{
-    ChangePost, ConversationPage, ConversationPost, LinkedUpdate, PostAction, PostMentionTarget,
-    PostReaction, SavePost,
+    ChangePost, ConversationPage, ConversationPost, ConversationReplies, LinkedUpdate, PostAction,
+    PostMentionTarget, PostReaction, SavePost,
 };
 use postgres::Client;
 use tiny_http::Method;
@@ -28,9 +28,10 @@ pub(super) fn route(
     let item = parts[1].parse().ok().and_then(ItemId::new).ok_or(404u16)?;
     let write = req.method() == &Method::Post;
     let linked_read = req.method() == &Method::Get && parts.get(2) == Some(&"linked");
+    let replies_read = req.method() == &Method::Get && parts.get(2) == Some(&"replies");
     let mut tx = db
         .build_transaction()
-        .isolation_level(if linked_read {
+        .isolation_level(if linked_read || replies_read {
             postgres::IsolationLevel::RepeatableRead
         } else {
             postgres::IsolationLevel::ReadCommitted
@@ -63,6 +64,32 @@ pub(super) fn route(
             target_post_id: target,
             item_revision: linked.item_revision,
             posts: present_posts(&mut tx, linked.posts, &account, can_write)?,
+        })
+        .map_err(|_| 503u16)?;
+        tx.commit().map_err(|_| 503u16)?;
+        return Ok((body, None));
+    }
+    if replies_read {
+        let root = query_parameter(query, "root_id")
+            .and_then(|value| value.parse::<uuid::Uuid>().ok())
+            .filter(|id| !id.is_nil())
+            .ok_or(400u16)?;
+        let offset = query_parameter(query, "offset")
+            .map(|value| value.parse::<u32>())
+            .transpose()
+            .map_err(|_| 400u16)?
+            .unwrap_or(0);
+        let replies =
+            posts::read_replies(&mut tx, board, item, account.id, root, offset).map_err(error)?;
+        let body = serde_json::to_vec(&ConversationReplies {
+            board_id: board.as_uuid(),
+            item_id: item.as_uuid(),
+            item_revision: replies.item_revision,
+            root_id: root,
+            reply_count: replies.reply_count,
+            offset: replies.offset,
+            has_more: replies.has_more,
+            posts: present_posts(&mut tx, replies.posts, &account, can_write)?,
         })
         .map_err(|_| 503u16)?;
         tx.commit().map_err(|_| 503u16)?;
@@ -237,6 +264,7 @@ fn present_posts(
             created_at: post.created_at,
             edited: post.edited,
             pinned: post.pinned,
+            reply_count: post.reply_count,
             can_edit: can_write && !post.historical && (owner || post.author_id == account.id),
             reactions: post
                 .reactions
@@ -250,6 +278,13 @@ fn present_posts(
                 .collect(),
         })
         .collect())
+}
+
+fn query_parameter<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (key == name).then_some(value)
+    })
 }
 
 fn error(error: posts::ConversationError) -> ApiError {

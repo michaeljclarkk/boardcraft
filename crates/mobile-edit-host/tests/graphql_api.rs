@@ -9238,3 +9238,273 @@ fn main_table_rows_carry_live_root_update_counts() {
     let final_window = client.read_table_window(f.board, &query, 0, 48).unwrap();
     assert_eq!(count_in_window(&final_window, FIRST), 0);
 }
+
+#[test]
+fn bounded_conversation_reply_pages_exclude_deleted_and_validate() {
+    use boardcraft_mobile_edit_client::{
+        ChangePost, EditClient, EditError, PostAction, PostAttachment, SavePost,
+    };
+    let f = Fixture::with_titles(["Replies", "Other"]);
+    let owner = f.seed_account("reply-owner", "password", Role::Owner);
+    f.set_creator(owner);
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Replies',0,true,true)",
+        &[&workspace, &owner],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE board_policies SET workspace_id=$2,name='Replies',position=0,kind='main' WHERE board_id=$1",
+        &[&f.board, &workspace],
+    )
+    .unwrap();
+    let native =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "reply-owner", "password").unwrap();
+    let client = EditClient::with_bearer(native.port, token.encoded()).unwrap();
+    let root = SavePost {
+        id: Uuid::new_v4(),
+        parent_id: None,
+        item_revision: 1,
+        body: "Root update".into(),
+        body_format: "markdown".into(),
+        attachments: Vec::new(),
+    };
+    let page = client.save_post(f.board, FIRST, &root).unwrap();
+    assert_eq!(page.item_revision, 2);
+    assert_eq!(page.posts[0].reply_count, 0);
+    let root_id = root.id;
+    let mut reply_ids = Vec::new();
+    {
+        let mut tx = db.transaction().unwrap();
+        for n in 0..206 {
+            let id = Uuid::new_v4();
+            store::conversations::save(
+                &mut tx,
+                BoardId::new(f.board).unwrap(),
+                ItemId::new(FIRST).unwrap(),
+                owner,
+                true,
+                &store::conversations::SavePost {
+                    id,
+                    parent_id: Some(root_id),
+                    item_revision: 1,
+                    body: format!("Reply {n}"),
+                    body_format: "markdown".into(),
+                    attachments: Vec::new(),
+                },
+            )
+            .unwrap();
+            reply_ids.push(id);
+        }
+        tx.commit().unwrap();
+    }
+    let initial = client.read_conversation(f.board, FIRST, 0).unwrap();
+    assert_eq!(initial.item_revision, 208);
+    let root_post = initial
+        .posts
+        .iter()
+        .find(|post| post.id == root_id)
+        .unwrap();
+    assert_eq!(root_post.reply_count, 206);
+    let included = initial
+        .posts
+        .iter()
+        .filter(|post| post.parent_id == Some(root_id))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        included.len(),
+        100,
+        "initial page includes one bounded reply slice"
+    );
+    assert!(included.iter().all(|post| post.reply_count == 0));
+
+    // Delete a reply outside the initial slice. The total count drops and the slice stays bounded.
+    let deleted_id = reply_ids[150];
+    let deleted = client
+        .change_post(
+            f.board,
+            FIRST,
+            &ChangePost {
+                id: deleted_id,
+                item_revision: 208,
+                action: PostAction::Delete,
+                value: true,
+                reaction: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(deleted.item_revision, 209);
+    let expected = db
+        .query(
+            "SELECT id FROM item_updates WHERE board_id=$1 AND item_id=$2 AND parent_id=$3 AND NOT deleted ORDER BY created_at,id",
+            &[&f.board, &FIRST, &root_id],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get::<_, Uuid>(0))
+        .collect::<Vec<_>>();
+    assert_eq!(expected.len(), 205);
+    assert!(!expected.contains(&deleted_id));
+    let after_delete = client.read_conversation(f.board, FIRST, 0).unwrap();
+    assert_eq!(after_delete.item_revision, 209);
+    let root_post = after_delete
+        .posts
+        .iter()
+        .find(|post| post.id == root_id)
+        .unwrap();
+    assert_eq!(root_post.reply_count, 205);
+    let listed = after_delete
+        .posts
+        .iter()
+        .filter(|post| post.parent_id == Some(root_id))
+        .map(|post| post.id)
+        .collect::<Vec<_>>();
+    assert_eq!(listed.as_slice(), &expected[..100]);
+    assert!(!after_delete.posts.iter().any(|post| post.id == deleted_id));
+
+    let first = client
+        .read_conversation_replies(f.board, FIRST, root_id, 0)
+        .unwrap();
+    assert_eq!(
+        (first.reply_count, first.offset, first.has_more),
+        (205, 0, true)
+    );
+    assert_eq!(first.item_revision, 209);
+    let ids = first.posts.iter().map(|post| post.id).collect::<Vec<_>>();
+    assert_eq!(ids.as_slice(), &expected[..100]);
+    assert!(
+        first
+            .posts
+            .iter()
+            .all(|post| post.parent_id == Some(root_id) && post.reply_count == 0)
+    );
+    let second = client
+        .read_conversation_replies(f.board, FIRST, root_id, 100)
+        .unwrap();
+    assert_eq!(second.reply_count, 205);
+    assert!(second.has_more);
+    let ids = second.posts.iter().map(|post| post.id).collect::<Vec<_>>();
+    assert_eq!(ids.as_slice(), &expected[100..200]);
+    let last = client
+        .read_conversation_replies(f.board, FIRST, root_id, 200)
+        .unwrap();
+    assert_eq!(last.reply_count, 205);
+    assert!(!last.has_more);
+    let ids = last.posts.iter().map(|post| post.id).collect::<Vec<_>>();
+    assert_eq!(ids.as_slice(), &expected[200..]);
+    let beyond = client
+        .read_conversation_replies(f.board, FIRST, root_id, 300)
+        .unwrap();
+    assert!(beyond.posts.is_empty());
+    assert_eq!((beyond.reply_count, beyond.has_more), (205, false));
+
+    assert_eq!(
+        client.read_conversation_replies(f.board, FIRST, root_id, 50),
+        Err(EditError::InvalidDraft)
+    );
+    assert_eq!(
+        client.read_conversation_replies(f.board, FIRST, Uuid::new_v4(), 0),
+        Err(EditError::Missing)
+    );
+    let foreign_root = SavePost {
+        id: Uuid::new_v4(),
+        parent_id: None,
+        item_revision: 1,
+        body: "Foreign root".into(),
+        body_format: "markdown".into(),
+        attachments: Vec::new(),
+    };
+    client.save_post(f.board, SECOND, &foreign_root).unwrap();
+    assert_eq!(
+        client.read_conversation_replies(f.board, FIRST, foreign_root.id, 0),
+        Err(EditError::Missing)
+    );
+    assert_eq!(
+        client.change_post(
+            f.board,
+            FIRST,
+            &ChangePost {
+                id: expected[0],
+                item_revision: 208,
+                action: PostAction::Delete,
+                value: true,
+                reaction: None,
+            },
+        ),
+        Err(EditError::Conflict),
+        "an old item revision is rejected"
+    );
+
+    // Linked navigation stays root+target for a reply target beyond the initial slice.
+    let target = expected[150];
+    let linked = client.read_linked_update(f.board, FIRST, target).unwrap();
+    assert_eq!(linked.posts.len(), 2);
+    assert_eq!(linked.posts[0].id, root_id);
+    assert_eq!(linked.posts[0].reply_count, 205);
+    assert_eq!(linked.posts[1].id, target);
+    assert_eq!(linked.posts[1].reply_count, 0);
+    let root_link = client.read_linked_update(f.board, FIRST, root_id).unwrap();
+    assert_eq!(root_link.posts.len(), 1);
+    assert_eq!(root_link.posts[0].reply_count, 205);
+
+    // Reply pages hydrate reactions and rendered HTML through the ordinary post path.
+    db.execute(
+        "INSERT INTO item_update_reactions(post_id,account_id,kind) VALUES($1,$2,'like')",
+        &[&expected[0], &owner],
+    )
+    .unwrap();
+    let reacted = client
+        .read_conversation_replies(f.board, FIRST, root_id, 0)
+        .unwrap();
+    let first = reacted
+        .posts
+        .iter()
+        .find(|post| post.id == expected[0])
+        .unwrap();
+    assert!(
+        first
+            .reactions
+            .iter()
+            .any(|reaction| reaction.kind == "like" && reaction.count == 1 && reaction.selected)
+    );
+    assert!(first.html.as_deref().is_some_and(|html| !html.is_empty()));
+
+    // A newly saved reply with an atomic attachment appears on the next page with its file.
+    let attached_id = Uuid::new_v4();
+    let saved = client
+        .save_post(
+            f.board,
+            FIRST,
+            &SavePost {
+                id: attached_id,
+                parent_id: Some(root_id),
+                item_revision: 209,
+                body: "With attachment".into(),
+                body_format: "markdown".into(),
+                attachments: vec![PostAttachment {
+                    id: Uuid::new_v4(),
+                    name: "reply.txt".into(),
+                    content: b"reply attachment".to_vec(),
+                }],
+            },
+        )
+        .unwrap();
+    assert_eq!(saved.item_revision, 210);
+    let latest = client
+        .read_conversation_replies(f.board, FIRST, root_id, 200)
+        .unwrap();
+    assert_eq!(latest.reply_count, 206);
+    assert_eq!(latest.item_revision, 210);
+    assert!(!latest.has_more);
+    assert_eq!(latest.posts.len(), 6);
+    let attached = latest
+        .posts
+        .iter()
+        .find(|post| post.id == attached_id)
+        .unwrap();
+    assert_eq!(attached.files.len(), 1);
+    assert_eq!(attached.files[0].name, "reply.txt");
+    assert_eq!(attached.files[0].post_id, Some(attached_id));
+}

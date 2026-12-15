@@ -4,6 +4,7 @@ pub mod content;
 mod reactions;
 use crate::{BoardId, ItemId};
 use postgres::Transaction;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 pub const PAGE_SIZE: u32 = 100;
@@ -38,6 +39,7 @@ pub struct Post {
     pub pinned: bool,
     pub historical: bool,
     pub reactions: Vec<Reaction>,
+    pub reply_count: u32,
 }
 #[derive(Clone, Debug)]
 pub struct Reaction {
@@ -57,6 +59,14 @@ pub struct Page {
 }
 pub struct Linked {
     pub item_revision: i64,
+    pub posts: Vec<Post>,
+}
+#[derive(Debug)]
+pub struct ReplyPage {
+    pub item_revision: i64,
+    pub reply_count: u32,
+    pub offset: u32,
+    pub has_more: bool,
     pub posts: Vec<Post>,
 }
 #[derive(Clone, Debug)]
@@ -226,11 +236,82 @@ fn read_inner(
         .iter().map(|row| row.get(0)).collect();
         (total, roots)
     };
-    let rows = db.query("SELECT id,parent_id,author_id,body,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),edited,pinned,
-        source_id IS NOT NULL AND source_id NOT LIKE 'scheduled:%',body_format,mention_ids,rendered_html FROM item_updates
-        WHERE board_id=$1 AND item_id=$2 AND NOT deleted AND (id=ANY($3) OR parent_id=ANY($3))
-        AND ($4::uuid IS NULL OR id=ANY($3) OR id=$4)
-        ORDER BY COALESCE(parent_id,id),parent_id NULLS FIRST,created_at,id", &[&board.as_uuid(),&item.as_uuid(),&roots,&linked])?;
+    let rows = db.query(
+        &format!(
+            "SELECT {POST_COLUMNS} FROM (
+                SELECT u.id,u.parent_id,u.author_id,u.body,u.created_at,u.edited,u.pinned,u.source_id,u.body_format,u.mention_ids,u.rendered_html,
+                       CASE WHEN u.parent_id IS NULL THEN 0 ELSE row_number() OVER (PARTITION BY u.parent_id ORDER BY u.created_at,u.id) END AS reply_rank
+                FROM item_updates u
+                WHERE u.board_id=$1 AND u.item_id=$2 AND NOT u.deleted
+                  AND (u.id=ANY($3) OR u.parent_id=ANY($3) OR ($4::uuid IS NOT NULL AND u.id=$4))
+             ) ranked
+             WHERE id=ANY($3) OR ($4::uuid IS NOT NULL AND id=$4)
+                OR ($4::uuid IS NULL AND parent_id=ANY($3) AND reply_rank <= {PAGE_SIZE})
+             ORDER BY created_at,id"
+        ),
+        &[&board.as_uuid(), &item.as_uuid(), &roots, &linked],
+    )?;
+    let reply_counts = db.query(
+        "SELECT parent_id,count(*)::int FROM item_updates
+         WHERE board_id=$1 AND item_id=$2 AND parent_id=ANY($3) AND NOT deleted
+         GROUP BY parent_id",
+        &[&board.as_uuid(), &item.as_uuid(), &roots],
+    )?;
+    let reply_counts: HashMap<Uuid, u32> = reply_counts
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<_, Uuid>(0),
+                u32::try_from(row.get::<_, i32>(1)).unwrap_or(0),
+            )
+        })
+        .collect();
+    // Root order is independent of UUID order; replies retain their oldest-first order.
+    let targets = mention_targets(db)?;
+    let names: HashMap<_, _> = targets
+        .iter()
+        .map(|target| (target.id.clone(), target.label.clone()))
+        .collect();
+    let file_limit = if linked.is_some() { 200_i64 } else { i64::MAX };
+    let mut posts = hydrate_posts(db, board, item, actor, &rows, file_limit, &names)?;
+    for post in &mut posts {
+        post.reply_count = if post.parent_id.is_none() {
+            reply_counts.get(&post.id).copied().unwrap_or(0)
+        } else {
+            0
+        };
+    }
+    let mut ordered = Vec::with_capacity(posts.len());
+    for root in roots {
+        ordered.extend(posts.iter().filter(|post| post.id == root).cloned());
+        ordered.extend(
+            posts
+                .iter()
+                .filter(|post| post.parent_id == Some(root))
+                .cloned(),
+        );
+    }
+    Ok(Page {
+        item_revision: revision,
+        total_count: total as u32,
+        offset,
+        has_more: u64::from(offset) + u64::from(PAGE_SIZE) < total as u64,
+        posts: ordered,
+        mention_targets: targets,
+    })
+}
+
+const POST_COLUMNS: &str = "id,parent_id,author_id,body,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),edited,pinned,source_id IS NOT NULL AND source_id NOT LIKE 'scheduled:%',body_format,mention_ids,rendered_html";
+
+fn hydrate_posts(
+    db: &mut Transaction<'_>,
+    board: BoardId,
+    item: ItemId,
+    actor: Uuid,
+    rows: &[postgres::Row],
+    file_limit: i64,
+    names: &HashMap<String, String>,
+) -> Result<Vec<Post>, ConversationError> {
     let ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
     let reactions = db.query(
         "SELECT post_id,kind,count(*)::bigint,bool_or(account_id=$2),
@@ -239,9 +320,8 @@ fn read_inner(
         WHERE post_id=ANY($1) GROUP BY post_id,kind ORDER BY kind",
         &[&ids, &actor],
     )?;
-    let file_limit = if linked.is_some() { 200_i64 } else { i64::MAX };
     let files = db.query("SELECT id,name,size,content_type,owner_id,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),post_id FROM column_files WHERE board_id=$1 AND item_id=$2 AND post_id=ANY($3) AND NOT deleted ORDER BY created_at,id LIMIT $4", &[&board.as_uuid(),&item.as_uuid(),&ids,&file_limit])?;
-    let posts = rows
+    let mut posts: Vec<Post> = rows
         .iter()
         .map(|row| {
             let id: Uuid = row.get(0);
@@ -282,16 +362,10 @@ fn read_inner(
                         people: reaction.get(4),
                     })
                     .collect(),
+                reply_count: 0,
             }
         })
-        .collect::<Vec<_>>();
-    // Root order is independent of UUID order; replies retain their oldest-first order.
-    let targets = mention_targets(db)?;
-    let names = targets
-        .iter()
-        .map(|target| (target.id.clone(), target.label.clone()))
         .collect();
-    let mut posts = posts;
     for post in &mut posts {
         if post.html.is_none() {
             let files = post
@@ -307,7 +381,7 @@ fn read_inner(
                     )
                 })
                 .collect();
-            match content::render_legacy(&post.body, &post.body_format, &names, &files) {
+            match content::render_legacy(&post.body, &post.body_format, names, &files) {
                 Ok(rendered) => post.html = Some(rendered.html),
                 Err(content::RenderError::Empty) if !post.files.is_empty() => {
                     post.html = Some(String::new())
@@ -316,23 +390,61 @@ fn read_inner(
             }
         }
     }
-    let mut ordered = Vec::with_capacity(posts.len());
-    for root in roots {
-        ordered.extend(posts.iter().filter(|post| post.id == root).cloned());
-        ordered.extend(
-            posts
-                .iter()
-                .filter(|post| post.parent_id == Some(root))
-                .cloned(),
-        );
+    Ok(posts)
+}
+
+/// Read one bounded, oldest-first page of direct replies for a root update.
+pub fn read_replies(
+    db: &mut Transaction<'_>,
+    board: BoardId,
+    item: ItemId,
+    actor: Uuid,
+    root: Uuid,
+    offset: u32,
+) -> Result<ReplyPage, ConversationError> {
+    if root.is_nil() || offset > 100_000 || !offset.is_multiple_of(PAGE_SIZE) {
+        return Err(ConversationError::Invalid);
     }
-    Ok(Page {
+    let revision = context(db, board, item)?;
+    db.query_opt(
+        "SELECT id FROM item_updates WHERE board_id=$1 AND item_id=$2 AND id=$3 AND parent_id IS NULL AND NOT deleted",
+        &[&board.as_uuid(), &item.as_uuid(), &root],
+    )?
+    .ok_or(ConversationError::Missing)?;
+    let total: i64 = db
+        .query_one(
+            "SELECT count(*) FROM item_updates WHERE board_id=$1 AND item_id=$2 AND parent_id=$3 AND NOT deleted",
+            &[&board.as_uuid(), &item.as_uuid(), &root],
+        )?
+        .get(0);
+    let rows = db.query(
+        &format!(
+            "SELECT {POST_COLUMNS} FROM item_updates
+             WHERE board_id=$1 AND item_id=$2 AND parent_id=$3 AND NOT deleted
+             ORDER BY created_at,id LIMIT $4 OFFSET $5"
+        ),
+        &[
+            &board.as_uuid(),
+            &item.as_uuid(),
+            &root,
+            &i64::from(PAGE_SIZE + 1),
+            &i64::from(offset),
+        ],
+    )?;
+    let has_more = rows.len() > PAGE_SIZE as usize;
+    let rows = &rows[..rows.len().min(PAGE_SIZE as usize)];
+    let targets = mention_targets(db)?;
+    let names: HashMap<_, _> = targets
+        .iter()
+        .map(|target| (target.id.clone(), target.label.clone()))
+        .collect();
+    let posts = hydrate_posts(db, board, item, actor, rows, i64::MAX, &names)?;
+    Ok(ReplyPage {
         item_revision: revision,
-        total_count: total as u32,
+        reply_count: u32::try_from(total).unwrap_or(u32::MAX),
         offset,
-        has_more: u64::from(offset) + u64::from(PAGE_SIZE) < total as u64,
-        posts: ordered,
-        mention_targets: targets,
+        has_more,
+        posts,
     })
 }
 

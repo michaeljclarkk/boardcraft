@@ -330,6 +330,15 @@ pub trait BoardTransport: AutomationTransport {
     ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn read_conversation_replies(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: Uuid,
+        _: u32,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationReplies> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn item_update_email(&self, _: Uuid, _: Uuid) -> BoardFuture<String> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -1890,6 +1899,19 @@ pub(crate) async fn read_conversation(
         .read_conversation(board, item, offset)
         .await
 }
+pub(crate) async fn read_conversation_replies(
+    binding: &Session,
+    board: Uuid,
+    item: Uuid,
+    root: Uuid,
+    offset: u32,
+    _: &BackgroundExecutor,
+) -> Result<boardcraft_mobile_edit_client::ConversationReplies, EditError> {
+    binding
+        .transport
+        .read_conversation_replies(board, item, root, offset)
+        .await
+}
 pub(crate) async fn read_linked_update(
     binding: &Session,
     board: Uuid,
@@ -2307,6 +2329,15 @@ impl BoardTransport for FileFixtureTransport {
         o: u32,
     ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
         self.fallback.read_conversation(b, i, o)
+    }
+    fn read_conversation_replies(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        root: Uuid,
+        o: u32,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationReplies> {
+        self.fallback.read_conversation_replies(b, i, root, o)
     }
     fn post_seen(
         &self,

@@ -1250,6 +1250,7 @@ mod tests {
                             can_edit: false,
                             historical: false,
                             reactions: Vec::new(),
+                            reply_count: 0,
                         },
                     })
                 },

@@ -426,6 +426,8 @@ pub(super) struct Updates {
     writing: bool,
     error: Option<String>,
     request: Option<Task<()>>,
+    reply_requests: BTreeMap<Uuid, Task<()>>,
+    reply_epoch: u64,
     linked_post: Option<Uuid>,
     linked: Option<LinkedUpdate>,
     linked_only_ids: Vec<Uuid>,
@@ -809,6 +811,8 @@ impl Updates {
             writing: false,
             error: None,
             request: None,
+            reply_requests: BTreeMap::new(),
+            reply_epoch: 0,
             linked_post: None,
             linked: None,
             linked_only_ids: Vec::new(),
@@ -906,6 +910,7 @@ impl Updates {
             self.rich_transition = None;
             self.thread = None;
             self.page = None;
+            self.reset_reply_pages();
             self.input
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -2020,12 +2025,116 @@ impl Updates {
         self.page.as_ref().is_some_and(|page| page.can_write)
     }
 
+    fn reset_reply_pages(&mut self) {
+        self.reply_epoch = self.reply_epoch.wrapping_add(1);
+        self.reply_requests.clear();
+    }
+
+    fn load_more_replies(&mut self, root: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reply_requests.contains_key(&root) {
+            return;
+        }
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let Some(post) = page
+            .posts
+            .iter()
+            .find(|post| post.id == root && post.parent_id.is_none())
+        else {
+            return;
+        };
+        let offset = page
+            .posts
+            .iter()
+            .filter(|reply| reply.parent_id == Some(root))
+            .count() as u32;
+        if post.reply_count <= offset {
+            return;
+        }
+        let (session, board, item) = (self.session.clone(), self.board, self.item);
+        let executor = cx.background_executor().clone();
+        self.error = None;
+        let epoch = self.reply_epoch;
+        self.reply_requests.insert(
+            root,
+            cx.spawn_in(window, async move |owner, cx| {
+                let result = crate::session::read_conversation_replies(
+                    &session, board, item, root, offset, &executor,
+                )
+                .await;
+                let _ = owner.update_in(cx, |view, window, cx| {
+                    if view.reply_epoch != epoch {
+                        return;
+                    }
+                    view.reply_requests.remove(&root);
+                    match result {
+                        Ok(replies) => {
+                            let Some(page) = view.page.as_ref() else {
+                                return;
+                            };
+                            if replies.board_id != page.board_id
+                                || replies.item_id != page.item_id
+                                || replies.root_id != root
+                                || replies.offset != offset
+                            {
+                                return;
+                            }
+                            if replies.item_revision < page.item_revision {
+                                view.error = Some(
+                                    "Could not load replies. Refresh updates and try again.".into(),
+                                );
+                                cx.notify();
+                                return;
+                            }
+                            let advanced = replies.item_revision > page.item_revision;
+                            let reply_count = replies.reply_count;
+                            let page = view.page.as_mut().unwrap();
+                            page.item_revision = replies.item_revision;
+                            if let Some(root_post) = page
+                                .posts
+                                .iter_mut()
+                                .find(|post| post.id == root && post.parent_id.is_none())
+                            {
+                                root_post.reply_count = reply_count;
+                            }
+                            // An accepted post already in the page may be newer
+                            // than this slice; only add replies not seen yet.
+                            for reply in replies.posts {
+                                if !page.posts.iter().any(|accepted| accepted.id == reply.id) {
+                                    page.posts.push(reply);
+                                }
+                            }
+                            if advanced
+                                && view.linked_post.is_some()
+                                && view.linked.as_ref().is_none_or(|linked| {
+                                    linked.item_revision != replies.item_revision
+                                })
+                            {
+                                view.load_linked_update(window, cx);
+                            }
+                        }
+                        Err(error) => {
+                            view.error = Some(format!(
+                                "Could not load replies. {}",
+                                crate::home::reason(&error)
+                            ));
+                        }
+                    }
+                    cx.notify();
+                });
+            }),
+        );
+        cx.notify();
+    }
+
     fn load(&mut self, offset: u32, window: &mut Window, cx: &mut Context<Self>) {
         if self.loading || self.writing {
             return;
         }
         self.loading = true;
         self.error = None;
+        self.reset_reply_pages();
         let (session, board, item) = (self.session.clone(), self.board, self.item);
         let executor = cx.background_executor().clone();
         self.request = Some(cx.spawn_in(window, async move |owner, cx| {
@@ -3197,6 +3306,7 @@ impl Updates {
                 view.write = None;
                 match result {
                     Ok(page) => {
+                        view.reset_reply_pages();
                         view.page = Some(page);
                         if view.drafts.get(&key).is_some_and(|current| {
                             current.source() == draft.source() && current.id == draft.id
@@ -3308,6 +3418,7 @@ impl Updates {
                         if action == PostAction::Delete && view.thread == Some(id) {
                             view.thread = None;
                         }
+                        view.reset_reply_pages();
                         view.page = Some(page);
                         if discarded_current {
                             view.cancel_editor(window, cx);
@@ -6181,8 +6292,33 @@ impl Render for Updates {
                             .cmp(&right.created_at)
                             .then(left.id.cmp(&right.id))
                     });
+                    let loaded = replies.len() as u32;
                     for reply in replies {
                         children.push(self.post_card(reply, Vec::new(), window, cx));
+                    }
+                    if post.reply_count > loaded {
+                        let root = post.id;
+                        let loading = self.reply_requests.contains_key(&root);
+                        children.push(
+                            div()
+                                .ml(px(48.))
+                                .mr(px(16.))
+                                .mb(px(12.))
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "updates-more-replies-{root}"
+                                    )))
+                                    .ghost()
+                                    .label(format!("Load more replies ({})", post.reply_count))
+                                    .text_color(cx.theme().link)
+                                    .loading(loading)
+                                    .disabled(loading || self.writing || self.loading)
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        view.load_more_replies(root, window, cx)
+                                    })),
+                                )
+                                .into_any_element(),
+                        );
                     }
                 }
                 if self.rich_presentation() && self.can_write() {
@@ -6336,11 +6472,18 @@ impl Render for Updates {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::automation::{AutomationFuture, AutomationTransport};
+    use crate::session::{BoardFuture, BoardTransport};
+    use boardcraft_mobile_edit_client::{
+        AutomationCatalog, AutomationHistory, AutomationRule, ConversationReplies,
+        SaveAutomationRule,
+    };
     use gpui_kit::{
         AnyWindowHandle, Bounds, EntityInputHandler, TestAppContext, WindowBounds, WindowOptions,
         size,
         test::{TestQueryExt, TestWindowExt},
     };
+    use std::collections::VecDeque;
 
     const PNG: &[u8] = &[
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0,
@@ -6416,6 +6559,263 @@ mod tests {
         })
     }
 
+    const REPLY_ROOT: u128 = 100;
+
+    fn use_tall_reply_window(cx: &mut TestAppContext, window: AnyWindowHandle) {
+        cx.update_window(window, |_, window, cx| {
+            window.resize(size(px(640.), px(30_000.)));
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    }
+
+    fn reply_post(id: u128, parent: Option<u128>, order: u32) -> ConversationPost {
+        ConversationPost {
+            id: Uuid::from_u128(id),
+            parent_id: parent.map(Uuid::from_u128),
+            author_id: Uuid::from_u128(3),
+            author_name: "Alice".into(),
+            body: format!("Reply {id}"),
+            html: None,
+            body_format: "markdown".into(),
+            mention_ids: Vec::new(),
+            files: Vec::new(),
+            created_at: format!(
+                "2026-12-13T{:02}:{:02}:{:02}Z",
+                order / 3600,
+                (order / 60) % 60,
+                order % 60
+            ),
+            edited: false,
+            pinned: false,
+            reply_count: 0,
+            can_edit: true,
+            historical: false,
+            reactions: Vec::new(),
+        }
+    }
+
+    fn reply_root(reply_count: u32) -> ConversationPost {
+        let mut post = reply_post(REPLY_ROOT, None, 0);
+        post.body = "Root update".into();
+        post.reply_count = reply_count;
+        post
+    }
+
+    fn reply_page_with(
+        board: Uuid,
+        item: Uuid,
+        revision: i64,
+        reply_count: u32,
+        loaded: u32,
+    ) -> ConversationPage {
+        let mut posts = vec![reply_root(reply_count)];
+        for index in 0..loaded {
+            posts.push(reply_post(1000 + index as u128, Some(REPLY_ROOT), index));
+        }
+        ConversationPage {
+            board_id: board,
+            item_id: item,
+            item_revision: revision,
+            total_count: 1,
+            offset: 0,
+            has_more: false,
+            can_write: true,
+            mention_targets: Vec::new(),
+            posts,
+        }
+    }
+
+    fn reply_slice(
+        board: Uuid,
+        item: Uuid,
+        revision: i64,
+        reply_count: u32,
+        offset: u32,
+        count: u32,
+        reversed: bool,
+    ) -> ConversationReplies {
+        let mut posts: Vec<_> = (0..count)
+            .map(|index| {
+                let order = offset + index;
+                reply_post(1000 + order as u128, Some(REPLY_ROOT), order)
+            })
+            .collect();
+        if reversed {
+            posts.reverse();
+        }
+        ConversationReplies {
+            board_id: board,
+            item_id: item,
+            item_revision: revision,
+            root_id: Uuid::from_u128(REPLY_ROOT),
+            reply_count,
+            offset,
+            has_more: offset + count < reply_count,
+            posts,
+        }
+    }
+
+    struct RepliesTransport {
+        conversation: RefCell<VecDeque<Result<ConversationPage, EditError>>>,
+        replies: RefCell<VecDeque<Result<ConversationReplies, EditError>>>,
+        reads: RefCell<Vec<(Uuid, u32)>>,
+        gate: RefCell<Option<futures::channel::oneshot::Receiver<()>>>,
+    }
+
+    impl RepliesTransport {
+        fn new() -> Rc<Self> {
+            Rc::new(Self {
+                conversation: RefCell::new(VecDeque::new()),
+                replies: RefCell::new(VecDeque::new()),
+                reads: RefCell::new(Vec::new()),
+                gate: RefCell::new(None),
+            })
+        }
+    }
+
+    impl AutomationTransport for RepliesTransport {
+        fn catalog(&self, _: Uuid) -> AutomationFuture<AutomationCatalog> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn rules(&self, _: Uuid, _: bool, _: i64) -> AutomationFuture<Vec<AutomationRule>> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn history(
+            &self,
+            _: Uuid,
+            _: Option<String>,
+            _: i64,
+        ) -> AutomationFuture<AutomationHistory> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn save(&self, _: Uuid, _: SaveAutomationRule) -> AutomationFuture<AutomationRule> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn set_enabled(
+            &self,
+            _: Uuid,
+            _: String,
+            _: i64,
+            _: bool,
+        ) -> AutomationFuture<AutomationRule> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn set_archived(
+            &self,
+            _: Uuid,
+            _: String,
+            _: i64,
+            _: bool,
+        ) -> AutomationFuture<AutomationRule> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+    }
+
+    impl BoardTransport for RepliesTransport {
+        fn table(&self, _: Uuid) -> BoardFuture<boardcraft_mobile_edit_client::MainTableRead> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn command(
+            &self,
+            _: Uuid,
+            _: boardcraft_mobile_edit_client::TableCommand,
+        ) -> BoardFuture<()> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn recovery(
+            &self,
+            _: Uuid,
+            _: boardcraft_mobile_edit_client::RecoveryRequest,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::ArchiveRead> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn name_for_retry(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedItem> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn rename(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: boardcraft_mobile_edit_client::NameEdit,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedItem> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn read_status(&self, _: Uuid) -> BoardFuture<boardcraft_mobile_edit_client::StatusTable> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn set_status(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: Uuid,
+            _: boardcraft_mobile_edit_client::StatusEdit,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::StatusCell> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn read_status_labels(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::StatusLabels> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn save_status_label(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: String,
+            _: boardcraft_mobile_edit_client::StatusLabelEdit,
+        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedStatusLabel> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn read_label_draft(&self, _: String) -> BoardFuture<Option<String>> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn update_label_draft(
+            &self,
+            _: String,
+            _: Option<String>,
+            _: Option<String>,
+        ) -> BoardFuture<bool> {
+            Box::pin(async { Err(EditError::Transport) })
+        }
+        fn read_conversation(&self, _: Uuid, _: Uuid, _: u32) -> BoardFuture<ConversationPage> {
+            let result = self
+                .conversation
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or(Err(EditError::Transport));
+            Box::pin(async move { result })
+        }
+        fn read_conversation_replies(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            root: Uuid,
+            offset: u32,
+        ) -> BoardFuture<ConversationReplies> {
+            self.reads.borrow_mut().push((root, offset));
+            let result = self
+                .replies
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or(Err(EditError::Transport));
+            let gate = self.gate.borrow_mut().take();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    let _ = gate.await;
+                }
+                result
+            })
+        }
+    }
+
     #[gpui_kit::test]
     fn linked_update_centers_focus_once_and_leaves_active_composer_untouched(
         cx: &mut TestAppContext,
@@ -6442,6 +6842,7 @@ mod tests {
                         can_edit: true,
                         historical: false,
                         reactions: Vec::new(),
+                        reply_count: 0,
                     })
                     .collect::<Vec<_>>();
                 view.page.as_mut().unwrap().posts = posts.clone();
@@ -6530,6 +6931,7 @@ mod tests {
             can_edit: true,
             historical: false,
             reactions: Vec::new(),
+            reply_count: 0,
         };
         cx.update_window(window, |_, window, cx| {
             updates.update(cx, |view, cx| {
@@ -6907,6 +7309,7 @@ mod tests {
                     can_edit: true,
                     historical: false,
                     reactions: Vec::new(),
+                    reply_count: 0,
                 };
                 let page = view.page.as_mut().unwrap();
                 page.posts = vec![
@@ -6987,6 +7390,7 @@ mod tests {
                     can_edit: true,
                     historical: false,
                     reactions: Vec::new(),
+                    reply_count: 0,
                 };
                 view.page.as_mut().unwrap().posts = vec![post(a), post(b)];
             });
@@ -7390,6 +7794,7 @@ mod tests {
                     can_edit: true,
                     historical: false,
                     reactions: Vec::new(),
+                    reply_count: 0,
                 };
                 view.page.as_mut().unwrap().posts.push(post.clone());
                 view.page.as_mut().unwrap().total_count = 1;
@@ -8451,6 +8856,7 @@ mod tests {
             can_edit: true,
             historical: false,
             reactions: Vec::new(),
+            reply_count: 0,
         };
         cx.update_window(window, |_, window, cx| {
             updates.update(cx, |view, _| {
@@ -8642,6 +9048,7 @@ mod tests {
                     can_edit: true,
                     historical: false,
                     reactions: Vec::new(),
+                    reply_count: 0,
                 };
                 view.page.as_mut().unwrap().posts.push(post.clone());
                 view.page.as_mut().unwrap().total_count = 1;
@@ -8723,6 +9130,7 @@ mod tests {
                     can_edit: true,
                     historical: false,
                     reactions: Vec::new(),
+                    reply_count: 0,
                 };
                 view.page.as_mut().unwrap().posts.push(post.clone());
                 view.page.as_mut().unwrap().total_count = 1;
@@ -8822,6 +9230,554 @@ mod tests {
             assert_eq!(
                 state.drafts[&format!("edit-{}", Uuid::from_u128(9))].source(),
                 "<table><tr><td><p>Edited cell</p></td></tr></table><p></p>"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn bounded_reply_root_loads_next_page_keeping_draft_order_and_scroll(cx: &mut TestAppContext) {
+        let board = Uuid::from_u128(1);
+        let item = Uuid::from_u128(2);
+        let root = Uuid::from_u128(REPLY_ROOT);
+        let page = reply_page_with(board, item, 1, 150, 100);
+        assert!(
+            page.clone().checked(board, item, 0).is_ok(),
+            "ConversationPage validation accepts a bounded reply slice with reply_count"
+        );
+        let slice = reply_slice(board, item, 1, 150, 100, 50, true);
+        assert!(
+            slice.clone().checked(board, item, root, 100).is_ok(),
+            "ConversationReplies validation accepts the next page"
+        );
+        let transport = RepliesTransport::new();
+        transport.replies.borrow_mut().push_back(Ok(slice));
+        let (gate_tx, gate_rx) = futures::channel::oneshot::channel();
+        *transport.gate.borrow_mut() = Some(gate_rx);
+        let (window, updates) = visit_with_session(cx, Session::new(transport.clone()));
+        use_tall_reply_window(cx, window);
+
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.page = Some(page);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("input-state", cx);
+            window.input("Keep this draft", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(updates.read(cx).drafts["new"].body, "Keep this draft");
+            let max = updates.read(cx).scroll.max_offset();
+            updates.update(cx, |view, cx| {
+                view.scroll.set_offset(point(px(0.), max.y));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let more = window.find(format!("updates-more-replies-{root}"));
+            assert_eq!(more.label(), Some("Load more replies (150)"));
+            assert!(
+                more.visible(),
+                "the button is visible at the end of the thread"
+            );
+            assert_ne!(more.disabled(), Some(true));
+            window.click(format!("updates-more-replies-{root}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let scroll_before = {
+            let mut before = point(px(0.), px(0.));
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                assert_eq!(&*transport.reads.borrow(), &[(root, 100)]);
+                let loading = window.find(format!("updates-more-replies-{root}"));
+                assert_eq!(
+                    loading.disabled(),
+                    Some(true),
+                    "the button is disabled while its page is loading"
+                );
+                assert_eq!(loading.label(), Some("Load more replies (150)"));
+                let state = updates.read(cx);
+                before = state.scroll.offset();
+                assert_eq!(state.drafts["new"].body, "Keep this draft");
+                assert_eq!(
+                    state
+                        .page
+                        .as_ref()
+                        .unwrap()
+                        .posts
+                        .iter()
+                        .filter(|post| post.parent_id == Some(root))
+                        .count(),
+                    100
+                );
+            })
+            .unwrap();
+            before
+        };
+        gate_tx.send(()).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let state = updates.read(cx);
+            assert!(state.error.is_none());
+            assert!(state.reply_requests.is_empty());
+            let page = state.page.as_ref().unwrap();
+            assert_eq!(
+                page.posts
+                    .iter()
+                    .filter(|post| post.parent_id == Some(root))
+                    .count(),
+                150,
+                "the second reply page merged into the root"
+            );
+            assert_eq!(
+                page.posts
+                    .iter()
+                    .find(|post| post.id == root)
+                    .unwrap()
+                    .reply_count,
+                150
+            );
+            assert_eq!(state.drafts["new"].body, "Keep this draft");
+            assert_eq!(state.scroll.offset(), scroll_before);
+            assert!(
+                window
+                    .try_find(format!("updates-more-replies-{root}"))
+                    .is_none()
+            );
+            let first_new = window
+                .find(format!("update-{}", Uuid::from_u128(1100)))
+                .bounds()
+                .top();
+            let last_new = window
+                .find(format!("update-{}", Uuid::from_u128(1149)))
+                .bounds()
+                .top();
+            assert!(
+                first_new < last_new,
+                "replies returned out of order still render sorted by created_at/id"
+            );
+            assert!(
+                window
+                    .find(format!("update-{}", Uuid::from_u128(1099)))
+                    .bounds()
+                    .top()
+                    < first_new
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn reply_count_overflow_shows_load_more_only_where_replies_render(cx: &mut TestAppContext) {
+        let board = Uuid::from_u128(1);
+        let item = Uuid::from_u128(2);
+        let root = Uuid::from_u128(REPLY_ROOT);
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.page = Some(reply_page_with(board, item, 1, 5, 2));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(format!("updates-more-replies-{root}")).label(),
+                Some("Load more replies (5)"),
+                "the label shows the root's total reply count"
+            );
+            for (desktop, rich_mobile, thread, shown) in [
+                (true, false, None, true),
+                (false, true, None, true),
+                (false, false, Some(root), true),
+                (false, false, None, false),
+            ] {
+                updates.update(cx, |view, cx| {
+                    view.desktop = desktop;
+                    view.rich_mobile = rich_mobile;
+                    view.thread = thread;
+                    view.expanded = desktop || rich_mobile;
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                assert_eq!(
+                    window
+                        .try_find(format!("updates-more-replies-{root}"))
+                        .is_some(),
+                    shown,
+                    "desktop={desktop} rich_mobile={rich_mobile} thread={thread:?}"
+                );
+            }
+            updates.update(cx, |view, cx| {
+                view.desktop = true;
+                view.rich_mobile = false;
+                view.thread = None;
+                view.expanded = true;
+                view.page = Some(reply_page_with(board, item, 1, 2, 2));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(format!("updates-more-replies-{root}"))
+                    .is_none(),
+                "all replies loaded hides the button"
+            );
+            updates.update(cx, |view, cx| {
+                view.page = Some(reply_page_with(board, item, 1, 0, 0));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(format!("updates-more-replies-{root}"))
+                    .is_none(),
+                "zero/no reply_count hides the button"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn reply_page_failure_keeps_the_button_and_retry_loads_the_page(cx: &mut TestAppContext) {
+        let board = Uuid::from_u128(1);
+        let item = Uuid::from_u128(2);
+        let root = Uuid::from_u128(REPLY_ROOT);
+        let transport = RepliesTransport::new();
+        transport
+            .replies
+            .borrow_mut()
+            .push_back(Err(EditError::Transport));
+        transport
+            .replies
+            .borrow_mut()
+            .push_back(Ok(reply_slice(board, item, 1, 150, 100, 50, false)));
+        let (window, updates) = visit_with_session(cx, Session::new(transport.clone()));
+        use_tall_reply_window(cx, window);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.page = Some(reply_page_with(board, item, 1, 150, 100));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let max = updates.read(cx).scroll.max_offset();
+            updates.update(cx, |view, cx| {
+                view.scroll.set_offset(point(px(0.), max.y));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click(format!("updates-more-replies-{root}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let state = updates.read(cx);
+            assert!(state.error.is_some());
+            assert!(
+                window
+                    .find("updates-error")
+                    .label()
+                    .unwrap()
+                    .starts_with("Could not load replies.")
+            );
+            assert!(
+                window.find("updates-retry").visible(),
+                "the existing retry action remains"
+            );
+            assert!(!state.reply_requests.contains_key(&root));
+            assert_eq!(
+                state
+                    .page
+                    .as_ref()
+                    .unwrap()
+                    .posts
+                    .iter()
+                    .filter(|post| post.parent_id == Some(root))
+                    .count(),
+                100
+            );
+            let more = window.find(format!("updates-more-replies-{root}"));
+            assert_eq!(more.label(), Some("Load more replies (150)"));
+            assert_ne!(more.disabled(), Some(true), "the same button can retry");
+            let max = updates.read(cx).scroll.max_offset();
+            updates.update(cx, |view, cx| {
+                view.scroll.set_offset(point(px(0.), max.y));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click(format!("updates-more-replies-{root}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let state = updates.read(cx);
+            assert!(state.error.is_none());
+            assert_eq!(
+                state
+                    .page
+                    .as_ref()
+                    .unwrap()
+                    .posts
+                    .iter()
+                    .filter(|post| post.parent_id == Some(root))
+                    .count(),
+                150
+            );
+            assert!(
+                window
+                    .try_find(format!("updates-more-replies-{root}"))
+                    .is_none()
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn newer_reply_page_advances_item_revision_and_merges(cx: &mut TestAppContext) {
+        let board = Uuid::from_u128(1);
+        let item = Uuid::from_u128(2);
+        let root = Uuid::from_u128(REPLY_ROOT);
+        let transport = RepliesTransport::new();
+        transport
+            .replies
+            .borrow_mut()
+            .push_back(Ok(reply_slice(board, item, 2, 150, 100, 50, false)));
+        let (window, updates) = visit_with_session(cx, Session::new(transport.clone()));
+        use_tall_reply_window(cx, window);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.page = Some(reply_page_with(board, item, 1, 150, 100));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let max = updates.read(cx).scroll.max_offset();
+            updates.update(cx, |view, cx| {
+                view.scroll.set_offset(point(px(0.), max.y));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click(format!("updates-more-replies-{root}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let state = updates.read(cx);
+            assert!(state.error.is_none());
+            let page = state.page.as_ref().unwrap();
+            assert_eq!(
+                page.item_revision, 2,
+                "a newer reply snapshot advances the page revision"
+            );
+            assert_eq!(
+                page.posts
+                    .iter()
+                    .filter(|post| post.parent_id == Some(root))
+                    .count(),
+                150
+            );
+            assert!(
+                window
+                    .try_find(format!("updates-more-replies-{root}"))
+                    .is_none()
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn older_reply_page_surfaces_retry_without_merging(cx: &mut TestAppContext) {
+        let board = Uuid::from_u128(1);
+        let item = Uuid::from_u128(2);
+        let root = Uuid::from_u128(REPLY_ROOT);
+        let transport = RepliesTransport::new();
+        transport
+            .replies
+            .borrow_mut()
+            .push_back(Ok(reply_slice(board, item, 1, 150, 100, 50, false)));
+        transport
+            .replies
+            .borrow_mut()
+            .push_back(Ok(reply_slice(board, item, 2, 150, 100, 50, false)));
+        let (window, updates) = visit_with_session(cx, Session::new(transport.clone()));
+        use_tall_reply_window(cx, window);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.page = Some(reply_page_with(board, item, 2, 150, 100));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let max = updates.read(cx).scroll.max_offset();
+            updates.update(cx, |view, cx| {
+                view.scroll.set_offset(point(px(0.), max.y));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click(format!("updates-more-replies-{root}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let state = updates.read(cx);
+            assert_eq!(
+                state.error.as_deref(),
+                Some("Could not load replies. Refresh updates and try again.")
+            );
+            assert!(
+                window
+                    .find("updates-error")
+                    .label()
+                    .unwrap()
+                    .starts_with("Could not load replies.")
+            );
+            let page = state.page.as_ref().unwrap();
+            assert_eq!(
+                page.item_revision, 2,
+                "an older snapshot must not rewind the page"
+            );
+            assert_eq!(
+                page.posts
+                    .iter()
+                    .filter(|post| post.parent_id == Some(root))
+                    .count(),
+                100
+            );
+            let more = window.find(format!("updates-more-replies-{root}"));
+            assert_eq!(more.label(), Some("Load more replies (150)"));
+            assert_ne!(more.disabled(), Some(true), "the button stays retryable");
+            let max = updates.read(cx).scroll.max_offset();
+            updates.update(cx, |view, cx| {
+                view.scroll.set_offset(point(px(0.), max.y));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click(format!("updates-more-replies-{root}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let state = updates.read(cx);
+            assert!(state.error.is_none());
+            let page = state.page.as_ref().unwrap();
+            assert_eq!(page.item_revision, 2);
+            assert_eq!(
+                page.posts
+                    .iter()
+                    .filter(|post| post.parent_id == Some(root))
+                    .count(),
+                150
+            );
+            assert!(
+                window
+                    .try_find(format!("updates-more-replies-{root}"))
+                    .is_none()
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn refreshing_updates_discards_an_in_flight_reply_page_and_new_page_merges(
+        cx: &mut TestAppContext,
+    ) {
+        let board = Uuid::from_u128(1);
+        let item = Uuid::from_u128(2);
+        let root = Uuid::from_u128(REPLY_ROOT);
+        let transport = RepliesTransport::new();
+        transport
+            .conversation
+            .borrow_mut()
+            .push_back(Ok(reply_page_with(board, item, 2, 150, 100)));
+        transport
+            .replies
+            .borrow_mut()
+            .push_back(Ok(reply_slice(board, item, 1, 150, 100, 50, false)));
+        transport
+            .replies
+            .borrow_mut()
+            .push_back(Ok(reply_slice(board, item, 2, 150, 100, 50, false)));
+        let (gate_tx, gate_rx) = futures::channel::oneshot::channel();
+        *transport.gate.borrow_mut() = Some(gate_rx);
+        let (window, updates) = visit_with_session(cx, Session::new(transport.clone()));
+        use_tall_reply_window(cx, window);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.page = Some(reply_page_with(board, item, 1, 150, 100));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let max = updates.read(cx).scroll.max_offset();
+            updates.update(cx, |view, cx| {
+                view.scroll.set_offset(point(px(0.), max.y));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click(format!("updates-more-replies-{root}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(&*transport.reads.borrow(), &[(root, 100)]);
+            assert!(updates.read(cx).reply_requests.contains_key(&root));
+            updates.update(cx, |view, cx| view.load(0, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let _ = gate_tx.send(());
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let state = updates.read(cx);
+            assert!(state.error.is_none());
+            let page = state.page.as_ref().unwrap();
+            assert_eq!(page.item_revision, 2, "refresh replaced the page");
+            assert_eq!(
+                page.posts
+                    .iter()
+                    .filter(|post| post.parent_id == Some(root))
+                    .count(),
+                100,
+                "the stale reply page did not merge"
+            );
+            assert!(state.reply_requests.is_empty());
+            let max = updates.read(cx).scroll.max_offset();
+            updates.update(cx, |view, cx| {
+                view.scroll.set_offset(point(px(0.), max.y));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(format!("updates-more-replies-{root}")).label(),
+                Some("Load more replies (150)")
+            );
+            window.click(format!("updates-more-replies-{root}"), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let state = updates.read(cx);
+            assert!(state.error.is_none());
+            let page = state.page.as_ref().unwrap();
+            assert_eq!(page.item_revision, 2);
+            assert_eq!(
+                page.posts
+                    .iter()
+                    .filter(|post| post.parent_id == Some(root))
+                    .count(),
+                150
+            );
+            assert!(
+                window
+                    .try_find(format!("updates-more-replies-{root}"))
+                    .is_none()
             );
         })
         .unwrap();

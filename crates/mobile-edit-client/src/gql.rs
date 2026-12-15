@@ -516,6 +516,12 @@ fn build(
             "linkedUpdate", "query", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("postId", "UUID!")], &[],
             Some(json!({"boardId":board,"itemId":item,"postId":query.required("post_id")?})),
         ),
+        ("GET", ["navigation", "conversations", board, item, "replies"]) => call(
+            "conversationReplies", "query",
+            &[("boardId", "UUID!"), ("itemId", "UUID!"), ("rootId", "UUID!"), ("offset", "Int!")],
+            &[],
+            Some(json!({"boardId":board,"itemId":item,"rootId":query.required("root_id")?,"offset":query.int("offset", 0)?})),
+        ),
         ("POST", ["navigation", "conversations", board, item, "email"]) => call(
             "issueItemUpdateEmailAddress", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!")], &[],
             Some(json!({"boardId":board,"itemId":item})),
@@ -1445,10 +1451,13 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "users" => Some("{id username email role active teams}"),
         "boardFileColumn" | "itemFiles" => Some(FILE_PAGE),
         "linkedUpdate" => Some(
-            "{boardId itemId itemRevision targetPostId posts{id parentId authorId authorName body html bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned canEdit historical reactions{kind count selected people}}}",
+            "{boardId itemId itemRevision targetPostId posts{id parentId authorId authorName body html bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned replyCount canEdit historical reactions{kind count selected people}}}",
         ),
         "itemConversation" | "saveItemPost" | "changeItemPost" => Some(
-            "{boardId itemId itemRevision totalCount offset hasMore canWrite mentionTargets{id label kind canMention} posts{id parentId authorId authorName body html bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned canEdit historical reactions{kind count selected people}}}",
+            "{boardId itemId itemRevision totalCount offset hasMore canWrite mentionTargets{id label kind canMention} posts{id parentId authorId authorName body html bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned replyCount canEdit historical reactions{kind count selected people}}}",
+        ),
+        "conversationReplies" => Some(
+            "{boardId itemId itemRevision rootId replyCount offset hasMore posts{id parentId authorId authorName body html bodyFormat mentionIds files{id name size contentType ownerId createdAt postId canRemove} createdAt edited pinned replyCount canEdit historical reactions{kind count selected people}}}",
         ),
         "submitBoardForm" => Some(
             "{submissionId boardId viewId itemId formRevision successTitle successMessage submitAgain}",
@@ -3022,6 +3031,52 @@ mod tests {
                 "{method} {path}: {}",
                 call.document
             );
+        }
+    }
+
+    #[test]
+    fn conversation_reply_pages_translate_and_decode_post_counts() {
+        use crate::ConversationReplies;
+        let board = Uuid::from_u128(901);
+        let item = Uuid::from_u128(902);
+        let root = Uuid::from_u128(903);
+        let reply = Uuid::from_u128(904);
+        let call = translate(
+            "GET",
+            &format!("/navigation/conversations/{board}/{item}/replies?root_id={root}&offset=100"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(call.field, "conversationReplies");
+        assert_eq!(call.variables["rootId"], json!(root.to_string()));
+        assert_eq!(call.variables["offset"], json!(100));
+        assert!(call.document.contains("replyCount"));
+        let reply_json = json!({
+            "id":reply,"parentId":root,"authorId":Uuid::from_u128(905),"authorName":"Author",
+            "body":"Reply","html":"<p>Reply</p>","bodyFormat":"markdown","mentionIds":[],
+            "files":[],"createdAt":"2026-12-13T00:00:00Z","edited":false,"pinned":false,
+            "replyCount":0,"canEdit":false,"historical":false,"reactions":[]
+        });
+        let response = json!({"data":{"conversationReplies":{
+            "boardId":board,"itemId":item,"itemRevision":7,"rootId":root,
+            "replyCount":101,"offset":100,"hasMore":false,"posts":[reply_json]
+        }}});
+        let (page, _) = decode::<ConversationReplies>(&call, &response).unwrap();
+        assert_eq!(page.reply_count, 101);
+        assert_eq!(page.posts[0].reply_count, 0);
+        assert!(page.clone().checked(board, item, root, 100).is_ok());
+        let mut stale = page;
+        stale.item_revision = 0;
+        assert_eq!(
+            stale.checked(board, item, root, 100),
+            Err(EditError::Transport)
+        );
+        for path in [
+            format!("/navigation/conversations/{board}/{item}?offset=0"),
+            format!("/navigation/conversations/{board}/{item}/linked?post_id={reply}"),
+        ] {
+            let call = translate("GET", &path, None).unwrap();
+            assert!(call.document.contains("replyCount"), "{path}");
         }
     }
 }

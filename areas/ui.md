@@ -2,12 +2,14 @@
 id: ui
 name: UI components
 order: 12
-percent: 54
+percent: 55
 code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
 
 GPUI Kit controls, layout, theme, dialogs, keyboard and focus. The entire shared application UI lives in `boardcraft-ui`: screens, composition, retained drafts, controls and platform presentation conditions. Windows and browser present the reference app's desktop layout; Android presents the reference mobile app's phone screens from the same components.
+
+2026-12-16 — **54% → 55%.** Shared Updates now render `Load more replies ({reply_count})` for roots with replies beyond the bounded first 100-reply slice. Per-root loading, page merge, revision advancement, stale-snapshot rejection, retry and in-flight discard use the same shared Rust implementation on Windows, Chrome and Android; all 36 shared Updates tests pass including six new reply-paging tests. [Evidence](../docs/workflows.md#2026-12-16--bounded-reply-paging).
 
 2026-12-15 — **53% → 54%.** Shared table Updates bubbles now carry a theme-aware numeric badge when the root update count is positive and expose the `N updates` description while keeping the existing tooltip, focus/disabled states and click route. The changes live in the shared Rust UI and were observed in Chrome, Windows and Android; focused desktop/mobile GPUI tests pass. [Evidence](../docs/workflows.md#2026-12-15--row-update-count-badges).
 

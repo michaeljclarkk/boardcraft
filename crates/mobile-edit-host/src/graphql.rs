@@ -61,6 +61,8 @@ struct GqlConversationPost {
     created_at: String,
     edited: bool,
     pinned: bool,
+    #[serde(default)]
+    reply_count: i32,
     can_edit: bool,
     reactions: Vec<GqlConversationReaction>,
 }
@@ -74,6 +76,17 @@ struct GqlConversationPage {
     has_more: bool,
     can_write: bool,
     mention_targets: Vec<GqlPostMentionTarget>,
+    posts: Vec<GqlConversationPost>,
+}
+#[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
+struct GqlConversationReplies {
+    board_id: Uuid,
+    item_id: Uuid,
+    item_revision: i32,
+    root_id: Uuid,
+    reply_count: i32,
+    offset: i32,
+    has_more: bool,
     posts: Vec<GqlConversationPost>,
 }
 #[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
@@ -1180,6 +1193,25 @@ impl Query {
         payload(context.call(
             Method::Get,
             format!("/navigation/conversations/{board_id}/{item_id}?offset={offset}"),
+            None,
+        )?)
+    }
+
+    fn conversation_replies(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        item_id: Uuid,
+        root_id: Uuid,
+        offset: i32,
+    ) -> FieldResult<GqlConversationReplies> {
+        if offset < 0 {
+            return Err(bad_input());
+        }
+        payload(context.call(
+            Method::Get,
+            format!(
+                "/navigation/conversations/{board_id}/{item_id}/replies?root_id={root_id}&offset={offset}"
+            ),
             None,
         )?)
     }

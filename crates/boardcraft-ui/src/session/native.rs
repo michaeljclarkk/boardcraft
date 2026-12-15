@@ -1206,6 +1206,15 @@ impl BoardTransport for NativeSessionTransport {
     ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
         self.request(move |c| c.read_conversation(b, i, o))
     }
+    fn read_conversation_replies(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        root: Uuid,
+        o: u32,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationReplies> {
+        self.request(move |c| c.read_conversation_replies(b, i, root, o))
+    }
     fn post_seen(
         &self,
         input: boardcraft_mobile_edit_client::PostSeenRequest,
