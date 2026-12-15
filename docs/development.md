@@ -16,6 +16,8 @@ Both original databases and roles were logically migrated. Before application st
 
 Use one persistent database and one application listener for Windows, Chrome and Android. Do not use `viewer`, a random schema, or a freshly seeded board for this loop. Existing local Review is `9556925d-ab54-4ad5-b093-a1356a437836`; use the UUID printed by your server, not a new seed command.
 
+Verify the full product with all implemented features enabled for the platform and signed-in account. Build from the current working tree after the last relevant change, including local edits. Shared UI edits require rebuilding Windows, the web bundle and the Android APK. Focused tests and `cargo check` alone cannot establish which code is running.
+
 Build serially, closing the desktop executable before replacing it:
 
 ```powershell
@@ -33,7 +35,7 @@ Start the persistent server in its own terminal:
 cargo run --locked -p boardcraft-mobile-edit-host -- serve --database $env:RUSTDAY_DATABASE_URL --bind 127.0.0.1:5085 --web crates/web/dist
 ```
 
-If port5085 is already occupied, inspect its exact listener/process before restarting; do not kill all boardcraft/PostgreSQL/emulator processes by name. Stop only that verified server, rebuild/restart it with the same database, then refresh clients. A server restart preserves board data but resets browser session bindings. On this checkout the configured tool home places the desktop executable at `E:/Reference/target/debug/boardcraft-desktop.exe`; an ordinary unconfigured Cargo build uses `target/debug/boardcraft-desktop.exe`.
+If port 5085 is already occupied, identify its listener before rebuilding. Stop only the verified application server, then restart it with the same database and the freshly built web bundle. A server restart preserves board data but resets browser session bindings. Relaunch Windows from the actual Cargo output directory. Check that the running desktop and listener paths match the builds you just made and that both processes started after their respective builds. The listener must also have started after the web build. Reload Chrome and confirm the dedicated Pixel is running the newly installed APK before reporting cross-platform results.
 
 Ignored `.env` supplies `BOARDCRAFT_ADMIN_USERNAME=admin` and `BOARDCRAFT_ADMIN_PASSWORD=admin` for this local checkout; process environment overrides it. Do not commit database URLs or credentials. The existing local database helper can also launch the server with `cargo run --locked --manifest-path tools/Cargo.toml -- postgres exec -- cargo run --locked -p boardcraft-mobile-edit-host -- serve --bind 127.0.0.1:5085 --web crates/web/dist`. Despite the helper's historical `rustday_test` database name, this application run uses its persistent `public` schema; it does not create/drop a fixture schema. Tests use their own isolated schemas.
 

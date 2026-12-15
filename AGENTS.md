@@ -89,7 +89,8 @@ If `main` moved, `git pull --rebase` and push again. Never force-push.
 
 ## Verification
 
-- Run the app. That is the primary check.
+- Always build and verify the full product from the current working tree, including uncommitted changes. Keep every implemented feature enabled for its intended platform and account permissions. A focused test may cover one action. Product verification must use the persistent application with normal settings, never a feature-isolated build, disposable viewer or test fixture.
+- After the last relevant edit, rebuild affected targets and confirm the running clients and server use those outputs. Relaunch Windows, rebuild the web bundle before restarting the host and reloading Chrome, and install and launch the current APK on the dedicated Pixel as applicable. Shared UI changes affect all three clients. `cargo check` produces no runnable app. Record any platform whose current build could not be verified.
 - Keep Windows, Chrome and Android running at the same time during development. Exercise the same shared screen and fixture across all three; do not verify each platform as an isolated later port. Android runs only on its dedicated Pixel 10 AVD (`Reference_Test_Pixel_16G`, `emulator-5556`); never install, launch or observe boardcraft on `Rustday_Edit_X64` or any other emulator or device.
 - UI: Computer Use on native windows and Chrome; GPUI Kit tests for control behaviour.
 - Check shared screen ownership as well as visible parity: all three shells must call the same implementation; platform conditions must explain each intended difference. Record missing platform observations and do not call the screen complete without them.
@@ -100,13 +101,7 @@ If `main` moved, `git pull --rebase` and push again. Never force-push.
 
 ## Commands
 
-```sh
-cargo run --locked --manifest-path tools/Cargo.toml -- viewer [--for-seconds N]
-cargo run --locked --manifest-path tools/Cargo.toml -- dev -- cargo build --locked -p boardcraft-desktop
-cargo run --locked --manifest-path tools/Cargo.toml -- postgres exec -- cargo run --locked -p boardcraft-desktop -- <board-uuid>
-```
-
-The [development runbook](docs/development.md) has the full launch details.
+Follow the [persistent application development loop](docs/development.md#persistent-application-development-loop) for the Windows and host builds, web bundle, Android installation and launch commands. Connect all three clients to the same persistent server and board.
 
 ## Layout
 
