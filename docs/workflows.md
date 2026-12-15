@@ -2,6 +2,16 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+## 2026-12-15 — Preview selection order and workspace chat recovery
+
+| Check | Result and limits |
+|---|---|
+| Shared preview | CSV header/row-number/data cells now carry row-major `SelectableText::document_order`, and rendered Markdown paragraphs, headings, list content, blockquotes and table cells share one visual traversal order. Eleven focused Files text tests pass, including real GPUI pointer selections across CSV cells and rendered Markdown blocks. Temporarily removing the ordering reproduced the scrambled clipboard output, then restoring it passed again. |
+| Windows and browser live | In the rebuilt browser, dragging from inside CSV `Riverwalk` through row 3 `Café terrace` highlighted that range and **Copy selection** produced `alk\r\n385\r\nTrue\r\nBikes, walkers and runners\r\n3\r\n002\r\nCafé t`, now in reading order. A browser partial selection across two rendered Markdown paragraphs copied `nager rebuild, and the reasons behind them.\r\nWritten against the tes`, matching the highlight. On rebuilt Windows, the same CSV partial range followed by Ctrl+C produced the identical text. |
+| Dedicated Pixel | The rebuilt signed x86_64 APK was installed with `install -r`, preserving sign-in, and launched on the only installed Pixel 10 AVD (`Tuesday_Test_Pixel_16G`, emulator-5556; it contains both Boardcraft and Tuesday). Android showed the Files gallery and native CSV preview; a long-press drag highlighted a reading-order range from `Riverwalk` into `Café terrace`. Android clipboard readback and rendered Markdown selection are not yet observed, so selection parity is not closed. |
+| Workspace chats | `read_revision` guards stale directory/chat responses; the 3-second refresh continues after a transient read error and checks the open chat/generation; read-only chat renders a disabled textarea with `This conversation is read-only` and a disabled send action; `workspaceChats` defaults to skip 0/take 50 and `workspaceChat` to take 50. The new PostgreSQL integration test passes and covers viewer/member/owner send and delete rules, idempotent retry and conflict, tombstones, paging, browser GraphQL defaults/403s, same-schema reload and archived-workspace refusal. Live two-account UI polling and Viewer visual observation remain open. |
+| Platform coverage | The current working tree built: locked Windows/host development binaries, the Trunk browser bundle and the signed x86_64 APK. Focused checks: `cargo test --locked -p boardcraft-ui --lib groups::files::text::tests::` (11 passed) and the `workspace_chat_transport_permissions_retry_paging_and_reload` host test (1 passed). Files and conversations stays **90%** until the remaining live checks and gaps close. Parallel built-in subagents: UI `files-ui`, cross-platform `files-platform`. |
+
 ## 2026-12-15 — Files, Updates and workspace chats
 
 | Workflow | Observed result and limits |

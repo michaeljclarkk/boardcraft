@@ -868,7 +868,17 @@ impl TextPreview {
                     window,
                     cx,
                 );
-                let flow = markdown_flow(blocks, native, false, "root", &context, window, cx);
+                let mut next_order = 0;
+                let flow = markdown_flow(
+                    blocks,
+                    native,
+                    false,
+                    "root",
+                    &context,
+                    window,
+                    cx,
+                    &mut next_order,
+                );
                 div()
                     .id("file-text-rendered-markdown")
                     .test_support()
@@ -973,6 +983,8 @@ impl TextPreview {
             cached.as_ref().unwrap().3.clone()
         };
         let row = |index: Option<usize>| {
+            let columns = widths.len() as u64;
+            let first = index.map_or(0, |index| (index as u64 + 1) * columns);
             div()
                 .flex()
                 .items_stretch()
@@ -1035,6 +1047,7 @@ impl TextPreview {
                                         )),
                                         text.clone(),
                                     )
+                                    .document_order(first + column as u64)
                                     .test_text(text),
                                 ),
                         )
@@ -1126,6 +1139,7 @@ fn markdown_margin(block: &BlockNode, native: bool, tight: bool) -> Pixels {
 fn paragraph_element(
     paragraph: &Paragraph,
     id: String,
+    document_order: u64,
     context: &RenderContext,
     _window: &mut Window,
     _cx: &mut App,
@@ -1161,6 +1175,7 @@ fn paragraph_element(
         }
     }
     gpui_kit::base::SelectableText::new(SharedString::from(id), text.clone())
+        .document_order(document_order)
         .highlights(highlights)
         .test_text(text)
         .into_any_element()
@@ -1174,6 +1189,7 @@ fn markdown_flow(
     context: &RenderContext,
     window: &mut Window,
     cx: &mut App,
+    next_order: &mut u64,
 ) -> AnyElement {
     let mut flow = div()
         .flex()
@@ -1189,30 +1205,37 @@ fn markdown_flow(
         let margin = markdown_margin(block, native, tight);
         let id = format!("{path}-{index}");
         let content = match block {
-            BlockNode::Paragraph(paragraph) => div()
-                .id(SharedString::from(format!("file-md-paragraph-{id}")))
-                .test_support()
-                .text_color(context.style().foreground())
-                .text_size(px(if native { 16. } else { 14. }))
-                .line_height(normal_line_height(
-                    px(if native { 16. } else { 14. }),
-                    native,
-                    false,
-                    window,
-                    cx,
-                ))
-                .child(paragraph_element(
-                    paragraph,
-                    format!("file-md-leaf-{id}"),
-                    context,
-                    window,
-                    cx,
-                ))
-                .into_any_element(),
+            BlockNode::Paragraph(paragraph) => {
+                let order = *next_order;
+                *next_order += 1;
+                div()
+                    .id(SharedString::from(format!("file-md-paragraph-{id}")))
+                    .test_support()
+                    .text_color(context.style().foreground())
+                    .text_size(px(if native { 16. } else { 14. }))
+                    .line_height(normal_line_height(
+                        px(if native { 16. } else { 14. }),
+                        native,
+                        false,
+                        window,
+                        cx,
+                    ))
+                    .child(paragraph_element(
+                        paragraph,
+                        format!("file-md-leaf-{id}"),
+                        order,
+                        context,
+                        window,
+                        cx,
+                    ))
+                    .into_any_element()
+            }
             BlockNode::Heading {
                 level, children, ..
             } => {
                 let size = heading_size(*level, native);
+                let order = *next_order;
+                *next_order += 1;
                 div()
                     .id(SharedString::from(format!("file-md-heading-{id}")))
                     .test_support()
@@ -1223,15 +1246,20 @@ fn markdown_flow(
                     .child(paragraph_element(
                         children,
                         format!("file-md-leaf-{id}"),
+                        order,
                         &context.clone().with_body_font_size(size),
                         window,
                         cx,
                     ))
                     .into_any_element()
             }
-            BlockNode::Table(table) => markdown_table(table, native, &id, context, window, cx),
+            BlockNode::Table(table) => {
+                markdown_table(table, native, &id, context, window, cx, next_order)
+            }
             BlockNode::Root { children, .. } | BlockNode::Surface { children, .. } => {
-                markdown_flow(children, native, tight, &id, context, window, cx)
+                markdown_flow(
+                    children, native, tight, &id, context, window, cx, next_order,
+                )
             }
             BlockNode::Blockquote { children, .. } => div()
                 .border_l(px(3.))
@@ -1243,7 +1271,7 @@ fn markdown_flow(
                 .pl(px(12.))
                 .mr(px(40.))
                 .child(markdown_flow(
-                    children, native, false, &id, context, window, cx,
+                    children, native, false, &id, context, window, cx, next_order,
                 ))
                 .into_any_element(),
             BlockNode::List {
@@ -1284,6 +1312,7 @@ fn markdown_flow(
                                     context,
                                     window,
                                     cx,
+                                    next_order,
                                 )),
                         );
                     }
@@ -1385,6 +1414,7 @@ fn markdown_table(
     context: &RenderContext,
     window: &mut Window,
     cx: &mut App,
+    next_order: &mut u64,
 ) -> AnyElement {
     let rows = table
         .rows()
@@ -1468,9 +1498,12 @@ fn markdown_table(
                 cell = cell.text_center();
             }
             if let Some(paragraph) = row.get(column) {
+                let order = *next_order;
+                *next_order += 1;
                 cell = cell.child(paragraph_element(
                     paragraph,
                     format!("file-md-leaf-{path}-{row_index}-{column}"),
+                    order,
                     &cell_context,
                     window,
                     cx,
@@ -1556,6 +1589,7 @@ fn grouped(value: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, WindowBounds, WindowOptions};
 
     #[test]
     fn csv_keeps_first_record_quoted_lines_empty_fields_and_validates_late_errors() {
@@ -1845,6 +1879,188 @@ mod tests {
             let (mut text, mut marks) = (String::new(), Vec::new());
             inspect(&blocks, &mut text, &mut marks);
             assert_eq!(text, expected);
+        }
+    }
+
+    struct PreviewProbe {
+        preview: TextPreview,
+        source: String,
+        native: bool,
+    }
+
+    impl Render for PreviewProbe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                self.preview
+                    .body(&self.source, false, self.native, window, cx),
+            )
+        }
+    }
+
+    fn preview_window(
+        source: &str,
+        name: &str,
+        mime: &str,
+        native: bool,
+        cx: &mut TestAppContext,
+    ) -> VisualTestContext {
+        let source = source.to_owned();
+        let name = name.to_owned();
+        let mime = mime.to_owned();
+        let (window, _) = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Point::default(),
+                        size(px(900.), px(700.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    cx.new(|_| PreviewProbe {
+                        preview: TextPreview::derive(&source, &name, &mime),
+                        source,
+                        native,
+                    })
+                },
+            )
+            .unwrap()
+        });
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx
+    }
+
+    /// The middle of the character at `index` in the painted `text`. The
+    /// headless text system shapes every character at the width of its `m` em,
+    /// so the caret boundary is the sum of the shaped prefix advances.
+    fn char_point(window: &Window, text: &str, index: usize, font_size: Pixels) -> Point<Pixels> {
+        let snapshot = gpui_kit::base::test_support::texts(window)
+            .into_iter()
+            .find(|snapshot| snapshot.text() == text)
+            .unwrap_or_else(|| panic!("no painted text {text:?}"));
+        let bounds = snapshot.bounds();
+        let font = window
+            .text_system()
+            .resolve_font(&gpui_kit::font("headless"));
+        let mut x = bounds.left();
+        for ch in text.chars().take(index) {
+            x += window.text_system().layout_width(font, font_size, ch);
+        }
+        point(x + px(1.), bounds.top() + bounds.size.height / 2.)
+    }
+
+    fn copy_selection(cx: &mut VisualTestContext) -> String {
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            gpui_kit::base::TextSelection::selected_text(window, cx)
+        })
+    }
+
+    fn shift_select(
+        cx: &mut VisualTestContext,
+        start: Point<Pixels>,
+        end: Point<Pixels>,
+    ) -> String {
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        cx.simulate_mouse_down(end, MouseButton::Left, shift);
+        cx.simulate_mouse_up(end, MouseButton::Left, shift);
+        copy_selection(cx)
+    }
+
+    fn drag_select(cx: &mut VisualTestContext, start: Point<Pixels>, end: Point<Pixels>) -> String {
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        copy_selection(cx)
+    }
+
+    #[gpui_kit::test]
+    fn csv_partial_selections_copy_cells_in_visual_reading_order(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let source = "Name,Ordered,Meal\nAlice,Seven,Café terrace\nBob,385,Bikes walkers\n";
+        for native in [false, true] {
+            let mut cx = preview_window(source, "order.csv", "text/csv", native, cx);
+            let font_size = px(if native { 14. } else { 13. });
+            // Shift-click from a header cell into a later data row: partial
+            // first and last cells, every cell between them in reading order.
+            let (start, end) = cx.update(|window, _| {
+                (
+                    char_point(window, "Column 2", 3, font_size),
+                    char_point(window, "Café terrace", 5, font_size),
+                )
+            });
+            assert_eq!(
+                shift_select(&mut cx, start, end),
+                "umn 2\nColumn 3\n1\nName\nOrdered\nMeal\n2\nAlice\nSeven\nCafé ",
+                "shift-click from the header row, native: {native}"
+            );
+            let (start, end) = cx.update(|window, _| {
+                (
+                    char_point(window, "Column 2", 3, font_size),
+                    char_point(window, "Column 3", 4, font_size),
+                )
+            });
+            assert_eq!(
+                shift_select(&mut cx, start, end),
+                "umn 2\nColu",
+                "shift-click across header cells, native: {native}"
+            );
+            // The drag that used to scramble row 2 into row 3 keeps document
+            // order, including the row-number cell and full middle cells.
+            let (start, end) = cx.update(|window, _| {
+                (
+                    char_point(window, "Seven", 1, font_size),
+                    char_point(window, "Bikes walkers", 4, font_size),
+                )
+            });
+            assert_eq!(
+                drag_select(&mut cx, start, end),
+                "even\nCafé terrace\n3\nBob\n385\nBike",
+                "drag from row 2 into row 3, native: {native}"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn markdown_partial_selection_copies_rendered_blocks_in_visual_order(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let source = "# Release notes\n\nLead **paragraph** closes here.\n\n- First step\n  - Nested detail\n- Second step\n\n> Quoted words\n\n| Plan | Owner |\n| --- | --- |\n| Alpha | Café team |\n\nClosing paragraph.\n";
+        for native in [false, true] {
+            let mut cx = preview_window(source, "notes.md", "text/markdown", native, cx);
+            let body = px(if native { 16. } else { 14. });
+            let (start, end) = cx.update(|window, _| {
+                (
+                    char_point(window, "Release notes", 8, heading_size(1, native)),
+                    char_point(window, "Café team", 5, px(14.)),
+                )
+            });
+            assert_eq!(
+                shift_select(&mut cx, start, end),
+                "notes\nLead paragraph closes here.\nFirst step\nNested detail\nSecond step\nQuoted words\nPlan\nOwner\nAlpha\nCafé ",
+                "heading to table cell, native: {native}"
+            );
+            // Nested list content follows its parent item; the inert bullet
+            // decoration is not part of the copied text.
+            let (start, end) = cx.update(|window, _| {
+                (
+                    char_point(window, "First step", 2, body),
+                    char_point(window, "Second step", 5, body),
+                )
+            });
+            assert_eq!(
+                shift_select(&mut cx, start, end),
+                "rst step\nNested detail\nSecon",
+                "nested list content, native: {native}"
+            );
         }
     }
 }

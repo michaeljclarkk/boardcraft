@@ -1534,8 +1534,8 @@ impl Query {
 
     fn workspace_chats(
         context: &GraphqlContext,
-        skip: i32,
-        take: i32,
+        #[graphql(default = 0)] skip: i32,
+        #[graphql(default = 50)] take: i32,
         search: Option<String>,
     ) -> FieldResult<ChatPage> {
         context.with_chat(false, |tx, account| {
@@ -1560,7 +1560,7 @@ impl Query {
         context: &GraphqlContext,
         workspace_id: Uuid,
         before_sequence: Option<i32>,
-        take: i32,
+        #[graphql(default = 50)] take: i32,
     ) -> FieldResult<Option<ChatDetail>> {
         if !(1..=100).contains(&take) || before_sequence.is_some_and(|s| s <= 0) {
             return Err(bad_input());

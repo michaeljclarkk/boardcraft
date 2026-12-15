@@ -16,7 +16,7 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Current task
 
-**Files and conversations, 2026-12-15 — 90%.** The latest Windows and browser observations supersede the 84% checkpoint. Overall progress rounds to 61%. The next open check is [rendered Markdown and cross-cell selection](docs/roadmap.md#next-task).
+**Files and conversations, 2026-12-15 — 90%.** The latest Windows/browser observations supersede the 84% checkpoint. Overall progress rounds to 61%. Partial CSV cross-cell and rendered Markdown copying now works in reading order on Windows and Chrome; the Pixel check and remaining area gaps stay open. [Current detail](docs/roadmap.md#next-task).
 
 **Files and Updates validation, second PC, 2026-12-13.** The current owner goal is verified80%. Checkpoint80888b6 passes80 item and52 Files checks on this PC; matching fixture data are prepared and the dedicated Android APK is installed. The owner opened live reference app and requested the prepared local reference app host be stopped to reduce resources; it is off. Physical Escape stopped Computer Use before live composer/file acceptance, so Files stays70%. [Current observations and setup](docs/workflows.md#2026-12-13--files-and-updates-validation-on-the-second-pc).
 
@@ -31,6 +31,10 @@ Packets 01–57 are the historical port index below; they are reference material
 **Owner acceptance and stop, 2026-12-02.** The Owner personally tested Windows Luna Button, closed the Button gap and requested that work stop. Preserve current changes and leave Windows open; no automatic continuation of Foundation, mobile work, builds or tests. Shared Rust implementation does not imply identical platform feature availability: the reference mobile app does not expose automation management. Foundation remains93%. The owner decides any next task; see [docs/roadmap.md](docs/roadmap.md).
 
 ## Progress log
+
+### 2026-12-15 — Preview selection order and workspace chat recovery
+
+Shared CSV and rendered Markdown selection participants now have deterministic reading order; 11 focused preview tests pass. Rebuilt Windows Ctrl+C and browser Copy selection now copy partial cross-cell CSV and rendered Markdown ranges matching the highlight. The signed x86_64 APK was built and installed with `-r` on the booted dedicated Pixel (the only installed AVD here is named `Tuesday_Test_Pixel_16G`, emulator-5556; both Boardcraft and Tuesday are installed). Native CSV preview and cross-cell highlight render there, but Android clipboard readback and rendered Markdown selection remain unverified. Workspace chat adds stale-read guards, resilient polling, GraphQL defaults and a disabled read-only Viewer composer; its PostgreSQL permission/paging/retry/reload integration test passes. Live two-account polling and Viewer visuals remain open. Files and conversations stays **90%**. Built-in subagents `files-ui` and `files-platform` ran concurrently. [Checks and limits](docs/workflows.md#2026-12-15--preview-selection-order-and-workspace-chat-recovery).
 
 ### 2026-12-15 — Files, Updates and workspace chats
 

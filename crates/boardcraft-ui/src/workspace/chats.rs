@@ -43,6 +43,7 @@ pub(super) struct Chats {
     detail: Option<WorkspaceChatDetail>,
     drafts: HashMap<Uuid, Draft>,
     read: Option<Task<()>>,
+    read_revision: u64,
     refresh: Option<Task<()>>,
     error: Option<&'static str>,
     confirm: Option<Uuid>,
@@ -77,6 +78,7 @@ impl Chats {
             detail: None,
             drafts: HashMap::new(),
             read: None,
+            read_revision: 0,
             refresh: None,
             error: None,
             confirm: None,
@@ -145,6 +147,7 @@ impl Workspace {
         state.id = id;
         state.detail = None;
         state.read = None;
+        state.read_revision = state.read_revision.wrapping_add(1);
         state.refresh = None;
         state.confirm = None;
         state.share = false;
@@ -288,6 +291,8 @@ impl Workspace {
             .as_ref()
             .map_or(30, |p| p.channels.len().max(30))
             + if more { 30 } else { 0 };
+        let revision = self.chats.read_revision.wrapping_add(1);
+        self.chats.read_revision = revision;
         self.chats.error = None;
         self.chats.read = Some(cx.spawn_in(w, async move |view, cx| {
             if debounce {
@@ -321,6 +326,9 @@ impl Workspace {
                 }
             };
             _ = view.update(cx, |v, cx| {
+                if v.chats.read_revision != revision {
+                    return;
+                }
                 v.chats.read = None;
                 match result {
                     Ok(page) => v.chats.page = Some(page),
@@ -338,6 +346,8 @@ impl Workspace {
             return;
         }
         let generation = self.generation;
+        let revision = self.chats.read_revision.wrapping_add(1);
+        self.chats.read_revision = revision;
         let previous = self.chats.detail.as_ref();
         let oldest = previous
             .and_then(|d| d.messages.first())
@@ -379,6 +389,9 @@ impl Workspace {
             };
             _ = view.update_in(cx, |v, w, cx| {
                 let s = &mut v.chats;
+                if s.read_revision != revision {
+                    return;
+                }
                 s.read = None;
                 if v.generation != generation || !matches!(v.page, Page::Chats) {
                     return;
@@ -389,6 +402,7 @@ impl Workspace {
                             d.messages = old.messages;
                         }
                         merge(&mut d.messages, rows);
+                        let can_send = d.channel.can_send;
                         let draft = s.drafts.get_mut(&id).unwrap();
                         if let Some((client, _)) = &draft.pending
                             && d.messages.iter().any(|m| {
@@ -413,6 +427,18 @@ impl Workspace {
                             });
                         }
                         s.detail = Some(d);
+                        let draft = s.drafts.get_mut(&id).unwrap();
+                        draft.input.update(cx, |input, cx| {
+                            input.set_placeholder(
+                                if can_send {
+                                    "Message this workspace"
+                                } else {
+                                    "This conversation is read-only"
+                                },
+                                w,
+                                cx,
+                            )
+                        });
                     }
                     Err(
                         EditError::Missing
@@ -424,11 +450,14 @@ impl Workspace {
                     }
                     Err(e) => s.error = Some(home::reason(&e)),
                 }
-                if s.error.is_none() {
+                if s.id == Some(id) {
                     s.refresh = Some(cx.spawn_in(w, async move |view, cx| {
                         cx.background_executor().timer(Duration::from_secs(3)).await;
                         _ = view.update_in(cx, |v, w, cx| {
-                            if v.generation == generation && matches!(v.page, Page::Chats) {
+                            if v.generation == generation
+                                && matches!(v.page, Page::Chats)
+                                && v.chats.id == Some(id)
+                            {
                                 v.read_chat(false, w, cx);
                             }
                         });
@@ -925,9 +954,7 @@ impl Workspace {
             );
         }
         panel = panel.child(list).children(draft.error);
-        if !d.channel.can_send {
-            return panel.child("This conversation is read-only");
-        }
+        let read_only = !d.channel.can_send;
         if draft.loading {
             return panel.child("Restoring draft…");
         }
@@ -978,6 +1005,7 @@ impl Workspace {
                     .child(
                         Textarea::new(&draft.input)
                             .aria_label("Message workspace")
+                            .disabled(read_only)
                             .w_full(),
                     ),
             )
@@ -1004,7 +1032,8 @@ impl Workspace {
                                 "Send message"
                             })
                             .disabled(
-                                draft.writing.is_some()
+                                read_only
+                                    || draft.writing.is_some()
                                     || !pending && (long || value.trim().is_empty()),
                             )
                             .on_click(cx.listener(|v, _, w, cx| v.write_chat(None, w, cx))),

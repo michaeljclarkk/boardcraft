@@ -6,7 +6,7 @@ Updated 2026-12-15. This file holds the one task to work on next. The delivery o
 
 ## Next task
 
-**Files and conversations, 2026-12-15 — 90%.** Verify partial selections in rendered Markdown and selections spanning CSV cells. Compare the pasted text with the highlighted range. The owner verified Ctrl+C in Windows and the browser. Check the same preview on the dedicated Pixel before closing it. [Current evidence](workflows.md#2026-12-15--files-updates-and-workspace-chats).
+**Files and conversations, 2026-12-15 — 90%.** The rebuilt Windows and Chrome clients now copy partial CSV cross-cell ranges and rendered Markdown ranges in reading order, verified against the highlighted text. Finish the Pixel check (clipboard readback and rendered Markdown selection), then close the remaining conversations and transport gaps: live two-account workspace-chat polling and Viewer presentation, bounded replies, row update-count badges, scheduled updates, configured inbound email and native database/media variants. [Latest evidence](workflows.md#2026-12-15--preview-selection-order-and-workspace-chat-recovery).
 
 **Previous checkpoint, 2026-12-14.** Native text previews reached 84%. [Earlier observations](workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint).
 

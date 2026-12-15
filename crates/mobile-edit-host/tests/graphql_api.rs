@@ -8716,3 +8716,349 @@ fn graphql_auth_access_and_existing_routes_remain_isolated() {
     );
     assert_eq!(wrong_binding.status, 401);
 }
+
+#[test]
+fn workspace_chat_transport_permissions_retry_paging_and_reload() {
+    use boardcraft_mobile_edit_client::{EditClient, EditError};
+    let f = Fixture::with_titles(["Conversations", "Other"]);
+    let owner = f.seed_account("chat-owner", "password", Role::Owner);
+    let member = f.seed_account("chat-member", "password", Role::Member);
+    let _viewer = f.seed_account("chat-viewer", "password", Role::Viewer);
+    f.set_creator(owner);
+    let mut db = f.connect();
+    let workspace = Uuid::new_v4();
+    let private = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Shared chat',0,true,true)",
+        &[&workspace, &owner],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Private chat',1,true,false)",
+        &[&private, &owner],
+    )
+    .unwrap();
+    let native =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let token = sign_in(&f.schema.config, "chat-owner", "password").unwrap();
+    let member_token = sign_in(&f.schema.config, "chat-member", "password").unwrap();
+    let viewer_token = sign_in(&f.schema.config, "chat-viewer", "password").unwrap();
+    let owner_client = EditClient::with_bearer(native.port, token.encoded()).unwrap();
+    let member_client = EditClient::with_bearer(native.port, member_token.encoded()).unwrap();
+    let viewer_client = EditClient::with_bearer(native.port, viewer_token.encoded()).unwrap();
+
+    // Only active workspaces visible to the account are listed, ordered by position.
+    let owner_dir = owner_client.workspace_chats(0, 50, String::new()).unwrap();
+    assert_eq!(
+        owner_dir
+            .channels
+            .iter()
+            .map(|channel| channel.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Shared chat", "Private chat"]
+    );
+    assert!(owner_dir.channels.iter().all(|channel| channel.can_send));
+    assert!(!owner_dir.has_more);
+    assert_eq!(owner_dir.next_skip, None);
+    let viewer_dir = viewer_client.workspace_chats(0, 50, String::new()).unwrap();
+    assert_eq!(viewer_dir.channels.len(), 1);
+    assert_eq!(viewer_dir.channels[0].name, "Shared chat");
+    assert!(!viewer_dir.channels[0].can_send);
+    assert!(
+        viewer_client
+            .workspace_chats(0, 50, "Private".into())
+            .unwrap()
+            .channels
+            .is_empty()
+    );
+    assert_eq!(
+        owner_client
+            .workspace_chats(0, 50, "private".into())
+            .unwrap()
+            .channels
+            .len(),
+        1
+    );
+    assert_eq!(
+        viewer_client.workspace_chat(private, None, 50),
+        Err(EditError::Missing)
+    );
+    assert!(owner_client.workspace_chat(workspace, None, 0).is_err());
+    assert!(owner_client.workspace_chat(workspace, Some(0), 50).is_err());
+    assert_eq!(
+        member_client.send_workspace_chat_message(private, Uuid::new_v4(), "No access".into()),
+        Err(EditError::Missing)
+    );
+    assert_eq!(
+        host_send(&viewer_client, workspace, "Nope"),
+        Err(EditError::PermissionDenied)
+    );
+
+    let first = Uuid::new_v4();
+    let sent = member_client
+        .send_workspace_chat_message(workspace, first, "Hello team".into())
+        .unwrap();
+    assert_eq!(sent.sequence, 1);
+    assert_eq!(sent.author_id, member.to_string());
+    assert_eq!(sent.author_name, "chat-member");
+    assert_eq!(sent.text, "Hello team");
+    assert_eq!(sent.deleted_at, None);
+    assert!(sent.can_delete);
+    let owner_detail = owner_client.workspace_chat(workspace, None, 50).unwrap();
+    assert_eq!(owner_detail.messages, [sent.clone()]);
+    assert!(owner_detail.messages[0].can_delete);
+    let viewer_detail = viewer_client.workspace_chat(workspace, None, 50).unwrap();
+    assert!(!viewer_detail.channel.can_send);
+    assert_eq!(viewer_detail.messages.len(), 1);
+    assert_eq!(viewer_detail.messages[0].id, sent.id);
+    assert_eq!(viewer_detail.messages[0].text, sent.text);
+    assert_eq!(viewer_detail.messages[0].created_at, sent.created_at);
+    assert!(!viewer_detail.messages[0].can_delete);
+    assert_eq!(
+        viewer_client.workspace_chat(private, None, 50),
+        Err(EditError::Missing)
+    );
+
+    // Retrying the same client identity and body recovers the accepted send.
+    assert_eq!(
+        member_client
+            .send_workspace_chat_message(workspace, first, "Hello team".into())
+            .unwrap(),
+        sent
+    );
+    assert_eq!(
+        member_client.send_workspace_chat_message(workspace, first, "Changed".into()),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(
+        owner_client.send_workspace_chat_message(workspace, first, "Hello team".into()),
+        Err(EditError::Conflict)
+    );
+    let second = Uuid::new_v4();
+    let second_sent = member_client
+        .send_workspace_chat_message(workspace, second, "Second".into())
+        .unwrap();
+    assert_eq!(second_sent.sequence, 2);
+    let third = Uuid::new_v4();
+    let third_sent = owner_client
+        .send_workspace_chat_message(workspace, third, "Owner note".into())
+        .unwrap();
+    assert_eq!(third_sent.sequence, 3);
+
+    // Viewers cannot delete. A member deletes only their own; the Owner may delete another author's message.
+    assert_eq!(
+        viewer_client.delete_workspace_chat_message(workspace, first),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        member_client.delete_workspace_chat_message(workspace, third),
+        Err(EditError::PermissionDenied)
+    );
+    let second_tomb = owner_client
+        .delete_workspace_chat_message(workspace, second)
+        .unwrap();
+    assert_eq!(second_tomb.id, second);
+    assert_eq!(second_tomb.text, "");
+    assert!(second_tomb.deleted_at.is_some());
+    assert!(!second_tomb.can_delete);
+    let first_tomb = member_client
+        .delete_workspace_chat_message(workspace, first)
+        .unwrap();
+    assert_eq!(first_tomb.text, "");
+    assert!(first_tomb.deleted_at.is_some());
+    assert_eq!(
+        member_client
+            .delete_workspace_chat_message(workspace, first)
+            .unwrap(),
+        first_tomb,
+        "repeated deletion is idempotent"
+    );
+    assert_eq!(
+        member_client
+            .send_workspace_chat_message(workspace, first, "Hello team".into())
+            .unwrap(),
+        first_tomb,
+        "an accepted retry must not revive a deleted send"
+    );
+
+    // More than one page: newest page is ascending with a keyset cursor; older pages use sequences, including tombstones.
+    for sequence in 4..=52 {
+        let message = member_client
+            .send_workspace_chat_message(workspace, Uuid::new_v4(), format!("Message {sequence}"))
+            .unwrap();
+        assert_eq!(message.sequence, sequence);
+    }
+    let newest = owner_client.workspace_chat(workspace, None, 50).unwrap();
+    assert_eq!(newest.messages.len(), 50);
+    assert_eq!(newest.messages[0].sequence, 3);
+    assert_eq!(newest.messages[49].text, "Message 52");
+    assert!(newest.has_more);
+    assert_eq!(newest.next_before_sequence, Some(3));
+    let older = owner_client.workspace_chat(workspace, Some(3), 50).unwrap();
+    assert_eq!(
+        older
+            .messages
+            .iter()
+            .map(|message| message.sequence)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert!(
+        older
+            .messages
+            .iter()
+            .all(|message| message.deleted_at.is_some() && message.text.is_empty())
+    );
+    assert!(!older.has_more);
+    assert_eq!(older.next_before_sequence, None);
+    let directory = owner_client
+        .workspace_chats(0, 50, "Shared".into())
+        .unwrap();
+    assert_eq!(
+        directory.channels[0].latest_message_text.as_deref(),
+        Some("Message 52")
+    );
+    assert!(directory.channels[0].latest_message_at.is_some());
+
+    // A reloaded host reads the same persisted conversation with the existing session.
+    let reloaded =
+        Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let reloaded_owner = EditClient::with_bearer(reloaded.port, token.encoded()).unwrap();
+    assert_eq!(
+        reloaded_owner.workspace_chat(workspace, None, 50).unwrap(),
+        newest
+    );
+
+    // Another account's send becomes visible through the browser GraphQL transport on the next read.
+    let live_id = Uuid::new_v4();
+    let live = member_client
+        .send_workspace_chat_message(workspace, live_id, "After reload".into())
+        .unwrap();
+    assert_eq!(live.sequence, 53);
+    let web = Host::start_web_api(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let origin = format!("http://127.0.0.1:{}", web.port);
+    let login = send(
+        web.port,
+        "POST",
+        "/web/api/session",
+        &[("Origin", origin.as_str()), ("Boardcraft-Web", "login")],
+        &json!({"identifier":"chat-viewer","password":"password"}).to_string(),
+    );
+    assert_eq!(login.status, 200);
+    let binding: String = serde_json::from_str(&login.body).unwrap();
+    let cookie = login.cookie.as_deref().unwrap().split(';').next().unwrap();
+    let fields = [
+        ("Origin", origin.as_str()),
+        ("Cookie", cookie),
+        ("Boardcraft-Web", binding.as_str()),
+    ];
+    let browser = |request: Value| {
+        let reply = send(
+            web.port,
+            "POST",
+            "/web/api/graphql",
+            &fields,
+            &request.to_string(),
+        );
+        assert_eq!(reply.status, 200);
+        json_body(&reply)
+    };
+    let body = browser(json!({"query": format!(
+        "query {{ workspaceChats {{ channels {{ workspaceId name canSend latestMessageText }} hasMore }} workspaceChat(workspaceId: \"{workspace}\", take: 1) {{ channel {{ name canSend }} messages {{ id text sequence canDelete }} hasMore nextBeforeSequence }} }}"
+    )}));
+    assert!(
+        body["errors"].is_null(),
+        "unexpected GraphQL errors: {body}"
+    );
+    let channels = payload(&body, "workspaceChats");
+    assert_eq!(channels["channels"].as_array().unwrap().len(), 1);
+    assert_eq!(channels["channels"][0]["workspaceId"], json!(workspace));
+    assert_eq!(channels["channels"][0]["name"], "Shared chat");
+    assert_eq!(channels["channels"][0]["canSend"], false);
+    assert_eq!(channels["channels"][0]["latestMessageText"], "After reload");
+    let chat = payload(&body, "workspaceChat");
+    assert_eq!(chat["channel"]["name"], "Shared chat");
+    assert_eq!(chat["channel"]["canSend"], false);
+    assert_eq!(chat["messages"][0]["id"], json!(live_id));
+    assert_eq!(chat["messages"][0]["text"], "After reload");
+    assert_eq!(chat["messages"][0]["sequence"], 53);
+    assert_eq!(chat["messages"][0]["canDelete"], false);
+    assert_eq!(chat["hasMore"], true);
+    assert_eq!(chat["nextBeforeSequence"], 53);
+
+    // GraphQL argument defaults match the shared contract (skip=0, take=50; workspaceChat take=50).
+    let defaults = browser(json!({"query": format!(
+        "query {{ workspaceChats {{ channels {{ workspaceId }} hasMore nextSkip }} workspaceChat(workspaceId: \"{workspace}\") {{ messages {{ sequence }} hasMore }} }}"
+    )}));
+    assert!(
+        defaults["errors"].is_null(),
+        "unexpected GraphQL errors: {defaults}"
+    );
+    let default_directory = payload(&defaults, "workspaceChats");
+    assert_eq!(default_directory["channels"].as_array().unwrap().len(), 1);
+    assert_eq!(default_directory["hasMore"], false);
+    let default_chat = payload(&defaults, "workspaceChat");
+    assert_eq!(default_chat["messages"].as_array().unwrap().len(), 50);
+    assert_eq!(default_chat["messages"][0]["sequence"], 4);
+    assert_eq!(default_chat["messages"][49]["sequence"], 53);
+    assert_eq!(default_chat["hasMore"], true);
+
+    let denied = browser(json!({
+        "query": "mutation($input: SendWorkspaceChatMessageInput!) { sendWorkspaceChatMessage(input: $input) { id } }",
+        "variables": {"input": {"workspaceId": workspace, "clientMessageId": Uuid::new_v4(), "text": "Nope"}}
+    }));
+    assert_eq!(denied["errors"][0]["extensions"]["http"], 403);
+    let denied_delete = browser(json!({
+        "query": "mutation($workspaceId: UUID!, $messageId: UUID!) { deleteWorkspaceChatMessage(workspaceId: $workspaceId, messageId: $messageId) { id } }",
+        "variables": {"workspaceId": workspace, "messageId": live_id}
+    }));
+    assert_eq!(denied_delete["errors"][0]["extensions"]["http"], 403);
+    assert_eq!(
+        viewer_client.delete_workspace_chat_message(workspace, live_id),
+        Err(EditError::PermissionDenied)
+    );
+    assert_eq!(
+        member_client
+            .workspace_chat(workspace, None, 1)
+            .unwrap()
+            .messages[0]
+            .id,
+        live_id
+    );
+
+    // Archiving the workspace removes it from the directory and refuses reads and writes.
+    db.execute(
+        "UPDATE workspaces SET active=false WHERE id=$1",
+        &[&workspace],
+    )
+    .unwrap();
+    assert_eq!(
+        owner_client.workspace_chat(workspace, None, 50),
+        Err(EditError::Missing)
+    );
+    assert_eq!(
+        member_client.send_workspace_chat_message(workspace, Uuid::new_v4(), "Archived".into()),
+        Err(EditError::Missing)
+    );
+    assert_eq!(
+        owner_client
+            .workspace_chats(0, 50, String::new())
+            .unwrap()
+            .channels
+            .iter()
+            .map(|channel| channel.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Private chat"]
+    );
+}
+
+fn host_send(
+    client: &boardcraft_mobile_edit_client::EditClient,
+    workspace: Uuid,
+    text: &str,
+) -> Result<
+    boardcraft_mobile_edit_client::WorkspaceChatMessage,
+    boardcraft_mobile_edit_client::EditError,
+> {
+    client.send_workspace_chat_message(workspace, Uuid::new_v4(), text.into())
+}
