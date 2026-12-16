@@ -2416,6 +2416,18 @@ impl Mutation {
             &input,
         )?)
     }
+    fn duplicate_view(context:&GraphqlContext,board_id:Uuid,id:Uuid,expected_revision:i32,new_id:Uuid,name:String)->FieldResult<GqlSavedView>{
+        Self::duplicate_board_view(context,board_id,id,serde_json::json!({"expected_revision":expected_revision,"new_id":new_id,"name":name}).to_string())
+    }
+
+    fn delete_view(context:&GraphqlContext,board_id:Uuid,id:Uuid,expected_revision:i32)->FieldResult<bool>{
+        Self::delete_board_view(context,board_id,id,serde_json::json!({"expected_revision":expected_revision}).to_string())
+    }
+
+    fn reorder_views(context:&GraphqlContext,board_id:Uuid,expected_board_revision:i32,ids:Vec<Uuid>,expected_selection_revision:Option<i32>)->FieldResult<GqlViewCatalog>{
+        Self::reorder_board_views(context,board_id,serde_json::json!({"expected_board_revision":expected_board_revision,"expected_selection_revision":expected_selection_revision,"ids":ids}).to_string())
+    }
+
     fn duplicate_board_view(
         context: &GraphqlContext,
         board_id: Uuid,
