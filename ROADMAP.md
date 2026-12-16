@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-17 — Import and export checkpoint
+
+The application server test passed with local full and incremental sync, preserving a local edit and replaying a recovery request. Two PostgreSQL Monday checks passed for snapshot publication, connection restoration, stale changes and import set resolution. The approved live board was not fetched again. Still open are replaying its saved capture, completing CSV preview and validation through GraphQL, and end-to-end compatibility checks. Workbook decoding and new-board file imports stay in Import and export.
+
 ### 2026-12-17 — Accounts and access checkpoint (85%)
 
 Committed the shared personal settings, notification preferences and three client adapters from the paused session. The latest Windows and web builds completed, Android installed on the dedicated Pixel and all 34 focused GPUI checks passed. The prior visual observations are listed below. The last layout changes still need a three-client review. The expanded GraphQL and MCP verification remains open.

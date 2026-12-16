@@ -207,12 +207,18 @@ fn capture_one(db: &mut Client, claim: CaptureClaim) -> Result<(), String> {
     let cancel = Arc::new(AtomicBool::new(false));
     let url = record.source_board_url.clone();
     let capture_id = claim.id;
+    let checkpoint=db.query_one("SELECT coalesce(recovery_source_id,id),to_char(delta_since AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS') FROM board_item_imports WHERE id=$1",&[&capture_id])
+        .map_err(|_|"Cannot load the capture checkpoint.")?;
+    let checkpoint_id:Uuid=checkpoint.get(0);
+    let since:Option<String>=checkpoint.get(1);
     let worker_progress = progress.clone();
     let worker_cancel = cancel.clone();
     let handle = thread::spawn(move || {
         capture_board(
             &url,
             capture_id,
+            checkpoint_id,
+            since.as_deref(),
             &settings,
             &worker_progress,
             &worker_cancel,
@@ -283,6 +289,8 @@ fn capture_one(db: &mut Client, claim: CaptureClaim) -> Result<(), String> {
 fn capture_board(
     source_url: &str,
     capture_id: Uuid,
+    checkpoint_id:Uuid,
+    since:Option<&str>,
     settings: &Settings,
     progress: &Arc<Mutex<CaptureProgress>>,
     cancel: &Arc<AtomicBool>,
@@ -291,9 +299,9 @@ fn capture_board(
     let directory = settings
         .archive_root
         .join("captures")
-        .join(capture_id.simple().to_string());
+        .join(checkpoint_id.simple().to_string());
     fs::create_dir_all(&directory).map_err(|_| "The capture directory could not be created.")?;
-    let mut transport = Transport::new(settings, &directory, &source_board_id, capture_id);
+    let mut transport = Transport::new(settings, &directory, &source_board_id, checkpoint_id);
     let mut coverage = Vec::new();
     let mut warnings = Vec::new();
 
@@ -369,6 +377,7 @@ fn capture_board(
         } else {
             json!({ "cursor": cursor })
         };
+        let fields=fields.replace("column_values { id type text value }","column_values { id type text value ... on BoardRelationValue { linked_item_ids } }");
         let data = transport.board("items", &fields, variables, cancel)?;
         let page = data
             .get("boards")
@@ -497,6 +506,9 @@ fn capture_board(
         "details": format!("{} board updates retained.", updates.len()),
     }));
 
+    if let Some(start)=since {
+        retain_changes(&mut items,&mut updates,start);
+    }
     // Only creators and assigned people on this board, including replies and children.
     let replies = updates
         .iter()
@@ -678,7 +690,8 @@ fn capture_board(
         "sourceBoardId": source_board_id,
         "sourceBoardUrl": normalized,
         "captureId": capture_id.simple().to_string(),
-        "captureScope": "board",
+        "captureScope": if since.is_some(){"delta"}else{"board"},
+        "deltaSince":since,
         "capturedAt": now(),
         "complete": complete,
         "coverage": coverage,
@@ -731,6 +744,19 @@ fn capture_board(
             "The source capture is incomplete. Review warnings and retry to resume the saved checkpoints.".into()
         }),
     })
+}
+
+fn retain_changes(items:&mut Vec<Value>,updates:&mut Vec<Value>,start:&str){
+    let changed=|record:&Value|["created_at","updated_at"].iter().any(|k|record[*k].as_str().is_some_and(|ts|ts>=start));
+    updates.retain(|u|changed(u)||u["replies"].as_array().into_iter().flatten().any(changed));
+    let mut ids=updates.iter().filter_map(|u|u["item_id"].as_str().map(str::to_owned)).collect::<std::collections::HashSet<_>>();
+    for row in items.iter(){
+        if changed(row)||ids.contains(row["id"].as_str().unwrap_or_default()){
+            if let Some(id)=row["id"].as_str(){ids.insert(id.into());}
+            if let Some(parent)=row["parent_item"]["id"].as_str(){ids.insert(parent.into());}
+        }
+    }
+    items.retain(|row|ids.contains(row["id"].as_str().unwrap_or_default()));
 }
 
 fn report(
@@ -1171,4 +1197,158 @@ pub(super) fn api_usage(checked_at: String, resets_at: String) -> MondayApiUsage
     }
     *cache = Some((Instant::now(), usage.clone()));
     usage
+}
+
+#[derive(juniper::GraphQLObject)]
+pub(crate) struct MondayRelatedBoard {
+    pub source_board_id: String,
+    pub name: String,
+    pub board_url: String,
+    pub available: bool,
+    unavailable_reason: Option<String>,
+    connection_columns: Vec<String>,
+}
+
+#[derive(juniper::GraphQLObject)]
+pub(crate) struct MondayRelatedBoardPreview {
+    source_board_id: String,
+    name: String,
+    board_url: String,
+    pub related_boards: Vec<MondayRelatedBoard>,
+    warnings: Vec<String>,
+}
+
+fn related_columns(
+    board: &Value,
+    root: &str,
+) -> Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>, String> {
+    let mut targets =
+        std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+    for column in board["columns"]
+        .as_array()
+        .ok_or("Missing Monday columns.")?
+    {
+        if !matches!(
+            column["type"].as_str(),
+            Some("board_relation" | "connect_boards")
+        ) {
+            continue;
+        }
+        let settings = match column["settings"].as_str() {
+            Some(s) if !s.is_empty() => serde_json::from_str(s)
+                .map_err(|_| "A connection column returned malformed settings.")?,
+            _ => column["settings"].clone(),
+        };
+        for v in settings["boardIds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(std::iter::once(&settings["boardId"]))
+        {
+            if v.is_null() {
+                continue;
+            }
+            let id = v
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| v.to_string());
+            if id.is_empty() || id == root {
+                continue;
+            }
+            if id.starts_with('0') || id.len() > 20 || !id.bytes().all(|n| n.is_ascii_digit()) {
+                return Err("Invalid related board identity.".into());
+            }
+            let name = column["title"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| column["id"].as_str())
+                .unwrap_or_default();
+            targets.entry(id).or_default().insert(name.into());
+            if targets.len() > 100 {
+                return Err("More than 100 related boards. Import smaller selections.".into());
+            }
+        }
+    }
+    Ok(targets)
+}
+
+pub(super) fn discover(url: &str) -> Result<MondayRelatedBoardPreview, String> {
+    let (root, board_url) = parse_board_url(url)?;
+    let settings = Settings::load()?;
+    let op = Uuid::new_v4();
+    let directory = settings
+        .archive_root
+        .join("discovery")
+        .join(op.simple().to_string());
+    fs::create_dir_all(&directory).map_err(|_| "Cannot save discovery metadata.")?;
+    let mut transport = Transport::new(&settings, &directory, &root, op);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let data = transport.board(
+        "selected-board",
+        "id name state url columns { id title type settings }",
+        json!({}),
+        &cancel,
+    )?;
+    let board = &data["boards"][0];
+    if board["id"] != root
+        || board["state"] != "active"
+        || parse_board_url(board["url"].as_str().unwrap_or_default())?.1 != board_url
+    {
+        return Err("Choose an accessible active board in this Monday account.".into());
+    }
+    let targets = related_columns(board, &root)?;
+    let mut related_boards = Vec::new();
+    let origin = board_url
+        .rsplit_once("/boards/")
+        .ok_or("Invalid board URL.")?
+        .0;
+    let ids = targets.keys().collect::<Vec<_>>();
+    let metadata = if targets.is_empty() {
+        json!({"boards":[]})
+    } else {
+        transport.call(
+            "related-boards",
+            "query RelatedBoards($ids:[ID!]!) { boards(ids:$ids,limit:100){ id name url state } }",
+            json!({"ids":ids}),
+            &cancel,
+        )?
+    };
+    for (id, columns) in targets {
+        let url = format!("{origin}/boards/{id}");
+        let found = metadata["boards"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|b| b["id"] == id);
+        let reason = match found {
+            None => Some(
+                "This board is missing or inaccessible to the configured Monday connection.".into(),
+            ),
+            Some(b) if parse_board_url(b["url"].as_str().unwrap_or_default())?.1 != url => {
+                return Err("A related board belongs to another account.".into());
+            }
+            Some(b) if b["state"] != "active" => {
+                Some("Restore this related board in Monday before capture.".into())
+            }
+            _ => None,
+        };
+        related_boards.push(MondayRelatedBoard {
+            name: found
+                .and_then(|b| b["name"].as_str())
+                .map(String::from)
+                .unwrap_or_else(|| format!("Monday board {id}")),
+            board_url: url,
+            source_board_id: id,
+            available: reason.is_none(),
+            unavailable_reason: reason,
+            connection_columns: columns.into_iter().collect(),
+        });
+    }
+    Ok(MondayRelatedBoardPreview {
+        source_board_id: root,
+        name: board["name"].as_str().unwrap_or_default().into(),
+        board_url,
+        related_boards,
+        warnings: Vec::new(),
+    })
 }

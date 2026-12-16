@@ -171,6 +171,10 @@ pub(super) fn parse(
     file_name: &str,
     header_row: u32,
 ) -> Result<Table, ItemImportError> {
+    parse_delimited(bytes,file_name,header_row,None)
+}
+
+pub(super) fn parse_delimited(bytes:&[u8],file_name:&str,header_row:u32,requested:Option<&str>)->Result<Table,ItemImportError>{
     let input = std::str::from_utf8(bytes)
         .map_err(|_| rejected("Unsupported text encoding. Save the file as UTF-8 CSV and retry."))?
         .trim_start_matches('\u{feff}');
@@ -185,6 +189,14 @@ pub(super) fn parse(
             .rsplit_once('.')
             .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("tsv")),
     );
+    let separator=match requested.unwrap_or_default(){
+        ""|"auto"|"Auto"=>separator,
+        ","|"comma"=>',',
+        ";"|"semicolon"=>';',
+        "\t"|"tab"=>'\t',
+        "|"|"pipe"=>'|',
+        _=>return Err(rejected("Choose a supported delimiter.")),
+    };
     let rows = read_rows(input, separator)?;
     let header_index = header_row as usize;
     if header_index > rows.len() {

@@ -169,7 +169,7 @@ fn read_row(
     let lock = if locked { " FOR UPDATE" } else { "" };
     tx.query_opt(
         &format!(
-            "SELECT {RECORD_FIELDS},content FROM board_item_imports
+            "SELECT {RECORD_FIELDS},content,csv_delimiter FROM board_item_imports
             WHERE board_id=$1 AND owner_id=$2 AND id=$3{lock}"
         ),
         &[&board.as_uuid(), &actor, &id],
@@ -247,8 +247,15 @@ pub fn read(
     let row = read_row(tx, board, actor, id, false)?;
     let mut result = record(&row)?;
     if result.state != ItemImportState::Completed {
-        result.preview = Some(csv::parse(row.get(8), &result.file_name, header_row)?.preview());
+        result.preview = Some(csv::parse_delimited(row.get(8), &result.file_name, header_row,row.get(9))?.preview());
     }
+    Ok(result)
+}
+
+pub fn preview_delimited(tx:&mut Transaction<'_>,board:BoardId,actor:Uuid,id:Uuid,header:u32,delimiter:&str)->Result<ItemImportRecord,ItemImportError>{
+    let row=read_row(tx,board,actor,id,false)?;
+    let mut result=record(&row)?;
+    result.preview=Some(csv::parse_delimited(row.get(8),&result.file_name,header,Some(delimiter))?.preview());
     Ok(result)
 }
 
@@ -293,7 +300,7 @@ pub fn validate(
     if previous.revision != expected_revision {
         return Err(ItemImportError::Conflict(STALE_REVIEW.into()));
     }
-    let table = csv::parse(row.get(8), &previous.file_name, config.header_row)?;
+    let table = csv::parse_delimited(row.get(8), &previous.file_name, config.header_row,row.get(9))?;
     let prepared = mapping::prepare(tx, board, id, &table, &config, false)?;
     let state = if prepared.issue_count == 0 {
         ItemImportState::Ready
@@ -349,7 +356,7 @@ pub fn apply_now(
             "Review the complete spreadsheet successfully before importing.",
         ));
     };
-    let table = csv::parse(row.get(8), &previous.file_name, config.header_row)?;
+    let table = csv::parse_delimited(row.get(8), &previous.file_name, config.header_row,row.get(9))?;
     let prepared = mapping::prepare(tx, board, id, &table, &config, true)?;
     if prepared.issue_count > 0 {
         return Err(rejected(
@@ -509,7 +516,7 @@ fn process_claim_transaction(db: &mut Client, claim: ImportClaim) -> Result<(), 
 fn process_snapshot_claim(db: &mut Client, claim: ImportClaim) -> Result<(), ItemImportError> {
     let mut tx = db.transaction()?;
     let row = tx.query_opt(
-        "SELECT owner_id,revision,source_archive_path,content_hash,workspace_id,board_name
+        "SELECT owner_id,revision,source_archive_path,content_hash,workspace_id,board_name,sync_board_id
          FROM board_item_imports
          WHERE id=$1 AND state=4 AND lease_id=$2 AND lease_until > now()
          FOR UPDATE",
@@ -557,7 +564,11 @@ fn process_snapshot_claim(db: &mut Client, claim: ImportClaim) -> Result<(), Ite
     let has_policies: bool = tx
         .query_one("SELECT to_regclass('board_policies') IS NOT NULL", &[])?
         .get(0);
-    if has_policies && let Some(workspace) = workspace {
+    if has_policies && let Some(sync)=row.get::<_,Option<Uuid>>(6) {
+        if receipt.board_id!=sync || tx.query_opt("SELECT FROM board_policies p JOIN workspaces w ON w.id=p.workspace_id WHERE p.board_id=$1 AND p.workspace_id=$2 AND p.active AND w.active FOR SHARE",&[&sync,&workspace])?.is_none(){
+            return Err(rejected("The board moved or is inactive. Start a new sync from the board."));
+        }
+    } else if has_policies && let Some(workspace) = workspace {
         if tx
             .query_opt(
                 "SELECT FROM workspaces WHERE id=$1 AND active FOR SHARE",
@@ -591,8 +602,8 @@ fn process_snapshot_claim(db: &mut Client, claim: ImportClaim) -> Result<(), Ite
     }
     let stored = ItemImportReceipt {
         added: receipt.items,
-        updated: 0,
-        skipped: 0,
+        updated: receipt.refreshed,
+        skipped: receipt.preserved,
         updated_item: None,
     };
     let stored = serde_json::to_string(&stored)

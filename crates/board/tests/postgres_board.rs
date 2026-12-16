@@ -11397,7 +11397,8 @@ fn monday_capture_lease_pause_and_snapshot_publication_are_durable() {
             "columns": [
                 {"id": "status", "title": "Status", "type": "status",
                  "settings": "{\"labels\":{\"0\":\"Done\"}}"},
-                {"id": "notes", "title": "Notes", "type": "text", "settings": "{}"}
+                {"id": "notes", "title": "Notes", "type": "text", "settings": "{}"},
+                {"id":"venue","title":"Venue","type":"board_relation","settings":{"boardIds":[234]}}
             ]
         },
         "items": [
@@ -11405,7 +11406,8 @@ fn monday_capture_lease_pause_and_snapshot_publication_are_durable() {
              "column_values": [
                  {"id": "status", "type": "status", "text": "Done",
                   "value": "{\"index\":0,\"label\":\"Done\"}"},
-                 {"id": "notes", "type": "text", "text": "preserved", "value": "\"preserved\""}
+                 {"id": "notes", "type": "text", "text": "preserved", "value": "\"preserved\""},
+                 {"id":"venue","type":"board_relation","linked_item_ids":["7","8"]}
              ]}
         ],
         "boardUpdates": [{"id":"400","item_id":"1","creator_id":"10","text_body":"Question","created_at":"2026-12-01T15:00:00Z",
@@ -11487,6 +11489,26 @@ fn monday_capture_lease_pause_and_snapshot_publication_are_durable() {
     };
     assert_eq!(title, "Captured item");
     assert_eq!(source_id.as_deref(), Some("1"));
+    let target=BoardId::new(Uuid::new_v4()).unwrap();
+    let target_item=ItemId::new(Uuid::new_v4()).unwrap();
+    let mut second=Board::new(target);
+    second.add_item(target_item,"Local venue").unwrap();
+    store::create_board(&mut db,&second).unwrap();
+    let mut tx=db.transaction().unwrap();
+    let second_id=Uuid::new_v4();
+    monday::start_capture(&mut tx,second_id,owner,None,"https://example.monday.com/boards/234","234","Venue").unwrap();
+    tx.execute("UPDATE board_items SET source_id='7' WHERE id=$1",&[&target_item.as_uuid()]).unwrap();
+    tx.execute("UPDATE board_item_imports SET board_id=$1,state=5,receipt='{}'::jsonb WHERE id=$2",&[&target.as_uuid(),&second_id]).unwrap();
+    let col:Uuid=tx.query_one("SELECT column_id FROM imported_relationship_columns WHERE board_id=$1",&[&board]).unwrap().get(0);
+    assert!(monday::resolve_connections(&mut tx,board,board,None).is_err());
+    assert_eq!(monday::resolve_connections(&mut tx,board,target.as_uuid(),Some((col,1,false))).unwrap(),(1,1,0,0));
+    assert!(monday::resolve_connections(&mut tx,board,target.as_uuid(),Some((col,1,true))).is_err());
+    tx.execute("DELETE FROM item_connections WHERE column_id=$1",&[&col]).unwrap();
+    tx.execute("INSERT INTO item_connection_overrides(board_id,column_id,item_id) VALUES($1,$2,$3)",&[&board,&col,&item]).unwrap();
+    assert_eq!(monday::resolve_connections(&mut tx,board,target.as_uuid(),Some((col,2,false))).unwrap(),(1,1,0,1));
+    assert_eq!(monday::resolve_connections(&mut tx,board,target.as_uuid(),Some((col,2,true))).unwrap(),(1,1,1,0));
+    assert_eq!(tx.query_one("SELECT target_item_id FROM item_connections WHERE column_id=$1",&[&col]).unwrap().get::<_,Uuid>(0),target_item.as_uuid());
+    tx.commit().unwrap();
     db.execute(
         "UPDATE board_items SET state=1 WHERE board_id=$1 AND id=$2",
         &[&board, &item],
@@ -11533,6 +11555,7 @@ fn monday_import_set_resolution_waits_for_every_member_and_records_attention() {
     )
     .unwrap();
     assert_eq!(members.len(), 2);
+    assert!(monday::begin_set(&mut tx,owner,root,None,"https://example.monday.com/boards/12345678901","12345678901","Main board",&[]).is_err());
     tx.commit().unwrap();
 
     // One member is still capturing, so the set is not resolved.

@@ -880,9 +880,9 @@ pub(crate) fn reconstruct(
     owner: Uuid,
     board: BoardId,
     selected: Option<(&str, BoardViewKind)>,
-) -> Result<(), ApiError> {
+) -> Result<(i32,i32), ApiError> {
     use BoardViewKind::*;
-    let row=tx.query_opt("SELECT id,source_archive_path,content_hash,source_board_id FROM board_item_imports WHERE board_id=$1 AND format=1 AND state=5 AND owner_id=$2 ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",&[&board.as_uuid(),&owner]).map_err(|_|503u16)?.ok_or(404u16)?;
+    let row=tx.query_opt("SELECT id,source_archive_path,content_hash,source_board_id FROM board_item_imports WHERE board_id=$1 AND format=1 AND state=5 AND sync_board_id IS NULL AND owner_id=$2 ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",&[&board.as_uuid(),&owner]).map_err(|_|503u16)?.ok_or(404u16)?;
     let import: Uuid = row.get(0);
     let path = std::path::Path::new(row.get::<_, &str>(1));
     if !archive_digest(path)
@@ -933,5 +933,66 @@ pub(crate) fn reconstruct(
             },
         )
     });
-    monday::rebuild_configuration(tx, import, board, owner, source, chosen).map_err(import_error)
+    monday::rebuild_configuration(tx, import, board, owner, source, chosen).map_err(import_error)?;
+    let ids = source["views"].as_array().into_iter().flatten()
+        .filter_map(|view| view["id"].as_str())
+        .map(|id| monday::view_identity(import, id))
+        .collect::<Vec<_>>();
+    let saved=tx.query_one("SELECT count(*)::int FROM saved_views WHERE board_id=$1 AND NOT deleted AND id=ANY($2)",&[&board.as_uuid(),&ids]).map_err(|_|503u16)?.get(0);
+    Ok((ids.len() as i32,saved))
+}
+
+#[derive(GraphQLObject)]
+pub(crate) struct MondayImportSetRecord {
+    id: Uuid,
+    imports: Vec<GqlItemImportRecord>,
+    state: String,
+    unresolved_relationships: i32,
+    error: Option<String>,
+}
+
+pub(crate) fn selection(
+    db: &mut Client,
+    owner: Uuid,
+    id: Uuid,
+) -> Result<MondayImportSetRecord, u16> {
+    use GqlItemImportState::*;
+    let mut imports = import_records(db, owner, None, Some(id))?;
+    let main = imports.iter().find(|r| r.id == id).ok_or(404u16)?;
+    let error = main.monday_import_set_error.clone();
+    let state = if error.is_some()
+        || imports
+            .iter()
+            .any(|m| matches!(m.state, Failed | Cancelled | Invalid))
+    {
+        "Needs attention"
+    } else if imports.iter().all(|m| matches!(m.state, Completed)) {
+        if main.monday_import_set_resolved {
+            "Completed"
+        } else {
+            "Connecting selected boards"
+        }
+    } else if imports
+        .iter()
+        .any(|m| matches!(m.state, CaptureQueued | Capturing))
+    {
+        "Capturing selected boards"
+    } else if imports.iter().any(|m| matches!(m.state, CapturePausing)) {
+        "Pausing selected captures"
+    } else if imports.iter().any(|m| matches!(m.state, CapturePaused)) {
+        "Selected captures paused"
+    } else if imports.iter().any(|m| matches!(m.state, Queued | Running)) {
+        "Creating selected boards"
+    } else {
+        "Review each selected board"
+    };
+    imports.sort_by_key(|r| (r.id != id, r.board_name.clone()));
+    let unresolved_relationships=db.query_one("SELECT count(*)::int FROM imported_relationship_edges e JOIN board_item_imports i ON i.board_id=e.source_board_id WHERE i.monday_import_set_id=$1 AND i.owner_id=$2 AND i.state=5 AND e.resolution<>'Resolved'",&[&id,&owner]).map_err(|_|503u16)?.get(0);
+    Ok(MondayImportSetRecord {
+        id,
+        imports,
+        state: state.into(),
+        unresolved_relationships,
+        error,
+    })
 }

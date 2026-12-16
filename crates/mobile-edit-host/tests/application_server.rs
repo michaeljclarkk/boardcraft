@@ -2051,5 +2051,57 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     assert_eq!(result.get::<_,i32>(3),1);
     assert_eq!(db.query_one("SELECT account_id FROM monday_people WHERE source_id='10'",&[]).unwrap().get::<_,Uuid>(0),member);
     assert!(db.query_one("SELECT NOT active AND password_verifier IS NULL FROM accounts JOIN monday_people ON accounts.id=account_id WHERE source_id='11'",&[]).unwrap().get::<_,bool>(0));
+    let destination:Uuid=db.query_one("SELECT board_id FROM board_item_imports WHERE id=$1",&[&capture]).unwrap().get(0);
+    let src=format!(r#"{{accountBoardSyncSource(boardId:"{destination}"){{boardId}} importedRelationshipSummary(boardId:"{destination}"){{outgoing}}}}"#);
+    assert!(graph(&member_session.encoded(),&src)["errors"].is_array());
+    assert_eq!(graph(&session.encoded(),&src)["data"]["accountBoardSyncSource"]["boardId"],destination.to_string());
+    let config_id=Uuid::new_v4();
+    let config=format!(r#"mutation{{syncAccountBoardConfiguration(boardId:"{destination}",id:"{config_id}"){{id retainedViews checkedAt}}}}"#);
+    let first=graph(&session.encoded(),&config);
+    assert_eq!(first["data"]["syncAccountBoardConfiguration"]["id"],config_id.to_string(),"{first}");
+    assert_eq!(first,graph(&session.encoded(),&config));
+    for delta in [false,true] {
+        let id=Uuid::new_v4();
+        let operation=if delta{"beginAccountBoardDeltaSync"}else{"beginAccountBoardSync"};
+        let sync=format!(r#"mutation{{{operation}(id:"{id}",boardId:"{destination}"){{id}}}}"#);
+        assert!(graph(&member_session.encoded(),&sync)["errors"].is_array());
+        let accepted=graph(&session.encoded(),&sync);
+        assert_eq!(accepted["data"][operation]["id"],id.to_string(),"{accepted}");
+        assert_eq!(accepted,graph(&session.encoded(),&sync));
+        assert_eq!(db.query_one("SELECT delta_since IS NOT NULL FROM board_item_imports WHERE id=$1",&[&id]).unwrap().get::<_,bool>(0),delta);
+        let mut changed=manifest.clone();
+        changed["items"][0]["name"]=json!("Changed upstream");
+        changed["items"].as_array_mut().unwrap().push(json!({"id":"2","name":"Added","group":{"id":"a"},"column_values":[]}));
+        if delta {
+            db.execute("UPDATE board_items SET title='Local',revision=revision+1 WHERE board_id=$1 AND source_id='1'",&[&destination]).unwrap();
+            changed["items"][1]["state"]=json!("deleted");
+        }
+        let (hash,archive)=store::monday::write_archive(&directory.join(format!("{id}.zip")),&changed,&[]).unwrap();
+        db.execute("UPDATE board_item_imports SET state=3,source_archive_path=$2,content_hash=$3 WHERE id=$1",&[&id,&archive,&hash]).unwrap();
+        store::item_import::process_one(&mut db,id).unwrap();
+        let applied=db.query_one("SELECT state,board_id,error_text FROM board_item_imports WHERE id=$1",&[&id]).unwrap();
+        assert_eq!(applied.get::<_,i16>(0),5,"{:?}",applied.get::<_,Option<String>>(2));
+        assert_eq!(applied.get::<_,Uuid>(1),destination);
+        assert_eq!(db.query_one("SELECT title FROM board_items WHERE board_id=$1 AND source_id='1'",&[&destination]).unwrap().get::<_,String>(0),if delta{"Local"}else{"Changed upstream"});
+        assert_eq!(db.query_one("SELECT count(*) FROM board_items WHERE board_id=$1 AND state=0",&[&destination]).unwrap().get::<_,i64>(0),2);
+        assert_eq!(db.query_one("SELECT count(*) FROM item_updates WHERE board_id=$1",&[&destination]).unwrap().get::<_,i64>(0),1);
+    }
+    let root=Uuid::new_v4();
+    let start=format!(r#"mutation{{beginMondayImportSet(id:"{root}",workspaceId:"{workspace}",boardUrl:"https://example.monday.com/boards/321",boardName:"Root",relatedSourceBoardIds:[]){{id state}}}}"#);
+    assert!(graph(&member_session.encoded(),&start)["errors"].is_array());
+    let accepted=graph(&session.encoded(),&start);
+    assert_eq!(accepted["data"]["beginMondayImportSet"]["id"],root.to_string(),"{accepted}");
+    assert_eq!(accepted,graph(&session.encoded(),&start));
+    for (operation,state) in [("pauseMondayImportSet","Selected captures paused"),("resumeMondayImportSet","Capturing selected boards")]{
+        let edit=format!(r#"mutation{{{operation}(id:"{root}"){{state}}}}"#);
+        let result=graph(&session.encoded(),&edit);
+        assert_eq!(result["data"][operation]["state"],state,"{result}");
+    }
+    let recovery=Uuid::new_v4();
+    db.execute("UPDATE board_item_imports SET state=7,revision=5 WHERE id=$1",&[&root]).unwrap();
+    let edit=format!(r#"mutation{{recoverMondayImport(id:"{recovery}",sourceId:"{root}",revision:5){{id}}}}"#);
+    let result=graph(&session.encoded(),&edit);
+    assert_eq!(result["data"]["recoverMondayImport"]["id"],recovery.to_string(),"{result}");
+    assert_eq!(result,graph(&session.encoded(),&edit));
     std::fs::remove_dir_all(directory).unwrap();
 }

@@ -46,6 +46,10 @@ mod graphql_teams;
 mod notices;
 #[path="graphql_personal.rs"]
 mod personal;
+#[path="graphql_relationships.rs"]
+mod relationships;
+#[path="graphql_sync.rs"]
+mod sync;
 
 #[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
 struct GqlConversationReaction {
@@ -1804,7 +1808,26 @@ impl Query {
         Ok(records.iter().map(GqlMondayImportRecord::from).collect())
     }
 
-    fn monday_import_set(
+    fn latest_account_board_configuration(context:&GraphqlContext,board_id:Uuid)->FieldResult<Option<sync::AccountBoardConfigurationResult>>{
+        sync::configuration(context,board_id,None)
+    }
+    fn account_board_sync_source(context:&GraphqlContext,board_id:Uuid)->FieldResult<Option<sync::AccountBoardSyncSource>>{
+        sync::source(context,board_id)
+    }
+    fn monday_related_boards(context:&GraphqlContext,board_url:String)->FieldResult<crate::monday_capture::MondayRelatedBoardPreview>{
+        context.import_owner()?;
+        crate::monday_capture::discover(&board_url).map_err(|m|FieldError::new(m,graphql_value!({"http":422})))
+    }
+    fn imported_relationship_summary(context:&GraphqlContext,board_id:Uuid)->FieldResult<relationships::ImportedRelationshipSummary>{
+        context.read_items(board_id,|tx|relationships::summary(tx,board_id))
+    }
+    fn imported_item_relationships(context:&GraphqlContext,item_id:Uuid,offset:i32,limit:i32)->FieldResult<relationships::ImportedRelationshipPage>{
+        relationships::page(context,item_id,offset,limit)
+    }
+    fn monday_import_set(context:&GraphqlContext,id:Uuid)->FieldResult<item_import::MondayImportSetRecord>{
+        relationships::read_set(context,id)
+    }
+    fn monday_import_set_members(
         context: &GraphqlContext,
         id: Uuid,
     ) -> FieldResult<Vec<GqlMondayImportRecord>> {
@@ -1813,6 +1836,7 @@ impl Query {
         let records = store::monday::set_members(&mut *db, id)
             .map_err(item_import::import_error)
             .map_err(status_error)?;
+        if records.iter().any(|r|r.owner_id!=context.account.id){return Err(status_error(404u16.into()))}
         Ok(records.iter().map(GqlMondayImportRecord::from).collect())
     }
 
@@ -2917,6 +2941,37 @@ impl Mutation {
         Ok((&record).into())
     }
 
+    fn sync_account_board_configuration(context:&GraphqlContext,board_id:Uuid,id:Uuid)->FieldResult<sync::AccountBoardConfigurationResult>{
+        sync::configuration(context,board_id,Some(id))?.ok_or_else(bad_input)
+    }
+    fn begin_account_board_sync(context:&GraphqlContext,id:Uuid,board_id:Uuid)->FieldResult<GqlItemImportRecord>{
+        sync::begin(context,id,board_id,false)
+    }
+    fn begin_account_board_delta_sync(context:&GraphqlContext,id:Uuid,board_id:Uuid)->FieldResult<GqlItemImportRecord>{
+        sync::begin(context,id,board_id,true)
+    }
+    fn recover_monday_import(context:&GraphqlContext,id:Uuid,source_id:Uuid,revision:i32)->FieldResult<GqlItemImportRecord>{
+        sync::recover(context,id,source_id,revision)
+    }
+    fn begin_monday_import_set(context:&GraphqlContext,id:Uuid,board_url:String,workspace_id:Uuid,board_name:String,related_source_board_ids:Vec<String>)->FieldResult<item_import::MondayImportSetRecord>{
+        relationships::start_set(context,id,board_url,workspace_id,board_name,related_source_board_ids)
+    }
+    fn pause_monday_import_set(context:&GraphqlContext,id:Uuid)->FieldResult<item_import::MondayImportSetRecord>{
+        relationships::change_set(context,id,relationships::Action::Pause)
+    }
+    fn resume_monday_import_set(context:&GraphqlContext,id:Uuid)->FieldResult<item_import::MondayImportSetRecord>{
+        relationships::change_set(context,id,relationships::Action::Resume)
+    }
+    fn retry_monday_import_set_connections(context:&GraphqlContext,id:Uuid)->FieldResult<item_import::MondayImportSetRecord>{
+        relationships::change_set(context,id,relationships::Action::Retry)
+    }
+    fn resolve_imported_board_relationships(context:&GraphqlContext,source_board_id:Uuid,target_board_id:Uuid)->FieldResult<relationships::ImportedRelationshipSummary>{
+        relationships::resolve(context,source_board_id,target_board_id,None)?;
+        context.read_items(source_board_id,|tx|relationships::summary(tx,source_board_id))
+    }
+    fn resolve_imported_column_relationships(context:&GraphqlContext,source_board_id:Uuid,target_board_id:Uuid,column_id:String,expected_column_revision:i32,restore_original_selections:bool)->FieldResult<relationships::ImportedColumnResolution>{
+        relationships::resolve(context,source_board_id,target_board_id,Some((column_id,expected_column_revision,restore_original_selections)))
+    }
     fn begin_monday_set(
         context: &GraphqlContext,
         input: GqlBeginMondaySet,

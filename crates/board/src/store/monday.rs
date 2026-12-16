@@ -726,6 +726,37 @@ pub fn begin_set(
     if root_id.is_nil() || related.len() > 25 {
         return Err(rejected("Choose at most 25 distinct related boards."));
     }
+    let mut requested = HashSet::from([source_id.to_owned()]);
+    if related
+        .iter()
+        .any(|(id, _, _)| !requested.insert(id.clone()))
+        || board_name.trim().is_empty()
+        || board_name.chars().count() > 160
+    {
+        return Err(rejected("Choose a valid name and distinct source boards."));
+    }
+    tx.query_one(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+        &[&root_id.to_string()],
+    )?;
+    let prior = set_members(tx, root_id)?;
+    if !prior.is_empty() {
+        if prior
+            .iter()
+            .all(|m| m.owner_id == owner && m.workspace_id == workspace)
+            && prior.iter().any(|m| {
+                m.id == root_id && m.source_board_url == board_url && m.board_name == board_name
+            })
+            && prior
+                .iter()
+                .map(|m| m.source_board_id.clone())
+                .collect::<HashSet<_>>()
+                == requested
+        {
+            return Ok(prior);
+        }
+        return Err(rejected("The saved selection differs from this request."));
+    }
     let mut records = Vec::new();
     records.push(insert_set_member(
         tx, owner, root_id, root_id, workspace, board_url, source_id, board_name,
@@ -776,8 +807,8 @@ fn insert_set_member(
         return capture_record(&row);
     }
     tx.query_opt(
-        &format!("SELECT {CAPTURE_FIELDS} FROM board_item_imports WHERE id=$1"),
-        &[&id],
+        &format!("SELECT {CAPTURE_FIELDS} FROM board_item_imports WHERE id=$1 AND owner_id=$2 AND monday_import_set_id=$3 AND source_board_id=$4"),
+        &[&id,&owner,&set,&source_id],
     )?
     .as_ref()
     .map(capture_record)
@@ -847,6 +878,15 @@ pub fn resolve_sets(db: &mut Client, maximum: usize) -> Result<usize, ItemImport
                 ],
             )?;
         } else {
+            let boards = tx.query("SELECT board_id FROM board_item_imports WHERE monday_import_set_id=$1 AND state=5 AND board_id IS NOT NULL ORDER BY board_id", &[&id])?
+                .iter().map(|r|r.get::<_,Uuid>(0)).collect::<Vec<_>>();
+            for source in &boards {
+                for target in &boards {
+                    if tx.query_opt("SELECT FROM imported_relationship_columns c JOIN board_item_imports i ON i.board_id=$2 AND i.source_board_id=ANY(c.target_source_board_ids) WHERE c.board_id=$1 AND i.state=5 LIMIT 1",&[source,target])?.is_some() {
+                        resolve_connections(&mut tx,*source,*target,None)?;
+                    }
+                }
+            }
             tx.execute(
                 "UPDATE board_item_imports
                  SET monday_import_set_resolved=true,monday_import_set_error=NULL,
@@ -873,6 +913,8 @@ pub struct SnapshotReceipt {
     pub items: u32,
     pub posts: u32,
     pub files: u32,
+    pub refreshed: u32,
+    pub preserved: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1345,35 +1387,57 @@ pub fn apply_snapshot(
     if name.trim().is_empty() {
         return Err(rejected("The source board has no name."));
     }
+    let sync=tx.query_opt("SELECT sync_board_id FROM board_item_imports WHERE id=$1 AND sync_board_id IS NOT NULL",&[&import])?.map(|r|r.get::<_,Uuid>(0));
+    let import = if let Some(target) = sync {
+        tx.query_one("SELECT id FROM boards WHERE id=$1 FOR UPDATE", &[&target])?;
+        tx.query_opt("SELECT original.id FROM board_item_imports original JOIN board_item_imports current_run
+          ON current_run.id=$1 AND current_run.source_board_url=original.source_board_url
+          WHERE original.board_id=$2 AND original.source_board_id=$3 AND original.state=5 AND original.sync_board_id IS NULL
+          AND NOT EXISTS(SELECT FROM board_item_imports newer WHERE newer.sync_board_id=$2 AND newer.state=5 AND newer.created_at>current_run.created_at)
+          ORDER BY original.created_at LIMIT 1",&[&import,&target,&source_id])?.ok_or_else(||rejected("The source differs or a newer sync was already applied."))?.get(0)
+    } else {
+        import
+    };
     let board = BoardId::new(stable(import, "board", &source_id))
         .ok_or_else(|| rejected("Could not allocate the imported board identity."))?;
-    if tx
-        .query_opt("SELECT 1 FROM boards WHERE id=$1", &[&board.as_uuid()])?
-        .is_some()
-    {
-        return Err(ItemImportError::Conflict(
-            "This snapshot was already published to a board.".into(),
-        ));
-    }
-    tx.execute(
-        "INSERT INTO boards(id,revision) VALUES($1,1)",
-        &[&board.as_uuid()],
-    )?;
-    if !array(board_json, "columns")
-        .iter()
-        .any(|c| monday_kind(&text(c, "type")) == Kind::Status)
-    {
+    if let Some(target) = sync {
+        if board.as_uuid() != target {
+            return Err(rejected("The target does not match this source."));
+        }
+    } else {
+        if tx
+            .query_opt("SELECT 1 FROM boards WHERE id=$1", &[&board.as_uuid()])?
+            .is_some()
+        {
+            return Err(ItemImportError::Conflict(
+                "This snapshot was already published to a board.".into(),
+            ));
+        }
         tx.execute(
-            "INSERT INTO board_columns(board_id) VALUES($1)",
+            "INSERT INTO boards(id,revision) VALUES($1,1)",
             &[&board.as_uuid()],
         )?;
+        if !array(board_json, "columns")
+            .iter()
+            .any(|c| monday_kind(&text(c, "type")) == Kind::Status)
+        {
+            tx.execute(
+                "INSERT INTO board_columns(board_id) VALUES($1)",
+                &[&board.as_uuid()],
+            )?;
+        }
     }
-
     let identities = match_people(tx, manifest)?;
     let mut used_groups = HashSet::new();
     let mut groups = Vec::new();
     for (position, group) in array(board_json, "groups").iter().enumerate() {
         let source = text(group, "id");
+        if sync.is_some() {
+            if let Some(r)=tx.query_opt("SELECT id FROM board_groups WHERE board_id=$1 AND monday_source_key=$2 AND active AND NOT deleted",&[&board.as_uuid(),&source])?{
+                groups.push((source,r.get::<_,String>(0)));
+            }
+            continue;
+        }
         let id = group_id(&source, &mut used_groups);
         let title = text(group, "title");
         let colour = text(group, "color");
@@ -1400,6 +1464,11 @@ pub fn apply_snapshot(
         groups.push((source, id));
     }
     if groups.is_empty() {
+        if sync.is_some() {
+            return Err(rejected(
+                "No active source groups are available on this board.",
+            ));
+        }
         tx.execute(
             "INSERT INTO board_groups(board_id,id,name,position,active,colour,deleted)
              VALUES($1,'main','Items',0,true,'#579bfc',false)",
@@ -1424,6 +1493,20 @@ pub fn apply_snapshot(
             continue;
         }
         let kind = monday_kind(&text(source, "type"));
+        if sync.is_some() {
+            let Some(r)=tx.query_opt("SELECT id FROM board_columns WHERE board_id=$1 AND monday_source_key=$2 AND state=0 AND kind=$3",&[&board.as_uuid(),&source_id,&column_kind(kind).as_str()])? else {continue};
+            let id: Uuid = r.get(0);
+            let keys = tx
+                .query(
+                    "SELECT label,key FROM status_labels WHERE column_id=$1 AND state=0",
+                    &[&id],
+                )?
+                .iter()
+                .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
+                .collect::<HashMap<_, _>>();
+            columns.push((source_id, id, kind, keys));
+            continue;
+        }
         let id = stable(import, "column", &source_id);
         // The import owns a brand-new board, so it writes the definition
         // directly. Cell values still go through the typed `save_cell` rules.
@@ -1440,6 +1523,28 @@ pub fn apply_snapshot(
                 &source_id,
             ],
         )?;
+        if kind == Kind::Connect {
+            let mut settings = source["settings"].clone();
+            if let Some(raw) = settings.as_str() {
+                settings = serde_json::from_str(raw).unwrap_or_default()
+            }
+            let mut targets = array(&settings, "boardIds")
+                .iter()
+                .chain([&settings["boardId"]])
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| v.to_string())
+                })
+                .filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
+                .collect::<Vec<_>>();
+            if text(source, "type") == "dependency" {
+                targets.push(text(board_json, "id"))
+            }
+            targets.sort();
+            targets.dedup();
+            tx.execute("INSERT INTO imported_relationship_columns(board_id,column_id,target_source_board_ids) VALUES($1,$2,$3)",&[&board.as_uuid(),&id,&targets])?;
+        }
         let status_keys = if kind == Kind::Status {
             save_status_labels(tx, board, id, source)?
         } else {
@@ -1455,6 +1560,16 @@ pub fn apply_snapshot(
 
     let mut items = Vec::new();
     let mut positions: HashMap<String, i64> = HashMap::new();
+    let mut preserved = HashSet::new();
+    let mut refreshed = HashSet::new();
+    if sync.is_some() {
+        for row in tx.query(
+            "SELECT group_id,max(position)+1 FROM board_items WHERE board_id=$1 GROUP BY group_id",
+            &[&board.as_uuid()],
+        )? {
+            positions.insert(row.get(0), row.get(1));
+        }
+    }
     for source in array(manifest, "items") {
         let source_id = text(source, "id");
         if source_id.is_empty() {
@@ -1473,6 +1588,27 @@ pub fn apply_snapshot(
             .cloned()
             .unwrap_or_else(|| default_group.clone());
         let id = stable(import, "item", &source_id);
+        if sync.is_some() {
+            if let Some(row)=tx.query_opt("SELECT i.state,i.revision,coalesce(s.revision,1),i.title FROM board_items i LEFT JOIN monday_synced_items s ON i.id=s.item_id WHERE i.id=$1 AND i.board_id=$2 AND i.source_id=$3 FOR UPDATE OF i",&[&id,&board.as_uuid(),&source_id])?{
+                if row.get::<_,i32>(0)!=0 {continue}
+                if row.get::<_,i64>(1)!=row.get::<_,i64>(2) || matches!(text(source,"state").as_str(),"archived"|"deleted"){
+                    preserved.insert(id);
+                }else{
+                    refreshed.insert(id);
+                    let title=text(source,"name").chars().take(255).collect::<String>();
+                    if !title.trim().is_empty() {
+                        tx.execute("UPDATE board_items SET title=$2,revision=revision+1 WHERE id=$1",&[&id,&title])?;
+                    }
+                }
+                items.push((source_id,ItemId::new(id).unwrap(),source));
+                continue
+            }
+            if matches!(text(source, "state").as_str(), "archived" | "deleted")
+                || !group_map.contains_key(&group_source)
+            {
+                continue;
+            }
+        }
         let position = positions.entry(group.clone()).or_insert(0);
         let parent_id = if parent.is_empty() {
             None
@@ -1508,16 +1644,47 @@ pub fn apply_snapshot(
         board_id: board.as_uuid(),
         groups: group_map.len().max(1) as u32,
         columns: columns.len() as u32,
-        items: items.len() as u32,
+        items: (items.len() - refreshed.len() - preserved.len()) as u32,
+        refreshed: refreshed.len() as u32,
+        preserved: preserved.len() as u32,
         ..SnapshotReceipt::default()
     };
     let mut initial_cells = Vec::new();
     for (_, item, source) in &items {
+        if preserved.contains(&item.as_uuid()) {
+            continue;
+        }
         for value in array(source, "column_values") {
             let column_source = text(value, "id");
             let Some((column, kind, keys)) = column_map.get(&column_source) else {
                 continue;
             };
+            if *kind == Kind::Connect {
+                let parsed = parse_cell(value);
+                for linked in array(&parsed, "linkedPulseIds")
+                    .iter()
+                    .chain(array(value, "linked_item_ids"))
+                {
+                    let target = if linked.is_object() {
+                        text(linked, "linkedPulseId")
+                    } else {
+                        linked
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| linked.to_string())
+                    };
+                    if target.is_empty() || !target.bytes().all(|c| c.is_ascii_digit()) {
+                        continue;
+                    }
+                    let edge = stable(
+                        import,
+                        "relationship",
+                        &format!("{}:{column}:{target}", item.as_uuid()),
+                    );
+                    tx.execute("INSERT INTO imported_relationship_edges(id,column_id,source_board_id,source_item_id,target_source_item_id)
+                        VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",&[&edge,column,&board.as_uuid(),&item.as_uuid(),&target])?;
+                }
+            }
             let mapped = if *kind == Kind::People {
                 let parsed = parse_cell(value);
                 let mut people = array(&parsed, "personsAndTeams")
@@ -1582,9 +1749,14 @@ pub fn apply_snapshot(
             SELECT $1,c.column_id,c.item_id,c.kind,c.value,c.people,c.checked_value,c.date_value,i.revision
             FROM jsonb_to_recordset($2::text::jsonb) AS c(column_id uuid,item_id uuid,kind text,value text,people text[],checked_value bool,date_value date)
             JOIN board_items i ON i.board_id=$1 AND i.id=c.item_id
+            ON CONFLICT(column_id,item_id) DO UPDATE SET value=EXCLUDED.value,people=EXCLUDED.people,
+                date_value=EXCLUDED.date_value,checked_value=EXCLUDED.checked_value,revision=EXCLUDED.revision
+                WHERE item_cells.kind=EXCLUDED.kind AND (item_cells.value,item_cells.people,item_cells.date_value,item_cells.checked_value)
+                 IS DISTINCT FROM (EXCLUDED.value,EXCLUDED.people,EXCLUDED.date_value,EXCLUDED.checked_value)
             RETURNING board_id,item_id,column_id,revision)
             INSERT INTO item_field_revisions(board_id,item_id,field,revision)
-            SELECT board_id,item_id,'cell:'||column_id::text,revision FROM inserted",&[&board.as_uuid(),&data])?;
+            SELECT board_id,item_id,'cell:'||column_id::text,revision FROM inserted
+            ON CONFLICT(item_id,field) DO UPDATE SET revision=EXCLUDED.revision",&[&board.as_uuid(),&data])?;
     }
     drop(initial_cells);
     // Keep the source IDs immutable. A source author must never inherit the
@@ -1700,6 +1872,12 @@ pub fn apply_snapshot(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
         &[&board.as_uuid()],
     )?;
+    let tracked = items
+        .iter()
+        .map(|(_, id, _)| id.as_uuid())
+        .filter(|id| !preserved.contains(id))
+        .collect::<Vec<_>>();
+    tx.execute("INSERT INTO monday_synced_items(item_id,revision) SELECT id,revision FROM board_items WHERE board_id=$1 AND id=ANY($2) ON CONFLICT(item_id) DO UPDATE SET revision=EXCLUDED.revision",&[&board.as_uuid(),&tracked])?;
     Ok(receipt)
 }
 
@@ -1890,4 +2068,80 @@ fn reconcile_preset(
         &[&board],
     )?;
     Ok(())
+}
+
+pub fn resolve_connections(
+    tx: &mut Transaction<'_>,
+    source: Uuid,
+    target: Uuid,
+    selected: Option<(Uuid, i64, bool)>,
+) -> Result<(i32, i32, i32, i32), ItemImportError> {
+    tx.query(
+        "SELECT id FROM boards WHERE id IN ($1,$2) ORDER BY id FOR UPDATE",
+        &[&source, &target],
+    )?;
+    let schema:String=tx.query_opt("SELECT source_board_id FROM board_item_imports WHERE board_id=$1 AND format=1 AND state=5 AND source_board_id IS NOT NULL ORDER BY created_at DESC LIMIT 1",&[&target])?.ok_or(ItemImportError::Missing)?.get(0);
+    let wanted = selected.map(|s| s.0);
+    let columns=tx.query("SELECT c.id,c.revision,c.kind,c.connected_board_ids FROM imported_relationship_columns r
+        JOIN board_columns c ON c.id=r.column_id WHERE r.board_id=$1 AND $2=ANY(r.target_source_board_ids)
+        AND c.state=0 AND ($3::uuid IS NULL OR c.id=$3) ORDER BY c.id FOR UPDATE OF c",&[&source,&schema,&wanted])?;
+    if columns.is_empty() {
+        return Err(rejected("Choose an exact captured target board."));
+    }
+    let mut restored = 0;
+    let mut preserved = 0;
+    let mut linked = 0;
+    let mut unresolved = 0;
+    for row in columns {
+        let col: Uuid = row.get(0);
+        if selected.is_some_and(|(_, rev, _)| rev != row.get::<_, i64>(1)) {
+            return Err(ItemImportError::Conflict(
+                "Review the changed column.".into(),
+            ));
+        }
+        let mut targets: Vec<Uuid> = row.get(3);
+        if !matches!(row.get::<_, &str>(2), "text" | "connect_boards") {
+            return Err(rejected(
+                "The imported column was converted to a different type.",
+            ));
+        }
+        if !targets.contains(&target) {
+            if targets.len() >= 50 {
+                return Err(rejected("Too many connected boards."));
+            }
+            targets.push(target);
+            tx.execute("UPDATE board_columns SET kind='connect_boards',connected_board_ids=$2,revision=revision+1 WHERE id=$1",&[&col,&targets])?;
+        }
+        tx.execute("WITH matches AS (SELECT e.id,array_agg(t.id ORDER BY t.id) FILTER (WHERE t.id IS NOT NULL) AS ids
+            FROM imported_relationship_edges e LEFT JOIN board_items t ON t.board_id=$2 AND t.source_id=e.target_source_item_id AND t.state=0
+            WHERE e.column_id=$1 GROUP BY e.id)
+            UPDATE imported_relationship_edges e SET
+            resolution=CASE WHEN cardinality(m.ids)>1 THEN 'AmbiguousTarget' WHEN m.ids IS NULL THEN 'MissingTarget' ELSE 'Resolved' END,
+            target_board_id=CASE WHEN cardinality(m.ids)=1 THEN $2 END,
+            target_item_id=CASE WHEN cardinality(m.ids)=1 THEN m.ids[1] END
+            FROM matches m WHERE m.id=e.id AND (e.target_board_id IS NULL OR e.target_board_id=$2)",&[&col,&target])?;
+        for cell in tx.query("SELECT i.id,EXISTS(SELECT FROM item_connection_overrides o WHERE o.column_id=$1 AND o.item_id=i.id)
+            FROM board_items i WHERE i.board_id=$2 AND i.state=0 AND EXISTS(SELECT FROM imported_relationship_edges e
+            WHERE e.column_id=$1 AND e.source_item_id=i.id AND e.target_item_id IS NOT NULL)
+            ORDER BY i.id FOR UPDATE",&[&col,&source])?{
+            let item:Uuid=cell.get(0);
+            if cell.get::<_,bool>(1){
+                if !selected.is_some_and(|s|s.2){preserved+=1;continue}
+                tx.execute("DELETE FROM item_connection_overrides WHERE column_id=$1 AND item_id=$2",&[&col,&item])?;
+                restored+=1;
+            }
+            let deleted=tx.execute("DELETE FROM item_connections c WHERE c.column_id=$1 AND c.item_id=$2 AND NOT EXISTS(SELECT FROM imported_relationship_edges e WHERE e.column_id=$1 AND e.source_item_id=$2 AND e.target_item_id=c.target_item_id)",&[&col,&item])?;
+            let added=tx.execute("INSERT INTO item_connections(board_id,column_id,item_id,target_item_id)
+              SELECT source_board_id,column_id,source_item_id,target_item_id FROM imported_relationship_edges WHERE column_id=$1 AND source_item_id=$2 AND target_item_id IS NOT NULL ON CONFLICT DO NOTHING",&[&col,&item])?;
+            if deleted+added>0 {tx.execute("UPDATE board_items SET revision=revision+1 WHERE id=$1",&[&item])?;}
+        }
+        let counts=tx.query_one("SELECT count(*) FILTER(WHERE resolution='Resolved')::int,count(*) FILTER(WHERE resolution<>'Resolved')::int FROM imported_relationship_edges WHERE column_id=$1",&[&col])?;
+        linked += counts.get::<_, i32>(0);
+        unresolved += counts.get::<_, i32>(1);
+    }
+    tx.execute(
+        "UPDATE boards SET revision=revision+1 WHERE id=$1",
+        &[&source],
+    )?;
+    Ok((linked, unresolved, restored, preserved))
 }

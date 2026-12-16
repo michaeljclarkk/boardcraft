@@ -874,6 +874,10 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0087_monday_source_keys.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (87)", &[])?;
     }
+    if tx.query_opt("SELECT 1 FROM rustday_migrations WHERE version=88", &[])?.is_none() {
+        tx.batch_execute(include_str!("../migrations/0088_imported_relationships.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (88)", &[])?;
+    }
     tx.commit()
 }
 
