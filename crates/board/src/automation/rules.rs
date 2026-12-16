@@ -470,7 +470,10 @@ pub fn sentences(definition: &Definition, catalog: &Catalog) -> Sentences {
                     people()
                 } else {
                     match action.recipient() {
-                        Recipient::Assigned => "Assigned".to_owned(),
+                        Recipient::Assigned => match action.column_id.as_deref() {
+                            None | Some("Assigned") => "Assigned".to_owned(),
+                            Some(id) => format!("Assigned in {}", column(id)),
+                        },
                         Recipient::Creator => "Creator".to_owned(),
                         Recipient::TriggerPeople => "TriggerPeople".to_owned(),
                         Recipient::People => String::new(),

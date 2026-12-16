@@ -127,6 +127,13 @@ impl ConnectionItemPage {
         Ok(self)
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamName {
+    pub id: Uuid,
+    pub name: String,
+}
+
 /// Authorized, read-only snapshot of one active linked item. Values remain typed
 /// so every shell uses the shared UI's formatting and presentation rules.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +152,8 @@ pub struct ConnectionPreview {
     pub columns: ColumnTable,
     pub status_labels: Vec<StatusLabels>,
     pub people: Vec<DirectoryUser>,
+    #[serde(default)]
+    pub team_names: Vec<TeamName>,
 }
 impl ConnectionPreview {
     #[expect(
@@ -175,6 +184,7 @@ impl ConnectionPreview {
             columns,
             status_labels,
             people,
+            team_names: Vec::new(),
         }
     }
 

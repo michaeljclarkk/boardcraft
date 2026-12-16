@@ -5377,6 +5377,50 @@ fn board_activity_reads_the_next_page_instead_of_capping_the_log(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn mobile_administration_sections_switch_and_dismiss(cx: &mut TestAppContext) {
+    let (window, visit) = visit_open(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Mobile,
+        None,
+        Rc::new(Services),
+    );
+    cx.simulate_window_resize(window, size(px(390.), px(844.)));
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |v, cx| v.open_users(w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("admin-section-Security").is_none());
+        w.click("admin-switch", cx);
+        w.render_frame(cx);
+        w.click("admin-section-Security", cx);
+        w.render_frame(cx);
+        w.click("admin-page-Sessions", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("session-refresh").is_some());
+        w.click("admin-switch", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("admin-page-Sessions").is_some());
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("admin-page-Sessions").is_none());
+        assert!(w.try_find("session-refresh").is_some());
+        w.click("admin-back", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert!(workspace.read(cx).directory.is_none()));
+}
+
+#[gpui_kit::test]
 fn directory_validation_keeps_editor_and_escape_returns_to_list(cx: &mut TestAppContext) {
     for presentation in [UiPresentation::Desktop, UiPresentation::Mobile] {
         let (window, visit) = visit_open(

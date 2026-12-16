@@ -1849,7 +1849,8 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
         Box::pin(async move {
             use boardcraft_ui::NotificationAction;
             match action {
-                NotificationAction::Read { id, read } => {
+                NotificationAction::Read { id, .. } | NotificationAction::Open { id, .. } => {
+                    let read = !matches!(action, NotificationAction::Read { read: false, .. });
                     session::navigation_request::<serde_json::Value>(
                         &s.binding,
                         "POST",
@@ -1878,7 +1879,6 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
                 )
                 .await
                 .map(drop),
-                NotificationAction::Open { .. } => Ok(()),
             }
         })
     }

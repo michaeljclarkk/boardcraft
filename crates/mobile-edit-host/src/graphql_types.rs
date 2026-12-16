@@ -1807,6 +1807,13 @@ pub(crate) struct GqlConnectionCell {
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "TeamName")]
+pub(crate) struct GqlTeamName {
+    pub id: Uuid,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "ConnectionPreview")]
 pub(crate) struct GqlConnectionPreview {
     pub board_id: Uuid,
@@ -1821,6 +1828,8 @@ pub(crate) struct GqlConnectionPreview {
     pub columns: GqlColumnTable,
     pub status_labels: Vec<GqlStatusLabels>,
     pub people: Vec<GqlDirectoryUser>,
+    #[serde(default)]
+    pub team_names: Vec<GqlTeamName>,
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]

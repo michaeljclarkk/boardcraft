@@ -1246,7 +1246,7 @@ fn team_assignment_and_mentions_use_current_members_without_granting_access() {
         message: Some("New assignment".into()),
         date_basis: None,
     };
-    auto::save(
+    let saved = auto::save(
         &mut tx,
         board.as_uuid(),
         &auto::SaveInput {
@@ -1270,6 +1270,10 @@ fn team_assignment_and_mentions_use_current_members_without_granting_access() {
         actor,
     )
     .unwrap();
+    assert_eq!(
+        saved.actions[1],
+        "Notify Assigned in People: New assignment"
+    );
     auto::apply(
         &mut tx,
         board,

@@ -491,7 +491,7 @@ mod tests {
     use boardcraft_mobile_edit_client::{
         DateValue, DirectoryUser, DocValue, DropdownOption, DropdownValue, EmailValue,
         ItemAuditStamp, LinkValue, PeopleValue, PhoneValue, StatusChoice, StatusLabels, TagsValue,
-        TimelineValue, UserDateFormat, UserPresentation, UserTimeFormat,
+        TeamName, TimelineValue, UserDateFormat, UserPresentation, UserTimeFormat,
     };
     use gpui_kit::{TestAppContext, test::TestWindowExt};
 
@@ -634,6 +634,20 @@ mod tests {
                 ])))
             ),
             "Alex, unresolved"
+        );
+        data.team_names = vec![TeamName {
+            id: Uuid::from_u128(43),
+            name: "Delivery QA".into(),
+        }];
+        assert_eq!(
+            formatted(
+                &mut data,
+                CellValue::People(Some(PeopleValue::new(vec![
+                    format!("team:{}", Uuid::from_u128(43)),
+                    format!("team:{}", Uuid::from_u128(44)),
+                ])))
+            ),
+            "Delivery QA, Unavailable team"
         );
         assert_eq!(
             formatted(

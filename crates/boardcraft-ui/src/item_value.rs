@@ -137,6 +137,13 @@ pub(crate) fn display_value(
         return String::new();
     };
     display_cell(&cell.value, column, personal, compact_preview, |id| {
+        if let Some(team_id) = id.strip_prefix("team:") {
+            return data
+                .team_names
+                .iter()
+                .find(|team| team.id.to_string() == team_id)
+                .map_or_else(|| "Unavailable team".to_owned(), |team| team.name.clone());
+        }
         data.people
             .iter()
             .find(|person| person.id.to_string() == id)

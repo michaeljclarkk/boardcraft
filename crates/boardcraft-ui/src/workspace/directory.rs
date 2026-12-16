@@ -137,6 +137,8 @@ pub(super) struct Directory {
     page: DirectoryPage,
     search: Entity<InputState>,
     filter: Entity<InputState>,
+    add_search: Entity<InputState>,
+    body_scroll: gpui_kit::ScrollHandle,
     name: Entity<InputState>,
     email: Entity<InputState>,
     password: Entity<InputState>,
@@ -212,12 +214,13 @@ impl Directory {
             InputState::new(w, cx).placeholder(if sessions {
                 "Username or email"
             } else if query.users {
-                "Search users by username or email"
+                "Search username or email"
             } else {
                 "Search teams"
             })
         });
         let filter = cx.new(|cx| InputState::new(w, cx).placeholder("Search by name or email"));
+        let add_search = cx.new(|cx| InputState::new(w, cx).placeholder("Search name"));
         let name = cx.new(|cx| InputState::new(w, cx));
         let email = cx.new(|cx| InputState::new(w, cx));
         let password = cx.new(|cx| InputState::new(w, cx).masked(true));
@@ -233,6 +236,12 @@ impl Directory {
                 _ => (),
             }),
             cx.subscribe_in(&filter, w, |_, _, _: &InputEvent, _, cx| cx.notify()),
+            cx.subscribe_in(&add_search, w, |d, _, e, w, cx| {
+                if matches!(e, InputEvent::Change) && matches!(d.editor, Some(Editor::Add)) {
+                    d.load(None, w, cx);
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&name, w, |d, _, e, _, cx| {
                 if matches!(e, InputEvent::Change) && matches!(d.editor, Some(Editor::Team)) {
                     let value = d.name.read(cx).value().to_string();
@@ -275,6 +284,8 @@ impl Directory {
             page: Default::default(),
             search,
             filter,
+            add_search,
+            body_scroll: gpui_kit::ScrollHandle::new(),
             name,
             email,
             password,
@@ -301,6 +312,7 @@ impl Directory {
         view
     }
     fn search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.body_scroll.set_offset(Default::default());
         self.query.search = self.search.read(cx).value().to_string();
         self.query.offset = 0;
         self.load(None, w, cx);
@@ -801,6 +813,7 @@ impl Directory {
             .child(
                 button(cx, "previous", "Previous", |d, w, cx| {
                     d.query.offset = d.query.offset.saturating_sub(50);
+                    d.body_scroll.set_offset(Default::default());
                     d.load(None, w, cx)
                 })
                 .ghost()
@@ -809,6 +822,7 @@ impl Directory {
             .child(
                 button(cx, "next", "Next", |d, w, cx| {
                     d.query.offset += 50;
+                    d.body_scroll.set_offset(Default::default());
                     d.load(None, w, cx)
                 })
                 .ghost()
@@ -1424,7 +1438,7 @@ impl Directory {
                         button(cx, "team-add", "+ Add users", |d, w, cx| {
                             d.load(None, w, cx);
                             d.editor = Some(Editor::Add);
-                            d.filter.update(cx, |s, cx| {
+                            d.add_search.update(cx, |s, cx| {
                                 s.set_value("", w, cx);
                                 s.focus(w, cx)
                             });
@@ -1762,12 +1776,38 @@ impl Directory {
         .detach();
     }
     fn people(&self, create: bool, cx: &Context<Self>) -> Div {
-        let mut list = col().child(Input::new(&self.filter));
+        let search = if create {
+            &self.filter
+        } else {
+            &self.add_search
+        };
+        let body = col().child(Input::new(search).aria_label(if create {
+            "Search by name or email"
+        } else {
+            "Search people to add"
+        }));
+        if !create {
+            if self.loading {
+                return body.child("Loading eligible users…");
+            }
+            if !self.error.is_empty() {
+                return body.child(button(cx, "retry-people", "Retry people", |d, w, cx| {
+                    d.load(None, w, cx)
+                }));
+            }
+        }
+        let query = search.read(cx).value().trim().to_lowercase();
+        let mut list = col()
+            .id("directory-people-list")
+            .max_h(px(320.))
+            .overflow_y_scroll();
         let mut found = false;
-        for p in self.page.people.iter().filter(|p| self.matches(p, cx)) {
+        for p in self.page.people.iter().filter(|p| {
+            p.name.to_lowercase().contains(&query) || p.email.to_lowercase().contains(&query)
+        }) {
             let uid = p.id;
-            let mut label = format!("{}   {}", p.name, p.email);
             if create {
+                let mut label = format!("{}   {}", p.name, p.email);
                 let actor = uid == self.page.current;
                 if actor {
                     label.push_str(" (you, team owner)");
@@ -1797,31 +1837,46 @@ impl Directory {
                 let id = detail.team.id;
                 let revision = detail.team.revision;
                 list = list.child(
-                    button(
-                        cx,
-                        format!("add-member-{uid}"),
-                        format!("+ {label}"),
-                        move |d, w, cx| {
-                            d.edit_team(
-                                Action::ChangeTeam {
-                                    id,
-                                    revision,
-                                    change: Change::Add(uid),
-                                },
-                                w,
-                                cx,
-                            )
-                        },
-                    )
-                    .ghost(),
+                    row()
+                        .flex_shrink_0()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            col().flex_1().gap_0().child(p.name.clone()).child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(role_name(&p.role)),
+                            ),
+                        )
+                        .child(
+                            button(cx, format!("add-member-{uid}"), "Add", move |d, w, cx| {
+                                d.edit_team(
+                                    Action::ChangeTeam {
+                                        id,
+                                        revision,
+                                        change: Change::Add(uid),
+                                    },
+                                    w,
+                                    cx,
+                                )
+                            })
+                            .accessibility_label(format!("Add {}", p.name))
+                            .ghost(),
+                        ),
                 );
             }
             found = true;
         }
         if !found {
-            list = list.child("No users match this search.");
+            list = list.child(if create {
+                "No users match this search."
+            } else {
+                "No eligible users match."
+            });
         }
-        list
+        body.child(list)
     }
     fn dialog(&self, editor: &Editor, cx: &Context<Self>) -> Div {
         let mut body = col().p_4().gap_3();
@@ -2042,11 +2097,16 @@ impl Directory {
 }
 
 impl Directory {
-    fn admin_sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn admin_sidebar(&self, compact: bool, w: &Window, cx: &Context<Self>) -> impl IntoElement {
         let mut nav = col()
             .id("admin-sidebar")
-            .h_full()
-            .w(px(268.))
+            .when(!compact, |v| {
+                v.h_full()
+                    .w((w.viewport_size().width * 0.21).clamp(px(220.), px(288.)))
+            })
+            .when(compact, |v| {
+                v.w_full().max_h(w.viewport_size().height * 0.52 - px(52.))
+            })
             .flex_shrink_0()
             .p_4()
             .gap_0()
@@ -2056,22 +2116,24 @@ impl Directory {
             .border_color(cx.theme().border)
             .text_sm()
             .text_color(cx.theme().foreground)
-            .child(
-                button(
-                    cx,
-                    if self.sidebar_open {
-                        "admin-back"
-                    } else {
-                        "close-directory"
-                    },
-                    "Back",
-                    |d, w, cx| d.back(w, cx),
+            .when(!compact, |nav| {
+                nav.child(
+                    button(
+                        cx,
+                        if self.sidebar_open {
+                            "admin-back"
+                        } else {
+                            "close-directory"
+                        },
+                        "Back",
+                        |d, w, cx| d.back(w, cx),
+                    )
+                    .icon(IconName::ArrowLeft)
+                    .ghost()
+                    .justify_start(),
                 )
-                .icon(IconName::ArrowLeft)
-                .ghost()
-                .justify_start(),
-            )
-            .child(heading("Administration").px_2().py_4());
+                .child(heading("Administration").px_2().py_4())
+            });
         for (label, icon, items) in [
             (
                 "General",
@@ -2096,7 +2158,7 @@ impl Directory {
                 .ghost()
                 .icon(icon)
                 .w_full()
-                .h(px(35.))
+                .h(px(if compact { 42. } else { 35. }))
                 .justify_start()
                 .child(div().flex_1())
                 .child(if expanded {
@@ -2130,7 +2192,7 @@ impl Directory {
                             .ghost()
                             .disabled(!available)
                             .w_full()
-                            .h(px(35.))
+                            .h(px(if compact { 42. } else { 35. }))
                             .justify_start()
                             .when(current, |b| {
                                 b.bg(cx.theme().accent)
@@ -2148,10 +2210,14 @@ impl Directory {
 
 impl Render for Directory {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let narrow = self.mobile || w.viewport_size().width < px(850.);
         let users = self.query.users;
+        let narrow = self.mobile || w.viewport_size().width <= px(if users { 760. } else { 850. });
         let admin = users && self.page.role == "owner";
         let sidebar = admin && !narrow;
+        let (top, bottom) = self.owner.upgrade().map_or((px(0.), px(0.)), |owner| {
+            let workspace = owner.read(cx);
+            (workspace.safe_top, workspace.safe_bottom)
+        });
         let title = if self.sessions {
             "Sessions"
         } else if users {
@@ -2166,6 +2232,35 @@ impl Render for Directory {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .text_sm()
+            .when(admin && narrow, |p| {
+                p.child(
+                    row()
+                        .px_2()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            button(cx, "admin-back", "Back", |d, w, cx| d.back(w, cx))
+                                .icon(IconName::ArrowLeft)
+                                .ghost(),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Administration"),
+                        )
+                        .child(
+                            button(cx, "admin-switch", "Sections", |d, _, _| {
+                                d.sidebar_open = !d.sidebar_open
+                            })
+                            .ghost(),
+                        ),
+                )
+                .when(self.sidebar_open, |p| {
+                    p.child(self.admin_sidebar(true, w, cx))
+                })
+            })
             .child(
                 row()
                     .when(narrow, |r| r.gap_1().px_2().pt_5().pb_2())
@@ -2192,11 +2287,6 @@ impl Render for Directory {
                         )
                             }),
                     )
-                    .when(admin && narrow, |r| {
-                        r.child(button(cx, "admin-switch", "Menu", |d, _, _| {
-                            d.sidebar_open = true
-                        }))
-                    })
                     .when(users && !self.sessions && self.page.role == "owner", |r| {
                         r.child(
                             button(cx, "manage-teams", "Manage teams", |d, w, cx| {
@@ -2217,7 +2307,7 @@ impl Render for Directory {
                     .when(!users || self.page.role == "owner", |r| {
                         r.child(button(cx, "share-teams", "Share", |d, _, _| d.share(None)))
                     })
-                    .when(!sidebar, |r| {
+                    .when(!sidebar && !(admin && narrow), |r| {
                         r.child(
                             button(cx, "close-directory", "×", |d, w, cx| {
                                 d.query.team = None;
@@ -2283,6 +2373,7 @@ impl Render for Directory {
         panel = panel.child(
             div()
                 .id("directory-body")
+                .track_scroll(&self.body_scroll)
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -2296,7 +2387,12 @@ impl Render for Directory {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(cx.theme().overlay)
+            .bg(if self.mobile {
+                cx.theme().background
+            } else {
+                cx.theme().overlay
+            })
+            .when(self.mobile, |b| b.pt(top).pb(bottom))
             .when(!narrow && !users, |b| b.p_8())
             .when(!narrow && users, |b| b.pt(px(48.)))
             .child(
@@ -2304,20 +2400,9 @@ impl Render for Directory {
                     .flex()
                     .size_full()
                     .min_w_0()
-                    .when(sidebar, |b| b.child(self.admin_sidebar(cx)))
+                    .when(sidebar, |b| b.child(self.admin_sidebar(false, w, cx)))
                     .child(panel.flex_1().min_w_0().when(sidebar, |p| p.px_6().pt_4())),
             );
-        if admin && narrow && self.sidebar_open {
-            layer = layer.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .bg(cx.theme().overlay)
-                    .pt_5()
-                    .child(self.admin_sidebar(cx)),
-            );
-        }
         if let Some(editor) = &self.editor {
             layer = layer.child(
                 div()
@@ -2329,6 +2414,7 @@ impl Render for Directory {
                     .items_center()
                     .justify_center()
                     .p_3()
+                    .when(self.mobile, |b| b.pt(top + px(12.)).pb(bottom + px(12.)))
                     .child(
                         div()
                             .id("directory-editor")

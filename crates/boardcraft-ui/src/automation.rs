@@ -14,10 +14,11 @@ use gpui_kit::{
     base::{Disableable, Selectable},
     component::{
         ActiveTheme, Sizable, Size,
-        button::Button,
+        button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
         menu::{DropdownMenu, PopupMenuItem},
+        popover::Popover,
     },
     div,
     prelude::FluentBuilder,
@@ -531,6 +532,10 @@ pub struct AutomationPanel {
     focus: FocusHandle,
     search: Entity<InputState>,
     search_query: String,
+    people_slot: Option<u64>,
+    people_search: Entity<InputState>,
+    people_cursor: usize,
+    people_scroll: gpui_kit::ScrollHandle,
     rules: Option<Vec<AutomationRule>>,
     rules_archived: bool,
     rules_loading: bool,
@@ -587,6 +592,18 @@ impl AutomationPanel {
         let trigger_previous = cx.new(|cx| InputState::new(w, cx).placeholder("Anything"));
         let trigger_value = cx.new(|cx| InputState::new(w, cx).placeholder("Anything"));
         let mut subscriptions = Vec::new();
+        let people_search = cx.new(|cx| InputState::new(w, cx).placeholder("Search"));
+        subscriptions.push(cx.subscribe_in(
+            &people_search,
+            w,
+            |panel: &mut Self, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    panel.people_cursor = 0;
+                    panel.people_scroll.set_offset(Default::default());
+                    cx.notify();
+                }
+            },
+        ));
         subscriptions.push(
             cx.subscribe_in(&search, w, |panel: &mut Self, _, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -662,6 +679,10 @@ impl AutomationPanel {
             focus: cx.focus_handle(),
             search,
             search_query: String::new(),
+            people_slot: None,
+            people_search,
+            people_cursor: 0,
+            people_scroll: gpui_kit::ScrollHandle::new(),
             rules: None,
             rules_archived: false,
             rules_loading: true,
@@ -1105,6 +1126,9 @@ impl AutomationPanel {
                     && let Some(action) = draft.action_mut(slot)
                 {
                     action.action.recipient = Some(recipient);
+                    if recipient != AutomationRecipient::Assigned {
+                        action.action.column_id = None;
+                    }
                 }
             }
             Pick::ActionPerson(slot) | Pick::GroupPerson(slot) => {
@@ -1380,6 +1404,7 @@ fn picker(
         .with_size(control_size(layout))
         .label(label)
         .dropdown_menu(move |mut menu, _, _| {
+            menu = menu.scrollable(true).max_h(px(288.));
             for (value, name) in choices.iter() {
                 let value = value.clone();
                 let on_pick = on_pick.clone();
@@ -1416,7 +1441,9 @@ impl AutomationPanel {
         if self.is_busy() {
             return true;
         }
-        if self.notification_slot.is_some() {
+        if self.people_slot.take().is_some() {
+            cx.notify();
+        } else if self.notification_slot.is_some() {
             self.finish_composer(cx);
         } else if self.wizard_open {
             self.close_wizard(cx);
@@ -1592,6 +1619,7 @@ impl AutomationPanel {
             return;
         }
         self.notification_slot = None;
+        self.people_slot = None;
         self.wizard_open = false;
         cx.notify();
     }
@@ -3267,6 +3295,22 @@ impl AutomationPanel {
                 ));
                 if action.action.recipient() == AutomationRecipient::People {
                     line = line.child(self.render_people(action, catalog, cx));
+                } else if action.action.recipient() == AutomationRecipient::Assigned {
+                    let columns = named_columns(catalog, "people");
+                    let selected = action.action.column_id.as_deref().unwrap_or("Assigned");
+                    let label = columns
+                        .iter()
+                        .find(|(id, _)| id == selected)
+                        .map(|(_, name)| name.clone())
+                        .unwrap_or_else(|| "Choose a People column".into());
+                    line = line.child("in").child(choice_picker(
+                        self.layout,
+                        format!("action-column-{slot}"),
+                        label,
+                        columns,
+                        &weak,
+                        Pick::ActionColumn(slot),
+                    ));
                 }
             }
         }
@@ -3329,31 +3373,136 @@ impl AutomationPanel {
                     ),
             );
         }
-        let choices: Vec<(String, String)> = catalog
-            .map(|catalog| {
-                catalog
-                    .people
-                    .iter()
-                    .filter(|person| {
-                        person.can_mention && !action.action.person_ids.contains(&person.id)
-                    })
-                    .map(|person| (person.id.clone(), person.name.clone()))
-                    .collect()
+        let assign = action.action.kind != AutomationActionKind::Notify;
+        let choices = catalog
+            .into_iter()
+            .flat_map(|c| &c.people)
+            .filter(|p| {
+                (if assign { p.can_assign } else { p.can_mention })
+                    && !action.action.person_ids.contains(&p.id)
             })
-            .unwrap_or_default();
-        let weak = cx.weak_entity();
-        people = people.child(choice_picker(
-            self.layout,
-            format!("action-people-{slot}"),
-            if action.action.person_ids.is_empty() {
-                "someone".to_owned()
-            } else {
-                "+ person".to_owned()
-            },
-            choices,
-            &weak,
-            Pick::ActionPerson(slot),
-        ));
+            .map(|p| {
+                (
+                    p.id.clone(),
+                    if p.team {
+                        format!("{} · Team", p.name)
+                    } else {
+                        p.name.clone()
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let owner = cx.weak_entity();
+        people = people.child(
+            Popover::new(ui_key(format!("automation-people-{slot}")))
+                .open(self.people_slot == Some(slot))
+                .on_open_change(cx.listener(move |panel, shown: &bool, w, cx| {
+                    if *shown {
+                        panel.people_slot = Some(slot);
+                        panel.people_cursor = 0;
+                        panel.people_scroll.set_offset(Default::default());
+                        panel.people_search.update(cx, |input, cx| {
+                            input.set_value("", w, cx);
+                            input.focus(w, cx);
+                        });
+                    } else if panel.people_slot == Some(slot) {
+                        panel.people_slot = None;
+                    }
+                    cx.notify();
+                }))
+                .trigger(
+                    Button::new(ui_key(format!("action-people-{slot}")))
+                        .with_size(control_size(self.layout))
+                        .label(if action.action.person_ids.is_empty() {
+                            "someone"
+                        } else {
+                            "+ person"
+                        }),
+                )
+                .content(move |_, w, cx| {
+                    owner
+                        .update(cx, |panel, cx| {
+                            let query = panel.people_search.read(cx).value().trim().to_lowercase();
+                            let results = choices
+                                .iter()
+                                .filter(|(_, name)| name.to_lowercase().contains(&query))
+                                .collect::<Vec<_>>();
+                            let ids = results.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+                            let mut list = div()
+                                .id("automation-people-results")
+                                .max_h(px(232.).min(w.viewport_size().height * 0.4))
+                                .overflow_y_scroll()
+                                .track_scroll(&panel.people_scroll);
+                            if results.is_empty() {
+                                list = list.child("No matches");
+                            }
+                            for (index, (id, name)) in results.into_iter().enumerate() {
+                                let id = id.clone();
+                                list = list.child(
+                                    Button::new(ui_key(format!("automation-person-{id}")))
+                                        .w_full()
+                                        .justify_start()
+                                        .ghost()
+                                        .label(name.clone())
+                                        .when(index == panel.people_cursor, |b| {
+                                            b.bg(cx.theme().accent)
+                                        })
+                                        .on_click(cx.listener(move |panel, _, w, cx| {
+                                            panel.people_slot = None;
+                                            panel.pick(Pick::ActionPerson(slot), &id, w, cx);
+                                        })),
+                                );
+                            }
+                            div()
+                                .w(px(285.).min(w.viewport_size().width - px(24.)))
+                                .p_2()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .capture_key_down(cx.listener(
+                                    move |panel, event: &KeyDownEvent, w, cx| {
+                                        let n = ids.len();
+                                        match event.keystroke.key.as_str() {
+                                            "up" | "down" if n > 0 => {
+                                                let step = if event.keystroke.key == "up" {
+                                                    n - 1
+                                                } else {
+                                                    1
+                                                };
+                                                panel.people_cursor =
+                                                    (panel.people_cursor + step) % n;
+                                                panel
+                                                    .people_scroll
+                                                    .scroll_to_item(panel.people_cursor);
+                                                cx.notify();
+                                            }
+                                            "enter" | "escape" => {
+                                                if event.keystroke.key == "enter" {
+                                                    let Some(id) = ids.get(panel.people_cursor)
+                                                    else {
+                                                        return;
+                                                    };
+                                                    panel.pick(Pick::ActionPerson(slot), id, w, cx);
+                                                }
+                                                panel.people_slot = None;
+                                                cx.notify();
+                                            }
+                                            _ => return,
+                                        }
+                                        cx.stop_propagation();
+                                    },
+                                ))
+                                .child(
+                                    Input::new(&panel.people_search)
+                                        .id("automation-person-search")
+                                        .aria_label("Search people"),
+                                )
+                                .child(list)
+                                .into_any_element()
+                        })
+                        .unwrap_or_else(|_| div().into_any_element())
+                }),
+        );
         people.into_any_element()
     }
 

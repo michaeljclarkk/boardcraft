@@ -2,8 +2,8 @@
 use crate::{ApiError, ApiResult, access, read_json};
 use boardcraft_board::{BoardId, ItemId, store};
 use boardcraft_mobile_edit_client::{
-    ColumnKind, ConnectionCell, ConnectionItemChoice, ConnectionItemPage, ConnectionLink,
-    ConnectionPreview, SaveBoardConnections, StatusChoice, StatusLabels,
+    CellValue, ColumnKind, ConnectionCell, ConnectionItemChoice, ConnectionItemPage,
+    ConnectionLink, ConnectionPreview, SaveBoardConnections, StatusChoice, StatusLabels, TeamName,
 };
 use postgres::Client;
 use tiny_http::Method;
@@ -169,6 +169,23 @@ pub(super) fn route(
             let mut preview = ConnectionPreview::new(board.as_uuid(), item.as_uuid(),
                 row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), columns, status_labels, people);
             preview.can_edit = can_edit;
+            // Only resolve principals present on this authorized item, including retained
+            // assignments to teams no longer offered by the picker.
+            let team_ids: Vec<Uuid> = preview.columns.cells.iter()
+                .filter_map(|cell| match &cell.value {
+                    CellValue::People(Some(value)) => Some(value.people()),
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(|id| id.strip_prefix("team:")?.parse().ok())
+                .collect();
+            if !team_ids.is_empty() {
+                preview.team_names = tx.query(
+                    "SELECT id,name FROM teams WHERE id=ANY($1) ORDER BY id", &[&team_ids]
+                ).map_err(|_| 503u16)?.into_iter()
+                    .map(|row| TeamName { id: row.get(0), name: row.get(1) })
+                    .collect();
+            }
             serde_json::to_vec(&preview)
         }
         Action::Boards(query) => {

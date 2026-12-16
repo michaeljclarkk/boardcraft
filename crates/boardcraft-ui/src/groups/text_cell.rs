@@ -1323,6 +1323,8 @@ pub(super) struct TextCell {
     people_users: Rc<Vec<ViewPrincipal>>,
     people_selected: Vec<String>,
     people_search: Option<Entity<InputState>>,
+    people_events: Option<Subscription>,
+    people_failed: bool,
     people_loading: bool,
     people_request: Option<Task<()>>,
     dropdown_labels: Vec<DropdownOption>,
@@ -1724,6 +1726,8 @@ impl TextCell {
             people_users: Rc::default(),
             people_selected: Vec::new(),
             people_search: None,
+            people_events: None,
+            people_failed: false,
             people_loading: false,
             people_request: None,
             dropdown_labels: Vec::new(),
@@ -2212,10 +2216,16 @@ impl TextCell {
             return;
         }
         if self.people_search.is_none() {
-            self.people_search =
-                Some(cx.new(|cx| InputState::new(w, cx).placeholder("Search people")));
+            let search = cx.new(|cx| InputState::new(w, cx).placeholder("Search people"));
+            self.people_events = Some(cx.subscribe_in(&search, w, |_, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }));
+            self.people_search = Some(search);
         }
-        if self.people_users.is_empty() && !self.people_loading {
+        if self.people_request.is_none() {
+            self.people_failed = false;
             self.people_loading = true;
             let board = self.board;
             let retained = self.people_selected.clone();
@@ -2228,6 +2238,8 @@ impl TextCell {
                     cell.people_loading = false;
                     if let Ok(users) = result {
                         cell.people_users = Rc::new(users);
+                    } else {
+                        cell.people_failed = true;
                     }
                     cx.notify();
                 });
@@ -4086,8 +4098,14 @@ impl TextCell {
                                     | ColumnKind::Country
                                     | ColumnKind::Week
                                     | ColumnKind::Tags
+                                    | ColumnKind::People
                                     | ColumnKind::Date
                             )
+                            && (draft.kind != Some(ColumnKind::People)
+                                || (people_value(&draft.value).is_ok()
+                                    && draft.previous_failure.as_ref().is_none_or(
+                                        |failure| people_value(&failure.value).is_ok(),
+                                    )))
                             && (draft.kind != Some(ColumnKind::Checkbox)
                                 || (draft.failed
                                     && draft.previous_failure.is_none()
@@ -4140,6 +4158,15 @@ impl TextCell {
                             }) =>
                     {
                         self.kind = draft.kind.unwrap_or(ColumnKind::Text);
+                        // Older builds retained the submitted People value after acknowledgement.
+                        // Only retire an exact match on a newer revision, never a failed edit.
+                        let confirmed_people = self.kind == ColumnKind::People
+                            && !draft.failed
+                            && draft.previous_failure.is_none()
+                            && self.accepted.as_ref().is_some_and(|cell| {
+                                cell.revision > draft.revision
+                                    && self.scalar_matches(&draft.value, &cell.value)
+                            });
                         self.baseline = draft.revision;
                         self.set_raw(&draft.value, w, cx);
                         self.failed_value = if draft.failed {
@@ -4153,6 +4180,7 @@ impl TextCell {
                         };
                         self.failed = self.failed_value.is_some();
                         self.unsubmitted = (!draft.failed
+                            && !confirmed_people
                             && !matches!(self.kind, ColumnKind::Checkbox | ColumnKind::Rating))
                         .then(|| RetainedValue {
                             value: draft.value.clone(),
@@ -4175,7 +4203,12 @@ impl TextCell {
                                     | ColumnKind::Country
                                     | ColumnKind::Week
                                     | ColumnKind::Tags
+                                    | ColumnKind::People
                             );
+                        if confirmed_people {
+                            self.wanted = None;
+                            self.pump_storage(w, cx);
+                        }
                         if self.name.is_empty() || self.accepted.is_none() {
                             self.name = draft.item_name;
                         }
@@ -4533,10 +4566,13 @@ impl TextCell {
         } else if self.kind == ColumnKind::Date && self.presentation.is_touch() {
             self.focus.focus(w, cx);
         } else if self.kind == ColumnKind::People {
-            self.people_users = Rc::default();
+            self.people_request = None;
             self.ensure_people(w, cx);
             if let Some(search) = &self.people_search {
-                search.update(cx, |input, cx| input.focus(w, cx));
+                search.update(cx, |input, cx| {
+                    input.set_value("", w, cx);
+                    input.focus(w, cx);
+                });
             }
         } else if self.kind == ColumnKind::Dropdown {
             self.ensure_dropdown(w, cx);
@@ -6273,7 +6309,7 @@ impl TextCell {
             }
             if matches!(
                 self.kind,
-                ColumnKind::Country | ColumnKind::Week | ColumnKind::Tags
+                ColumnKind::Country | ColumnKind::Week | ColumnKind::Tags | ColumnKind::People
             ) && result.as_ref().is_ok_and(|saved| {
                 let effective = self
                     .accepted
@@ -12237,6 +12273,16 @@ impl TextCell {
         }
         if self.people_loading {
             panel = panel.child(div().text_sm().child("Loading people…"));
+        } else if self.people_failed {
+            panel = panel.child("Could not load people.").child(
+                Button::new("people-retry")
+                    .label("Retry")
+                    .on_click(cx.listener(|cell, _, w, cx| {
+                        cell.people_request = None;
+                        cell.ensure_people(w, cx);
+                        cx.notify();
+                    })),
+            );
         } else if users.is_empty() {
             panel = panel.child(div().text_sm().child("No people found."));
         } else {

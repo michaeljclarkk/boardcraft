@@ -283,6 +283,87 @@ fn shared_manage_search_toggle_and_history_use_the_screen(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn team_picker_searches_beyond_visible_people(cx: &mut TestAppContext) {
+    let (window, panel, _) = visit(cx, AutomationLayout::Desktop);
+    cx.update_window(window, |_, w, cx| {
+        w.click("automation-edit-rule", cx);
+        panel.update(cx, |panel, cx| {
+            let catalog = panel.catalog.as_mut().unwrap();
+            catalog.people = (0..50)
+                .map(|index| boardcraft_mobile_edit_client::AutomationPerson {
+                    id: index.to_string(),
+                    name: format!("Member {index}"),
+                    can_assign: true,
+                    can_mention: true,
+                    team: false,
+                })
+                .collect();
+            catalog
+                .people
+                .push(boardcraft_mobile_edit_client::AutomationPerson {
+                    id: "team:sales".into(),
+                    name: "Sales".into(),
+                    can_assign: true,
+                    can_mention: true,
+                    team: true,
+                });
+            panel.pick(Pick::ActionRecipient(1), "people", w, cx);
+        });
+        w.render_frame(cx);
+        w.click("action-people-1", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("automation-person-search", cx);
+        w.input("sales", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("automation-person-0").is_none());
+        w.click("automation-person-team:sales", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("remove-person-1-team:sales").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn assigned_notification_saves_the_selected_people_column(cx: &mut TestAppContext) {
+    for layout in [AutomationLayout::Desktop, AutomationLayout::Mobile] {
+        let (window, panel, responses) = visit(cx, layout);
+        let id = Uuid::from_u128(81).to_string();
+        cx.update_window(window, |_, w, cx| {
+            w.click("automation-edit-rule", cx);
+            panel.update(cx, |panel, cx| {
+                panel.catalog.as_mut().unwrap().columns.push(
+                    boardcraft_mobile_edit_client::AutomationColumn {
+                        id: id.clone(),
+                        name: "Reviewers".into(),
+                        kind: "people".into(),
+                        choices: vec![],
+                    },
+                );
+                panel.pick(Pick::ActionRecipient(1), "assigned", w, cx);
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("action-column-1").is_some());
+            panel.update(cx, |panel, cx| {
+                panel.pick(Pick::ActionColumn(1), &id, w, cx)
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find("action-column-1").label(), Some("Reviewers"));
+            w.click("save-automation", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let saves = responses.saves.borrow();
+        let action = &saves[0].definition.actions[0];
+        assert_eq!(action.recipient(), AutomationRecipient::Assigned);
+        assert_eq!(action.column_id.as_deref(), Some(id.as_str()));
+    }
+}
+
+#[gpui_kit::test]
 fn mobile_shared_wizard_retains_composer_and_conflict_draft(cx: &mut TestAppContext) {
     let (window, panel, responses) = visit(cx, AutomationLayout::Mobile);
     cx.update_window(window, |_, w, cx| {

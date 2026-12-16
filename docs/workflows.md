@@ -4,6 +4,30 @@ External reference addresses and source identifiers in this register are anonymi
 
 ## 2026-12-16 — Teams and users
 
+### Second workstation
+
+The Owner identified `Tuesday_Test_Pixel_16G` on `emulator-5556` as this PC’s dedicated Boardcraft Pixel. The existing persistent directory had 86 accounts, 43 active. The live Tuesday account had 64 users and eight teams. The comparison was read-only.
+
+| Workflow | Observed result |
+| --- | --- |
+| Reference navigation | Opened Administration from the account menu, paged Users forward, expanded Security and opened Sessions. Sales had six members. Opened and closed Add users without changing membership. |
+| Windows and Pixel | Windows loaded 1–50 of 86, then the remaining accounts with Next disabled. The scroll position stayed at the bottom on page changes. Windows opened Sessions and created Delivery QA and the Team delivery check board with a People column and Manual delivery item. Android showed the same team owner, six Sales members and 1–50 of 86 users. The status bar blocked Sections on this build. |
+| Rules | Both focused application server tests passed against local pgrust, including membership revision checks, restart, team assignment, notification expansion and removal. |
+| Android retest | After applying the workspace insets, Sections opened below the status bar. Security → Sessions showed 1–50 of 86 accounts. Directory → Users returned to the user list. A second build covered the exposed Settings text below the directory. Both edges were clear on the Pixel and Delivery QA opened with one owner. |
+| GPUI Kit | All six focused checks passed. They covered navigation at 390 × 844, retained validation, People summaries, saving a custom Assigned column, finding a team beyond 50 people and resolving the team name in an item preview. |
+| Paging and picker | After the scroll reset, Next showed the top of 51–86 of 86 on Windows. With Delivery QA already open on Android, the local Rust host created the Member `teamdelivery` through accountDirectory. Add users included the new account without reselecting the team. Android confirmed the addition. The team had exactly two members at revision 2. |
+| Assigned recipients | The Owner included choosing a custom People column for Assigned in Teams scope. The shared notification editor uses the rule’s column ID and keeps the legacy Assigned default. |
+| Live delivery | Windows assigned Delivery QA to Manual delivery and posted a team mention. Chrome showed the team name and one update before opening the picker. Chrome saved an enabled item-created rule to add Delivery QA to People and notify Assigned in People. Creating Auto populated People. Windows and Android displayed Delivery QA on both rows without editing. The server recorded one delivered mention and one delivered automation for `teamdelivery`. |
+| Directory navigation | Chrome showed 87 users and 87 accounts under Sessions. A narrow Chrome window showed the inline Sections control. The Pixel and Windows both showed 87 accounts after creation. |
+| Automation picker | In the original long menu Chrome needed reduced zoom to reach the team. Zoom was restored. On Windows the new picker found Sales and Sales · Team, Down highlighted the team and Escape closed the picker. Reopening cleared search. Searching for `teamdelivery` returned that account alone. |
+| Member inbox | Chrome signed in as `teamdelivery` and showed two unread entries, Team delivery → Auto and You were mentioned → Manual delivery. On Android the administrator, also a team member, opened the automation notification and reached Auto. Its People field exposed a raw team ID, which prompted the item preview change. |
+| Draft recovery | The first Windows restart warned about an unreadable People draft. Revision 1 contained the team value already accepted at revision 2. After the recovery fix, Windows showed both team labels without a warning and removed the matching stale draft. |
+| Rebuilt clients | Windows and Android showed 1–50 of 87 in Users and Sessions. On the Pixel, the administrator opened Auto from the notification and saw Delivery QA under Columns → People. On Windows both rows showed Delivery QA. The phone check covered the rule result and notification. Rule creation used Chrome. |
+| Member read status | After reloading Chrome, the member opened the automation and the board selected Auto. The unread count dropped from two to one. Opening the mention selected Manual delivery. Chrome showed “You're all caught up” and both cards offered Mark unread. Both delivery records had read timestamps. No email was sent. |
+| Chrome administrator retest | Users and Sessions each showed 1–50 of 87. Searching Sales in the automation picker returned Sales and Sales · Team at normal zoom. Closed without changing the saved rule. |
+
+### First workstation
+
 The [Owner-defined scope](../areas/teams.md) includes Guest, password reset requests, mail configuration guidance, team assignments, mentions, automations and in-app notification delivery. No actual email sending is required.
 
 | Workflow | Observed result |
@@ -21,7 +45,6 @@ The [Owner-defined scope](../areas/teams.md) includes Guest, password reset requ
 | Avatar and recovery | The browser selected the repository icon, showed the preview and saved it. Windows and Android displayed that image. After browser soft deletion, Android listed the team only in Deleted teams. The old browser link reported unavailability. Android restored revision 11. Retry on the original link recovered the profile, owner and image. |
 | Assignment and delivery | The focused store test assigned a team from an automation, expanded assigned recipients and resolved mentions against current membership. Removal stopped new mention delivery. Team subscriptions did not grant board access. |
 | Interaction | GPUI Kit checked retained validation errors and Escape on both presentations. Login tests covered retrying reset requests and sign-in focus. |
-
 | Live delivery check | Windows created the team delivery check board and its People column. Android added teamdelivery to Sales West. The browser assigned Sales West to Manual delivery and posted a team mention. Windows received one update and showed Sales West after opening the People picker. The browser selected Sales West in an item-created automation and added a notification action. The rule was not saved or run. Member inbox delivery remains unverified. |
 | Owner pause at 85% | Rebuild all clients and compare Users and Sessions sidebar navigation with the reference. Verify a newly created account appears without reopening the team, and that Windows displays the team name before clicking the cell. Test paging on a larger directory. The local teamdelivery account has no email. Reset its password as administrator for the next check. No email was sent. |
 

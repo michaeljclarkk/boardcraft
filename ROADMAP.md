@@ -32,6 +32,12 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-16 — Teams and users on the second workstation (85% → 100%)
+
+Codex sessions `/root/ui` (Terra Medium) and `/root/cross_platform` worked on the shared directory, browser notification handling and item previews. The parent session compared the signed-in Tuesday tab read-only. Windows paged through 86 accounts. The Pixel exposed a status bar overlap and later showed the newly created member in Add users without reopening the team. After fixes, Windows, Chrome and Android each showed 87 accounts in Users and Sessions.
+
+Chrome saved and ran an item-created rule assigning Delivery QA and notifying Assigned in the selected People column. The member opened the mention and automation in Chrome and cleared both unread entries. The Pixel opened Auto with the team name visible. Windows recovered an already saved People draft without a warning. Six focused UI tests and two host tests passed. See the [workflow observations](docs/workflows.md#2026-12-16--teams-and-users).
+
 ### 2026-12-16 — Teams and users, 5% → 85%
 
 Compared the Sales detail and Administration → Directory → Users in Tuesday in the integrated browser. The reference had five teams and 77 users. The shared directory and login work ran concurrently in Codex sessions `/root/ui` and `/root/cross_platform`. Both sessions resumed after adding the expected revision to join decisions. The account session test, both host team tests including restart and delivery, and five focused GPUI tests passed. Windows, the browser and Docker Android shared the same directory. The Owner paused after live assignment and posting a team mention. The latest picker refresh, cell labels, Administration navigation and member inbox delivery still need running checks. See [workflow observations](docs/workflows.md#2026-12-16--teams-and-users).
