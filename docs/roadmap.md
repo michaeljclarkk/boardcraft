@@ -6,7 +6,7 @@ Updated 2026-12-16. This file records port priorities. The Owner's request sets 
 
 ## Next task
 
-**Files and conversations, 2026-12-16 — 94%.** Bounded replies, scheduled management and composer-side scheduling are now live-verified in Chrome, Windows and the dedicated Pixel; one scheduled attachment is implemented and tested at the API/storage boundary. Next finish the real scheduled content editing UI and live attachment verification, then the Pixel clipboard readback and rendered Markdown selection, configured inbound email and native database/media variants. [Latest evidence](workflows.md#2026-12-16--scheduled-authoring-and-attachments).
+**Files and conversations, 2026-12-16 — 100% under the [Owner-defined scope](../areas/files.md#owner-defined-100-target-2026-12-16).** Verified rich updates, mentions, reactions, attachment progress and cancellation, local scheduling, Android chat links and multi-cell copy, and inbound SMTP on loopback. The Owner requested the receiving IP only. [Latest evidence and limits](workflows.md#2026-12-16--rich-authoring-and-incoming-mail).
 
 **Previous checkpoint, 2026-12-14.** Native text previews reached 84%. [Earlier observations](workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint).
 

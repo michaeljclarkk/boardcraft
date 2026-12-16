@@ -88,6 +88,39 @@ fn document(source: &str) -> Handle {
     body
 }
 
+/// Mail may reference inline MIME images, but cannot supply trusted editor
+/// metadata (mentions, tasks or existing file identities).
+pub fn inbound_html(
+    source: &str,
+    mut image: impl FnMut(&str) -> Option<Uuid>,
+) -> Result<String, RenderError> {
+    let root = document(&normalize_source(source)?);
+    check_depth(&root)?;
+    for node in walk(&root) {
+        if let NodeData::Element { attrs, .. } = &node.data {
+            attrs
+                .borrow_mut()
+                .retain(|a| !a.name.local.starts_with("data-"));
+        }
+        if tag(&node) == Some("img") {
+            let src = attr(&node, "src").unwrap_or_default();
+            if let Some(id) = src
+                .get(..4)
+                .filter(|scheme| scheme.eq_ignore_ascii_case("cid:"))
+                .and_then(|_| image(&src[4..]))
+            {
+                remove_attr(&node, "src");
+                set_attr(&node, "data-reference-attachment", &id.to_string());
+                set_attr(&node, "width", "480");
+            } else {
+                detach(&node);
+            }
+        }
+    }
+    sanitize(&root, 0)?;
+    Ok(html(&root, true))
+}
+
 fn tag(node: &Handle) -> Option<&str> {
     match &node.data {
         NodeData::Element { name, .. } => Some(name.local.as_ref()),

@@ -9,6 +9,131 @@ use std::cell::RefCell;
 
 mod json;
 
+use gpui_kit::base::{
+    TextSelectionHandle, TextSelectionRegistration, TextSelectionRun, TouchHandleLayout,
+};
+use gpui_kit::{
+    Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, LayoutId,
+    StyledText,
+};
+
+/// CSV cells keep their own line wrapping but participate in a single
+/// document selection. Plain SelectableText doesn't register caret edges,
+/// so the touch layer has no points at which to place its handles.
+struct CellText {
+    id: ElementId,
+    touch_width: Option<Pixels>,
+    value: SharedString,
+    styled: StyledText,
+    order: u64,
+}
+
+impl Element for CellText {
+    type RequestLayoutState = TextSelectionHandle;
+    type PrepaintState = (Hitbox, TouchHandleLayout);
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, TextSelectionHandle) {
+        let handle = w.with_element_state(
+            id.unwrap(),
+            |retained: Option<(TextSelectionHandle, Subscription)>, w| {
+                let state = retained.unwrap_or_else(|| {
+                    let handle = TextSelectionHandle::new(self.value.clone(), cx);
+                    let refresh = handle.refresh_window_on_change(w, cx);
+                    (handle, refresh)
+                });
+                (state.0.clone(), state)
+            },
+        );
+        (self.styled.request_layout(id, inspector, w, cx).0, handle)
+    }
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        handle: &mut TextSelectionHandle,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.styled.prepaint(id, inspector, bounds, &mut (), w, cx);
+        // A finger on the handle sits below the text baseline. Include the
+        // cell padding in the hit target while keeping glyph offsets intact.
+        let target = self.touch_width.map_or(bounds, |width| {
+            Bounds::new(
+                bounds.origin - point(px(8.), px(8.)),
+                size(width, bounds.size.height + px(17.)),
+            )
+        });
+        let hit = w.insert_hitbox(target, HitboxBehavior::Normal);
+        (hit, handle.prepaint_touch_handles(w, cx))
+    }
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        handle: &mut TextSelectionHandle,
+        state: &mut Self::PrepaintState,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        let layout = self.styled.layout().clone();
+        let registration = TextSelectionRegistration::new(state.0.clone(), bounds)
+            .with_document_order(self.order)
+            .with_text_bounds(vec![bounds])
+            .with_rendered_element(handle, w, cx);
+        handle.register(registration, w, cx);
+        let projection = handle.update_runs(
+            &[
+                TextSelectionRun::new(self.value.clone(), layout.clone(), bounds)
+                    .with_document_order(self.order),
+            ],
+            cx,
+        );
+        if let Some(Some(range)) = projection.ranges().first()
+            && let Some(start) = layout.position_for_index(range.start)
+            && let Some(end) = layout.position_for_index(range.end)
+        {
+            let height = layout.line_height();
+            let caret = size(px(0.), height);
+            let registration = TextSelectionRegistration::new(state.0.clone(), bounds)
+                .with_document_order(self.order)
+                .with_text_bounds(vec![bounds])
+                .with_rendered_element(handle, w, cx)
+                .with_selection_edges(Bounds::new(start, caret), Bounds::new(end, caret));
+            handle.register(registration, w, cx);
+            let mut y = start.y;
+            while y <= end.y && height > px(0.) {
+                let left = if y == start.y { start.x } else { bounds.left() };
+                let right = if y + height > end.y {
+                    end.x
+                } else {
+                    bounds.right()
+                };
+                w.paint_quad(gpui_kit::fill(
+                    Bounds::new(point(left, y), size((right - left).max(px(0.)), height)),
+                    cx.theme().selection,
+                ));
+                y += height;
+            }
+        }
+        self.styled
+            .paint(id, inspector, bounds, &mut (), &mut (), w, cx);
+        handle.paint_touch_handles(&state.1, gpui_kit::rgb(0x459cff).into(), w, cx);
+    }
+}
+
 const ROWS: usize = 200;
 const COLUMNS: usize = 50;
 const CELL: usize = 4096;
@@ -1041,13 +1166,16 @@ impl TextPreview {
                                     value.max_h(font_size * 5.6).overflow_hidden()
                                 })
                                 .child(
-                                    gpui_kit::base::SelectableText::new(
-                                        SharedString::from(format!(
+                                    CellText {
+                                        touch_width: native.then_some(*width),
+                                        id: SharedString::from(format!(
                                             "file-cell-text-{index:?}-{column}"
-                                        )),
-                                        text.clone(),
-                                    )
-                                    .document_order(first + column as u64)
+                                        ))
+                                        .into(),
+                                        value: text.clone().into(),
+                                        styled: StyledText::new(text.clone()),
+                                        order: first + column as u64,
+                                    }
                                     .test_text(text),
                                 ),
                         )
@@ -1065,7 +1193,7 @@ impl TextPreview {
             .overflow_x_scroll()
             .text_color(foreground)
             .font_family(family)
-            .when(native, |body| body.p(px(16.)))
+            .when(native, |body| body.p(px(16.)).child(csv_handle_motion()))
             .child(
                 div()
                     .min_w(total)
@@ -1086,6 +1214,36 @@ impl TextPreview {
             )
             .into_any_element()
     }
+}
+
+// GPUI routes a touch drag to its starting hitbox. Once a handle owns
+// the gesture, selection needs the cell under the moving finger instead.
+fn csv_handle_motion() -> impl IntoElement {
+    use gpui_kit::{PlatformInput, TouchDragEvent, TouchPhase};
+    canvas(
+        |_, _, _| (),
+        |_, (), window, _| {
+            window.on_mouse_event(|event: &TouchDragEvent, phase, window, cx| {
+                if !phase.capture()
+                    || event.phase != TouchPhase::Moved
+                    || event.start_position == event.position
+                    || gpui_kit::base::TextSelection::touch_selection(window, cx)
+                        .and_then(|s| s.dragging())
+                        .is_none()
+                {
+                    return;
+                }
+                let mut motion = event.clone();
+                motion.start_position = motion.position;
+                cx.stop_propagation();
+                window.defer(cx, move |window, cx| {
+                    window.dispatch_event(PlatformInput::TouchDrag(motion), cx);
+                });
+            });
+        },
+    )
+    .absolute()
+    .size(px(1.))
 }
 
 fn normal_line_height(size: Pixels, native: bool, bold: bool, window: &Window, cx: &App) -> Pixels {
@@ -1981,6 +2139,48 @@ mod tests {
         cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
         copy_selection(cx)
+    }
+
+    #[gpui_kit::test]
+    fn csv_long_press_across_rows_copies_the_final_range(cx: &mut TestAppContext) {
+        use gpui_kit::{LongPressEvent, PlatformInput, TouchPhase, test::TestWindowExt};
+        cx.update(gpui_kit::init);
+        let mut cx = preview_window(
+            "Alice,Seven,Café terrace\nBob,385,Bikes walkers",
+            "order.csv",
+            "text/csv",
+            true,
+            cx,
+        );
+        cx.update(|w, cx| {
+            let start_position = char_point(w, "Seven", 1, px(14.));
+            let end = char_point(w, "Bikes walkers", 4, px(14.));
+            for (phase, position) in [
+                (TouchPhase::Started, start_position),
+                (TouchPhase::Moved, end),
+                (TouchPhase::Ended, end),
+            ] {
+                w.dispatch_event(
+                    PlatformInput::LongPress(LongPressEvent {
+                        phase,
+                        start_position,
+                        position,
+                    }),
+                    cx,
+                );
+                w.render_frame(cx);
+            }
+            assert_eq!(
+                gpui_kit::base::TextSelection::selected_text(w, cx),
+                "Seven\nCafé terrace\n2\nBob\n385\nBike"
+            );
+            w.render_frame(cx);
+            let selection =
+                gpui_kit::base::TextSelection::touch_selection(w, cx).expect("touch handles");
+            assert!(!selection.is_empty());
+            assert!(selection.start().top() < selection.end().top());
+            gpui_kit::base::TextSelection::clear(w, cx);
+        });
     }
 
     #[gpui_kit::test]

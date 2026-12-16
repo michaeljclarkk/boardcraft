@@ -42,6 +42,7 @@ fn receives(account: Uuid, board_changes: bool, recipient: Option<Uuid>) -> bool
 
 #[derive(Clone)]
 pub(super) struct Hub {
+    pub(super) mail: Option<Arc<crate::conversations::mail::Addresses>>,
     pub(super) table_reads: Arc<Mutex<boardcraft_board::views::TableReadCache>>,
     /// Requests may read concurrently; accepted writes keep one execution lane.
     pub(super) mutations: Arc<Mutex<()>>,
@@ -51,6 +52,7 @@ pub(super) struct Hub {
 impl Hub {
     pub(super) fn new() -> Self {
         Self {
+            mail: None,
             table_reads: Arc::new(Mutex::new(Default::default())),
             mutations: Arc::new(Mutex::new(())),
             state: Arc::new(Mutex::new(State {

@@ -138,6 +138,8 @@ pub struct ClipboardPaste {
 }
 
 pub type RichPasteCallback = Rc<dyn Fn(ClipboardPaste) -> bool>;
+/// Browser file drags expose file handles only at drop time.
+pub type FileDropCallback = Rc<dyn Fn(f32, f32, Option<Vec<SelectedFile>>) -> bool>;
 
 /// `false` prepares the focused selection. `true` commits a cut only after
 /// the shell has successfully written the requested clipboard representations.
@@ -394,6 +396,15 @@ pub trait BoardTransport: AutomationTransport {
     ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn schedule_post_with_progress(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        input: boardcraft_mobile_edit_client::SchedulePostInput,
+        _progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        self.schedule_post(board, item, input)
+    }
     fn item_update_email(&self, _: Uuid, _: Uuid) -> BoardFuture<String> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -412,6 +423,15 @@ pub trait BoardTransport: AutomationTransport {
         _: boardcraft_mobile_edit_client::SavePost,
     ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
         Box::pin(async { Err(EditError::Transport) })
+    }
+    fn save_post_with_progress(
+        &self,
+        board: Uuid,
+        item: Uuid,
+        input: boardcraft_mobile_edit_client::SavePost,
+        _progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        self.save_post(board, item, input)
     }
     fn change_post(
         &self,
@@ -711,6 +731,7 @@ pub struct Session {
     async_text_clipboard_writer: Option<Rc<AsyncTextClipboardWriter>>,
     rich_clipboard_reader: Option<Rc<RichClipboardReader>>,
     rich_paste_events: Option<Rc<RichPasteEvents>>,
+    file_drop_events: Option<Rc<dyn Fn(FileDropCallback) -> Option<Box<dyn std::any::Any>>>>,
     rich_clipboard_writer: Option<Rc<RichClipboardWriter>>,
     rich_copy_events: Option<Rc<RichCopyEvents>>,
     image_decoder: Option<Rc<ImageDecoder>>,
@@ -1070,6 +1091,7 @@ impl Session {
             async_text_clipboard_writer: None,
             rich_clipboard_reader: None,
             rich_paste_events: None,
+            file_drop_events: None,
             rich_clipboard_writer: None,
             rich_copy_events: None,
             image_decoder: None,
@@ -1359,6 +1381,23 @@ impl Session {
             .and_then(|subscribe| subscribe(callback))
     }
 
+    pub fn with_file_drop_events(
+        mut self,
+        subscribe: impl Fn(FileDropCallback) -> Option<Box<dyn std::any::Any>> + 'static,
+    ) -> Self {
+        self.file_drop_events = Some(Rc::new(subscribe));
+        self
+    }
+
+    pub(crate) fn subscribe_file_drop(
+        &self,
+        callback: FileDropCallback,
+    ) -> Option<Box<dyn std::any::Any>> {
+        self.file_drop_events
+            .as_ref()
+            .and_then(|subscribe| subscribe(callback))
+    }
+
     pub(crate) fn write_text_to_clipboard(&self, text: String, cx: &mut gpui_kit::App) -> bool {
         if let Some(write) = &self.text_clipboard_writer {
             return write(&text);
@@ -1441,6 +1480,10 @@ impl Session {
 
     pub(crate) fn has_external_url_opener(&self) -> bool {
         self.external_url_opener.is_some()
+    }
+
+    pub(crate) fn has_external_url_launcher(&self) -> bool {
+        self.external_url_launcher.is_some()
     }
 
     pub(crate) fn launch_external_url(
@@ -2041,9 +2084,17 @@ pub(crate) async fn schedule_post(
     board: Uuid,
     item: Uuid,
     input: boardcraft_mobile_edit_client::SchedulePostInput,
-    _: &BackgroundExecutor,
+    progress: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
 ) -> Result<boardcraft_mobile_edit_client::ScheduledPost, EditError> {
-    binding.transport.schedule_post(board, item, input).await
+    match progress {
+        Some(progress) => {
+            binding
+                .transport
+                .schedule_post_with_progress(board, item, input, progress)
+                .await
+        }
+        None => binding.transport.schedule_post(board, item, input).await,
+    }
 }
 pub(crate) async fn read_linked_update(
     binding: &Session,
@@ -2063,9 +2114,17 @@ pub(crate) async fn save_post(
     board: Uuid,
     item: Uuid,
     input: boardcraft_mobile_edit_client::SavePost,
-    _: &BackgroundExecutor,
+    progress: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
 ) -> Result<boardcraft_mobile_edit_client::ConversationPage, EditError> {
-    binding.transport.save_post(board, item, input).await
+    match progress {
+        Some(progress) => {
+            binding
+                .transport
+                .save_post_with_progress(board, item, input, progress)
+                .await
+        }
+        None => binding.transport.save_post(board, item, input).await,
+    }
 }
 pub(crate) async fn change_post(
     binding: &Session,

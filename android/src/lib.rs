@@ -174,6 +174,17 @@ impl BoardView {
                 if owner
                     .update_in(cx, |view, window, cx| {
                         view.refresh_safe_area(window, cx);
+                        if let Some(workspace) = &view.workspace
+                            && !view.logging_out
+                            && !workspace.read(cx).is_busy(cx)
+                            && let Ok(mut pending) = CHAT_LINK.try_lock()
+                            && let Some(url) = pending.take()
+                            && let Some(id) = workspace.read(cx).workspace_chat_link_id(&url)
+                        {
+                            workspace.update(cx, |view, cx| {
+                                view.open_workspace_chats(Some(id), window, cx);
+                            });
+                        }
                     })
                     .is_err()
                 {
@@ -192,6 +203,7 @@ impl BoardView {
         cx: &mut Context<Self>,
     ) {
         let port = client.port();
+        let address = client.address();
         let mut transport =
             NativeSessionTransport::new(client.clone(), cx.background_executor().clone());
         if let Some(directory) = draft_directory(client.address()) {
@@ -220,8 +232,8 @@ impl BoardView {
                     .with_local_offset(local_offset)
                     .with_local_offset_at(local_offset_at)
                     .with_platform_appearance(platform_appearance)
-                    .with_external_url_launcher(|url| {
-                        Box::pin(async move { try_open_external_url(&url) })
+                    .with_external_url_launcher(move |url| {
+                        Box::pin(async move { try_open_external_url(&url, address) })
                     }),
                 transport,
                 UiPresentation::Mobile,
@@ -366,8 +378,12 @@ impl Render for BoardView {
     }
 }
 
-fn try_open_external_url(url: &str) -> Result<bool, ()> {
+fn try_open_external_url(url: &str, address: ServerAddress) -> Result<bool, ()> {
     use ::jni::{JValue, jni_sig, jni_str};
+    let chat = url
+        .strip_prefix(&address.origin())
+        .and_then(Workspace::workspace_chat_web_path)
+        .map(|id| format!("boardcraft://chats/workspaces/{id}"));
     jni::with_env(|env| {
         let activity = jni::activity(env)?;
         let result: ::jni::errors::Result<bool> = env.with_local_frame(12, |env| {
@@ -390,7 +406,7 @@ fn try_open_external_url(url: &str) -> Result<bool, ()> {
             if manager.is_null() {
                 return Ok(false);
             }
-            let text = env.new_string(url)?;
+            let text = env.new_string(chat.as_deref().unwrap_or(url))?;
             let uri = env
                 .call_static_method(
                     jni_str!("android/net/Uri"),
@@ -405,6 +421,15 @@ fn try_open_external_url(url: &str) -> Result<bool, ()> {
                 jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V"),
                 &[JValue::Object(&action), JValue::Object(&uri)],
             )?;
+            if chat.is_some() {
+                let package = env.new_string("dev.boardcraft.kitfixture")?;
+                env.call_method(
+                    &intent,
+                    jni_str!("setPackage"),
+                    jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"),
+                    &[JValue::Object(&package)],
+                )?;
+            }
             // Match MAUI 10.0.20 TryOpenAsync, including package visibility.
             let handler = env
                 .call_method(
@@ -808,6 +833,104 @@ fn draft_directory(address: ServerAddress) -> Option<PathBuf> {
         Ok(directory.join(name))
     })
     .ok()
+}
+
+// The upstream IME activity inherits NativeActivity's empty onNewIntent.
+// A no-display NativeActivity forwards just the URL. Keep it until sign-in
+// completes and let the existing GPUI window consume it on its UI thread.
+static CHAT_LINK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+// Stable prefix of ANativeActivity from android/native_activity.h.
+#[repr(C)]
+struct LinkActivity {
+    callbacks: *mut std::ffi::c_void,
+    vm: *mut ::jni::sys::JavaVM,
+    env: *mut ::jni::sys::JNIEnv,
+    clazz: ::jni::sys::jobject,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn boardcraft_chat_link(
+    activity: *mut LinkActivity,
+    _: *mut std::ffi::c_void,
+    _: usize,
+) {
+    use ::jni::{EnvUnowned, JValue, jni_sig, jni_str, objects::JObject};
+    // SAFETY: NativeActivity calls the manifest entry point synchronously
+    // with its live main-thread environment and activity object.
+    let activity = unsafe { &*activity };
+    let mut env = unsafe { EnvUnowned::from_raw(activity.env) };
+    let _ = env
+        .with_env(|env| -> ::jni::errors::Result<()> {
+            let context = unsafe { JObject::from_raw(env, activity.clazz) };
+            let result = (|| -> ::jni::errors::Result<()> {
+                let intent = env
+                    .call_method(
+                        &context,
+                        jni_str!("getIntent"),
+                        jni_sig!("()Landroid/content/Intent;"),
+                        &[],
+                    )?
+                    .l()?;
+                let action = env
+                    .call_method(
+                        &intent,
+                        jni_str!("getAction"),
+                        jni_sig!("()Ljava/lang/String;"),
+                        &[],
+                    )?
+                    .l()?;
+                if jni::get_string(env, &action) != "android.intent.action.VIEW" {
+                    return Ok(());
+                }
+                let data = env
+                    .call_method(
+                        &intent,
+                        jni_str!("getDataString"),
+                        jni_sig!("()Ljava/lang/String;"),
+                        &[],
+                    )?
+                    .l()?;
+                let url = jni::get_string(env, &data);
+                if url.is_empty() || url.len() > 160 {
+                    return Ok(());
+                }
+                let launch =
+                    env.new_object(jni_str!("android/content/Intent"), jni_sig!("()V"), &[])?;
+                let class = env.new_string("dev.gpui.mobile.GpuiInputActivity")?;
+                env.call_method(
+                    &launch,
+                    jni_str!("setClassName"),
+                    jni_sig!(
+                        "(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;"
+                    ),
+                    &[JValue::Object(&context), JValue::Object(&class)],
+                )?;
+                // NEW_TASK | REORDER_TO_FRONT | SINGLE_TOP. Never recreate the GPUI window.
+                env.call_method(
+                    &launch,
+                    jni_str!("setFlags"),
+                    jni_sig!("(I)Landroid/content/Intent;"),
+                    &[JValue::Int(0x3002_0000)],
+                )?;
+                env.call_method(
+                    &context,
+                    jni_str!("startActivity"),
+                    jni_sig!("(Landroid/content/Intent;)V"),
+                    &[JValue::Object(&launch)],
+                )?;
+                if let Ok(mut pending) = CHAT_LINK.lock() {
+                    *pending = Some(url);
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                env.exception_clear();
+            }
+            env.call_method(&context, jni_str!("finish"), jni_sig!("()V"), &[])?;
+            Ok(())
+        })
+        .into_outcome();
 }
 
 #[unsafe(no_mangle)]

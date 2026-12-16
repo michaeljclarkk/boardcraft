@@ -25,6 +25,25 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Forward VIEW to the existing GPUI activity, including warm launches. -->
+        <activity android:name="android.app.NativeActivity" android:exported="true"
+            android:noHistory="true" android:theme="@android:style/Theme.NoDisplay">
+            <meta-data android:name="android.app.lib_name" android:value="boardcraft_kit_fixture" />
+            <meta-data android:name="android.app.func_name" android:value="boardcraft_chat_link" />
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="boardcraft" android:host="chats" android:pathPrefix="/workspaces/" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" android:host="127.0.0.1" android:port="5085"
+                    android:pathPrefix="/web/chats/workspaces/" />
+            </intent-filter>
+        </activity>
         <activity android:name="dev.gpui.mobile.GpuiPathPicker" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name="dev.gpui.mobile.GpuiPickerActivity" android:exported="false"

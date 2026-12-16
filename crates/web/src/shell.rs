@@ -342,6 +342,7 @@ impl Shell {
         let session = Session::new(adapter.clone())
             .with_file_picker(crate::file_picker::pick)
             .with_rich_paste_events(crate::file_picker::paste_events)
+            .with_file_drop_events(crate::file_picker::file_drop_events)
             .with_rich_copy_events(crate::file_picker::copy_events)
             .with_async_text_clipboard_writer(crate::file_picker::write_text)
             .with_file_saver(crate::file_saver::save)
@@ -573,10 +574,7 @@ fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
     if path == "/web/chats" {
         return BrowserAddress::Chats(None);
     }
-    if let Some(id) = path
-        .strip_prefix("/web/chats/workspaces/")
-        .and_then(address_uuid)
-    {
+    if let Some(id) = Workspace::workspace_chat_web_path(path) {
         return BrowserAddress::Chats(Some(id));
     }
     if path == MY_WORK_WEB_PATH {

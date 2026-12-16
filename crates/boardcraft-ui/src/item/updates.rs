@@ -16,6 +16,7 @@ use gpui_kit::{
         ActiveTheme, Colorize, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
+        date_picker::{DatePicker, DatePickerState, DateTime},
         input::{
             InlineToken, Input, InputContent, InputEditsEvent, InputEvent, InputState,
             TextDecoration, Textarea, TextareaState,
@@ -23,18 +24,29 @@ use gpui_kit::{
         menu::{DropdownMenu, PopupMenuItem},
         spinner::Spinner,
         text::{TextView, TextViewStyle},
+        time_field::{HourCycle, TimePrecision},
     },
     div, point,
     prelude::FluentBuilder,
     px,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::Rc,
 };
 use uuid::Uuid;
+
+struct Upload {
+    percent: Arc<AtomicUsize>,
+    collapsed: bool,
+    _watch: Task<()>,
+}
 
 pub(super) mod composer;
 mod display;
@@ -92,10 +104,87 @@ fn civil_date(days: i64) -> (i64, u32, u32) {
     )
 }
 
+pub(super) fn schedule_picker<T: 'static>(
+    session: &Session,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> Entity<DatePickerState> {
+    use crate::session::DateFieldOrder;
+    let format = match session.date_field_order() {
+        DateFieldOrder::MonthDayYear => "%m/%d/%Y %H:%M",
+        DateFieldOrder::DayMonthYear => "%d/%m/%Y %H:%M",
+        DateFieldOrder::YearMonthDay => "%Y-%m-%d %H:%M",
+    };
+    let state = cx.new(|cx| {
+        DatePickerState::new(window, cx)
+            .date_format(format)
+            .time_precision(TimePrecision::Minute)
+            .hour_cycle(HourCycle::H23)
+    });
+    cx.observe(&state, |_, _, cx| cx.notify()).detach();
+    state
+}
+
+fn schedule_timestamp(millis: i64) -> String {
+    let minutes = millis.div_euclid(60_000);
+    let (year, month, day) = civil_date(minutes.div_euclid(1440));
+    let hour = minutes.rem_euclid(1440) / 60;
+    let minute = minutes.rem_euclid(60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:00")
+}
+
+pub(super) fn set_schedule_picker(
+    session: &Session,
+    picker: &Entity<DatePickerState>,
+    raw: &str,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
+    let local = crate::inbox::instant_millis(raw).and_then(|instant| {
+        let offset = i64::from(session.utc_offset_minutes_at(instant).unwrap_or(0));
+        schedule_timestamp(instant + offset * 60_000).parse().ok()
+    });
+    picker.update(cx, |state, cx| {
+        state.set_date_time(DateTime::Single(local), window, cx)
+    });
+}
+
+fn scheduled_utc(session: &Session, wall: i64) -> String {
+    let offset = |instant| i64::from(session.utc_offset_minutes_at(instant).unwrap_or(0)) * 60_000;
+    let before = offset(wall - 86_400_000);
+    let after = offset(wall + 86_400_000);
+    // datetime-local picks the earlier occurrence of a repeated time and
+    // moves a skipped wall clock forward by the daylight saving gap.
+    let instant = [before, after]
+        .into_iter()
+        .filter(|&candidate| offset(wall - candidate) == candidate)
+        .map(|candidate| wall - candidate)
+        .min()
+        .unwrap_or(wall - before);
+    schedule_timestamp(instant) + "Z"
+}
+
+pub(super) fn schedule_value(
+    session: &Session,
+    picker: &Entity<DatePickerState>,
+    cx: &gpui_kit::App,
+) -> Option<String> {
+    let local = picker
+        .read(cx)
+        .date_time()
+        .start()?
+        .strftime("%Y-%m-%dT%H:%M:00Z")
+        .to_string();
+    Some(scheduled_utc(
+        session,
+        crate::inbox::instant_millis(&local)?,
+    ))
+}
+
 /// Tomorrow or next Monday at 09:00 in the device's local zone, as UTC RFC3339.
 fn scheduled_preset(session: &Session, monday: bool) -> String {
     let now = crate::inbox::now_millis();
-    let offset = i64::from(session.utc_offset_minutes().unwrap_or(0));
+    let offset = i64::from(session.utc_offset_minutes_at(now).unwrap_or(0));
     let local_minutes = now.div_euclid(60_000) + offset;
     let day = local_minutes.div_euclid(1440);
     let weekday = (day + 4).rem_euclid(7);
@@ -105,16 +194,7 @@ fn scheduled_preset(session: &Session, monday: bool) -> String {
     } else {
         1
     };
-    let utc_seconds = ((day + add) * 1440 + 9 * 60 - offset) * 60;
-    let utc_days = utc_seconds.div_euclid(86_400);
-    let seconds = utc_seconds.rem_euclid(86_400);
-    let (year, month, day) = civil_date(utc_days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        seconds / 3600,
-        (seconds / 60) % 60,
-        seconds % 60
-    )
+    scheduled_utc(session, ((day + add) * 1440 + 9 * 60) * 60_000)
 }
 
 fn display_scheduled_time(session: &Session, raw: &str) -> String {
@@ -521,6 +601,7 @@ pub(super) struct Updates {
     linked_reveal_force: bool,
     linked_automatic_reveal: bool,
     write: Option<Task<()>>,
+    upload: Option<Upload>,
     thread: Option<Uuid>,
     editor: String,
     expanded: bool,
@@ -529,6 +610,8 @@ pub(super) struct Updates {
     journal: Rc<RefCell<DraftJournal>>,
     controls: BTreeMap<String, DraftControl>,
     rich_paste_events: Option<Box<dyn std::any::Any>>,
+    _drop_events: Option<Box<dyn std::any::Any>>,
+    drop_targets: Rc<RefCell<BTreeMap<String, gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     rich_copy_events: Option<Box<dyn std::any::Any>>,
     prepared_copy: Option<PreparedCopy>,
     rich_origin: Option<NativeOrigin>,
@@ -545,12 +628,14 @@ pub(super) struct Updates {
     mention_query: Option<(usize, String)>,
     mention_index: usize,
     link: Entity<InputState>,
-    schedule_time: Entity<InputState>,
+    schedule_time: Entity<DatePickerState>,
     schedule_menu: Option<String>,
     schedule_custom: Option<String>,
     scheduled_notice: bool,
     scheduled_edit: Option<ScheduledEdit>,
     reaction_picker: Option<Uuid>,
+    reaction_people: Option<(Uuid, String)>,
+    reaction_people_leave: Option<Task<()>>,
     reaction_hover: Option<Uuid>,
     reaction_leave: Option<Task<()>>,
     reaction_search: Entity<InputState>,
@@ -852,14 +937,43 @@ impl Updates {
         controls.insert("new".into(), control);
         drafts.insert("new".into(), draft);
         let link = cx.new(|cx| InputState::new(window, cx).placeholder("https://"));
-        let schedule_time =
-            cx.new(|cx| InputState::new(window, cx).placeholder("2026-12-20T09:00:00Z"));
+        let schedule_time = schedule_picker(&session, window, cx);
         let reaction_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search reactions"));
         cx.subscribe(&reaction_search, |_, _, _: &InputEvent, cx| {
             cx.notify();
         })
         .detach();
+        let owner = cx.weak_entity();
+        let drop_context = window.to_async(cx);
+        let drop_targets = Rc::new(RefCell::new(BTreeMap::<
+            String,
+            gpui_kit::Bounds<gpui_kit::Pixels>,
+        >::new()));
+        let targets = drop_targets.clone();
+        let _drop_events = session.subscribe_file_drop(Rc::new(move |x, y, files| {
+            let Some(key) = targets.borrow().iter().find_map(|(key, bounds)| {
+                bounds.contains(&point(px(x), px(y))).then(|| key.clone())
+            }) else {
+                return false;
+            };
+            let Some(files) = files else { return true };
+            drop_context
+                .clone()
+                .update(|window, cx| {
+                    owner
+                        .update(cx, |view, cx| {
+                            view.drop_attachments(
+                                &key,
+                                Box::pin(async move { Ok(Some(files)) }),
+                                window,
+                                cx,
+                            );
+                        })
+                        .is_ok()
+                })
+                .unwrap_or(false)
+        }));
         let owner = cx.weak_entity();
         let paste_context = window.to_async(cx);
         let rich_paste_events = session.subscribe_rich_paste(Rc::new(move |paste| {
@@ -895,6 +1009,7 @@ impl Updates {
             page: None,
             loading: false,
             writing: false,
+            upload: None,
             error: None,
             request: None,
             reply_requests: BTreeMap::new(),
@@ -919,6 +1034,8 @@ impl Updates {
             journal: Rc::new(RefCell::new(DraftJournal::default())),
             controls,
             rich_paste_events,
+            _drop_events,
+            drop_targets,
             rich_copy_events,
             prepared_copy: None,
             rich_origin: None,
@@ -942,6 +1059,8 @@ impl Updates {
             scheduled_edit: None,
             reaction_search,
             reaction_picker: None,
+            reaction_people: None,
+            reaction_people_leave: None,
             reaction_hover: None,
             reaction_leave: None,
             reaction_category: None,
@@ -1055,6 +1174,7 @@ impl Updates {
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.readers.take().is_some()
+            || self.reaction_people.take().is_some()
             || self.reaction_picker.take().is_some()
             || self.reaction_hover.take().is_some()
         {
@@ -1167,6 +1287,7 @@ impl Updates {
         self.rich_origin = None;
         self.readers = None;
         self.reaction_picker = None;
+        self.reaction_people = None;
         self.reaction_hover = None;
         self.seen.clear();
         self.picking = false;
@@ -2337,7 +2458,7 @@ impl Updates {
             });
             return;
         }
-        if self.format_document_selection(kind.clone(), window, cx) {
+        if self.format_document_selection(Some(kind.clone()), window, cx) {
             return;
         }
         if self.drafts.get(&self.editor).and_then(|draft| draft.document.as_ref())
@@ -2780,6 +2901,25 @@ impl Updates {
         cx.notify();
     }
 
+    fn drop_attachments(
+        &mut self,
+        key: &str,
+        files: crate::session::FilePickFuture,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.writing
+            || self.picking
+            || self.pending_rich
+            || !self.can_write()
+            || !self.rich_presentation()
+        {
+            return;
+        }
+        self.activate_composer(key, window, cx);
+        self.accept_pasted_files(files, window, cx);
+    }
+
     fn pick_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.writing || self.picking || !self.can_write() {
             return;
@@ -3020,6 +3160,32 @@ impl Updates {
         self.input.update(cx, |input, cx| input.focus(window, cx));
         self.decorate(cx);
         self.preview_media(window, cx);
+        cx.notify();
+    }
+
+    fn remove_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.writing || !self.can_write() {
+            return;
+        }
+        let Some(range) = self.link_range.take() else {
+            return;
+        };
+        self.active_marks
+            .retain(|mark| !matches!(mark, MarkKind::Link(_)));
+        if !self.format_document_selection(None, window, cx) {
+            if !range.is_empty() {
+                self.remember(Some(range.clone()), cx);
+                let draft = self.drafts.get_mut(&self.editor).unwrap();
+                composer::apply(&mut draft.marks, range.clone(), None);
+                draft.accepted_source = None;
+                draft.accepted_format = None;
+                self.decorate(cx);
+                self.persist(cx);
+            }
+            self.input
+                .update(cx, |input, cx| input.set_selected_range(range, cx));
+        }
+        self.input.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -3328,15 +3494,15 @@ impl Updates {
             .get(key)
             .and_then(|draft| draft.scheduled_at.clone())
             .unwrap_or_default();
-        self.schedule_time.update(cx, |input, cx| {
-            input.set_value(value, window, cx);
-            input.focus(window, cx);
-        });
+        set_schedule_picker(&self.session, &self.schedule_time, &value, window, cx);
         cx.notify();
     }
 
-    fn confirm_schedule_custom(&mut self, key: &str, _window: &mut Window, cx: &mut Context<Self>) {
-        let value = self.schedule_time.read(cx).value().trim().to_owned();
+    fn confirm_schedule_custom(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor != key || self.schedule_custom.as_deref() != Some(key) {
+            return;
+        }
+        let value = schedule_value(&self.session, &self.schedule_time, cx).unwrap_or_default();
         let Some(draft) = self.drafts.get(key) else {
             return;
         };
@@ -3350,13 +3516,9 @@ impl Updates {
         }
         match crate::inbox::instant_millis(&value) {
             Some(instant) if instant > crate::inbox::now_millis() => {
-                if let Some(draft) = self.drafts.get_mut(key) {
-                    draft.scheduled_at = Some(value);
-                }
                 self.schedule_custom = None;
                 self.error = None;
-                self.persist(cx);
-                cx.notify();
+                self.schedule_at(value, window, cx);
             }
             _ => {
                 self.error = Some("Choose a time in the future.".into());
@@ -3642,6 +3804,148 @@ impl Updates {
             .into_any_element()
     }
 
+    fn begin_upload(&mut self, draft: &Draft, cx: &mut Context<Self>) -> Option<Arc<AtomicUsize>> {
+        if draft.attachments.is_empty() {
+            return None;
+        }
+        let percent = Arc::new(AtomicUsize::new(0));
+        let observed = percent.clone();
+        let executor = cx.background_executor().clone();
+        let watch = cx.spawn(async move |owner, cx| {
+            let mut last = 0;
+            while last < 100 {
+                executor.timer(std::time::Duration::from_millis(100)).await;
+                let current = observed.load(Ordering::Acquire);
+                if current != last {
+                    if owner.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                    last = current;
+                }
+            }
+        });
+        self.upload = Some(Upload {
+            percent: percent.clone(),
+            collapsed: false,
+            _watch: watch,
+        });
+        Some(percent)
+    }
+
+    fn cancel_upload(&mut self, cx: &mut Context<Self>) {
+        let Some(upload) = &self.upload else { return };
+        // Once the last bytes leave the client the server can already have
+        // committed. Never tell the author it was cancelled in that case.
+        if upload
+            .percent
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |p| {
+                (p < 100).then_some(usize::MAX)
+            })
+            .is_err()
+        {
+            return;
+        }
+        self.write = None;
+        self.upload = None;
+        self.writing = false;
+        self.error = Some("Upload cancelled. Your draft and files are retained.".into());
+        cx.notify();
+    }
+
+    fn upload_progress(
+        &self,
+        draft: &Draft,
+        upload: &Upload,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let percent = upload.percent.load(Ordering::Acquire).min(100);
+        let status = if percent < 100 { "Uploading" } else { "Saving" };
+        let count = draft.attachments.len();
+        let noun = if count == 1 { "file" } else { "files" };
+        let chevron = if upload.collapsed { "⌃" } else { "⌄" };
+        div()
+            .id("updates-upload")
+            .test_support()
+            .aria_label("File uploads")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded_md()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        Button::new("upload-details")
+                            .ghost()
+                            .small()
+                            .label(format!("{status} {count} {noun} {chevron}"))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(upload) = &mut view.upload {
+                                    upload.collapsed = !upload.collapsed;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("upload-cancel")
+                            .ghost()
+                            .small()
+                            .label("Cancel")
+                            .disabled(percent >= 100)
+                            .on_click(cx.listener(|view, _, _, cx| view.cancel_upload(cx))),
+                    ),
+            )
+            .when(!upload.collapsed, |panel| {
+                panel
+                    .children(draft.attachments.iter().map(|file| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(paperclip(24.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(file.name.clone())
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!(
+                                                "{} KB · {status}…",
+                                                file.size.div_ceil(1024)
+                                            )),
+                                    ),
+                            )
+                    }))
+                    .child(
+                        div()
+                            .id("upload-total")
+                            .test_support()
+                            .aria_label(format!("Total upload progress {percent}%"))
+                            .w_full()
+                            .h(px(4.))
+                            .bg(cx.theme().muted)
+                            .rounded_full()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui_kit::relative(percent as f32 / 100.))
+                                    .bg(gpui_kit::rgb(0x0073ea))
+                                    .rounded_full(),
+                            ),
+                    )
+            })
+            .into_any_element()
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scheduled_edit.is_some() && self.editor == self.scheduled_edit.as_ref().unwrap().key
         {
@@ -3754,7 +4058,7 @@ impl Updates {
                 self.item,
                 self.editor.clone(),
             );
-            let executor = cx.background_executor().clone();
+            let progress = self.begin_upload(&draft, cx);
             self.write = Some(cx.spawn_in(window, async move |owner, cx| {
                 for attachment in &draft.attachments {
                     let bytes = match attachment
@@ -3774,6 +4078,7 @@ impl Updates {
                             let _ = owner.update_in(cx, |view, _, cx| {
                                 view.writing = false;
                                 view.write = None;
+                                view.upload = None;
                                 if let Some(file) = view.drafts.get_mut(&key).and_then(|draft| {
                                     draft
                                         .attachments
@@ -3796,10 +4101,11 @@ impl Updates {
                     });
                 }
                 let result =
-                    crate::session::schedule_post(&session, board, item, input, &executor).await;
+                    crate::session::schedule_post(&session, board, item, input, progress).await;
                 let _ = owner.update_in(cx, |view, window, cx| {
                     view.writing = false;
                     view.write = None;
+                    view.upload = None;
                     match result {
                         Ok(_) => {
                             if view.drafts.get(&key).is_some_and(|current| {
@@ -3872,7 +4178,7 @@ impl Updates {
             self.item,
             self.editor.clone(),
         );
-        let executor = cx.background_executor().clone();
+        let progress = self.begin_upload(&draft, cx);
         self.write = Some(cx.spawn_in(window, async move |owner, cx| {
             for attachment in &draft.attachments {
                 let bytes = match attachment.selected.as_ref().expect("checked selection").read().await {
@@ -3881,6 +4187,7 @@ impl Updates {
                         let _ = owner.update_in(cx, |view, _, cx| {
                             view.writing = false;
                             view.write = None;
+                            view.upload = None;
                             if let Some(file)=view.drafts.get_mut(&key).and_then(|draft|draft.attachments.iter_mut().find(|file|file.id==attachment.id)) {
                                 file.selected=None;
                             }
@@ -3893,10 +4200,11 @@ impl Updates {
                 };
                 input.attachments.push(PostAttachment {id:attachment.id,name:attachment.name.clone(),content:bytes});
             }
-            let result = crate::session::save_post(&session, board, item, input, &executor).await;
+            let result = crate::session::save_post(&session, board, item, input, progress).await;
             let _ = owner.update_in(cx, |view, window, cx| {
                 view.writing = false;
                 view.write = None;
+                view.upload = None;
                 match result {
                     Ok(page) => {
                         view.reset_reply_pages();
@@ -3953,6 +4261,7 @@ impl Updates {
             return;
         }
         self.reaction_picker = None;
+        self.reaction_people = None;
         self.reaction_hover = None;
         let input = ChangePost {
             id,
@@ -5142,7 +5451,10 @@ impl Updates {
             "Schedule update"
         };
         div()
-            .id(Self::composer_control_id("updates-schedule-custom-panel", key))
+            .id(Self::composer_control_id(
+                "updates-schedule-custom-panel",
+                key,
+            ))
             .test_support()
             .flex()
             .flex_col()
@@ -5151,16 +5463,23 @@ impl Updates {
             .pb(px(10.))
             .child(div().text_size(px(12.)).child("Send at"))
             .child(
-                Input::new(&self.schedule_time)
+                div()
                     .id(Self::composer_control_id("updates-schedule-time", key))
+                    .test_support()
                     .aria_label("Scheduled date and time")
-                    .h(px(34.)),
+                    .child(
+                        DatePicker::new(&self.schedule_time)
+                            .placeholder("Select date and time")
+                            .disabled(disabled)
+                            .w_full()
+                            .when(!self.desktop, |picker| picker.large()),
+                    ),
             )
             .child(
                 div()
                     .text_size(px(12.))
                     .text_color(cx.theme().muted_foreground)
-                    .child("Enter a future time in your device's time zone as RFC3339, for example 2026-12-20T09:00:00Z."),
+                    .child("Enter a future date and time in your device’s time zone."),
             )
             .child(
                 div()
@@ -5170,7 +5489,8 @@ impl Updates {
                         Button::new(Self::composer_control_id("updates-schedule-confirm", key))
                             .label(label)
                             .disabled(
-                                disabled || self.schedule_time.read(cx).value().trim().is_empty(),
+                                disabled
+                                    || self.schedule_time.read(cx).date_time().start().is_none(),
                             )
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.confirm_schedule_custom(&key_owned, window, cx)
@@ -5290,6 +5610,7 @@ impl Updates {
     #[inline(never)]
     fn composer_surface(
         &self,
+        key: &str,
         id: SharedString,
         rich: bool,
         root: bool,
@@ -5299,13 +5620,41 @@ impl Updates {
         children: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        div()
+        let surface = div()
             .id(id)
             .test_support()
             .flex()
             .flex_col()
             .w_full()
             .when_some(focus, |surface, focus| surface.track_focus(&focus))
+            .when(rich && self._drop_events.is_some(), |surface| {
+                let key = key.to_owned();
+                let targets = self.drop_targets.clone();
+                surface.relative().child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            targets
+                                .borrow_mut()
+                                .insert(key, bounds.intersect(&window.content_mask().bounds));
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            });
+        #[cfg(target_os = "windows")]
+        let surface = surface.when(rich, |surface| {
+            let key = key.to_owned();
+            surface.on_drop(cx.listener(
+                move |view, files: &gpui_kit::ExternalPaths, window, cx| {
+                    let selected =
+                        crate::session::native_selected_files(files.paths().to_vec(), cx);
+                    view.drop_attachments(&key, selected, window, cx);
+                },
+            ))
+        });
+        surface
             .when(rich, |surface| {
                 surface
                     .p_0()
@@ -5652,6 +6001,13 @@ impl Updates {
                     .on_click(cx.listener(|view, _, window, cx| view.insert_link(window, cx))),
             )
             .child(
+                Button::new("updates-link-remove")
+                    .small()
+                    .label("Remove link")
+                    .disabled(disabled)
+                    .on_click(cx.listener(|view, _, window, cx| view.remove_link(window, cx))),
+            )
+            .child(
                 Button::new("updates-link-cancel")
                     .small()
                     .ghost()
@@ -5890,10 +6246,20 @@ impl Updates {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let button = self.composer_toolbar_button(key, id, label, title, disabled, cx);
+        let selected = self
+            .drafts
+            .get(key)
+            .and_then(|draft| draft.document.as_ref())
+            .is_some_and(|document| document.structure_active(command));
+        // The mobile theme uses the toolbar surface for selected ghost
+        // buttons too, so give active formatting its own contrasting fill.
+        let button = if selected { button.primary() } else { button };
         let generation = self.drafts.get(key).map(|draft| draft.id);
         let key = key.to_owned();
         button
             .tooltip(title)
+            .selected(selected)
+            .when(command != "line", |button| button.toggled(selected))
             .on_click(cx.listener(move |view, _, window, cx| {
                 if !view.activate_rendered_composer(&key, generation, window, cx) {
                     return;
@@ -5934,11 +6300,13 @@ impl Updates {
                     })
             });
         let button = self.composer_toolbar_button(key, id, label, title, disabled, cx);
+        let button = if selected { button.primary() } else { button };
         let generation = self.drafts.get(key).map(|draft| draft.id);
         let key = key.to_owned();
         button
             .tooltip(title)
             .selected(selected)
+            .toggled(selected)
             .on_click(cx.listener(move |view, _, window, cx| {
                 if !view.activate_rendered_composer(&key, generation, window, cx) {
                     return;
@@ -6012,6 +6380,7 @@ impl Updates {
                 _ => None,
             })
             .unwrap_or_default();
+        let alignment = alignment.replace(' ', "");
         let label = if alignment.contains("text-align:center") {
             "Center"
         } else if alignment.contains("text-align:right") {
@@ -6064,9 +6433,22 @@ impl Updates {
                 if !view.activate_command(&key, generation, "updates-format-link", window, cx) {
                     return;
                 }
-                view.link_range = Some(view.input.read(cx).selected_range());
+                let mut range = view.input.read(cx).selected_range();
+                let mut url = String::new();
+                for mark in &view.drafts[&key].marks {
+                    if let MarkKind::Link(href) = &mark.kind {
+                        if mark.start <= range.start && range.start < mark.end {
+                            url = href.clone();
+                            if range.is_empty() {
+                                range = mark.start..mark.end;
+                            }
+                            break;
+                        }
+                    }
+                }
+                view.link_range = Some(range);
                 view.link.update(cx, |input, cx| {
-                    input.set_value("", window, cx);
+                    input.set_value(url, window, cx);
                     input.focus(window, cx);
                 });
                 cx.notify();
@@ -6566,7 +6948,11 @@ impl Updates {
                 children.push(self.composer_recovery(key, draft, disabled, cx));
             }
         }
+        if active && let (Some(upload), Some(draft)) = (&self.upload, draft) {
+            children.push(self.upload_progress(draft, upload, cx));
+        }
         self.composer_surface(
+            key,
             Self::composer_control_id("updates-composer", key),
             rich,
             matches!(key, "new" | "rich-new"),
@@ -6806,7 +7192,7 @@ impl Updates {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(self.reaction_chips(post, cx))
+                    .child(self.reaction_chips(post, window, cx))
                     .child(self.seen_trigger(id, cx)),
             )
             .when(self.readers == Some(id), |card| {
@@ -6839,8 +7225,10 @@ impl Updates {
                                 .id(SharedString::from(format!("like-trigger-{id}")))
                                 .relative()
                                 .when(self.rich_presentation() && !disabled, |el| {
-                                    el.on_hover(cx.listener(move |view, over, _, cx| {
-                                        view.hover_reactions(id, *over, cx)
+                                    el.on_hover(cx.listener(move |view, over: &bool, w, cx| {
+                                        if !w.last_input_was_touch() {
+                                            view.hover_reactions(id, *over, cx)
+                                        }
                                     }))
                                     .when(
                                         self.reaction_hover == Some(id)
@@ -6854,20 +7242,28 @@ impl Updates {
                                         .label("Like")
                                         .selected(selected)
                                         .disabled(disabled)
-                                        .on_click(cx.listener(move |view, _, window, cx| {
-                                            if !view.rich_presentation() {
-                                                view.toggle_reactions(id, window, cx);
-                                            } else {
-                                                view.change(
-                                                    id,
-                                                    PostAction::React,
-                                                    !selected,
-                                                    Some("like".into()),
-                                                    window,
-                                                    cx,
-                                                )
-                                            }
-                                        })),
+                                        .on_click(cx.listener(
+                                            move |view,
+                                                  event: &gpui_kit::ClickEvent,
+                                                  window,
+                                                  cx| {
+                                                if !view.desktop
+                                                    || event.is_keyboard()
+                                                    || window.last_input_was_touch()
+                                                {
+                                                    view.toggle_reactions(id, window, cx);
+                                                } else {
+                                                    view.change(
+                                                        id,
+                                                        PostAction::React,
+                                                        !selected,
+                                                        Some("like".into()),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                }
+                                            },
+                                        )),
                                 ),
                         )
                     })
@@ -6883,6 +7279,25 @@ impl Updates {
                                     view.scroll.set_offset(Default::default());
                                 }
                                 view.open_editor(None, Some(root), window, cx);
+                                if is_reply
+                                    && view.rich_presentation()
+                                    && !view.drafts[&view.editor].retained()
+                                {
+                                    let author = reply_post.author_id.to_string();
+                                    if let Some(person) = view.page.as_ref().and_then(|page| {
+                                        page.mention_targets
+                                            .iter()
+                                            .find(|target| {
+                                                target.id == author
+                                                    && target.can_mention
+                                                    && target.kind == "person"
+                                            })
+                                            .cloned()
+                                    }) {
+                                        view.mention_query = Some((0, String::new()));
+                                        view.choose_mention(person, window, cx);
+                                    }
+                                }
                             })),
                     ),
             );
@@ -6963,6 +7378,7 @@ impl Updates {
 
 impl Render for Updates {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drop_targets.borrow_mut().clear();
         self.block_geometries.clear();
         let mut feed = div().flex().flex_col().gap_4().min_w_0().w_full();
         if self.linked_post.is_some() {
@@ -9247,6 +9663,45 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn dropped_attachment_cancel_retains_the_rich_draft(cx: &mut TestAppContext) {
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                let file = crate::session::SelectedFile::new("order.csv".into(), 24, || {
+                    Box::pin(std::future::pending())
+                });
+                view.drop_attachments(
+                    "new",
+                    Box::pin(async move { Ok(Some(vec![file])) }),
+                    window,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            let progress = updates.update(cx, |view, cx| {
+                assert_eq!(view.drafts["new"].attachments.len(), 1);
+                view.submit(window, cx);
+                view.upload.as_ref().unwrap().percent.clone()
+            });
+            progress.store(40, Ordering::Release);
+            window.render_frame(cx);
+            assert!(window.find("upload-cancel").visible());
+            window.click("upload-cancel", cx);
+            assert_eq!(progress.load(Ordering::Acquire), usize::MAX);
+            assert!(!updates.read(cx).writing);
+            assert!(
+                updates.read(cx).drafts["new"].attachments[0]
+                    .selected
+                    .is_some()
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn rich_editor_attachment_is_inserted_at_caret_resized_removed_and_restored_by_undo(
         cx: &mut TestAppContext,
     ) {
@@ -10842,11 +11297,16 @@ mod tests {
             window.render_frame(cx);
             window.click("updates-schedule-custom", cx);
             window.render_frame(cx);
-            window.click(
-                Updates::composer_control_id("updates-schedule-time", key),
-                cx,
+            assert!(
+                window
+                    .find(Updates::composer_control_id("updates-schedule-time", key))
+                    .visible()
             );
-            window.input(value, cx);
+            let picker = updates.read(cx).schedule_time.clone();
+            picker.update(cx, |input, cx| {
+                input.set_date_time(DateTime::Single(value.parse().ok()), window, cx)
+            });
+            window.render_frame(cx);
             window.click(
                 Updates::composer_control_id("updates-schedule-confirm", key),
                 cx,
@@ -10854,7 +11314,6 @@ mod tests {
             window.render_frame(cx);
         })
         .unwrap();
-        let _ = updates;
     }
 
     #[gpui_kit::test]
@@ -10970,19 +11429,7 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
-        open_custom_schedule(cx, window, &updates, &key, "2099-05-06T07:08:09Z");
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            assert_eq!(
-                window
-                    .find(Updates::composer_control_id("updates-submit", &key))
-                    .label(),
-                Some("Schedule reply")
-            );
-            assert!(window.try_find("updates-scheduled-notice").is_none());
-            window.click(Updates::composer_control_id("updates-submit", &key), cx);
-        })
-        .unwrap();
+        open_custom_schedule(cx, window, &updates, &key, "2099-05-06T07:08:00");
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -10992,7 +11439,7 @@ mod tests {
             assert_eq!(input.id, draft_id);
             assert_eq!(input.parent_id, Some(root));
             assert_eq!(input.expected_revision, 4);
-            assert_eq!(input.scheduled_at, "2099-05-06T07:08:09Z");
+            assert_eq!(input.scheduled_at, "2099-05-06T07:08:00Z");
             assert_eq!(input.format, "editor");
             assert!(input.html.contains("Reply plan"));
             drop(inputs);
@@ -11005,12 +11452,41 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn scheduled_local_picker_chooses_the_earlier_overlap_and_advances_across_gaps() {
+        let parse = |raw| crate::inbox::instant_millis(raw).unwrap();
+        let spring = parse("2027-03-14T07:00:00Z");
+        let autumn = parse("2027-11-07T06:00:00Z");
+        let session = Session::unavailable().with_local_offset_at(move |instant| {
+            Some(if (spring..autumn).contains(&instant) {
+                -240
+            } else {
+                -300
+            })
+        });
+        assert_eq!(
+            scheduled_utc(&session, parse("2027-03-14T02:30:00Z")),
+            "2027-03-14T07:30:00Z"
+        );
+        assert_eq!(
+            scheduled_utc(&session, parse("2027-11-07T01:30:00Z")),
+            "2027-11-07T05:30:00Z"
+        );
+    }
+
     #[gpui_kit::test]
     fn scheduled_composer_custom_time_validates_and_send_now_clears_scheduled_mode(
         cx: &mut TestAppContext,
     ) {
         let transport = ScheduleTransport::new();
-        let (window, updates) = visit_with_session(cx, Session::new(transport.clone()));
+        transport
+            .results
+            .borrow_mut()
+            .push_back(Err(EditError::Transport));
+        let (window, updates) = visit_with_session(
+            cx,
+            Session::new(transport.clone()).with_local_offset(|| Some(600)),
+        );
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             window.click("input-state", cx);
@@ -11024,19 +11500,19 @@ mod tests {
             window.render_frame(cx);
             window.click("updates-schedule-custom", cx);
             window.render_frame(cx);
-            window.click("updates-schedule-time", cx);
-            window.input("not-a-time", cx);
-            window.click("updates-schedule-confirm", cx);
-            window.render_frame(cx);
-            assert_eq!(
-                window.find("updates-error").label(),
-                Some("Choose a time in the future.")
-            );
+            assert!(window.find("updates-schedule-time").visible());
+            let picker = updates.read(cx).schedule_time.clone();
+            assert!(picker.read(cx).date_time().start().is_none());
             assert_eq!(window.find("updates-submit").label(), Some("Update"));
             assert!(updates.read(cx).schedule_custom.is_some());
-            window.click("updates-schedule-time", cx);
-            window.press("secondary-a", cx);
-            window.input("2000-01-01T00:00:00Z", cx);
+            picker.update(cx, |input, cx| {
+                input.set_date_time(
+                    DateTime::Single("2000-01-01T00:00:00".parse().ok()),
+                    window,
+                    cx,
+                )
+            });
+            window.render_frame(cx);
             window.click("updates-schedule-confirm", cx);
             window.render_frame(cx);
             assert_eq!(
@@ -11044,22 +11520,34 @@ mod tests {
                 Some("Choose a time in the future.")
             );
             assert_eq!(window.find("updates-submit").label(), Some("Update"));
-            window.click("updates-schedule-time", cx);
-            window.press("secondary-a", cx);
-            window.input("2099-03-04T05:06:07Z", cx);
+            picker.update(cx, |input, cx| {
+                input.set_date_time(
+                    DateTime::Single("2099-03-04T05:06:00".parse().ok()),
+                    window,
+                    cx,
+                )
+            });
+            window.render_frame(cx);
             window.click("updates-schedule-confirm", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(
                 window.find("updates-submit").label(),
                 Some("Schedule update")
             );
             assert!(window.find("updates-scheduled-at").visible());
-            assert!(transport.scheduled.borrow().is_empty());
+            assert_eq!(
+                transport.scheduled.borrow()[0].scheduled_at,
+                "2099-03-03T19:06:00Z"
+            );
             window.click("updates-schedule-change", cx);
             window.render_frame(cx);
             assert_eq!(
-                window.find("updates-schedule-time").value(),
-                Some("2099-03-04T05:06:07Z")
+                updates.read(cx).schedule_time.read(cx).date_time(),
+                DateTime::Single("2099-03-04T05:06:00".parse().ok())
             );
             window.click("updates-schedule-cancel", cx);
             window.render_frame(cx);
@@ -11072,7 +11560,7 @@ mod tests {
             assert_eq!(window.find("updates-submit").label(), Some("Update"));
             assert!(window.try_find("updates-scheduled-at").is_none());
             assert_eq!(updates.read(cx).drafts["new"].body, "Custom plan");
-            assert!(transport.scheduled.borrow().is_empty());
+            assert_eq!(transport.scheduled.borrow().len(), 1);
         })
         .unwrap();
     }
@@ -11092,12 +11580,7 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
-        open_custom_schedule(cx, window, &updates, "new", "2099-06-07T08:09:10Z");
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("updates-submit", cx);
-        })
-        .unwrap();
+        open_custom_schedule(cx, window, &updates, "new", "2099-06-07T08:09:00");
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -11112,7 +11595,7 @@ mod tests {
             assert_eq!(state.drafts["new"].body, "Keep me");
             assert_eq!(
                 state.drafts["new"].scheduled_at.as_deref(),
-                Some("2099-06-07T08:09:10Z")
+                Some("2099-06-07T08:09:00Z")
             );
             assert_eq!(
                 window.find("updates-submit").label(),
@@ -11179,6 +11662,97 @@ mod tests {
             assert_eq!(state.drafts["new"].body, "Two files");
             assert_eq!(state.drafts["new"].attachments.len(), 2);
             assert!(state.drafts["new"].scheduled_at.is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn nested_reply_mentions_author_once_and_preserves_draft(cx: &mut TestAppContext) {
+        let (window, updates) = visit(cx);
+        use_tall_reply_window(cx, window);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                let page = view.page.as_mut().unwrap();
+                page.posts = vec![reply_root(1), reply_post(52, Some(REPLY_ROOT), 1)];
+                page.total_count = 1;
+                cx.notify();
+            });
+            for _ in 0..2 {
+                window.render_frame(cx);
+                window.click(format!("update-reply-{}", Uuid::from_u128(52)), cx);
+                let view = updates.read(cx);
+                let draft = &view.drafts[&view.editor];
+                assert_eq!(draft.parent_id, Some(Uuid::from_u128(REPLY_ROOT)));
+                assert_eq!(draft.body, "@Alice ");
+                assert_eq!(draft.mentions.len(), 1);
+                assert_eq!(draft.mentions[0].id, Uuid::from_u128(3).to_string());
+            }
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rich_link_prefills_and_removes_at_caret_without_losing_bold(cx: &mut TestAppContext) {
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.open_editor(None, None, window, cx);
+                let draft = view.drafts.get_mut("new").unwrap();
+                draft.body = "rust".into();
+                for kind in [MarkKind::Bold, MarkKind::Link("https://example.org".into())] {
+                    draft.marks.push(Mark {
+                        start: 0,
+                        end: 4,
+                        kind,
+                    });
+                }
+                view.sync_input(window, cx);
+                view.input
+                    .update(cx, |input, cx| input.set_selected_range(2..2, cx));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("updates-format-link", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                updates.read(cx).link.read(cx).value().as_ref(),
+                "https://example.org"
+            );
+            window.click("updates-link-remove", cx);
+            let draft = &updates.read(cx).drafts["new"];
+            assert_eq!(draft.marks.len(), 1);
+            assert_eq!(draft.marks[0].kind, MarkKind::Bold);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn read_only_reactions_open_people_without_mutating(cx: &mut TestAppContext) {
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            let id = Uuid::from_u128(REPLY_ROOT);
+            updates.update(cx, |view, cx| {
+                let mut post = reply_root(0);
+                post.reactions
+                    .push(boardcraft_mobile_edit_client::PostReaction {
+                        people: vec!["Alice".into()],
+                        count: 1,
+                        kind: "like".into(),
+                        selected: false,
+                    });
+                let page = view.page.as_mut().unwrap();
+                page.can_write = false;
+                page.posts = vec![post];
+                page.total_count = 1;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click(format!("vote-{id}-like"), cx);
+            window.render_frame(cx);
+            assert!(window.find("close-reaction-people").visible());
+            assert!(!updates.read(cx).writing);
+            window.click("close-reaction-people", cx);
+            assert!(updates.read(cx).reaction_people.is_none());
         })
         .unwrap();
     }

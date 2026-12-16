@@ -1993,6 +1993,18 @@ impl FilesCell {
             move |_, (), w, _| {
                 // GPUI consumes the long press when it selects a word. Read
                 // its result after dispatch, including the final drag range.
+                let handles = owner.clone();
+                w.on_mouse_event(move |event: &gpui_kit::TouchDragEvent, phase, w, cx| {
+                    if phase.capture()
+                        && matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled)
+                        && gpui_kit::base::TextSelection::touch_selection(w, cx).is_some()
+                    {
+                        let owner = handles.clone();
+                        w.defer(cx, move |w, cx| {
+                            _ = owner.update(cx, |cell, cx| cell.remember_selection(w, cx));
+                        });
+                    }
+                });
                 w.on_mouse_event(move |event: &LongPressEvent, phase, w, cx| {
                     if !phase.capture()
                         || !matches!(event.phase, TouchPhase::Started | TouchPhase::Ended)

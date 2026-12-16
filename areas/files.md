@@ -2,8 +2,8 @@
 id: files
 name: Files and conversations
 order: 13
-percent: 94
-code: crates/boardcraft-ui/src/groups/files.rs, crates/boardcraft-ui/src/groups/files, crates/boardcraft-ui/src/groups.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/groups/map/kanban.rs, crates/boardcraft-ui/src/media.rs, crates/boardcraft-ui/src/item.rs, crates/boardcraft-ui/src/item/activity.rs, crates/boardcraft-ui/src/item/updates.rs, crates/boardcraft-ui/src/item/updates, crates/boardcraft-ui/assets/fonts, crates/boardcraft-ui/src/workspace.rs, crates/boardcraft-ui/src/workspace/chats.rs, crates/boardcraft-ui/src/workspace/desktop.rs, crates/boardcraft-ui/src/navigation.rs, crates/boardcraft-ui/src/tab_bar.rs, crates/boardcraft-ui/src/workspace/tests.rs, crates/boardcraft-ui/src/session.rs, crates/boardcraft-ui/src/session/native.rs, crates/board/src/store/files.rs, crates/board/src/store/conversations.rs, crates/board/src/store/conversations, crates/board/src/store.rs, crates/board/src/automation.rs, crates/board/src/automation/engine.rs, crates/board/migrations, crates/mobile-edit-host/src/files.rs, crates/mobile-edit-host/src/conversations.rs, crates/mobile-edit-host/src/activity.rs, crates/mobile-edit-host/src/graphql.rs, crates/mobile-edit-host/src/graphql_types.rs, crates/mobile-edit-host/src/access.rs, crates/mobile-edit-host/migrations/0014_workspace_chats.sql, crates/mobile-edit-client/src/files.rs, crates/mobile-edit-client/src/conversations.rs, crates/mobile-edit-client/src/activity.rs, crates/mobile-edit-client/src/gql.rs, crates/web/src/board_transport.rs, crates/web/src/binding.rs, crates/web/src/startup.rs, crates/web/src/file_picker.rs, crates/web/src/shell.rs, crates/desktop/src/main.rs, crates/desktop/src/connected.rs, android/Cargo.toml, android/src/lib.rs, android/src/clipboard.rs, android/src/file_picker.rs, crates/boardcraft-ui/assets/files_empty.svg, crates/mobile-edit-host/src/lib.rs, crates/mobile-edit-host/src/web_assets.rs, Cargo.toml, Cargo.lock, android/Cargo.lock, tools/src/web_platform.rs, tools/patches/gpui-pre-wgpu.patch, tools/patches/cosmic-text.patch, android/AndroidManifest.xml, android/res/xml/boardcraft_file_paths.xml, android/res/raw/noto_color_emoji_license.txt, android/src/file_opener.rs, tools/android/src/package.rs
+percent: 100
+code: crates/boardcraft-ui/src/groups/files.rs, crates/boardcraft-ui/src/groups/files, crates/boardcraft-ui/src/groups.rs, crates/boardcraft-ui/src/groups/map.rs, crates/boardcraft-ui/src/groups/map/kanban.rs, crates/boardcraft-ui/src/media.rs, crates/boardcraft-ui/src/item.rs, crates/boardcraft-ui/src/item/activity.rs, crates/boardcraft-ui/src/item/scheduled.rs, crates/boardcraft-ui/src/item/updates.rs, crates/boardcraft-ui/src/item/updates, crates/boardcraft-ui/assets/fonts, crates/boardcraft-ui/src/workspace.rs, crates/boardcraft-ui/src/workspace/chats.rs, crates/boardcraft-ui/src/workspace/desktop.rs, crates/boardcraft-ui/src/navigation.rs, crates/boardcraft-ui/src/tab_bar.rs, crates/boardcraft-ui/src/workspace/tests.rs, crates/boardcraft-ui/src/session.rs, crates/boardcraft-ui/src/session/native.rs, crates/board/src/store/files.rs, crates/board/src/store/conversations.rs, crates/board/src/store/conversations, crates/board/src/store.rs, crates/board/src/automation.rs, crates/board/src/automation/engine.rs, crates/board/migrations, crates/mobile-edit-host/src/files.rs, crates/mobile-edit-host/src/conversations.rs, crates/mobile-edit-host/src/conversations/mail.rs, crates/mobile-edit-host/src/realtime.rs, crates/mobile-edit-host/Cargo.toml, crates/mobile-edit-host/src/activity.rs, crates/mobile-edit-host/src/graphql.rs, crates/mobile-edit-host/src/graphql_types.rs, crates/mobile-edit-host/src/access.rs, crates/mobile-edit-host/migrations/0014_workspace_chats.sql, crates/mobile-edit-client/src/files.rs, crates/mobile-edit-client/src/conversations.rs, crates/mobile-edit-client/src/activity.rs, crates/mobile-edit-client/src/gql.rs, crates/web/src/board_transport.rs, crates/web/src/binding.rs, crates/web/src/startup.rs, crates/web/src/file_picker.rs, crates/web/src/shell.rs, crates/desktop/src/main.rs, crates/desktop/src/connected.rs, android/Cargo.toml, android/src/lib.rs, android/src/clipboard.rs, android/src/file_picker.rs, crates/boardcraft-ui/assets/files_empty.svg, crates/mobile-edit-host/src/lib.rs, crates/mobile-edit-host/src/web_assets.rs, Cargo.toml, Cargo.lock, android/Cargo.lock, tools/src/web_platform.rs, tools/patches/gpui-pre-wgpu.patch, tools/patches/cosmic-text.patch, android/AndroidManifest.xml, android/res/xml/boardcraft_file_paths.xml, android/res/raw/noto_color_emoji_license.txt, android/src/file_opener.rs, tools/android/src/package.rs
 ---
 # Files and conversations
 
@@ -12,7 +12,8 @@ Attachments, previews, comments and chat. Files are stored once, previewed safel
 ## Owner-defined 100% target (2026-12-16)
 
 - Complete and verify the rich composer, mentions, reactions, Android shared-link reopening and multi-cell touch selection and copying.
-- Wire inbound email through to the intended conversation and verify locally. Display the required MX records. Only opening the port and publishing those records should remain. Live hosting, public DNS and live delivery tests are waived.
+- Include file drag and drop, upload progress and cancellation, local date and time selection and active structural formatting controls.
+- Wire inbound email through to the intended conversation and verify locally. The Owner requested the receiving IP address only and waived MX display. Public port access, DNS publication, live hosting and live delivery tests are outside the local check.
 - Exclude PDF printing, precise PDF destination positioning and zoom, LiteDB previews, additional media codecs and AI assistant integration. Keep existing PDF page navigation and codec support.
 
 This scope supersedes older gap lists below.
@@ -21,11 +22,18 @@ This scope supersedes older gap lists below.
 
 - [x] Upload and attach a file to an item
 - [x] Preview image, text, CSV and PDF
-- [~] Comment and reply on an item: core updates, inline formatting, account mentions and atomic attachments connected; full rich authoring remains
-- [~] Open a workspace chat, search and reopen a shared link. Windows/browser live delivery and Viewer read-only behavior were verified. Docker Android lists, filters and opens Review. Web-to-Android delivery and Android-to-web deletion passed. Android Chrome 113 received the link but showed a blank page on retry.
+- [x] Compose and reply with rich formatting, people and team mentions, attachments, reactions and local scheduling
+- [x] Drop files, monitor upload progress and cancel without losing the draft
+- [x] Search workspace chats and reopen a shared conversation through Android VIEW or a pasted link
+- [x] Select and copy text across CSV cells and rows using touch handles
+- [x] Receive local email as an item update on a Main board in an open workspace
 - [x] Delete an attachment with its record
 
 ## Notes
+
+2026-12-16 — **94% → 100% under the Owner-defined target.** Verified the shared composer and attachments on the persistent Mail verification board with the integrated browser, Docker Windows release and Docker Android. Android reopened Review by native intent and pasted link and copied a six-line range across CSV rows. The local host delivered three distinct email updates and suppressed a duplicate. The receiving IP is shown for the tested IP-literal address. [Evidence, exclusions and operational limits](../docs/workflows.md#2026-12-16--rich-authoring-and-incoming-mail).
+
+### Earlier checkpoints
 
 2026-12-16 — **94% retained.** Scheduled rich text editing, preview before publication and chat delivery were observed on local Review. Publication effects passed PostgreSQL checks. Windows, web and Android followed an internal PDF link to page 2. Android clipboard previews confirmed selected Markdown and CSV text. The full reaction list has focused coverage. The remaining work is listed in the Owner-defined target above. [Evidence and limits](../docs/workflows.md#2026-12-16--scheduled-files-pdf-destinations-and-chat-review).
 

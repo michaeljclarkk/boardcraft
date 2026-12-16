@@ -1517,7 +1517,7 @@ impl Updates {
 
     pub(super) fn format_document_selection(
         &mut self,
-        kind: MarkKind,
+        kind: Option<MarkKind>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1536,7 +1536,7 @@ impl Updates {
         let active = document.active;
         for (id, range) in ranges {
             if let Some((text, mut marks, mentions)) = document.content(id) {
-                super::composer::toggle(&mut marks, range, kind.clone());
+                super::composer::apply(&mut marks, range, kind.clone());
                 document.select(id);
                 document.commit(&text, &marks, &mentions);
             }

@@ -5,16 +5,16 @@ use boardcraft_mobile_edit_client::{EditError, ScheduledPost, ScheduledPostState
 use gpui_kit::component::{
     ActiveTheme, Disableable, WindowExt,
     button::Button,
-    input::{Input, InputState},
+    date_picker::{DatePicker, DatePickerState},
     label::Label,
     spinner::Spinner,
     text::TextView,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, TestSupportExt, Window, div, px,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    TestSupportExt, Window, div, px,
 };
 use uuid::Uuid;
 
@@ -35,7 +35,7 @@ pub(super) struct Scheduled {
     request: Option<Task<()>>,
     action: Option<Task<()>>,
     rescheduling: Option<Uuid>,
-    reschedule_input: Entity<InputState>,
+    reschedule_input: Entity<DatePickerState>,
     reschedule_error: Option<String>,
     _updates_observe: Subscription,
     _updates_events: Subscription,
@@ -50,8 +50,7 @@ impl Scheduled {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let reschedule_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("2026-12-20T09:00:00Z"));
+        let reschedule_input = updates::schedule_picker(&session, window, cx);
         let updates_observe = cx.observe(&updates, |_, _, cx| cx.notify());
         let updates_events = cx.subscribe_in(
             &updates,
@@ -236,17 +235,15 @@ impl Scheduled {
         let Some(post) = self.posts.iter().find(|post| post.id == id) else {
             return;
         };
-        let value = if crate::inbox::instant_millis(&post.scheduled_at).is_some() {
-            post.scheduled_at.clone()
-        } else {
-            String::new()
-        };
         self.rescheduling = Some(id);
         self.reschedule_error = None;
-        self.reschedule_input.update(cx, |input, cx| {
-            input.set_value(value, window, cx);
-            input.focus(window, cx);
-        });
+        updates::set_schedule_picker(
+            &self.session,
+            &self.reschedule_input,
+            &post.scheduled_at,
+            window,
+            cx,
+        );
         cx.notify();
     }
 
@@ -261,10 +258,10 @@ impl Scheduled {
             return;
         };
         let revision = post.revision;
-        let value = self.reschedule_input.read(cx).value().trim().to_owned();
+        let value =
+            updates::schedule_value(&self.session, &self.reschedule_input, cx).unwrap_or_default();
         let Some(instant) = crate::inbox::instant_millis(&value) else {
-            self.reschedule_error =
-                Some("Enter a future time as RFC3339, for example 2026-12-20T09:00:00Z.".into());
+            self.reschedule_error = Some("Choose a valid date and time.".into());
             cx.notify();
             return;
         };
@@ -327,7 +324,9 @@ impl Scheduled {
     fn reschedule_panel(&self, post: &ScheduledPost, cx: &mut Context<Self>) -> AnyElement {
         let id = post.id;
         div()
-            .id(SharedString::from(format!("scheduled-reschedule-panel-{id}")))
+            .id(SharedString::from(format!(
+                "scheduled-reschedule-panel-{id}"
+            )))
             .test_support()
             .flex()
             .flex_col()
@@ -344,18 +343,26 @@ impl Scheduled {
                         "Reschedule update"
                     }),
             )
-            .child(Label::new("Send at (RFC3339)"))
+            .child(Label::new("Send at"))
             .child(
-                Input::new(&self.reschedule_input)
-                    .id(SharedString::from(format!("scheduled-reschedule-input-{id}")))
+                div()
+                    .id(SharedString::from(format!(
+                        "scheduled-reschedule-input-{id}"
+                    )))
+                    .test_support()
                     .aria_label("Reschedule date and time")
-                    .h(px(35.)),
+                    .child(
+                        DatePicker::new(&self.reschedule_input)
+                            .w_full()
+                            .placeholder("Select date and time")
+                            .disabled(self.busy),
+                    ),
             )
             .child(
                 div()
                     .text_size(px(12.))
                     .text_color(cx.theme().muted_foreground)
-                    .child("Enter a time in the future as RFC3339 with its zone, for example 2026-12-20T09:00:00Z. Times are shown in your device's time zone."),
+                    .child("Enter a future date and time in your device’s time zone."),
             )
             .when_some(self.reschedule_error.clone(), |panel, error| {
                 panel.child(
@@ -378,13 +385,12 @@ impl Scheduled {
                         )))
                         .label("Schedule")
                         .disabled(
-                            self.busy || self.reschedule_input.read(cx).value().trim().is_empty(),
+                            self.busy
+                                || self.reschedule_input.read(cx).date_time().start().is_none(),
                         )
-                        .on_click(
-                            cx.listener(move |view, _, window, cx| {
-                                view.submit_reschedule(id, window, cx)
-                            }),
-                        ),
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| view.submit_reschedule(id, window, cx),
+                        )),
                     )
                     .child(
                         Button::new(SharedString::from(format!(
@@ -734,7 +740,7 @@ mod tests {
         ScheduledPostPage,
     };
     use gpui_kit::{
-        AnyWindowHandle, Bounds, TestAppContext, WindowBounds, WindowOptions, size,
+        AnyWindowHandle, AppContext, Bounds, TestAppContext, WindowBounds, WindowOptions, size,
         test::TestWindowExt,
     };
     use std::cell::{Cell, RefCell};
@@ -1380,7 +1386,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn scheduled_reschedule_requires_a_future_rfc3339_time_and_retries(cx: &mut TestAppContext) {
+    fn scheduled_reschedule_requires_a_future_local_time_and_retries(cx: &mut TestAppContext) {
         let transport = Transport::new();
         let mut failed = post(10, None, ScheduledPostState::Failed);
         failed.error = Some("Delivery failed".into());
@@ -1410,30 +1416,26 @@ mod tests {
                     ))
                     .visible()
             );
-            window.click(
-                format!("scheduled-reschedule-input-{}", Uuid::from_u128(10)),
-                cx,
-            );
-            window.press("secondary-a", cx);
-            window.input("soon", cx);
-            window.click(
-                format!("scheduled-reschedule-submit-{}", Uuid::from_u128(10)),
-                cx,
-            );
-            window.render_frame(cx);
             assert!(
                 window
-                    .find("scheduled-reschedule-error")
-                    .label()
-                    .unwrap()
-                    .contains("RFC3339")
+                    .find(format!(
+                        "scheduled-reschedule-input-{}",
+                        Uuid::from_u128(10)
+                    ))
+                    .visible()
             );
-            window.click(
-                format!("scheduled-reschedule-input-{}", Uuid::from_u128(10)),
-                cx,
-            );
-            window.press("secondary-a", cx);
-            window.input("2000-01-01T00:00:00Z", cx);
+            let picker = view.read(cx).reschedule_input.clone();
+            assert!(picker.read(cx).date_time().start().is_some());
+            picker.update(cx, |state, cx| {
+                state.set_date_time(
+                    gpui_kit::component::date_picker::DateTime::Single(
+                        "2000-01-01T00:00:00".parse().ok(),
+                    ),
+                    window,
+                    cx,
+                )
+            });
+            window.render_frame(cx);
             window.click(
                 format!("scheduled-reschedule-submit-{}", Uuid::from_u128(10)),
                 cx,
@@ -1444,12 +1446,16 @@ mod tests {
                 Some("Choose a time in the future.")
             );
             assert!(transport.actions.borrow().is_empty());
-            window.click(
-                format!("scheduled-reschedule-input-{}", Uuid::from_u128(10)),
-                cx,
-            );
-            window.press("secondary-a", cx);
-            window.input("2099-02-03T04:05:06Z", cx);
+            picker.update(cx, |state, cx| {
+                state.set_date_time(
+                    gpui_kit::component::date_picker::DateTime::Single(
+                        "2099-02-03T04:05:00".parse().ok(),
+                    ),
+                    window,
+                    cx,
+                )
+            });
+            window.render_frame(cx);
             window.click(
                 format!("scheduled-reschedule-submit-{}", Uuid::from_u128(10)),
                 cx,
@@ -1464,7 +1470,7 @@ mod tests {
                 &[Action::Retry(
                     Uuid::from_u128(10),
                     1,
-                    "2099-02-03T04:05:06Z".into()
+                    "2099-02-03T04:05:00Z".into()
                 )]
             );
             assert_eq!(&*transport.reads.borrow(), &[0, 0]);

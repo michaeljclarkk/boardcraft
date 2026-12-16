@@ -324,7 +324,15 @@ impl Render for ShareLink {
                         Button::new(if self.chat { "chat-share-open" } else { "item-share-open" })
                             .ghost()
                             .label("Open in new tab")
-                            .on_click(cx.listener(|view, _, _, cx| view.session.open_external_url(&view.address, crate::session::ExternalUrlTarget::NewWindow, cx))),
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                if view.chat && view.session.has_external_url_launcher() {
+                                    let launch = view.session.launch_external_url(view.address.clone());
+                                    window.close_dialog(cx);
+                                    cx.spawn(async move |_, _| { let _ = launch.await; }).detach();
+                                } else {
+                                    view.session.open_external_url(&view.address, crate::session::ExternalUrlTarget::NewWindow, cx);
+                                }
+                            })),
                     ),
             )
             .children(self.copied.then(|| {
@@ -393,6 +401,15 @@ impl Render for ItemUpdateEmail {
         if let Some(address) = &self.address {
             let address = address.clone();
             let email = address.clone();
+            let receiver = address
+                .rsplit_once("@[")
+                .and_then(|(_, host)| host.strip_suffix(']'))
+                .and_then(|host| {
+                    host.strip_prefix("ipv6:")
+                        .unwrap_or(host)
+                        .parse::<std::net::IpAddr>()
+                        .ok()
+                });
             body = body
                 .child("Item email address")
                 .child(
@@ -401,6 +418,7 @@ impl Render for ItemUpdateEmail {
                         .aria_label("Item email address")
                         .readonly(true),
                 )
+                .when_some(receiver, |body, ip| body.child(format!("Receiving IP address  {ip}")))
                 .child("Anyone with this address can post an update. Share it privately.")
                 .child(
                     div()

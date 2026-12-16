@@ -32,6 +32,12 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-16 — Files and conversations, rich authoring and incoming mail, 94% → 100% under the Owner-defined scope
+
+Built-in Codex sessions `/root/ui` and `/root/cross` worked concurrently. Compared Tuesday’s Updates, replies and attachments item with the same title in the Owner-approved open Mail verification workspace. The integrated browser saved a numbered update with an admin mention and a CSV. Windows received the rocket reaction, accepted an Explorer drop and canceled a 35 MB upload without posting. Android scheduled a mention, changed a reaction and reopened Review through both link paths. Routing handle drags to the cell under the finger fixed the first build’s single-cell selection. Pasting the result on Android confirmed six lines in order.
+
+Local SMTP with STARTTLS delivered formatted text, plain text and an inline image. Retrying the first delivery created no duplicate. Review stayed closed. The Owner chose IP display only and excluded public delivery, PDF printing and precise positioning, LiteDB, new codecs and AI assistant integration. [Workflow evidence](docs/workflows.md#2026-12-16--rich-authoring-and-incoming-mail).
+
 ### 2026-12-16 — Files and conversations, scheduled files and chat review
 
 Compared Tuesday’s chat directory and conversation with Boardcraft through the integrated browser. Docker Android retained the local account and verified empty and matching workspace searches, incoming web messages, deletion and page 2 of the 30-page PDF. Web previewed a pending attachment, saved the revised post with it intact, reopened it after restart and canceled it. Windows, web and Android followed a named PDF link to page 2. Android system clipboard previews confirmed the selected Markdown and CSV words. Reviewed scheduled editing and publication, connected pre-publication attachment previews, and updated PDF navigation, the reaction catalog and desktop chat layout. Built-in Terra sessions `/root/ui` and `/root/platform` worked concurrently. **94% retained.** [Workflow checks and limits](docs/workflows.md#2026-12-16--scheduled-files-pdf-destinations-and-chat-review).

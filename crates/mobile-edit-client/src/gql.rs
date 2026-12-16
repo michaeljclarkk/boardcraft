@@ -26,6 +26,24 @@ pub struct Call {
     pub variables: Value,
 }
 
+/// Both transports measure the encoded GraphQL body including the attachment.
+pub fn post_upload(path: &str, input: &impl serde::Serialize) -> Result<(Call, String), EditError> {
+    let body = serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?;
+    let call = translate("POST", path, Some(&body))?;
+    drop(body);
+    #[derive(serde::Serialize)]
+    struct Payload<'a> {
+        query: &'a str,
+        variables: &'a Value,
+    }
+    let payload = serde_json::to_string(&Payload {
+        query: &call.document,
+        variables: &call.variables,
+    })
+    .map_err(|_| EditError::InvalidDraft)?;
+    Ok((call, payload))
+}
+
 /// Response metadata the HTTP headers used to carry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Meta {

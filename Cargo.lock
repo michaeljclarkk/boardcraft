@@ -861,16 +861,19 @@ dependencies = [
 name = "boardcraft-mobile-edit-host"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "boardcraft-account",
  "boardcraft-board",
  "boardcraft-jobs",
  "boardcraft-mobile-edit-client",
  "juniper",
  "log",
+ "mail-parser",
  "percent-encoding",
  "postgres",
  "ring",
  "rpassword",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3989,6 +3992,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hashify"
+version = "0.2.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd1246c0e5493286aeb2dde35b1f4eb9c4ce00e628641210a5e553fc001a1f26"
+dependencies = [
+ "indexmap",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "hayro"
 version = "0.7.1"
 source = "git+https://github.com/storytold/craft-libs?rev=9888a585552d872ec94734daf064f96a0a25c41e#9888a585552d872ec94734daf064f96a0a25c41e"
@@ -5074,6 +5089,15 @@ name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
+
+[[package]]
+name = "mail-parser"
+version = "0.11.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ec00bda90c6e645a54506c630c2820cd6b1890cfd2b0a169b50f74b2b8c7c86"
+dependencies = [
+ "hashify",
+]
 
 [[package]]
 name = "malloc_buf"

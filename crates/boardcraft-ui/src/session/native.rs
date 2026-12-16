@@ -1270,6 +1270,15 @@ impl BoardTransport for NativeSessionTransport {
     ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
         self.request(move |c| c.schedule_post(b, i, input))
     }
+    fn schedule_post_with_progress(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        input: boardcraft_mobile_edit_client::SchedulePostInput,
+        progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        self.request(move |c| c.schedule_post_with_progress(b, i, input, progress))
+    }
     fn post_seen(
         &self,
         input: boardcraft_mobile_edit_client::PostSeenRequest,
@@ -1294,6 +1303,15 @@ impl BoardTransport for NativeSessionTransport {
         p: boardcraft_mobile_edit_client::SavePost,
     ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
         self.request(move |c| c.save_post(b, i, &p))
+    }
+    fn save_post_with_progress(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        p: boardcraft_mobile_edit_client::SavePost,
+        progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        self.request(move |c| c.save_post_with_progress(b, i, &p, progress))
     }
     fn change_post(
         &self,

@@ -295,17 +295,20 @@ fn selected_file(file: JsValue) -> Result<SelectedFile, String> {
 }
 
 struct PasteEvents {
+    events: &'static [&'static str],
     window: web_sys::Window,
     callback: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
 }
 
 impl Drop for PasteEvents {
     fn drop(&mut self) {
-        let _ = self.window.remove_event_listener_with_callback_and_bool(
-            "paste",
-            self.callback.as_ref().unchecked_ref(),
-            true,
-        );
+        for event in self.events {
+            let _ = self.window.remove_event_listener_with_callback_and_bool(
+                event,
+                self.callback.as_ref().unchecked_ref(),
+                true,
+            );
+        }
     }
 }
 
@@ -357,5 +360,76 @@ pub(super) fn paste_events(accept: RichPasteCallback) -> Option<Box<dyn std::any
     window
         .add_event_listener_with_callback_and_bool("paste", callback.as_ref().unchecked_ref(), true)
         .ok()?;
-    Some(Box::new(PasteEvents { window, callback }))
+    Some(Box::new(PasteEvents {
+        window,
+        callback,
+        events: &["paste"],
+    }))
+}
+
+pub(super) fn file_drop_events(
+    accept: boardcraft_ui::session::FileDropCallback,
+) -> Option<Box<dyn std::any::Any>> {
+    let window = web_sys::window()?;
+    let callback = wasm_bindgen::closure::Closure::new(move |event: web_sys::Event| {
+        let field = |name: &str| Reflect::get(event.as_ref(), &name.into()).ok();
+        let Some(data) = field("dataTransfer") else {
+            return;
+        };
+        let Ok(types) = Reflect::get(&data, &"types".into()) else {
+            return;
+        };
+        if !Array::from(&types)
+            .iter()
+            .any(|t| t.as_string().as_deref() == Some("Files"))
+        {
+            return;
+        }
+        let Some(x) = field("clientX").and_then(|v| v.as_f64()) else {
+            return;
+        };
+        let Some(y) = field("clientY").and_then(|v| v.as_f64()) else {
+            return;
+        };
+        let files = if event.type_() == "drop" {
+            let Ok(list) = Reflect::get(&data, &"files".into()) else {
+                return;
+            };
+            Some(
+                Array::from(&list)
+                    .iter()
+                    .map(|file| {
+                        selected_file(file).unwrap_or_else(|error| {
+                            SelectedFile::new("Dropped file".into(), 0, move || {
+                                let error = error.clone();
+                                async move { Err(error) }.boxed_local()
+                            })
+                        })
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        if accept(x as f32, y as f32, files) {
+            event.prevent_default();
+            event.stop_immediate_propagation();
+        }
+    });
+    let listener = PasteEvents {
+        window,
+        callback,
+        events: &["dragover", "drop"],
+    };
+    for event in listener.events {
+        listener
+            .window
+            .add_event_listener_with_callback_and_bool(
+                event,
+                listener.callback.as_ref().unchecked_ref(),
+                true,
+            )
+            .ok()?;
+    }
+    Some(Box::new(listener))
 }

@@ -454,23 +454,28 @@ pub(super) fn html(text: &str, marks: &[Mark], mentions: &[Mention]) -> String {
 /// Selection formatting toggles only the chosen range and preserves marks on
 /// either side, including when that range cuts through an existing mark.
 pub(super) fn toggle(marks: &mut Vec<Mark>, range: Range<usize>, kind: MarkKind) {
+    apply(marks, range, Some(kind))
+}
+
+/// None removes links without affecting other formatting or neighboring text.
+pub(super) fn apply(marks: &mut Vec<Mark>, range: Range<usize>, kind: Option<MarkKind>) {
     if range.is_empty() {
         return;
     }
     let replaces = matches!(
         kind,
-        MarkKind::Color(_) | MarkKind::Size(_) | MarkKind::Link(_)
+        Some(MarkKind::Color(_) | MarkKind::Size(_) | MarkKind::Link(_))
     );
     let same_kind = |value: &MarkKind| match (value, &kind) {
-        (MarkKind::Color(_), MarkKind::Color(_))
-        | (MarkKind::Size(_), MarkKind::Size(_))
-        | (MarkKind::Link(_), MarkKind::Link(_)) => true,
-        _ => value == &kind,
+        (MarkKind::Color(_), Some(MarkKind::Color(_)))
+        | (MarkKind::Size(_), Some(MarkKind::Size(_)))
+        | (MarkKind::Link(_), None | Some(MarkKind::Link(_))) => true,
+        _ => Some(value) == kind.as_ref(),
     };
     let remove = !replaces
         && marks
             .iter()
-            .filter(|mark| mark.kind == kind)
+            .filter(|mark| Some(&mark.kind) == kind.as_ref())
             .any(|mark| mark.start <= range.start && mark.end >= range.end);
     let mut next = Vec::new();
     for mark in marks.drain(..) {
@@ -491,7 +496,7 @@ pub(super) fn toggle(marks: &mut Vec<Mark>, range: Range<usize>, kind: MarkKind)
             });
         }
     }
-    if !remove {
+    if let Some(kind) = kind.filter(|_| !remove) {
         next.push(Mark {
             start: range.start,
             end: range.end,

@@ -1003,6 +1003,48 @@ fn home_greeting_and_initials_follow_the_reference_rules() {
 }
 
 #[gpui_kit::test]
+fn pasted_workspace_chat_link_reopens_the_shared_conversation(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler;
+    let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default())));
+    let (window, visit) = visit_home(cx, services);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let id = Uuid::from_u128(201);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("mobile-tab-chats", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        let view = workspace.read(cx);
+        let link = view.session.workspace_chat_link(id);
+        assert_eq!(view.workspace_chat_link_id(&link), Some(id));
+        assert_eq!(
+            view.workspace_chat_link_id(&format!("boardcraft://chats/workspaces/{id}")),
+            Some(id)
+        );
+        for invalid in [
+            format!("http://other.example{link}"),
+            format!("{link}/extra"),
+            view.session.workspace_chat_link(Uuid::nil()),
+        ] {
+            assert_eq!(view.workspace_chat_link_id(&invalid), None);
+        }
+        view.chats.search.clone().update(cx, |input, cx| {
+            input.replace_text_in_range(None, &link, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let view = workspace.read(cx);
+        assert!(matches!(view.page, Page::Chats));
+        assert_eq!(view.chats.id, Some(id));
+        assert!(view.chats.search.read(cx).value().is_empty());
+    });
+}
+
+#[gpui_kit::test]
 fn mobile_launch_without_a_destination_opens_home_and_its_tab_bar(cx: &mut TestAppContext) {
     let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default())));
     let (window, visit) = visit_home(cx, services);

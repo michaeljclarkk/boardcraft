@@ -157,6 +157,7 @@ impl ApiError {
 }
 
 pub struct Host {
+    _mail: Option<conversations::mail::Listener>,
     server: Arc<Server>,
     workers: Vec<thread::JoinHandle<()>>,
     jobs: Option<boardcraft_jobs::Runner>,
@@ -312,7 +313,12 @@ impl Host {
         }
         let server = Arc::new(Server::http(bind).map_err(|_| "configured listener bind failed")?);
         let port = server.server_addr().to_ip().expect("TCP listener").port();
-        let hub = realtime::Hub::new();
+        let mut hub = realtime::Hub::new();
+        let mail = if run_jobs {
+            conversations::mail::Listener::start(config, &mut hub)?
+        } else {
+            None
+        };
         let web = web.map(Arc::new);
         let sessions = Arc::new(web_session::Sessions::new(
             *bind.ip(),
@@ -475,6 +481,7 @@ impl Host {
             }));
         }
         Ok(Self {
+            _mail: mail,
             server,
             workers,
             jobs,

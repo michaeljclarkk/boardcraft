@@ -7,6 +7,7 @@ use boardcraft_mobile_edit_client::{
 };
 use postgres::Client;
 use tiny_http::Method;
+pub(crate) mod mail;
 
 pub(super) fn route(
     db: &mut Client,
@@ -202,10 +203,17 @@ pub(super) fn route(
         return Ok((body, None));
     }
     if req.method() == &Method::Post && parts.get(2) == Some(&"email") && query.is_empty() {
-        // The current host has no inbound-mail listener. Report its actual
-        // configuration state after the same selected-write authorization as
-        // authoring, rather than fabricating an unusable item email address.
-        return Err(ApiError::IncomingItemEmailNotConfigured);
+        let mail = hub
+            .mail
+            .as_ref()
+            .ok_or(ApiError::IncomingItemEmailNotConfigured)?;
+        let (actual, _, _) = mail::destination(&mut tx, item.as_uuid()).map_err(error)?;
+        if actual != board {
+            return Err(404.into());
+        }
+        let address = mail.address(item.as_uuid());
+        tx.commit().map_err(|_| 503u16)?;
+        return Ok((serde_json::to_vec(&address).map_err(|_| 503u16)?, None));
     }
     let offset = match (req.method(), parts.get(2).copied()) {
         (Method::Get, None) => {
@@ -353,11 +361,15 @@ fn present_posts(
             id: post.id,
             parent_id: post.parent_id,
             author_id: post.author_id,
-            author_name: names
-                .iter()
-                .find(|row| row.get::<_, uuid::Uuid>(0) == post.author_id)
-                .map(|row| row.get::<_, String>(1))
-                .unwrap_or_else(|| "Unknown user".into()),
+            author_name: if post.sent_via_email {
+                "Sent via email".into()
+            } else {
+                names
+                    .iter()
+                    .find(|row| row.get::<_, uuid::Uuid>(0) == post.author_id)
+                    .map(|row| row.get::<_, String>(1))
+                    .unwrap_or_else(|| "Unknown user".into())
+            },
             body: post.body,
             html: post.html,
             body_format: post.body_format,

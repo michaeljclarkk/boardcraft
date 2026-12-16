@@ -38,6 +38,7 @@ pub struct Post {
     pub edited: bool,
     pub pinned: bool,
     pub historical: bool,
+    pub sent_via_email: bool,
     pub reactions: Vec<Reaction>,
     pub reply_count: u32,
 }
@@ -301,7 +302,11 @@ fn read_inner(
     })
 }
 
-const POST_COLUMNS: &str = "id,parent_id,author_id,body,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),edited,pinned,source_id IS NOT NULL AND source_id NOT LIKE 'scheduled:%',body_format,mention_ids,rendered_html";
+const POST_COLUMNS: &str = "id,parent_id,author_id,body,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),edited,pinned,source_id,body_format,mention_ids,rendered_html";
+
+fn historical(source: &str) -> bool {
+    source != "inbound-email" && !source.starts_with("scheduled:")
+}
 
 fn hydrate_posts(
     db: &mut Transaction<'_>,
@@ -351,7 +356,8 @@ fn hydrate_posts(
                 created_at: row.get(4),
                 edited: row.get(5),
                 pinned: row.get(6),
-                historical: row.get(7),
+                historical: row.get::<_, Option<&str>>(7).is_some_and(historical),
+                sent_via_email: row.get::<_, Option<&str>>(7) == Some("inbound-email"),
                 reactions: reactions
                     .iter()
                     .filter(|reaction| reaction.get::<_, Uuid>(0) == id)
@@ -486,7 +492,7 @@ pub fn save(
         }
         if row
             .get::<_, Option<String>>(6)
-            .is_some_and(|source| !source.starts_with("scheduled:"))
+            .is_some_and(|source| historical(&source))
         {
             return Err(ConversationError::Forbidden);
         }
@@ -796,7 +802,7 @@ pub fn change(
     }
     if row
         .get::<_, Option<String>>(2)
-        .is_some_and(|source| !source.starts_with("scheduled:"))
+        .is_some_and(|source| historical(&source))
     {
         return Err(ConversationError::Forbidden);
     }

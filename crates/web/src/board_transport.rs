@@ -9,7 +9,29 @@ use boardcraft_ui::{
     },
 };
 use gpui_kit::BackgroundExecutor;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use uuid::Uuid;
+use wasm_bindgen::{JsCast, closure::Closure};
+
+// Fetch does not expose request-body progress. XHR reports actual upload
+// bytes, including the encoded attachment, on the same bound GraphQL route.
+struct PostRequest {
+    xhr: web_sys::XmlHttpRequest,
+    upload: web_sys::XmlHttpRequestUpload,
+    _listener: Closure<dyn FnMut(web_sys::ProgressEvent)>,
+}
+
+impl Drop for PostRequest {
+    fn drop(&mut self) {
+        self.upload.set_onprogress(None);
+        if self.xhr.ready_state() != web_sys::XmlHttpRequest::DONE {
+            let _ = self.xhr.abort();
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct BrowserSessionTransport {
@@ -19,6 +41,72 @@ pub(super) struct BrowserSessionTransport {
 impl BrowserSessionTransport {
     pub(super) fn new(binding: String, executor: BackgroundExecutor) -> Self {
         Self { binding, executor }
+    }
+
+    async fn upload_post<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        input: &impl serde::Serialize,
+        progress: Arc<AtomicUsize>,
+    ) -> Result<T, EditError> {
+        let (call, body) = gql::post_upload(path, input)?;
+        let xhr = web_sys::XmlHttpRequest::new().map_err(|_| EditError::Transport)?;
+        xhr.open_with_async("POST", "/web/api/graphql", true)
+            .map_err(|_| EditError::Transport)?;
+        xhr.set_timeout(12_000);
+        xhr.set_request_header("Boardcraft-Web", &self.binding)
+            .map_err(|_| EditError::Transport)?;
+        xhr.set_request_header("Content-Type", "application/json")
+            .map_err(|_| EditError::Transport)?;
+        let upload = xhr.upload().map_err(|_| EditError::Transport)?;
+        let token = progress.clone();
+        let listener = Closure::new(move |event: web_sys::ProgressEvent| {
+            if event.length_computable() && event.total() > 0. {
+                let percent = (100. * event.loaded() / event.total()) as usize;
+                token.fetch_max(percent.min(100), Ordering::AcqRel);
+            }
+        });
+        upload.set_onprogress(Some(listener.as_ref().unchecked_ref()));
+        let request = PostRequest {
+            xhr,
+            upload,
+            _listener: listener,
+        };
+        if progress.load(Ordering::Acquire) == usize::MAX {
+            return Err(EditError::Transport);
+        }
+        request
+            .xhr
+            .send_with_opt_str(Some(&body))
+            .map_err(|_| EditError::Transport)?;
+        drop(body);
+        while request.xhr.ready_state() != web_sys::XmlHttpRequest::DONE {
+            if progress.load(Ordering::Acquire) == usize::MAX {
+                return Err(EditError::Transport);
+            }
+            self.executor
+                .timer(std::time::Duration::from_millis(25))
+                .await;
+        }
+        let status = request.xhr.status().map_err(|_| EditError::Transport)?;
+        let text = request
+            .xhr
+            .response_text()
+            .map_err(|_| EditError::Transport)?
+            .unwrap_or_default();
+        match status {
+            200..=299 => (),
+            0 => return Err(EditError::Transport),
+            401 => return Err(EditError::SessionRejected),
+            403 => return Err(EditError::PermissionDenied),
+            404 => return Err(EditError::Missing),
+            409 => return Err(EditError::Conflict),
+            422 => return Err(EditError::from_validation_body(&text)),
+            503 => return Err(EditError::AccessUnavailable),
+            _ => return Err(EditError::HostFault),
+        }
+        let reply = serde_json::from_str(&text).map_err(|_| EditError::Transport)?;
+        gql::decode(&call, &reply).map(|(result, _)| result)
     }
 }
 impl AutomationTransport for BrowserSessionTransport {
@@ -902,6 +990,29 @@ impl BoardTransport for BrowserSessionTransport {
             post.checked(i, id)
         })
     }
+    fn schedule_post_with_progress(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        input: SchedulePostInput,
+        progress: Arc<AtomicUsize>,
+    ) -> BoardFuture<ScheduledPost> {
+        let s = self.clone();
+        Box::pin(async move {
+            if b.is_nil() || i.is_nil() {
+                return Err(EditError::InvalidDraft);
+            }
+            input.validate()?;
+            let post: ScheduledPost = s
+                .upload_post(
+                    &format!("/navigation/conversations/{b}/{i}/scheduled"),
+                    &input,
+                    progress,
+                )
+                .await?;
+            post.checked(i, input.id)
+        })
+    }
     fn schedule_post(
         &self,
         b: Uuid,
@@ -952,6 +1063,22 @@ impl BoardTransport for BrowserSessionTransport {
             )
             .await?;
             linked.checked(b, i, p)
+        })
+    }
+    fn save_post_with_progress(
+        &self,
+        b: Uuid,
+        i: Uuid,
+        p: SavePost,
+        progress: Arc<AtomicUsize>,
+    ) -> BoardFuture<ConversationPage> {
+        let s = self.clone();
+        Box::pin(async move {
+            p.validate()?;
+            let page: ConversationPage = s
+                .upload_post(&format!("/navigation/conversations/{b}/{i}"), &p, progress)
+                .await?;
+            page.checked(b, i, 0)
         })
     }
     fn save_post(&self, b: Uuid, i: Uuid, p: SavePost) -> BoardFuture<ConversationPage> {

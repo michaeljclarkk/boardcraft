@@ -1521,6 +1521,48 @@ impl Document {
         }
     }
 
+    pub fn structure_active(&self, command: &str) -> bool {
+        fn nearest_list(nodes: &[Node], active: Uuid) -> Option<&'static str> {
+            for node in nodes {
+                if let Node::Container {
+                    tag,
+                    attrs,
+                    children,
+                } = node
+                {
+                    if let Some(kind) = nearest_list(children, active) {
+                        return Some(kind);
+                    }
+                    if matches!(tag.as_str(), "ol" | "ul") && node.find(active).is_some() {
+                        return Some(if tag == "ol" {
+                            "ordered"
+                        } else if composer::attribute(&format!("ul{attrs}"), "data-type")
+                            == Some("taskList")
+                        {
+                            "checklist"
+                        } else {
+                            "bullet"
+                        });
+                    }
+                }
+            }
+            None
+        }
+        let Node::Text { tag, attrs, .. } = self.active_node() else {
+            return false;
+        };
+        match command {
+            "heading" => matches!(tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6"),
+            "code" => tag == "pre",
+            "ordered" | "bullet" | "checklist" => {
+                nearest_list(&self.nodes, self.active) == Some(command)
+            }
+            "table" => self.in_container(&["table"]),
+            "direction" => composer::attribute(&format!("p{attrs}"), "dir") == Some("rtl"),
+            _ => false,
+        }
+    }
+
     pub fn in_container(&self, tags: &[&str]) -> bool {
         fn contains(nodes: &[Node], active: Uuid, tags: &[&str]) -> bool {
             nodes.iter().any(|node| match node {
@@ -2334,6 +2376,26 @@ fn matching_close(source: &str, mut cursor: usize, tag: &str) -> Option<(usize, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_structure_follows_the_current_block_and_innermost_list() {
+        let mut document = Document::new(
+            r#"<h2 dir="rtl">A</h2><ol><li><p>B</p><ul data-type="taskList"><li data-type="taskItem"><p>C</p></li></ul></li></ol><pre><code>D</code></pre>"#,
+        );
+        assert!(document.structure_active("heading"));
+        assert!(document.structure_active("direction"));
+        let blocks = document.blocks();
+        document.select(blocks[1].0);
+        assert!(document.structure_active("ordered"));
+        assert!(!document.structure_active("heading"));
+        document.select(blocks[2].0);
+        assert!(document.structure_active("checklist"));
+        assert!(!document.structure_active("ordered"));
+        assert!(!document.structure_active("bullet"));
+        document.select(blocks[3].0);
+        assert!(document.structure_active("code"));
+        assert!(!document.structure_active("checklist"));
+    }
 
     #[test]
     fn table_layout_places_spans_across_section_rows_without_phantom_cells() {

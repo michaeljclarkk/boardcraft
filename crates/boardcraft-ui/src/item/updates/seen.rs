@@ -109,6 +109,7 @@ impl Updates {
                     .tooltip("People who saw this update")
                     .on_click(cx.listener(move |view, _, w, cx| {
                         view.reaction_picker = None;
+                        view.reaction_people = None;
                         view.readers = (view.readers != Some(id)).then_some(id);
                         if view.readers.is_some() {
                             view.load_readers(id, false, false, w, cx)

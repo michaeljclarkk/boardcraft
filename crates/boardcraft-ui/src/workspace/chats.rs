@@ -36,10 +36,10 @@ struct Draft {
 }
 
 pub(super) struct Chats {
-    search: Entity<InputState>,
+    pub(super) search: Entity<InputState>,
     _search: Subscription,
     page: Option<WorkspaceChatPage>,
-    id: Option<Uuid>,
+    pub(super) id: Option<Uuid>,
     detail: Option<WorkspaceChatDetail>,
     drafts: HashMap<Uuid, Draft>,
     read: Option<Task<()>>,
@@ -59,11 +59,17 @@ impl Chats {
                 .placeholder("Search workspace chats")
                 .validate(|s, _| s.encode_utf16().count() <= 160)
         });
-        let sub = cx.subscribe_in(&search, w, |v, _, event: &InputEvent, w, cx| {
+        let sub = cx.subscribe_in(&search, w, |v, input, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::Change)
                 && matches!(v.page, Page::Chats)
                 && v.chats.directory()
             {
+                let text = input.read(cx).value();
+                if let Some(id) = v.workspace_chat_link_id(text.trim()) {
+                    v.open_workspace_chats(Some(id), w, cx);
+                    input.update(cx, |input, cx| input.set_value("", w, cx));
+                    return;
+                }
                 v.chats.page = None;
                 v.read_directory(false, true, w, cx);
             }
@@ -127,6 +133,26 @@ fn merge(
 }
 
 impl Workspace {
+    /// The browser, Android VIEW intents and pasted chat links share one route.
+    pub fn workspace_chat_web_path(path: &str) -> Option<Uuid> {
+        let value = path.strip_prefix("/web/chats/workspaces/")?;
+        let id = Uuid::parse_str(value).ok()?;
+        (!id.is_nil() && id.to_string().eq_ignore_ascii_case(value)).then_some(id)
+    }
+
+    /// A link never changes the server or the authenticated account.
+    pub fn workspace_chat_link_id(&self, link: &str) -> Option<Uuid> {
+        if let Some(path) = link.strip_prefix("boardcraft://chats/workspaces/") {
+            return Self::workspace_chat_web_path(&format!("/web/chats/workspaces/{path}"));
+        }
+        let start = link.find("/web/chats/workspaces/")?;
+        let id = Self::workspace_chat_web_path(&link[start..])?;
+        self.session
+            .workspace_chat_link(id)
+            .eq_ignore_ascii_case(link)
+            .then_some(id)
+    }
+
     pub fn open_workspace_chats(
         &mut self,
         id: Option<Uuid>,
