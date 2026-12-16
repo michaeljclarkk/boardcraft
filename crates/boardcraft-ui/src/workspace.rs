@@ -54,6 +54,7 @@ use uuid::Uuid;
 mod board_organization;
 mod chats;
 pub(crate) mod desktop;
+pub(crate) mod directory;
 mod item_import;
 mod mobile_browse;
 mod new_board;
@@ -306,6 +307,12 @@ pub trait WorkspaceTransport {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn people(&self, query: String) -> WorkspaceFuture<Vec<DirectoryUser>>;
+    fn directory(
+        &self,
+        _: boardcraft_mobile_edit_client::teams::DirectoryRequest,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::teams::DirectoryPage> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn board_link(&self, board: Uuid) -> String;
     fn parse_board_link(&self, text: &str) -> Option<Uuid> {
         let id = Uuid::parse_str(text.rsplit_once('/')?.1).ok()?;
@@ -330,6 +337,9 @@ pub struct ItemPanelFocus {
 
 #[derive(Clone, Debug)]
 pub enum WorkspaceEvent {
+    TeamsChanged(Option<Option<Uuid>>),
+    UsersChanged(bool),
+    SessionsChanged(bool),
     BoardChanged(Option<BoardDestination>),
     LinkedItemChanged {
         destination: BoardDestination,
@@ -442,6 +452,7 @@ pub struct Workspace {
     safe_top: gpui_kit::Pixels,
     safe_bottom: gpui_kit::Pixels,
     keyboard_occlusion: gpui_kit::Pixels,
+    directory: Option<Entity<directory::Directory>>,
     settings: Settings,
     settings_email: Entity<InputState>,
     settings_title: Entity<InputState>,
@@ -663,6 +674,7 @@ impl Workspace {
             safe_top: px(0.),
             safe_bottom: px(0.),
             keyboard_occlusion: px(0.),
+            directory: None,
             settings: Settings::default(),
             settings_email: settings_email_input,
             settings_title: settings_title_input,
@@ -682,6 +694,11 @@ impl Workspace {
             auxiliary_scroll: gpui_kit::ScrollHandle::new(),
             requests: Vec::new(),
             _workspace_events: [
+                Some(cx.observe_window_activation(window, |v, w, cx| {
+                    if w.is_window_active() && (v.settings_visible() || v.desktop.account_open) {
+                        v.load_settings(cx);
+                    }
+                })),
                 Some(events),
                 Some(search),
                 Some(inbox_search),
@@ -1990,6 +2007,9 @@ impl Workspace {
         if self.settings.saving || self.settings.notifications_loading {
             return;
         }
+        if self.settings_visible() {
+            self.load_my_teams(cx);
+        }
         self.settings_generation += 1;
         let generation = self.settings_generation;
         let services = self.services.clone();
@@ -2352,6 +2372,10 @@ impl Workspace {
         }
         match event {
             SettingsEvent::Back => self.settings_back(window, cx),
+            SettingsEvent::Team(id) => self.open_teams(Some(*id), window, cx),
+            SettingsEvent::RetryTeams => self.load_my_teams(cx),
+            SettingsEvent::Teams => self.open_teams(None, window, cx),
+            SettingsEvent::Administration => self.open_users(window, cx),
             SettingsEvent::OpenProfile => {
                 if self.desktop.settings_open || self.settings.profile.is_some() {
                     self.settings.section = SettingsSection::Profile;
@@ -2778,6 +2802,10 @@ impl Workspace {
     }
 
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(directory) = self.directory.clone() {
+            directory.update(cx, |d, cx| d.back(window, cx));
+            return true;
+        }
         if self.dismiss_board_dialog(window, cx) {
             return true;
         }
@@ -4050,6 +4078,11 @@ impl Render for Workspace {
                     } else {
                         content
                     }),
+            )
+            .children(
+                self.directory
+                    .clone()
+                    .map(|directory| gpui_kit::deferred(directory).with_priority(5)),
             )
             .children(tab_bar)
             .children(native_catalogue)

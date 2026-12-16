@@ -480,6 +480,7 @@ impl EditClient {
                 "variables": call.variables,
             }));
         let response_limit = match call.field {
+            "accountDirectory" => Some(64 * 1024 * 1024),
             // Complete reports retain up to 10,000 exact Location addresses.
             "mapReport" | "visualReport" | "chartReport" => Some(256 * 1024 * 1024),
             // A valid Map's escaped filter values alone can exceed 18 MB.
@@ -528,6 +529,20 @@ impl EditClient {
             decode(response)?
         };
         decode_result(&call, &value)
+    }
+
+    pub fn request_password_reset(
+        address: ServerAddress,
+        login: String,
+    ) -> Result<bool, EditError> {
+        let client = Self::at(address);
+        let url = format!("{}/session/forgot-password", client.origin());
+        decode(
+            client
+                .http
+                .post(url)
+                .send_json(serde_json::json!({ "login": login })),
+        )
     }
 
     pub fn sign_in(port: u16, credentials: Credentials) -> Result<Self, EditError> {
@@ -902,3 +917,4 @@ mod tests {
         assert!(!edit_hint(&headers));
     }
 }
+pub mod teams;

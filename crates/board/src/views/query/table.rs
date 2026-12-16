@@ -121,7 +121,7 @@ impl TableReadCache {
                 (SELECT jsonb_agg(to_jsonb(v) ORDER BY v.id) FROM saved_views v WHERE v.board_id=$1 AND (v.shared OR v.created_by=$2)),
                 (SELECT to_jsonb(s) FROM view_selections s WHERE s.board_id=$1 AND s.account_id=$2),
                 (SELECT jsonb_agg(jsonb_build_array(a.id,a.username,a.active) ORDER BY a.id) FROM accounts a),
-                (SELECT jsonb_agg(jsonb_build_array(t.id,t.name) ORDER BY t.id) FROM teams t)
+                (SELECT jsonb_agg(jsonb_build_array(t.id,t.name,t.revision,t.deleted) ORDER BY t.id) FROM teams t)
              )::text), (CURRENT_TIMESTAMP AT TIME ZONE 'Australia/Brisbane')::date::text",
             &[&board.as_uuid(), &actor],
         ).map_err(ViewError::Database)?;

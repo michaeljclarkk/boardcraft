@@ -602,7 +602,10 @@ impl NativeSessionTransport {
             .or_else(|| key.strip_prefix("bulk-status:"))
         {
             (suffix, 2)
-        } else if let Some(actor) = key.strip_prefix("profile-title:") {
+        } else if let Some(actor) = key
+            .strip_prefix("profile-title:")
+            .or_else(|| key.strip_prefix("teams:"))
+        {
             let id = Uuid::parse_str(actor).map_err(|_| EditError::InvalidDraft)?;
             if id.is_nil() || actor != id.to_string() {
                 return Err(EditError::InvalidDraft);
@@ -1620,6 +1623,12 @@ impl WorkspaceTransport for NativeSessionTransport {
     }
     fn people(&self, query: String) -> WorkspaceFuture<Vec<DirectoryUser>> {
         self.request(move |client| client.list_users(&query))
+    }
+    fn directory(
+        &self,
+        request: boardcraft_mobile_edit_client::teams::DirectoryRequest,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::teams::DirectoryPage> {
+        self.request(move |client| client.directory(request))
     }
     fn board_link(&self, board: Uuid) -> String {
         format!("{}/web/boards/{board}", self.client.origin())

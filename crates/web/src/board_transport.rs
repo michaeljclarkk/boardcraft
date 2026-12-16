@@ -1946,6 +1946,25 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             .await
         })
     }
+    fn directory(
+        &self,
+        request: boardcraft_mobile_edit_client::teams::DirectoryRequest,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<
+        boardcraft_mobile_edit_client::teams::DirectoryPage,
+    > {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = serde_json::to_string(&request).map_err(|_| EditError::InvalidDraft)?;
+            session::navigation_request(
+                &s.binding,
+                "POST",
+                "/navigation/directory",
+                Some(body),
+                &s.executor,
+            )
+            .await
+        })
+    }
     fn board_link(&self, board: Uuid) -> String {
         let origin = web_sys::window()
             .and_then(|w| w.location().origin().ok())

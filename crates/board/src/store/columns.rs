@@ -2313,6 +2313,18 @@ pub fn save_cell(
             for person in value.people() {
                 let id = person.strip_prefix("team:").unwrap_or(person);
                 let id = Uuid::parse_str(id).map_err(|_| ColumnError::PeopleVoters)?;
+                if person.starts_with("team:") {
+                    if person != &format!("team:{id}") {
+                        return Err(ColumnError::PeopleVoters);
+                    }
+                    let available = db
+                        .query_opt(
+                            "SELECT 1 FROM teams WHERE id=$1 AND NOT deleted FOR SHARE",
+                            &[&id],
+                        )?
+                        .is_some();
+                    if !available && db.query_opt("SELECT 1 FROM item_cells WHERE board_id=$1 AND column_id=$2 AND item_id=$3 AND $4=ANY(people) FOR UPDATE",&[&board.as_uuid(),&column,&item.as_uuid(),person])?.is_none(){return Err(ColumnError::PeopleVoters)}
+                }
                 if !seen.insert((person.starts_with("team:"), id)) {
                     return Err(ColumnError::PeopleVoters);
                 }

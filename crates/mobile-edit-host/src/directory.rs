@@ -30,7 +30,9 @@ fn users(
     let search = search_text(query)?;
     let actor = actor?;
     let mut tx = db.transaction().map_err(unavailable)?;
-    actor.resolve(&mut tx)?;
+    if actor.resolve(&mut tx)?.role == boardcraft_account::Role::Guest {
+        return Err(403);
+    }
     let people = users::search(&mut tx, &search).map_err(unavailable)?;
     tx.commit().map_err(unavailable)?;
     let people: Vec<_> = people

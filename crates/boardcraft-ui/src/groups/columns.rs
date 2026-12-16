@@ -238,6 +238,8 @@ fn touch_type_sections(query: &str) -> Vec<(&'static str, Vec<(String, TypeChoic
 }
 
 pub(super) struct Columns {
+    people: Rc<Vec<boardcraft_mobile_edit_client::ViewPrincipal>>,
+    people_request: Option<Task<()>>,
     pub(super) accepted: Option<ColumnTable>,
     pub(super) presented: Option<Vec<BoardColumn>>,
     cell_index: HashMap<(Uuid, Uuid), usize>,
@@ -284,6 +286,8 @@ impl Columns {
         Self {
             accepted: None,
             presented: None,
+            people: Rc::default(),
+            people_request: None,
             cell_index: HashMap::new(),
             draft_actor: None,
             text: HashMap::new(),
@@ -472,6 +476,7 @@ impl Table {
             .as_ref()
             .is_some_and(|old| old.actor_id != read.actor_id)
         {
+            self.columns.people = Rc::default();
             self.columns.text.clear();
             self.columns.files.clear();
             self.columns.connections.clear();
@@ -527,6 +532,26 @@ impl Table {
                     | CellValue::Dependency(_)
             )
         });
+        // Virtual rows have no editor. Resolve display names once for the board.
+        self.columns.people_request = None;
+        if read.columns.iter().any(|c| c.kind == ColumnKind::People) {
+            let board = self.board;
+            let binding = self.binding.clone();
+            self.columns.people_request = Some(cx.spawn_in(w, async move |table, cx| {
+                if let Ok(users) =
+                    session::read_view_principals(&binding, board, &[], cx.background_executor())
+                        .await
+                {
+                    _ = table.update(cx, |table, cx| {
+                        table.columns.people = Rc::new(users);
+                        for cell in table.columns.text.values() {
+                            cell.update(cx, |cell, cx| cell.set_people(&table.columns.people, cx));
+                        }
+                        cx.notify();
+                    });
+                }
+            }));
+        }
         self.accept_files_cells(&read, w, cx);
         self.accept_connection_cells(&read, w, cx);
         self.columns.text.retain(|(column, _), _| {
@@ -873,6 +898,7 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        cell.update(cx, |cell, cx| cell.set_people(&self.columns.people, cx));
         if self.read.is_structure() {
             cell.update(cx, |cell, _| cell.use_windowed_text_recovery());
         }
@@ -1935,6 +1961,7 @@ impl Table {
                     {
                         row = row.direct_cell(TextCell::idle(
                             &value.value,
+                            &self.columns.people,
                             &tracks.user,
                             column,
                             item,

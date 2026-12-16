@@ -2,9 +2,9 @@
 use super::*;
 use boardcraft_mobile_edit_client::{
     ButtonColumnSettings, ButtonOutcome, CellEdit, CellValue, ColumnKind, CountryValue, DateValue,
-    DirectoryUser, DocValue, DropdownOption, DropdownValue, EmailValue, ItemAuditStamp, LinkValue,
-    LocationValue, PeopleValue, PhoneValue, TagsValue, TimelineValue, TypedCell, UserDateFormat,
-    UserPresentation, UserTimeFormat, VoteValue,
+    DocValue, DropdownOption, DropdownValue, EmailValue, ItemAuditStamp, LinkValue, LocationValue,
+    PeopleValue, PhoneValue, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
+    UserTimeFormat, ViewPrincipal, VoteValue,
 };
 use gpui_kit::{
     AnyElement, Hsla, StyleRefinement,
@@ -381,7 +381,7 @@ fn people_value(raw: &str) -> Result<CellValue, ()> {
     }
     Ok(CellValue::People(Some(PeopleValue::new(draft.people))))
 }
-fn people_summary(value: Option<&PeopleValue>, users: &[DirectoryUser]) -> String {
+fn people_summary(value: Option<&PeopleValue>, users: &[ViewPrincipal]) -> String {
     value.map_or_else(String::new, |value| {
         value
             .people()
@@ -389,8 +389,8 @@ fn people_summary(value: Option<&PeopleValue>, users: &[DirectoryUser]) -> Strin
             .map(|id| {
                 users
                     .iter()
-                    .find(|user| user.id.to_string() == *id)
-                    .map_or_else(|| id.clone(), |user| user.username.clone())
+                    .find(|user| user.id == *id)
+                    .map_or_else(|| id.clone(), |user| user.name.clone())
             })
             .collect::<Vec<_>>()
             .join(", ")
@@ -1320,8 +1320,8 @@ pub(super) struct TextCell {
     location_events: Vec<Subscription>,
     timeline_end: Option<Entity<InputState>>,
     timeline_events: Vec<Subscription>,
-    people_users: Vec<DirectoryUser>,
-    people_selected: Vec<Uuid>,
+    people_users: Rc<Vec<ViewPrincipal>>,
+    people_selected: Vec<String>,
     people_search: Option<Entity<InputState>>,
     people_loading: bool,
     people_request: Option<Task<()>>,
@@ -1568,7 +1568,6 @@ impl TextCell {
         cell.ensure_country_inputs(w, cx);
         cell.ensure_location_inputs(w, cx);
         cell.ensure_timeline_inputs(w, cx);
-        cell.ensure_people(w, cx);
         cell.ensure_tags(w, cx);
         cell.recover(w, cx);
         cell
@@ -1722,7 +1721,7 @@ impl TextCell {
             location_events: Vec::new(),
             timeline_end: None,
             timeline_events: Vec::new(),
-            people_users: Vec::new(),
+            people_users: Rc::default(),
             people_selected: Vec::new(),
             people_search: None,
             people_loading: false,
@@ -2028,7 +2027,7 @@ impl TextCell {
             .unwrap()
         } else if self.kind == ColumnKind::People {
             serde_json::to_string(&PeopleDraft {
-                people: self.people_selected.iter().map(Uuid::to_string).collect(),
+                people: self.people_selected.clone(),
             })
             .unwrap()
         } else if self.kind == ColumnKind::Dropdown {
@@ -2202,6 +2201,12 @@ impl TextCell {
         );
         self.timeline_end = Some(end);
     }
+    pub(super) fn set_people(&mut self, users: &Rc<Vec<ViewPrincipal>>, cx: &mut Context<Self>) {
+        if self.kind == ColumnKind::People && !self.editing {
+            self.people_users = users.clone();
+            cx.notify();
+        }
+    }
     fn ensure_people(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.kind != ColumnKind::People {
             return;
@@ -2212,14 +2217,17 @@ impl TextCell {
         }
         if self.people_users.is_empty() && !self.people_loading {
             self.people_loading = true;
+            let board = self.board;
+            let retained = self.people_selected.clone();
             let binding = self.binding.clone();
             let executor = cx.background_executor().clone();
             self.people_request = Some(cx.spawn_in(w, async move |cell, cx| {
-                let result = session::list_users(&binding, "", &executor).await;
+                let result =
+                    session::read_view_principals(&binding, board, &retained, &executor).await;
                 let _ = cell.update(cx, |cell, cx| {
                     cell.people_loading = false;
                     if let Ok(users) = result {
-                        cell.people_users = users;
+                        cell.people_users = Rc::new(users);
                     }
                     cx.notify();
                 });
@@ -3831,11 +3839,7 @@ impl TextCell {
             }
         } else if self.kind == ColumnKind::People {
             if let Ok(draft) = serde_json::from_str::<PeopleDraft>(raw) {
-                self.people_selected = draft
-                    .people
-                    .iter()
-                    .filter_map(|id| Uuid::parse_str(id).ok())
-                    .collect();
+                self.people_selected = draft.people;
             }
         } else if self.kind == ColumnKind::Dropdown {
             if let Ok(draft) = serde_json::from_str::<DropdownDraft>(raw) {
@@ -4219,6 +4223,7 @@ impl TextCell {
 
     pub(super) fn idle(
         value: &CellValue,
+        people: &[ViewPrincipal],
         personal: &UserPresentation,
         column: &boardcraft_mobile_edit_client::BoardColumn,
         item: Uuid,
@@ -4264,7 +4269,7 @@ impl TextCell {
             CellValue::Location(value) => location_summary(value.as_ref()),
             CellValue::Timeline(value) => timeline_summary(value.as_ref(), personal),
             CellValue::Doc(value) => doc_summary(value.as_ref()),
-            CellValue::People(value) => people_summary(value.as_ref(), &[]),
+            CellValue::People(value) => people_summary(value.as_ref(), people),
             CellValue::Dropdown(value) => dropdown_summary(value.as_ref(), &column.labels),
             CellValue::Tags(value) => tags_summary(value.as_ref()),
             _ => value.content().unwrap_or_default().to_owned(),
@@ -4528,6 +4533,8 @@ impl TextCell {
         } else if self.kind == ColumnKind::Date && self.presentation.is_touch() {
             self.focus.focus(w, cx);
         } else if self.kind == ColumnKind::People {
+            self.people_users = Rc::default();
+            self.ensure_people(w, cx);
             if let Some(search) = &self.people_search {
                 search.update(cx, |input, cx| input.focus(w, cx));
             }
@@ -12192,10 +12199,13 @@ impl TextCell {
             .map_or_else(String::new, |search| {
                 search.read(cx).value().trim().to_lowercase()
             });
-        let users: Vec<DirectoryUser> = self
+        let users: Vec<ViewPrincipal> = self
             .people_users
             .iter()
-            .filter(|user| user.username.to_lowercase().contains(&query))
+            .filter(|user| {
+                (user.eligible || self.people_selected.contains(&user.id))
+                    && user.name.to_lowercase().contains(&query)
+            })
             .cloned()
             .collect();
         let mut panel = div()
@@ -12233,7 +12243,11 @@ impl TextCell {
             for user in users {
                 let selected = self.people_selected.contains(&user.id);
                 let id = user.id;
-                let username = user.username.clone();
+                let username = if user.kind == "Team" {
+                    format!("{} · Team", user.name)
+                } else {
+                    user.name.clone()
+                };
                 panel = panel.child(
                     div()
                         .id(key(format!(
@@ -12253,10 +12267,10 @@ impl TextCell {
                                 move |cell, checked, _, cx| {
                                     if *checked {
                                         if !cell.people_selected.contains(&id) {
-                                            cell.people_selected.push(id);
+                                            cell.people_selected.push(id.clone());
                                         }
                                     } else {
-                                        cell.people_selected.retain(|selected| *selected != id);
+                                        cell.people_selected.retain(|selected| selected != &id);
                                     }
                                     cx.notify();
                                 },

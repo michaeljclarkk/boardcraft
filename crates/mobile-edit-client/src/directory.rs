@@ -15,6 +15,15 @@ pub struct DirectoryUser {
 
 #[cfg(not(target_family = "wasm"))]
 impl super::EditClient {
+    pub fn directory(
+        &self,
+        request: crate::teams::DirectoryRequest,
+    ) -> Result<crate::teams::DirectoryPage, super::EditError> {
+        let body = serde_json::to_value(request).map_err(|_| super::EditError::InvalidDraft)?;
+        self.gql_as("POST", "/navigation/directory", Some(body))
+            .map(|(page, _)| page)
+    }
+
     /// Tag suggestions are scoped and authorized by the host, with at most 50 results.
     pub fn list_tags(&self, board: Uuid, query: &str) -> Result<Vec<String>, super::EditError> {
         let path = format!("/navigation/tags/{board}?q={}", encode_query(query));

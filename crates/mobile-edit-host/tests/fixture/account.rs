@@ -20,6 +20,7 @@ pub fn seed_account_on(db: &mut postgres::Client, login: &str, password: &str, r
         Role::Viewer => "viewer",
         Role::Owner => "owner",
         Role::Member => "member",
+        Role::Guest => "guest",
     };
     db.execute(
         "INSERT INTO accounts(id, username, email, role, active, password_salt, password_verifier)

@@ -167,7 +167,10 @@ fn draft_key(key: &str) -> Result<(), ()> {
         .or_else(|| key.strip_prefix("bulk-status:"))
     {
         (suffix, 2)
-    } else if let Some(actor) = key.strip_prefix("profile-title:") {
+    } else if let Some(actor) = key
+        .strip_prefix("profile-title:")
+        .or_else(|| key.strip_prefix("teams:"))
+    {
         let id = uuid::Uuid::parse_str(actor).map_err(|_| ())?;
         if id.is_nil() || actor != id.to_string() {
             return Err(());

@@ -1,4 +1,4 @@
-//! Blocking operations for a trusted local caller. There is no account creation path.
+//! Blocking operations for a trusted local caller.
 mod client;
 pub use client::{PasswordStep, SessionClient};
 pub mod users;
@@ -30,13 +30,14 @@ pub(crate) fn unavailable<E>(operation: &'static str) -> impl FnOnce(E) -> Error
 pub enum Role {
     Owner,
     Viewer,
+    Guest,
     Member,
 }
 
 impl Role {
     /// A role restriction, not an authorization check for any particular board.
     pub fn is_read_only(self) -> bool {
-        self == Self::Viewer
+        matches!(self, Self::Viewer | Self::Guest)
     }
 
     /// The value the catalogue stores and the directory returns.
@@ -45,6 +46,7 @@ impl Role {
             Self::Owner => "owner",
             Self::Member => "member",
             Self::Viewer => "viewer",
+            Self::Guest => "guest",
         }
     }
 }
@@ -103,7 +105,9 @@ pub fn migrate(config: &Config) -> Result<(), Error> {
         "\n",
         include_str!("../migrations/0002_owner.sql"),
         "\n",
-        include_str!("../migrations/0003_teams.sql")
+        include_str!("../migrations/0003_teams.sql"),
+        "\n",
+        include_str!("../migrations/0004_directory.sql")
     ))
     .map_err(unavailable("migrate"))
 }
@@ -116,13 +120,7 @@ fn identifier(raw: &str) -> Result<&str, Error> {
     }
 }
 
-/// Ensure the configured development identity is the active Owner account.
-/// Reuses the sign-in PBKDF2 parameters so an env change takes effect on restart.
-pub fn ensure_owner(config: &Config, login: &str, password: &str) -> Result<Uuid, Error> {
-    let login = identifier(login)?;
-    if password.is_empty() || password.encode_utf16().take(1025).count() > 1024 {
-        return Err(Error::Rejected);
-    }
+pub(crate) fn hash_password(password: &str) -> Result<([u8; 16], [u8; 32]), Error> {
     let mut salt = [0u8; 16];
     SystemRandom::new()
         .fill(&mut salt)
@@ -135,6 +133,11 @@ pub fn ensure_owner(config: &Config, login: &str, password: &str) -> Result<Uuid
         password.as_bytes(),
         &mut verifier,
     );
+    Ok((salt, verifier))
+}
+
+/// Bootstrap once. Administrator edits, including password changes, survive restart.
+pub fn ensure_owner(config: &Config, login: &str, password: &str) -> Result<Uuid, Error> {
     let mut db = config.connect(NoTls).map_err(unavailable("ensure owner"))?;
     let mut tx = db.transaction().map_err(unavailable("ensure owner"))?;
     tx.execute(
@@ -142,40 +145,16 @@ pub fn ensure_owner(config: &Config, login: &str, password: &str) -> Result<Uuid
         &[],
     )
     .map_err(unavailable("ensure owner"))?;
-    let id = match tx
-        .query_opt(
-            "SELECT id FROM accounts WHERE lower(username)=lower($1) FOR UPDATE",
-            &[&login],
-        )
-        .map_err(unavailable("ensure owner"))?
-    {
-        Some(row) => {
-            let id = row.get(0);
-            tx.execute(
-                "UPDATE accounts SET username=$2, role='owner', active=true,
-                 password_salt=$3, password_verifier=$4 WHERE id=$1",
-                &[&id, &login, &&salt[..], &&verifier[..]],
-            )
-            .map_err(unavailable("ensure owner"))?;
-            id
-        }
-        None => {
-            let id = Uuid::new_v4();
-            tx.execute(
-                "INSERT INTO accounts(id, username, email, role, active,
-                 password_salt, password_verifier) VALUES ($1,$2,$3,'owner',true,$4,$5)",
-                &[
-                    &id,
-                    &login,
-                    &format!("{login}@example.invalid"),
-                    &&salt[..],
-                    &&verifier[..],
-                ],
-            )
-            .map_err(unavailable("ensure owner"))?;
-            id
-        }
-    };
+    if let Some(row)=tx.query_opt("SELECT id FROM accounts WHERE active AND role='owner' AND password_verifier IS NOT NULL ORDER BY lower(username)=lower($1) DESC,id LIMIT 1", &[&login]).map_err(unavailable("ensure owner"))? {
+        return Ok(row.get(0));
+    }
+    let login = identifier(login)?;
+    if password.is_empty() || password.encode_utf16().count() > 1024 {
+        return Err(Error::Rejected);
+    }
+    let (salt, verifier) = hash_password(password)?;
+    let id = Uuid::new_v4();
+    tx.execute("INSERT INTO accounts(id,username,email,role,active,password_salt,password_verifier) VALUES ($1,$2,$3,'owner',true,$4,$5)",&[&id,&login,&format!("{login}@example.invalid"),&&salt[..],&&verifier[..]]).map_err(unavailable("ensure owner"))?;
     tx.commit().map_err(unavailable("ensure owner"))?;
     Ok(id)
 }
@@ -243,6 +222,7 @@ pub fn resolve_on(db: &mut impl postgres::GenericClient, token: &Token) -> Resul
         .ok_or(Error::Rejected)?;
     let role = match row.get::<_, &str>(1) {
         "viewer" => Role::Viewer,
+        "guest" => Role::Guest,
         "owner" => Role::Owner,
         "member" => Role::Member,
         _ => return Err(unavailable("resolve")(())),

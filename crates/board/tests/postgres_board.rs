@@ -429,7 +429,7 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
     // when a now-unavailable team is retained by an explicit edit.
     let mut tx = db.transaction().unwrap();
     tx.execute("INSERT INTO accounts(id,username,email,role,active) VALUES($1,'Conversation author','conversation-author@example.test','member',true)", &[&author]).unwrap();
-    tx.batch_execute("CREATE TABLE teams(id uuid PRIMARY KEY,name text NOT NULL);CREATE TABLE team_members(team_id uuid,account_id uuid)").unwrap();
+    tx.batch_execute("CREATE TABLE teams(id uuid PRIMARY KEY,name text NOT NULL,deleted boolean NOT NULL DEFAULT false);CREATE TABLE team_members(team_id uuid,account_id uuid)").unwrap();
     let legacy_id = Uuid::new_v4();
     let unavailable_team = format!("team:{}", Uuid::new_v4());
     let token = format!(

@@ -46,13 +46,19 @@ pub(super) fn clipboard_metadata(uri: &str) -> Result<(String, u64), String> {
 }
 
 pub(super) fn pick(options: FilePickOptions, cx: &mut gpui_kit::App) -> FilePickFuture {
-    if options.multiple || options.accepted_mime_types != ["image/png", "image/jpeg"] {
+    let types = options.accepted_mime_types;
+    if options.multiple
+        || !matches!(
+            types,
+            ["image/png", "image/jpeg"] | ["image/png", "image/jpeg", "image/webp"]
+        )
+    {
         return boardcraft_ui::session::native_file_picker(options, cx);
     }
     // The upstream proxy waits for an Activity result. Never block GPUI's
     // native event thread, which must service Android's pause/resume handshakes.
     let selection = cx.background_executor().spawn(async move {
-        let Some(uri) = photo_uri()? else {
+        let Some(uri) = photo_uri(types)? else {
             return Ok(None);
         };
         // Photo Picker returns a content URI. Read its granted stream into bounded
@@ -72,7 +78,7 @@ pub(super) fn pick(options: FilePickOptions, cx: &mut gpui_kit::App) -> FilePick
     })
 }
 
-fn photo_uri() -> Result<Option<String>, String> {
+fn photo_uri(accepted: &[&str]) -> Result<Option<String>, String> {
     host_jni::with_env(|env| {
         let activity = host_jni::activity(env)?;
         let helper = host_jni::find_app_class(env, "dev.gpui.mobile.GpuiFilePicker")?;
@@ -94,7 +100,7 @@ fn photo_uri() -> Result<Option<String>, String> {
             )?;
             // WebView uses the first accepted MIME as the primary type and
             // carries the complete accepted list in EXTRA_MIME_TYPES.
-            let kind = env.new_string("image/png")?;
+            let kind = env.new_string(accepted[0])?;
             env.call_method(
                 &intent,
                 jni_str!("setType"),
@@ -102,8 +108,9 @@ fn photo_uri() -> Result<Option<String>, String> {
                 &[JValue::Object(&kind)],
             )?;
             let null = JObject::null();
-            let types = env.new_object_array(2, jni_str!("java/lang/String"), &null)?;
-            for (index, value) in ["image/png", "image/jpeg"].into_iter().enumerate() {
+            let types =
+                env.new_object_array(accepted.len() as i32, jni_str!("java/lang/String"), &null)?;
+            for (index, &value) in accepted.iter().enumerate() {
                 let value = env.new_string(value)?;
                 types.set_element(env, index, &value)?;
             }

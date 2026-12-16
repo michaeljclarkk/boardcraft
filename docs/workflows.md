@@ -2,6 +2,29 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+## 2026-12-16 — Teams and users
+
+The [Owner-defined scope](../areas/teams.md) includes Guest, password reset requests, mail configuration guidance, team assignments, mentions, automations and in-app notification delivery. No actual email sending is required.
+
+| Workflow | Observed result |
+| --- | --- |
+| Reference | The integrated browser showed five account teams and the Sales Users and Content tabs. Administration listed 1–50 of 77 users and warned that only one administrator could sign in. |
+| Directory rules | A focused pgrust test exercised Guest creation, duplicate rejection, deactivation, revoked sessions, stale revisions, reactivation, deletion and non-admin restrictions. |
+| Team lifecycle | The host test exercised create replay, read-only denial, request privacy, approval, last-owner protection, promotion, removal, approval replay, soft deletion and restoration. Reopening the host preserved revision 14 and the saved administrator password. The same test covered cancellation, rejection, direct addition and leaving. |
+| Browser | Created a Member after a failed save retained the username. Effective access listed the Mail verification workspace and Edit permission. Created Sales and copied its profile link. The link reopened Sales West with two members. |
+| Android | Opened Administration from Settings, saw the browser-created Member, opened Manage teams and added the Member to Sales. After a layout fix the Users heading fit on one line. Retried the connection after restarting the host, filtered by Viewer, checked the empty result and opened Email setup. |
+| Concurrent edits | Android advanced Sales to revision 2. The browser rejected a rename from revision 1, retained Sales West, displayed the current revision and two members, then saved the rename after explicit review. |
+| Account lifecycle | Android displayed the reset request sent in the browser. The browser disabled the test account, reopened it with Disabled checked, reactivated it with a new password, showed the cleared reset flag and deleted the account with Owner approval. Android search then found zero Viewers. The team retained just the administrator. |
+| Effective access | The browser Member left and requested admission. Android approved and the browser showed both accounts again after selection. Changing the Member to Viewer on Android removed editing on the board, disabled New team on the next browser directory read and denied direct Users navigation. Windows added the CRM subscription. Effective access showed one subscription and still only Mail verification with View only. The browser removed the subscription. |
+| Session management | Windows showed the Viewer session count fall from one to zero. Reloading the browser required sign-in. Windows offered no end-sessions action against the current administrator. |
+| Guest visibility | The focused host checks denied both directory routes and excluded Main, uninvited Shareable and Private boards. Explicit Shareable subscription included the board. All seven application-server checks passed before the final legacy People restriction. Both team tests passed again afterwards. |
+| Avatar and recovery | The browser selected the repository icon, showed the preview and saved it. Windows and Android displayed that image. After browser soft deletion, Android listed the team only in Deleted teams. The old browser link reported unavailability. Android restored revision 11. Retry on the original link recovered the profile, owner and image. |
+| Assignment and delivery | The focused store test assigned a team from an automation, expanded assigned recipients and resolved mentions against current membership. Removal stopped new mention delivery. Team subscriptions did not grant board access. |
+| Interaction | GPUI Kit checked retained validation errors and Escape on both presentations. Login tests covered retrying reset requests and sign-in focus. |
+
+| Live delivery check | Windows created the team delivery check board and its People column. Android added teamdelivery to Sales West. The browser assigned Sales West to Manual delivery and posted a team mention. Windows received one update and showed Sales West after opening the People picker. The browser selected Sales West in an item-created automation and added a notification action. The rule was not saved or run. Member inbox delivery remains unverified. |
+| Owner pause at 85% | Rebuild all clients and compare Users and Sessions sidebar navigation with the reference. Verify a newly created account appears without reopening the team, and that Windows displays the team name before clicking the cell. Test paging on a larger directory. The local teamdelivery account has no email. Reset its password as administrator for the next check. No email was sent. |
+
 ## 2026-12-16 — Rich authoring and incoming mail
 
 **Files and conversations reached 100% of the [Owner-defined scope](../areas/files.md#owner-defined-100-target-2026-12-16).** The final Windows release matched the staged and OEM copies by SHA-256. After copying the 125,482 KB executable into the guest and signing in again, the row and pane both showed six updates. Windows showed the same numbered mention, CSV and rocket as the running browser and Android clients. The list button remained highlighted after pointer exit and cleared along with numbering on the second click.

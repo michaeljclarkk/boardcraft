@@ -751,6 +751,13 @@ fn build(
             &[],
             Some(json!({"boardId": board, "search": query.get("q")})),
         ),
+        ("POST", ["navigation", "directory"]) => call(
+            "accountDirectory",
+            "mutation",
+            &[("input", "String!")],
+            &[],
+            Some(json!({"input": input_text.ok_or(EditError::InvalidDraft)?})),
+        ),
         ("GET", ["navigation", "users"]) => call(
             "users",
             "query",
@@ -1890,6 +1897,7 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
         "globalSearch"
             | "searchHome"
             | "saveGlobalSearch"
+            | "accountDirectory"
             | "searchWorkspaceChoices"
             | "searchSuggestions"
     ) {
@@ -2382,6 +2390,42 @@ impl Query {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn account_directory_retains_action_and_response_names() {
+        use crate::teams::{DirectoryAction, DirectoryPage, DirectoryQuery, DirectoryRequest};
+        let id = Uuid::from_u128(471);
+        let request = DirectoryRequest {
+            query: DirectoryQuery {
+                team: Some(id),
+                ..Default::default()
+            },
+            action: Some(DirectoryAction::CreateTeam {
+                id,
+                name: "R&D".into(),
+                avatar: None,
+                members: vec![],
+            }),
+        };
+        let body = serde_json::to_value(request).unwrap();
+        let call = translate("POST", "/navigation/directory", Some(&body)).unwrap();
+        assert_eq!(call.field, "accountDirectory");
+        assert_eq!(call.variables["input"], body.to_string());
+        let page = DirectoryPage {
+            current: id,
+            active_admins: 2,
+            boards: vec![crate::teams::TeamBoard {
+                id,
+                name: "Review".into(),
+                workspace: "Main".into(),
+            }],
+            ..Default::default()
+        };
+        let response = json!({"data": {"accountDirectory": serde_json::to_string(&page).unwrap()}});
+        let (decoded, _) = decode::<DirectoryPage>(&call, &response).unwrap();
+        assert_eq!(decoded.boards[0].name, "Review");
+        assert_eq!(decoded.active_admins, 2);
+    }
+
     #[test]
     fn view_principals_keep_optional_authorized_avatar_projection() {
         let board = Uuid::from_u128(771);

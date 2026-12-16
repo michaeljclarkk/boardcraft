@@ -503,7 +503,10 @@ async fn request_with_decoder<T: DeserializeOwned, E: From<EditError>>(
     };
     // Session issuance/revocation keep their existing same-origin HTTP shapes;
     // every product operation is GraphQL.
-    let plain = path == "/session" || path == "/session/logout";
+    let plain = matches!(
+        path,
+        "/session" | "/session/logout" | "/session/forgot-password"
+    );
     let translated = if plain {
         None
     } else {
@@ -1791,6 +1794,21 @@ pub(super) async fn resolve(binding: &str, executor: &gpui_kit::BackgroundExecut
         Err(EditError::SessionRejected) => Resolution::Rejected,
         Err(_) => Resolution::Unavailable,
     }
+}
+#[cfg(target_family = "wasm")]
+pub(super) async fn request_password_reset(
+    login: String,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<bool, EditError> {
+    request::<bool>(
+        "login",
+        "POST",
+        "/session/forgot-password",
+        body(&serde_json::json!({"login":login}))?,
+        executor,
+    )
+    .await
+    .map(|(sent, _)| sent)
 }
 #[cfg(target_family = "wasm")]
 pub(super) async fn sign_in(

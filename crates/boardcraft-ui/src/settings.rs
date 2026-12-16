@@ -124,6 +124,8 @@ pub(crate) struct Settings {
     pub profile: Option<PersonalProfile>,
     pub profile_loading: bool,
     pub profile_message: String,
+    pub my_teams: Vec<(uuid::Uuid, String, Option<String>)>,
+    pub teams_message: String,
     pub profile_title: ProfileTitle,
     pub accepted: Option<NotificationSettings>,
     pub draft: NotificationDraft,
@@ -149,6 +151,8 @@ impl Default for Settings {
             profile: None,
             profile_loading: false,
             profile_message: String::new(),
+            my_teams: Vec::new(),
+            teams_message: String::new(),
             profile_title: ProfileTitle::default(),
             accepted: None,
             draft: NotificationDraft::default(),
@@ -240,6 +244,10 @@ impl Settings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsEvent {
     Back,
+    Team(uuid::Uuid),
+    RetryTeams,
+    Teams,
+    Administration,
     OpenProfile,
     OpenAccount,
     OpenLanguage,
@@ -749,7 +757,7 @@ impl SettingsContent {
                 .gap_4()
                 .when(narrow, |card| card.p_4())
                 .when(!compact, |card| card.flex_row())
-                .child(identity.flex_1())
+                .child(identity.flex_1().child(self.my_teams()))
                 .child(contact_panel.when(!compact, |panel| panel.w(px(150.)).flex_shrink_0())),
         )
         .child(
@@ -762,6 +770,46 @@ impl SettingsContent {
                     let value = value.map(|value| date_caption(value, true, format));
                     desktop_profile_field(theme, icon, label, value.as_deref())
                 })),
+        )
+    }
+
+    fn my_teams(&self) -> impl IntoElement {
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("My teams"));
+        if !self.settings.teams_message.is_empty() {
+            card = card.child(self.settings.teams_message.clone());
+            if !self.settings.teams_message.starts_with("Loading") {
+                card = card.child(
+                    self.desktop_button("profile-retry-teams", SettingsEvent::RetryTeams)
+                        .label("Retry my teams"),
+                );
+            }
+        } else if self.settings.my_teams.is_empty() {
+            card = card.child("You haven’t joined a team yet.");
+        }
+        for (id, name, avatar) in &self.settings.my_teams {
+            let id = *id;
+            let run = self.on_event.clone();
+            card = card.child(
+                Button::new(SharedString::from(format!("profile-team-{id}")))
+                    .ghost()
+                    .child(crate::workspace::directory::avatar(avatar.as_deref(), 28.))
+                    .label(name.clone())
+                    .on_click(move |_, w, cx| {
+                        if let Some(run) = &run {
+                            run(&SettingsEvent::Team(id), w, cx);
+                        }
+                    }),
+            );
+        }
+        card.child(
+            self.desktop_button("profile-teams", SettingsEvent::Teams)
+                .ghost()
+                .label("Explore teams"),
         )
     }
 
@@ -1247,6 +1295,7 @@ impl SettingsContent {
         let mut fields = div().flex().flex_col().gap(px(12.));
         match &self.settings.profile {
             Some(profile) => {
+                fields = fields.child(self.my_teams());
                 let format = self.presentation.date_format;
                 for (label, value) in [
                     ("Name", Some(profile.name.as_str())),
@@ -2037,6 +2086,7 @@ fn settings_card(content: &SettingsContent, _cx: &mut App) -> impl IntoElement {
         .map(|profile| match profile.role.as_str() {
             "owner" => "Owner",
             "viewer" => "Viewer",
+            "guest" => "Guest",
             _ => "Member",
         })
         .unwrap_or("Account");
@@ -2065,6 +2115,13 @@ fn settings_card(content: &SettingsContent, _cx: &mut App) -> impl IntoElement {
             SettingsEvent::OpenAccount,
         ),
         (
+            "mobile-app-teams",
+            "Teams",
+            None,
+            IconName::Users,
+            SettingsEvent::Teams,
+        ),
+        (
             "mobile-app-notifications",
             "Notification Settings",
             None,
@@ -2086,6 +2143,14 @@ fn settings_card(content: &SettingsContent, _cx: &mut App) -> impl IntoElement {
         .as_ref()
         .is_some_and(|profile| profile.role == "owner")
     {
+        card = card.child(row(
+            content,
+            "mobile-app-administration",
+            "Administration",
+            None,
+            IconName::Settings,
+            SettingsEvent::Administration,
+        ));
         card = card.child(row(
             content,
             "mobile-app-status-defaults",

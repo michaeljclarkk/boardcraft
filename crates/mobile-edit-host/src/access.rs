@@ -56,6 +56,7 @@ pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
          END IF;
          END $$",
     )?;
+    tx.batch_execute(include_str!("../migrations/0017_team_boards.sql"))?;
     tx.commit()
 }
 
@@ -113,15 +114,20 @@ pub(super) fn account_status(e: Error) -> u16 {
 // needs only a statement snapshot and never acquires a durable grant.
 pub(super) fn workspace_visible(lock: &str) -> String {
     format!(
-        "w.active AND (w.is_open OR w.creator_id=$1 OR EXISTS (
-        SELECT 1 FROM workspace_members WHERE workspace_id=w.id AND account_id=$1 {lock}))"
+        "w.active AND CASE WHEN EXISTS (SELECT 1 FROM accounts guest WHERE guest.id=$1 AND guest.role='guest')
+        THEN EXISTS (SELECT 1 FROM board_policies invited JOIN board_subscribers invitation ON invitation.board_id=invited.board_id
+            WHERE invited.workspace_id=w.id AND invited.active AND invited.kind='shareable' AND invitation.account_id=$1 {lock})
+        ELSE (w.is_open OR w.creator_id=$1 OR EXISTS (
+        SELECT 1 FROM workspace_members WHERE workspace_id=w.id AND account_id=$1 {lock})) END"
     )
 }
 
 pub(super) fn board_visible(lock: &str) -> String {
     format!(
-        "b.active AND (b.kind='main' OR b.creator_id=$1 OR EXISTS (
-        SELECT 1 FROM board_subscribers WHERE board_id=b.board_id AND account_id=$1 {lock}))"
+        "b.active AND CASE WHEN EXISTS (SELECT 1 FROM accounts guest WHERE guest.id=$1 AND guest.role='guest')
+        THEN b.kind='shareable' AND EXISTS (SELECT 1 FROM board_subscribers WHERE board_id=b.board_id AND account_id=$1 {lock})
+        ELSE (b.kind='main' OR b.creator_id=$1 OR EXISTS (
+        SELECT 1 FROM board_subscribers WHERE board_id=b.board_id AND account_id=$1 {lock})) END"
     )
 }
 
@@ -277,16 +283,12 @@ pub(super) fn can_read_board(
 ) -> Result<bool, postgres::Error> {
     Ok(tx
         .query_opt(
-            "SELECT 1 FROM board_policies b
-             LEFT JOIN workspaces w ON w.id=b.workspace_id
-             WHERE b.board_id=$2 AND b.active
-               AND (b.workspace_id IS NULL OR (w.active AND (
-                    w.is_open OR w.creator_id=$1 OR EXISTS (
-                        SELECT 1 FROM workspace_members m
-                        WHERE m.workspace_id=w.id AND m.account_id=$1))))
-               AND (b.kind='main' OR b.creator_id=$1 OR EXISTS (
-                    SELECT 1 FROM board_subscribers s
-                    WHERE s.board_id=b.board_id AND s.account_id=$1))",
+            &format!(
+                "SELECT 1 FROM board_policies b LEFT JOIN workspaces w ON w.id=b.workspace_id
+             WHERE b.board_id=$2 AND {} AND (b.workspace_id IS NULL OR ({}))",
+                board_visible(""),
+                workspace_visible("")
+            ),
             &[&account_id, &board.as_uuid()],
         )?
         .is_some())
@@ -301,17 +303,13 @@ pub(super) fn board_audience(
 ) -> Result<std::collections::HashSet<uuid::Uuid>, postgres::Error> {
     Ok(db
         .query(
-            "SELECT a.id FROM accounts a
-             JOIN board_policies b ON b.board_id=$1 AND b.active
+            &format!(
+                "SELECT a.id FROM accounts a JOIN board_policies b ON b.board_id=$1
              LEFT JOIN workspaces w ON w.id=b.workspace_id
-             WHERE a.active
-               AND (b.workspace_id IS NULL OR (w.active AND (
-                    w.is_open OR w.creator_id=a.id OR EXISTS (
-                        SELECT 1 FROM workspace_members m
-                        WHERE m.workspace_id=w.id AND m.account_id=a.id))))
-               AND (b.kind='main' OR b.creator_id=a.id OR EXISTS (
-                    SELECT 1 FROM board_subscribers s
-                    WHERE s.board_id=b.board_id AND s.account_id=a.id))",
+             WHERE a.active AND {} AND (b.workspace_id IS NULL OR ({}))",
+                board_visible("").replace("$1", "a.id"),
+                workspace_visible("").replace("$1", "a.id")
+            ),
             &[&board],
         )?
         .into_iter()

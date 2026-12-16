@@ -3,7 +3,8 @@ use boardcraft_ui::session::{FilePickFuture, FilePickOptions, native_selected_fi
 use std::{ffi::c_void, os::windows::ffi::OsStringExt, path::PathBuf, ptr};
 
 pub(super) fn pick(options: FilePickOptions, cx: &mut gpui_kit::App) -> FilePickFuture {
-    if options.multiple || options.accepted_mime_types != ["image/png", "image/jpeg"] {
+    let webp = options.accepted_mime_types == ["image/png", "image/jpeg", "image/webp"];
+    if options.multiple || (!webp && options.accepted_mime_types != ["image/png", "image/jpeg"]) {
         return boardcraft_ui::session::native_file_picker(options, cx);
     }
     // Capture the invoking window while still inside the activation gesture.
@@ -17,8 +18,8 @@ pub(super) fn pick(options: FilePickOptions, cx: &mut gpui_kit::App) -> FilePick
         // A reused GPUI worker can already have an MTA apartment. Give
         // the Common Item dialog a fresh STA without changing that worker.
         std::thread::Builder::new()
-            .name("boardcraft-signature-picker".into())
-            .spawn(move || image_path(owner))
+            .name("boardcraft-image-picker".into())
+            .spawn(move || image_path(owner, webp))
             .map_err(|_| FAILED.to_owned())?
             .join()
             .map_err(|_| "File selection was interrupted.".to_owned())?
@@ -34,7 +35,7 @@ pub(super) fn pick(options: FilePickOptions, cx: &mut gpui_kit::App) -> FilePick
 
 const FAILED: &str = "Could not open the file picker.";
 
-fn image_path(owner: usize) -> Result<Option<PathBuf>, String> {
+fn image_path(owner: usize, webp: bool) -> Result<Option<PathBuf>, String> {
     // The background worker has its own COM apartment for the native dialog.
     // Every successful CoInitializeEx call, including S_FALSE, is balanced.
     check(unsafe { CoInitializeEx(ptr::null_mut(), 2) })?;
@@ -56,11 +57,16 @@ fn image_path(owner: usize) -> Result<Option<PathBuf>, String> {
     // These vtables are the documented IFileDialog and IShellItem ABI. Only
     // methods used by this single-file OS adapter are typed here.
     let methods = unsafe { dialog.vtable::<FileDialogVtable>() };
-    let name: Vec<u16> = "PNG or JPEG images".encode_utf16().chain([0]).collect();
-    let patterns: Vec<u16> = "*.png;*.jpg;*.jpeg;*.jpe;*.jfif"
-        .encode_utf16()
-        .chain([0])
-        .collect();
+    let (name, patterns) = if webp {
+        (
+            "PNG, JPEG or WebP images",
+            "*.png;*.jpg;*.jpeg;*.jpe;*.jfif;*.webp",
+        )
+    } else {
+        ("PNG or JPEG images", "*.png;*.jpg;*.jpeg;*.jpe;*.jfif")
+    };
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let patterns: Vec<u16> = patterns.encode_utf16().chain([0]).collect();
     let filter = FilterSpec {
         name: name.as_ptr(),
         patterns: patterns.as_ptr(),

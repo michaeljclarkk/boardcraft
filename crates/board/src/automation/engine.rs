@@ -247,6 +247,7 @@ struct ItemState {
     emails: HashMap<String, crate::store::EmailValue>,
     phones: HashMap<String, crate::store::PhoneValue>,
     tags: HashMap<String, Vec<String>>,
+    people: HashMap<String, Vec<String>>,
 }
 
 fn load_item(
@@ -359,7 +360,9 @@ fn load_item(
             )
         })
         .collect();
+    let people=db.query("SELECT c.column_id,c.people FROM item_cells c JOIN board_columns s ON s.id=c.column_id AND s.board_id=c.board_id WHERE c.board_id=$1 AND c.item_id=$2 AND s.state=0 AND s.kind='people' AND c.people IS NOT NULL",&[&board.as_uuid(),&item.as_uuid()])?.into_iter().map(|row|(row.get::<_,Uuid>(0).to_string(),row.get(1))).collect();
     Ok(ItemState {
+        people,
         id: item.as_uuid().to_string(),
         title: row.get(0),
         group: row.get(1),
@@ -376,7 +379,7 @@ fn load_item(
 }
 
 fn item_values(item: &ItemState) -> HashMap<String, Vec<String>> {
-    let mut values = HashMap::new();
+    let mut values = item.people.clone();
     values.insert("Name".into(), vec![item.title.clone()]);
     values.insert("Group".into(), vec![item.group.clone()]);
     for (column, value) in &item.statuses {
@@ -507,6 +510,7 @@ fn apply_rules(
         }
     }
     let original_statuses = state.statuses.clone();
+    let original_people = state.people.clone();
     let original_dates = state.dates.clone();
     let trigger_column = event.column_id.clone();
     let actor = event.actor;
@@ -515,6 +519,31 @@ fn apply_rules(
     let mut evaluated = HashSet::new();
     let mut runs = 0;
     while let Some(event) = queue.pop_front() {
+        if event.kind == TriggerKind::ColumnChanged
+            && event
+                .column_id
+                .as_ref()
+                .and_then(|id| catalog.column(id))
+                .is_some_and(|c| c.kind == "people")
+        {
+            let added: Vec<String> = event
+                .after
+                .iter()
+                .filter(|p| !event.before.contains(p))
+                .cloned()
+                .collect();
+            if !added.is_empty() {
+                queue.push_back(Event {
+                    kind: TriggerKind::PersonAssigned,
+                    column_id: event.column_id.clone(),
+                    before: event.before.clone(),
+                    after: event.after.clone(),
+                    recipients: added,
+                    actor: event.actor,
+                    source: event.source.clone(),
+                });
+            }
+        }
         let values = item_values(&state);
         let item_revision = state.revision;
         let mut before = values.clone();
@@ -658,6 +687,45 @@ fn apply_rules(
         .iter()
         .find(|person| person.id == actor.to_string())
         .map_or("", |person| person.name.as_str());
+    for (column, people) in &state.people {
+        if original_people.get(column) == Some(people) {
+            continue;
+        }
+        let id = Uuid::parse_str(column)
+            .map_err(|_| Error::Rejected("Invalid people column.".into()))?;
+        let created = db
+            .query_opt(
+                "SELECT 1 FROM item_cells WHERE column_id=$1 AND item_id=$2",
+                &[&id, &item.as_uuid()],
+            )?
+            .is_none();
+        let next = (!people.is_empty()).then_some(people);
+        db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,people,revision) VALUES($1,$2,$3,'people',$4,$5) ON CONFLICT(column_id,item_id) DO UPDATE SET people=excluded.people,revision=excluded.revision",&[&board.as_uuid(),&id,&item.as_uuid(),&next,&state.revision])?;
+        db.execute("INSERT INTO item_field_revisions(board_id,item_id,field,revision) VALUES($1,$2,$3,$4) ON CONFLICT(item_id,field) DO UPDATE SET revision=excluded.revision",&[&board.as_uuid(),&item.as_uuid(),&format!("cell:{id}"),&state.revision])?;
+        if trigger_column.as_ref() != Some(column) {
+            let before = crate::store::CellValue::People(
+                original_people
+                    .get(column)
+                    .cloned()
+                    .map(crate::store::PeopleValue::new),
+            );
+            let after =
+                crate::store::CellValue::People(next.cloned().map(crate::store::PeopleValue::new));
+            crate::history::record_cell_change(
+                db,
+                board,
+                id,
+                item,
+                state.revision,
+                created,
+                &before,
+                &after,
+                actor,
+                actor_name,
+            )
+            .map_err(date_error)?;
+        }
+    }
     for column in changed_columns {
         // The caller records the triggering field using its pre-write value and final value.
         if trigger_column.as_ref() == Some(column) {
@@ -854,13 +922,48 @@ fn execute(
                 Recipient::Creator => vec![state.created_by.unwrap_or(event.actor).to_string()],
                 Recipient::People => action.person_ids.clone(),
                 Recipient::TriggerPeople => event.recipients.clone(),
-                Recipient::Assigned => Vec::new(),
+                Recipient::Assigned => state
+                    .people
+                    .get(action.column_id.as_deref().unwrap_or("Assigned"))
+                    .cloned()
+                    .unwrap_or_default(),
             };
             let title = action.title.as_deref().unwrap_or("Automation notification");
             let message = action.message.as_deref().unwrap_or("");
             let automation_id = store_uuid(&rule.id)?;
-            let mut seen = HashSet::new();
+            let mut expanded = Vec::new();
             for recipient in recipients {
+                if let Some(team) = recipient.strip_prefix("team:") {
+                    let id = Uuid::parse_str(team)
+                        .map_err(|_| Error::Rejected("Invalid team.".into()))?;
+                    if db
+                        .query_opt(
+                            "SELECT 1 FROM teams WHERE id=$1 AND NOT deleted FOR SHARE",
+                            &[&id],
+                        )?
+                        .is_none()
+                    {
+                        if action.recipient() == Recipient::People {
+                            return Err(Error::Rejected(
+                                "The selected team is no longer available.".into(),
+                            ));
+                        }
+                        continue;
+                    }
+                    expanded.extend(
+                        db.query(
+                            "SELECT account_id::text FROM team_members WHERE team_id=$1",
+                            &[&id],
+                        )?
+                        .into_iter()
+                        .map(|r| r.get::<_, String>(0)),
+                    );
+                } else {
+                    expanded.push(recipient)
+                }
+            }
+            let mut seen = HashSet::new();
+            for recipient in expanded {
                 if !seen.insert(recipient.clone()) {
                     continue;
                 }
@@ -944,10 +1047,50 @@ fn execute(
         | ActionKind::ReplacePeople
         | ActionKind::ClearPeople
         | ActionKind::AssignCreator => {
-            return Err(Error::Rejected(format!(
-                "Automation '{}' needs a column this board does not have. Update the recipe, then retry.",
-                rule.name
-            )));
+            let column = action.column_id.as_deref().unwrap_or("Assigned");
+            let target = catalog
+                .column(column)
+                .filter(|c| c.kind == "people")
+                .ok_or_else(|| Error::Rejected("Choose an available people column.".into()))?;
+            let mut people = match action.kind {
+                ActionKind::AssignPeople => state.people.get(column).cloned().unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let incoming = match action.kind {
+                ActionKind::ClearPeople => Vec::new(),
+                ActionKind::AssignCreator => {
+                    vec![state.created_by.unwrap_or(event.actor).to_string()]
+                }
+                _ => action.person_ids.clone(),
+            };
+            for principal in incoming {
+                if !target
+                    .choices
+                    .iter()
+                    .any(|choice| choice.value == principal)
+                {
+                    return Err(Error::Rejected(
+                        "The selected person or team is no longer available.".into(),
+                    ));
+                }
+                if let Some(id) = principal.strip_prefix("team:") {
+                    if db
+                        .query_opt(
+                            "SELECT 1 FROM teams WHERE id::text=$1 AND NOT deleted FOR SHARE",
+                            &[&id],
+                        )?
+                        .is_none()
+                    {
+                        return Err(Error::Rejected(
+                            "The selected team is no longer available.".into(),
+                        ));
+                    }
+                }
+                if !people.contains(&principal) {
+                    people.push(principal)
+                }
+            }
+            state.people.insert(column.to_owned(), people);
         }
     }
     Ok(())

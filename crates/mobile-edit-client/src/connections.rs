@@ -249,7 +249,7 @@ impl ConnectionPreview {
                 person.id.is_nil()
                     || !person.active
                     || !people.insert(person.id)
-                    || !matches!(person.role.as_str(), "owner" | "member" | "viewer")
+                    || !matches!(person.role.as_str(), "owner" | "member" | "viewer" | "guest")
             })
         {
             return Err(EditError::Transport);

@@ -352,7 +352,7 @@ const CELL_SEARCH_TEXT: &str = "concat_ws(' ',
             WHERE (c.board_id,c.item_id)=(i.board_id,i.id) AND col.state=0 AND c.kind='people'
                 AND p.id::text=ANY(c.people))
         UNION SELECT t.name FROM teams t
-        WHERE EXISTS (
+        WHERE NOT t.deleted AND EXISTS (
             SELECT 1 FROM item_cells c JOIN board_columns col ON (col.board_id,col.id)=(c.board_id,c.column_id)
             WHERE (c.board_id,c.item_id)=(i.board_id,i.id) AND col.state=0 AND c.kind='people'
                 AND (t.id::text=ANY(c.people) OR ('team:'||t.id::text)=ANY(c.people)))
@@ -371,8 +371,8 @@ fn branch(kind: SearchResultKind, input: &GlobalSearchInput) -> Option<String> {
     let predicate = format!(
         "{ASSIGNEES} && ARRAY(
         SELECT $1::uuid::text
-        UNION SELECT team_id::text FROM team_members WHERE account_id=$1
-        UNION SELECT 'team:'||team_id::text FROM team_members WHERE account_id=$1
+        UNION SELECT team_id::text FROM team_members m JOIN teams t ON t.id=m.team_id WHERE NOT t.deleted AND account_id=$1
+        UNION SELECT 'team:'||team_id::text FROM team_members m JOIN teams t ON t.id=m.team_id WHERE NOT t.deleted AND account_id=$1
     )"
     );
     let file_filter = file_types(&input.file_types);

@@ -127,6 +127,9 @@ impl Sessions {
                 Err(403.into())
             };
         }
+        if path == "/session/forgot-password" && binding == "login" {
+            return crate::teams::forgot(db,req).map_err(ApiError::from);
+        }
         if path == "/session" && *req.method() == Method::Post {
             if binding != "login" {
                 return Err(403.into());

@@ -164,6 +164,7 @@ pub(super) struct Shell {
     binding: Option<String>,
     sign_in: Entity<SignIn>,
     workspace: Option<Entity<Workspace>>,
+    directory_return: Option<String>,
     message: &'static str,
     logging_out: bool,
     request: Option<Task<()>>,
@@ -181,6 +182,18 @@ impl Shell {
                 cx.subscribe_in(&sign_in, w, |shell, _, event: &SignInSubmitted, w, cx| {
                     if let Some(credentials) = event.take_credentials() {
                         shell.submit(credentials, w, cx);
+                    } else if let Some(login) = event.take_reset_login() {
+                        let executor = cx.background_executor().clone();
+                        shell.request = Some(cx.spawn_in(w, async move |view, cx| {
+                            let sent = matches!(
+                                session::request_password_reset(login, &executor).await,
+                                Ok(true)
+                            );
+                            let _ = view.update_in(cx, |view, w, cx| {
+                                view.sign_in
+                                    .update(cx, |form, cx| form.reset_result(sent, w, cx));
+                            });
+                        }));
                     }
                 }),
             ];
@@ -198,8 +211,15 @@ impl Shell {
             let _ = handle.update(&mut app, |_, w, cx| {
                 let _ = weak.update(cx, |shell: &mut Self, cx| {
                     if let Some(view) = &shell.workspace {
-                        view.update(cx, |view, cx| match browser_address() {
+                        let address = browser_address();
+                        if !address.is_directory() {
+                            view.update(cx, |view, cx| view.dismiss_directory(cx));
+                        }
+                        view.update(cx, |view, cx| match address {
                             BrowserAddress::MyWork => view.open_my_work(w, cx),
+                            BrowserAddress::Teams(id) => view.open_teams(id, w, cx),
+                            BrowserAddress::Users => view.open_users(w, cx),
+                            BrowserAddress::Sessions => view.open_sessions(w, cx),
                             BrowserAddress::Chats(id) => view.open_workspace_chats(id, w, cx),
                             BrowserAddress::Board(board) => {
                                 view.navigate_history(Some(board), w, cx)
@@ -229,6 +249,7 @@ impl Shell {
             binding: None,
             sign_in,
             workspace: None,
+            directory_return: None,
             message: "",
             logging_out: false,
             request: None,
@@ -243,6 +264,7 @@ impl Shell {
     }
     fn signed_out(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.workspace = None;
+        self.directory_return = None;
         self.binding = None;
         self.feed = None;
         self.events.truncate(1);
@@ -364,7 +386,12 @@ impl Shell {
             BrowserAddress::Board(board)
             | BrowserAddress::LinkedItem(board, _, _)
             | BrowserAddress::Unavailable(board) => Some(board),
-            BrowserAddress::Home | BrowserAddress::MyWork | BrowserAddress::Chats(_) => None,
+            BrowserAddress::Home
+            | BrowserAddress::Users
+            | BrowserAddress::Sessions
+            | BrowserAddress::MyWork
+            | BrowserAddress::Chats(_)
+            | BrowserAddress::Teams(_) => None,
         };
         let workspace = cx.new(|cx| {
             Workspace::new(
@@ -381,6 +408,11 @@ impl Shell {
             .push(cx.subscribe_in(&workspace, w, |shell, _, event, w, cx| {
                 match event {
                     WorkspaceEvent::BoardChanged(destination) => {
+                        // A directory save refreshes the board underneath the open dialog.
+                        // Explicit navigation dismisses the directory before changing boards.
+                        if browser_address().is_directory() {
+                            return;
+                        }
                         if matches!((browser_address(), destination),
                             (BrowserAddress::Unavailable(current), Some(next))
                                 if current.board_id == next.board_id)
@@ -428,6 +460,24 @@ impl Shell {
                         }
                     }
                     WorkspaceEvent::MyWorkOpened => push_address(MY_WORK_WEB_PATH),
+                    WorkspaceEvent::TeamsChanged(Some(_)) | WorkspaceEvent::UsersChanged(true)
+                    | WorkspaceEvent::SessionsChanged(true) => {
+                        if !browser_address().is_directory() {
+                            shell.directory_return = web_sys::window().map(|window| current_address(&window));
+                        }
+                        match event {
+                            WorkspaceEvent::TeamsChanged(Some(Some(id))) => push_address(&format!("/web/teams/{id}")),
+                            WorkspaceEvent::TeamsChanged(Some(None)) => push_address("/web/teams"),
+                            WorkspaceEvent::SessionsChanged(true) => push_address(SESSIONS_PATH),
+                            _ => push_address(USERS_PATH),
+                        }
+                    }
+                    WorkspaceEvent::TeamsChanged(None) | WorkspaceEvent::UsersChanged(false)
+                    | WorkspaceEvent::SessionsChanged(false) => {
+                        if browser_address().is_directory() {
+                            push_address(shell.directory_return.as_deref().unwrap_or("/web/"));
+                        }
+                    }
                     WorkspaceEvent::ChatsOpened(id) => match id {
                         Some(id) => push_address(&format!("/web/chats/workspaces/{id}")),
                         None => push_address("/web/chats"),
@@ -454,6 +504,15 @@ impl Shell {
                 }
             }));
         match address {
+            BrowserAddress::Sessions => {
+                workspace.update(cx, |view, cx| view.open_sessions(w, cx));
+            }
+            BrowserAddress::Users => {
+                workspace.update(cx, |view, cx| view.open_users(w, cx));
+            }
+            BrowserAddress::Teams(id) => {
+                workspace.update(cx, |view, cx| view.open_teams(id, w, cx));
+            }
             BrowserAddress::Chats(id) => {
                 workspace.update(cx, |view, cx| view.open_workspace_chats(id, w, cx));
             }
@@ -549,15 +608,26 @@ impl Shell {
     }
 }
 const UNAVAILABLE_ITEM_TAB: &str = "This item tab is unavailable. Open the item to continue.";
+const USERS_PATH: &str = "/web/admin/directory/users";
+const SESSIONS_PATH: &str = "/web/admin/security/sessions";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BrowserAddress {
+    Users,
+    Sessions,
+    Teams(Option<Uuid>),
     Home,
     Board(BoardDestination),
     LinkedItem(BoardDestination, Uuid, ItemPanelFocus),
     Unavailable(BoardDestination),
     MyWork,
     Chats(Option<Uuid>),
+}
+
+impl BrowserAddress {
+    fn is_directory(self) -> bool {
+        matches!(self, Self::Teams(_) | Self::Users | Self::Sessions)
+    }
 }
 
 fn browser_address() -> BrowserAddress {
@@ -571,6 +641,18 @@ fn browser_address() -> BrowserAddress {
 }
 
 fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
+    if path == SESSIONS_PATH {
+        return BrowserAddress::Sessions;
+    }
+    if path == USERS_PATH {
+        return BrowserAddress::Users;
+    }
+    if path == "/web/teams" {
+        return BrowserAddress::Teams(None);
+    }
+    if let Some(id) = path.strip_prefix("/web/teams/").and_then(address_uuid) {
+        return BrowserAddress::Teams(Some(id));
+    }
     if path == "/web/chats" {
         return BrowserAddress::Chats(None);
     }

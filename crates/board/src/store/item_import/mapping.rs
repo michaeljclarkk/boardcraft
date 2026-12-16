@@ -246,7 +246,7 @@ pub(super) fn prepare(
             HashSet::new()
         } else {
             tx.query(
-                "SELECT id FROM accounts WHERE active AND role<>'viewer' AND id=ANY($1)",
+                "SELECT id FROM accounts WHERE active AND role IN ('owner','member') AND id=ANY($1)",
                 &[&ids],
             )?
             .into_iter()

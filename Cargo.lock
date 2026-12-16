@@ -866,6 +866,7 @@ dependencies = [
  "boardcraft-board",
  "boardcraft-jobs",
  "boardcraft-mobile-edit-client",
+ "image",
  "juniper",
  "log",
  "mail-parser",

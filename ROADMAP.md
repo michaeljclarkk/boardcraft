@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-16 — Teams and users, 5% → 85%
+
+Compared the Sales detail and Administration → Directory → Users in Tuesday in the integrated browser. The reference had five teams and 77 users. The shared directory and login work ran concurrently in Codex sessions `/root/ui` and `/root/cross_platform`. Both sessions resumed after adding the expected revision to join decisions. The account session test, both host team tests including restart and delivery, and five focused GPUI tests passed. Windows, the browser and Docker Android shared the same directory. The Owner paused after live assignment and posting a team mention. The latest picker refresh, cell labels, Administration navigation and member inbox delivery still need running checks. See [workflow observations](docs/workflows.md#2026-12-16--teams-and-users).
+
 ### 2026-12-16 — Files and conversations, rich authoring and incoming mail, 94% → 100% under the Owner-defined scope
 
 Built-in Codex sessions `/root/ui` and `/root/cross` worked concurrently. Compared Tuesday’s Updates, replies and attachments item with the same title in the Owner-approved open Mail verification workspace. The integrated browser saved a numbered update with an admin mention and a CSV. Windows received the rocket reaction, accepted an Explorer drop and canceled a 35 MB upload without posting. Android scheduled a mention, changed a reaction and reopened Review through both link paths. Routing handle drags to the cell under the finger fixed the first build’s single-cell selection. Pasting the result on Android confirmed six lines in order.

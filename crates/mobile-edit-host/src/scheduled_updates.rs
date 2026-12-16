@@ -200,7 +200,7 @@ fn mention_names(tx: &mut Transaction<'_>) -> Result<HashMap<String, String>, Co
         .get::<_, bool>(0)
     {
         names.extend(
-            tx.query("SELECT 'team:'||id::text,name FROM teams", &[])?
+            tx.query("SELECT 'team:'||id::text,name FROM teams WHERE NOT deleted", &[])?
                 .into_iter()
                 .map(|row| (row.get(0), row.get(1))),
         );

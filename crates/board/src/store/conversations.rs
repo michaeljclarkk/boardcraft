@@ -131,7 +131,7 @@ fn mention_targets(db: &mut Transaction<'_>) -> Result<Vec<MentionTarget>, Conve
     {
         targets.extend(
             db.query(
-                "SELECT 'team:'||id::text,name FROM teams ORDER BY name,id LIMIT 1000",
+                "SELECT 'team:'||id::text,name FROM teams WHERE NOT deleted ORDER BY name,id LIMIT 1000",
                 &[],
             )?
             .into_iter()
@@ -165,7 +165,7 @@ fn direct_recipients(
         .map(|row| row.get(0))
         .collect();
     if !team_ids.is_empty() {
-        recipients.extend(db.query("SELECT DISTINCT m.account_id FROM team_members m JOIN accounts a ON a.id=m.account_id AND a.active WHERE m.team_id=ANY($1)", &[&team_ids])?.into_iter().map(|row| row.get::<_,Uuid>(0)));
+        recipients.extend(db.query("SELECT DISTINCT m.account_id FROM team_members m JOIN teams t ON t.id=m.team_id AND NOT t.deleted JOIN accounts a ON a.id=m.account_id AND a.active WHERE m.team_id=ANY($1)", &[&team_ids])?.into_iter().map(|row| row.get::<_,Uuid>(0)));
     }
     recipients.retain(|id| *id != actor);
     recipients.sort_unstable();

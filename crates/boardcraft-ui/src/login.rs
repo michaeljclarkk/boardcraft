@@ -18,14 +18,20 @@ use std::cell::RefCell;
 enum SignInStep {
     Identifier,
     Password,
+    Forgot,
+    Sent,
 }
 
 /// A single submitted request. The session shell takes the credentials once.
 /// Credentials deliberately have no debug representation.
 pub struct SignInSubmitted {
     credentials: RefCell<Option<Credentials>>,
+    reset_login: RefCell<Option<String>>,
 }
 impl SignInSubmitted {
+    pub fn take_reset_login(&self) -> Option<String> {
+        self.reset_login.borrow_mut().take()
+    }
     pub fn take_credentials(&self) -> Option<Credentials> {
         self.credentials.borrow_mut().take()
     }
@@ -84,7 +90,8 @@ impl SignIn {
 
     pub fn focus_first(&self, window: &mut Window, cx: &mut App) {
         let input = match self.step {
-            SignInStep::Identifier => &self.identifier,
+            SignInStep::Identifier | SignInStep::Forgot => &self.identifier,
+            SignInStep::Sent => return,
             SignInStep::Password => &self.password,
         };
         input.update(cx, |input, cx| input.focus(window, cx));
@@ -150,13 +157,49 @@ impl SignIn {
         true
     }
 
+    fn forgot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        self.clear_password(window, cx);
+        self.step = SignInStep::Forgot;
+        self.message = SharedString::default();
+        self.focus_first(window, cx);
+        cx.notify();
+    }
+
+    pub fn reset_result(&mut self, sent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.step != SignInStep::Forgot || !self.pending {
+            return;
+        }
+        self.pending = false;
+        if sent {
+            self.step = SignInStep::Sent;
+            self.message = "If your account is active, your administrator can see your reset request. Contact them for your new password.".into();
+        } else {
+            self.message = "Could not complete this request. Please retry.".into();
+            self.focus_first(window, cx);
+        }
+        cx.notify();
+    }
+
     fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending {
             return;
         }
-        if self.step == SignInStep::Identifier {
-            if self.identifier.read(cx).value().is_empty() {
+        if self.step == SignInStep::Sent {
+            self.back(window, cx);
+        } else if matches!(self.step, SignInStep::Identifier | SignInStep::Forgot) {
+            let login = self.identifier.read(cx).value().to_string();
+            if login.trim().is_empty() {
                 self.message = "Enter a username or email".into();
+            } else if self.step == SignInStep::Forgot {
+                self.pending = true;
+                self.message = SharedString::default();
+                cx.emit(SignInSubmitted {
+                    credentials: RefCell::new(None),
+                    reset_login: RefCell::new(Some(login)),
+                });
             } else {
                 self.step = SignInStep::Password;
                 self.message = SharedString::default();
@@ -166,6 +209,7 @@ impl SignIn {
             self.pending = true;
             self.message = SharedString::default();
             cx.emit(SignInSubmitted {
+                reset_login: RefCell::new(None),
                 credentials: RefCell::new(Some(Credentials {
                     identifier: self.identifier.read(cx).value().to_string(),
                     password: self.password.read(cx).value().to_string(),
@@ -181,27 +225,58 @@ impl Render for SignIn {
         let (input, id, label) = match self.step {
             SignInStep::Identifier => (&self.identifier, "identifier", "Next"),
             SignInStep::Password => (&self.password, "password", "Sign in"),
+            SignInStep::Forgot => (&self.identifier, "identifier", "Request password reset"),
+            SignInStep::Sent => (&self.identifier, "identifier", "Back to login"),
         };
         let mut form = LoginForm::new(
             Button::new("continue")
-                .label(if self.pending { "Signing in…" } else { label })
+                .label(if self.pending {
+                    "Please wait…"
+                } else {
+                    label
+                })
                 .on_click(cx.listener(|view, _, window, cx| view.advance(window, cx))),
         )
-        .input(input, id)
         .pending(self.pending)
-        .message(self.message.clone())
         .touch(self.presentation.is_touch());
-        if self.step == SignInStep::Password {
-            form = form.back(Button::new("back").label("Back").on_click(cx.listener(
+        if self.step != SignInStep::Sent {
+            form = form.input(input, id).message(self.message.clone());
+        }
+        if matches!(self.step, SignInStep::Password | SignInStep::Forgot) {
+            let back_label = if self.step == SignInStep::Forgot {
+                "Back to login"
+            } else {
+                "Back"
+            };
+            form = form.back(Button::new("back").label(back_label).on_click(cx.listener(
                 |view, _, window, cx| {
                     view.back(window, cx);
                 },
             )))
         }
-        div()
-            .size_full()
+        let mut page = div().flex().flex_col().gap_3();
+        if matches!(self.step, SignInStep::Forgot | SignInStep::Sent) {
+            page = page.child(Label::new("Reset your password"));
+            page = page.child(Label::new(if self.step == SignInStep::Sent {
+                self.message.clone()
+            } else {
+                "Enter your username or email address".into()
+            }));
+        }
+        page = page.child(form);
+        if matches!(self.step, SignInStep::Identifier | SignInStep::Password) {
+            let forgot = Button::new("forgot-password")
+                .label("Forgot password?")
+                .disabled(self.pending)
+                .on_click(cx.listener(|view, _, window, cx| view.forgot(window, cx)));
+            page = page.child(if self.presentation.is_touch() {
+                forgot.large().min_h(gpui_kit::rems(3.25))
+            } else {
+                forgot
+            });
+        }
+        page.size_full()
             .p_4()
-            .child(form)
             .capture_action(cx.listener(
                 |view, _: &gpui_kit::component::input::Escape, window, cx| {
                     if view.back(window, cx) {
@@ -414,6 +489,61 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(window.find("identifier").value(), Some(""));
             assert_eq!(view.read(cx).password.read(cx).value().as_ref(), "");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn forgot_password_retains_login_retries_and_never_submits_credentials(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| SignIn::new(UiPresentation::Mobile, w, cx))
+            })
+            .unwrap()
+        });
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let emitted = requests.clone();
+        let _events = cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &SignInSubmitted, _| {
+                assert!(event.take_credentials().is_none());
+                emitted.borrow_mut().push(event.take_reset_login().unwrap());
+            })
+        });
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            w.input("member", cx);
+            w.click("continue", cx);
+            w.render_frame(cx);
+            w.input("secret", cx);
+            w.click("forgot-password", cx);
+            w.render_frame(cx);
+            assert!(view.read(cx).password.read(cx).value().is_empty());
+            assert_eq!(w.find("identifier").value(), Some("member"));
+            w.click("continue", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("continue").disabled(), Some(true));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            view.update(cx, |v, cx| v.reset_result(false, w, cx));
+            w.render_frame(cx);
+            assert_eq!(w.find("identifier").focused(), Some(true));
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(requests.borrow().as_slice(), ["member", "member"]);
+        cx.update_window(handle, |_, w, cx| {
+            view.update(cx, |v, cx| v.reset_result(true, w, cx));
+            w.render_frame(cx);
+            assert!(view.read(cx).step == SignInStep::Sent);
+            w.click("continue", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("identifier").value(), Some("member"));
         })
         .unwrap();
     }

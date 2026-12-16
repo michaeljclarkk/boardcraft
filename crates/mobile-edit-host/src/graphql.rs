@@ -1821,6 +1821,10 @@ struct Mutation;
 
 #[graphql_object(context = GraphqlContext)]
 impl Mutation {
+    fn account_directory(context: &GraphqlContext, input: String) -> FieldResult<String> {
+        context.call_text(Method::Post, "/navigation/directory".into(), &input)
+    }
+
     // A personal receipt does not edit the item or require edit access.
     fn post_seen(
         context: &GraphqlContext,

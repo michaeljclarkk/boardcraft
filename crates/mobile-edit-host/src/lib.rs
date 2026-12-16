@@ -8,6 +8,7 @@ mod columns;
 mod connections;
 mod conversations;
 mod directory;
+mod teams;
 mod files;
 mod global_search;
 mod graphql;
@@ -631,6 +632,7 @@ fn dispatch(
             };
             graphql::route(config, req, scoped_board, mode, actor, hub)
         }
+        "/session/forgot-password" => teams::forgot(db,req).map_err(ApiError::from),
         "/session" => session(config, db, req)
             .map(|body| (body, None))
             .map_err(ApiError::from),
@@ -713,6 +715,7 @@ fn operation(
     };
     let actor = || Ok(resolved_actor.clone());
     let result = match path.as_str() {
+        "/navigation/directory" if navigation => teams::directory(db,req,resolved_actor.clone()).map_err(ApiError::from),
         "/navigation/boards" if navigation => navigation_boards(db, req, actor())
             .map(|body| (body, None))
             .map_err(ApiError::from),

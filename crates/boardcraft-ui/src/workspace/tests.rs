@@ -18,6 +18,29 @@ use std::{
 struct Services;
 
 impl WorkspaceTransport for Services {
+    fn directory(
+        &self,
+        request: boardcraft_mobile_edit_client::teams::DirectoryRequest,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::teams::DirectoryPage> {
+        use boardcraft_mobile_edit_client::teams::*;
+        Box::pin(async move {
+            let mut page = DirectoryPage {
+                role: "owner".into(),
+                current: Uuid::from_u128(601),
+                ..Default::default()
+            };
+            match request.action {
+                Some(DirectoryAction::SaveUser { username, .. }) if username.trim().is_empty() => {
+                    page.error = Some("Enter a username".into())
+                }
+                Some(DirectoryAction::CreateTeam { name, .. }) if name.trim().is_empty() => {
+                    page.error = Some("Enter a team name".into())
+                }
+                _ => (),
+            }
+            Ok(page)
+        })
+    }
     fn list_boards(&self) -> WorkspaceFuture<Vec<BoardRecord>> {
         Box::pin(async {
             Ok(vec![BoardRecord {
@@ -5351,4 +5374,80 @@ fn board_activity_reads_the_next_page_instead_of_capping_the_log(cx: &mut TestAp
         2,
         "only the needed page was read"
     );
+}
+
+#[gpui_kit::test]
+fn directory_validation_keeps_editor_and_escape_returns_to_list(cx: &mut TestAppContext) {
+    for presentation in [UiPresentation::Desktop, UiPresentation::Mobile] {
+        let (window, visit) = visit_open(
+            cx,
+            Session::with_snapshot_for_tests(read()),
+            presentation,
+            None,
+            Rc::new(Services),
+        );
+        let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+        cx.update_window(window, |_, window, cx| {
+            workspace.update(cx, |v, cx| {
+                if presentation.is_touch() {
+                    v.open_teams(None, window, cx)
+                } else {
+                    v.open_users(window, cx)
+                }
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(
+                if presentation.is_touch() {
+                    "new-team"
+                } else {
+                    "user-create"
+                },
+                cx,
+            );
+            window.render_frame(cx);
+            window.click("directory-save", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("directory-save").is_some());
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("directory-save").is_none());
+            if !presentation.is_touch() {
+                window.click("admin-section-Security", cx);
+                window.render_frame(cx);
+                window.click("admin-page-Sessions", cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            if !presentation.is_touch() {
+                assert!(window.try_find("admin-page-Sessions").is_some());
+                window.click("admin-section-Directory", cx);
+                window.render_frame(cx);
+                window.click("admin-page-Users", cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            if !presentation.is_touch() {
+                assert!(window.try_find("user-create").is_some());
+            }
+            assert!(window.try_find("close-directory").is_some());
+            window.click("close-directory", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| assert!(workspace.read(cx).directory.is_none()));
+    }
 }

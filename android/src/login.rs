@@ -90,6 +90,21 @@ impl BoardView {
         let Some(connection) = self.connection else {
             return;
         };
+        if let Some(login) = event.take_reset_login() {
+            let work = cx.background_executor().spawn(async move {
+                EditClient::request_password_reset(connection.address, login)
+            });
+            cx.spawn_in(window, async move |view, cx| {
+                let sent = matches!(work.await, Ok(true));
+                let _ = view.update_in(cx, |view, window, cx| {
+                    if matches!(&view.login,Some(Login::SignIn(current)) if current==&form) {
+                        form.update(cx, |form, cx| form.reset_result(sent, window, cx));
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         let Some(credentials) = event.take_credentials() else {
             return;
         };

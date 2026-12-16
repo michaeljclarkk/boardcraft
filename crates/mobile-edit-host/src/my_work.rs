@@ -231,8 +231,8 @@ fn buckets(
             WHERE (cardinality($3::text[])=0 AND id=$1) OR id::text=ANY($3)
          ), selected_principals AS (
             SELECT id::text FROM selected_people
-            UNION SELECT m.team_id::text FROM team_members m JOIN selected_people p ON p.id=m.account_id
-            UNION SELECT 'team:' || m.team_id::text FROM team_members m JOIN selected_people p ON p.id=m.account_id
+            UNION SELECT m.team_id::text FROM team_members m JOIN teams t ON t.id=m.team_id AND NOT t.deleted JOIN selected_people p ON p.id=m.account_id
+            UNION SELECT 'team:' || m.team_id::text FROM team_members m JOIN teams t ON t.id=m.team_id AND NOT t.deleted JOIN selected_people p ON p.id=m.account_id
          ), regional AS (
             SELECT (CURRENT_TIMESTAMP AT TIME ZONE COALESCE(p.time_zone,'Australia/Brisbane'))::date AS today,
                 CASE p.week_start WHEN 'sunday' THEN 0 ELSE 1 END AS first_day

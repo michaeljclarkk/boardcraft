@@ -141,7 +141,7 @@ impl Render for FrameRate {
 
 pub(super) struct Desktop {
     pub(super) settings_open: bool,
-    account_open: bool,
+    pub(super) account_open: bool,
     account_focus: FocusHandle,
     theme_menu_open: bool,
     pub(super) theme_loading: bool,
@@ -333,6 +333,9 @@ impl Workspace {
             .on_open_change(move |open, _, cx| {
                 _ = weak.update(cx, |view, cx| {
                     view.desktop.account_open = *open;
+                    if *open {
+                        view.load_settings(cx);
+                    }
                     if !open {
                         view.desktop.theme_menu_open = false;
                     }
@@ -502,14 +505,26 @@ impl Workspace {
                             .child(
                                 row("desktop-archive", "Archive", IconName::Archive).disabled(true),
                             )
-                            .child(row("desktop-teams", "Teams", IconName::Users).disabled(true))
-                            .child(
-                                row(
-                                    "desktop-administration",
-                                    "Administration",
-                                    IconName::Settings,
-                                )
-                                .disabled(true),
+                            .child(row("desktop-teams", "Teams", IconName::Users).on_click(
+                                cx.listener(|view, _, w, cx| view.open_teams(None, w, cx)),
+                            ))
+                            .when(
+                                self.settings
+                                    .profile
+                                    .as_ref()
+                                    .is_some_and(|p| p.role == "owner"),
+                                |menu| {
+                                    menu.child(
+                                        row(
+                                            "desktop-administration",
+                                            "Administration",
+                                            IconName::Settings,
+                                        )
+                                        .on_click(
+                                            cx.listener(|view, _, w, cx| view.open_users(w, cx)),
+                                        ),
+                                    )
+                                },
                             )
                             .child(row("logout", "Log out", IconName::LogOut).on_click(
                                 cx.listener(|view, _, _, cx| {

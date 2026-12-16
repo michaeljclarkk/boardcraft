@@ -106,7 +106,7 @@ pub fn catalog(db: &mut impl GenericClient, board: Uuid) -> Result<Catalog, Stor
         kind: "group".into(),
         choices: groups,
     });
-    let people = db
+    let mut people: Vec<Person> = db
         .query(
             "SELECT id,username,role FROM accounts WHERE active ORDER BY lower(username),id",
             &[],
@@ -118,12 +118,43 @@ pub fn catalog(db: &mut impl GenericClient, board: Uuid) -> Result<Catalog, Stor
             Person {
                 id: row.get::<_, Uuid>(0).to_string(),
                 name: row.get(1),
-                can_assign: role != "viewer",
+                can_assign: matches!(role.as_str(), "member" | "owner"),
                 can_mention: true,
                 team: false,
             }
         })
         .collect();
+    if db
+        .query_one("SELECT to_regclass('teams') IS NOT NULL", &[])
+        .map_err(StoreError::Database)?
+        .get::<_, bool>(0)
+    {
+        for row in db
+            .query(
+                "SELECT id,name FROM teams WHERE NOT deleted ORDER BY name,id",
+                &[],
+            )
+            .map_err(StoreError::Database)?
+        {
+            people.push(Person {
+                id: format!("team:{}", row.get::<_, Uuid>(0)),
+                name: row.get(1),
+                can_assign: true,
+                can_mention: true,
+                team: true,
+            });
+        }
+    }
+    for column in columns.iter_mut().filter(|c| c.kind == "people") {
+        column.choices = people
+            .iter()
+            .filter(|p| p.can_assign)
+            .map(|p| Choice {
+                value: p.id.clone(),
+                name: p.name.clone(),
+            })
+            .collect();
+    }
     let items = db
         .query(
             "SELECT i.id,i.title FROM board_items i

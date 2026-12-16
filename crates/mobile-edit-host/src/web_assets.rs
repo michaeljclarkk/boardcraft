@@ -152,6 +152,13 @@ fn is_app_route(path: &str) -> bool {
         uuid::Uuid::parse_str(segment)
             .is_ok_and(|id| !id.is_nil() && id.to_string().eq_ignore_ascii_case(segment))
     };
+    if path == "/web/admin/security/sessions"
+        || path == "/web/admin/directory/users"
+        || path == "/web/teams"
+        || path.strip_prefix("/web/teams/").is_some_and(valid)
+    {
+        return true;
+    }
     if let Some(id) = path.strip_prefix("/web/chats/workspaces/") {
         return valid(id);
     }

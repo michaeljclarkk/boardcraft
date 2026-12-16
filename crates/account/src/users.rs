@@ -32,7 +32,7 @@ pub fn search(db: &mut impl GenericClient, query: &str) -> Result<Vec<UserSummar
                         FILTER (WHERE t.id IS NOT NULL), '{}')
              FROM accounts a
              LEFT JOIN team_members m ON m.account_id = a.id
-             LEFT JOIN teams t ON t.id = m.team_id
+             LEFT JOIN teams t ON t.id = m.team_id AND NOT t.deleted
              WHERE $1 = '' OR strpos(lower(a.username), lower($1)) > 0
                 OR strpos(lower(a.email), lower($1)) > 0
              GROUP BY a.id
@@ -45,6 +45,7 @@ pub fn search(db: &mut impl GenericClient, query: &str) -> Result<Vec<UserSummar
         .map(|row| {
             let role = match row.get::<_, &str>(3) {
                 "viewer" => Role::Viewer,
+                "guest" => Role::Guest,
                 "member" => Role::Member,
                 "owner" => Role::Owner,
                 _ => return Err(unavailable("list users")(())),
@@ -59,4 +60,92 @@ pub fn search(db: &mut impl GenericClient, query: &str) -> Result<Vec<UserSummar
             })
         })
         .collect()
+}
+
+pub const CONFLICT: &str =
+    "CONFLICT: This account changed. Reload the user list before editing again.";
+
+pub struct UserEdit<'a> {
+    pub id: Option<Uuid>,
+    pub revision: i32,
+    pub username: &'a str,
+    pub email: &'a str,
+    pub role: &'a str,
+    pub active: bool,
+    pub password: &'a str,
+}
+
+pub fn save(
+    db: &mut postgres::Transaction<'_>,
+    actor: &crate::Account,
+    edit: UserEdit<'_>,
+) -> Result<Uuid, &'static str> {
+    if actor.role != Role::Owner {
+        return Err("ACCESS: Only administrators can manage users.");
+    }
+    let UserEdit {
+        id,
+        revision,
+        username,
+        email,
+        role,
+        active,
+        password,
+    } = edit;
+    let username = username.trim();
+    let email = email.trim();
+    if username.is_empty()
+        || username.encode_utf16().count() > 160
+        || email.encode_utf16().count() > 320
+        || password.encode_utf16().count() > 1024
+        || id.is_none() && password.is_empty()
+        || !matches!(role, "owner" | "member" | "viewer" | "guest")
+        || username.contains('\0')
+        || email.contains('\0')
+    {
+        return Err(
+            "Enter a username (up to 160 characters), an optional email (up to 320) and a non-empty password for a new user (up to 1024).",
+        );
+    }
+    if id == Some(actor.id) && (!active || role != "owner") {
+        return Err("Another administrator must change your role or disable your account.");
+    }
+    let fail = |_: postgres::Error| "Could not save user. Retry.";
+    let key = id.unwrap_or_else(Uuid::new_v4);
+    if let Some(id) = id {
+        if db
+            .query_opt(
+                "SELECT 1 FROM accounts WHERE id=$1 AND revision=$2 FOR UPDATE",
+                &[&id, &revision],
+            )
+            .map_err(fail)?
+            .is_none()
+        {
+            return Err(CONFLICT);
+        }
+    } else if revision != 0 {
+        return Err(CONFLICT);
+    }
+    if db.query_opt("SELECT 1 FROM accounts WHERE id<>$1 AND (lower(username) IN (lower($2),lower($3)) OR (email<>'' AND lower(email) IN (lower($2),lower($3)))) LIMIT 1",&[&key,&username,&email]).map_err(fail)?.is_some(){
+        return Err("That username or email is already in use.")
+    }
+    if id.is_none() {
+        db.execute(
+            "INSERT INTO accounts(id,username,email,role,active) VALUES ($1,$2,$3,$4,$5)",
+            &[&key, &username, &email, &role, &active],
+        )
+        .map_err(fail)?;
+    } else {
+        db.execute("UPDATE accounts SET username=$2,email=$3,role=$4,active=$5,revision=revision+1 WHERE id=$1",&[&key,&username,&email,&role,&active]).map_err(fail)?;
+    }
+    if !password.is_empty() {
+        let (salt, verifier) =
+            crate::hash_password(password).map_err(|_| "Could not set password. Retry.")?;
+        db.execute("UPDATE accounts SET password_salt=$2,password_verifier=$3,reset_requested=false WHERE id=$1",&[&key,&&salt[..],&&verifier[..]]).map_err(fail)?;
+    }
+    if id.is_some() && (!active || !password.is_empty()) {
+        db.execute("DELETE FROM account_sessions WHERE account_id=$1", &[&key])
+            .map_err(fail)?;
+    }
+    Ok(key)
 }

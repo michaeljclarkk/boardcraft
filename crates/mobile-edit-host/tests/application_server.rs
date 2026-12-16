@@ -788,3 +788,560 @@ fn one_server_accepts_browser_and_native_logins_for_the_same_board() {
     );
     assert_eq!(member_client.personal_profile().unwrap().title, None);
 }
+
+#[test]
+fn team_directory_rechecks_roles_revisions_membership_and_restart() {
+    use DirectoryAction::*;
+    use boardcraft_mobile_edit_client::teams::*;
+    let schema = fixture::Schema::new();
+    Host::migrate(&schema.config).unwrap();
+    let mut db = schema.config.connect(postgres::NoTls).unwrap();
+    let admin = fixture::seed_account_on(&mut db, "administrator", "password", Role::Owner);
+    let member = fixture::seed_account_on(&mut db, "member", "password", Role::Member);
+    fixture::seed_account_on(&mut db, "viewer", "password", Role::Viewer);
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    store::create_board(&mut db, &Board::new(board)).unwrap();
+    let host = Host::start_with_navigation(&schema.config, board).unwrap();
+    let login = |name| {
+        let token = boardcraft_account::sign_in(&schema.config, name, "password").unwrap();
+        EditClient::with_bearer(host.port, token.encoded()).unwrap()
+    };
+    let a = login("administrator");
+    let m = login("member");
+    let v = login("viewer");
+    let team = Uuid::new_v4();
+    let users = |client: &EditClient, action| {
+        client
+            .directory(DirectoryRequest {
+                query: DirectoryQuery {
+                    users: true,
+                    ..Default::default()
+                },
+                action,
+            })
+            .unwrap()
+    };
+    let teams = |client: &EditClient, action| {
+        client
+            .directory(DirectoryRequest {
+                query: DirectoryQuery {
+                    team: Some(team),
+                    ..Default::default()
+                },
+                action,
+            })
+            .unwrap()
+    };
+    assert!(users(&m, None).error.unwrap().contains("ACCESS"));
+    let save = |id, revision, active, role: &str| {
+        Some(SaveUser {
+            id,
+            revision,
+            active,
+            role: role.into(),
+            username: "Taylor".into(),
+            email: String::new(),
+            password: if id.is_none() {
+                "password".into()
+            } else {
+                String::new()
+            },
+        })
+    };
+    let page = users(&a, save(None, 0, true, "guest"));
+    assert!(page.error.is_none(), "{:?}", page.error);
+    let id = page
+        .users
+        .iter()
+        .find(|u| u.username == "Taylor")
+        .unwrap()
+        .id;
+    let initial_guest = login("Taylor");
+    assert!(initial_guest.list_users("").is_err());
+    let workspace = Uuid::new_v4();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Directory',0,true,true)", &[&workspace,&admin]).unwrap();
+    db.execute("INSERT INTO board_policies(board_id,workspace_id,name,position,kind,creator_id,active) VALUES($1,$2,'Team board',0,'main',$3,true)", &[&board.as_uuid(),&workspace,&admin]).unwrap();
+    assert_eq!(m.list_boards().unwrap().len(), 1);
+    assert!(initial_guest.list_boards().unwrap().is_empty());
+    assert!(
+        teams(&initial_guest, None)
+            .error
+            .unwrap()
+            .starts_with("ACCESS:")
+    );
+    db.execute(
+        "UPDATE board_policies SET kind='shareable' WHERE board_id=$1",
+        &[&board.as_uuid()],
+    )
+    .unwrap();
+    assert!(initial_guest.list_boards().unwrap().is_empty());
+    db.execute(
+        "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2)",
+        &[&board.as_uuid(), &id],
+    )
+    .unwrap();
+    assert_eq!(initial_guest.list_boards().unwrap().len(), 1);
+    db.execute(
+        "UPDATE board_policies SET kind='private' WHERE board_id=$1",
+        &[&board.as_uuid()],
+    )
+    .unwrap();
+    assert!(initial_guest.list_boards().unwrap().is_empty());
+    let end = |confirmed| {
+        Some(EndSessions {
+            id,
+            revision: 1,
+            confirmed,
+        })
+    };
+    assert!(users(&a, end(false)).error.is_some());
+    assert!(
+        users(
+            &a,
+            Some(EndSessions {
+                id: admin,
+                revision: 1,
+                confirmed: true
+            })
+        )
+        .error
+        .is_some()
+    );
+    assert!(
+        users(
+            &a,
+            Some(EndSessions {
+                id,
+                revision: 2,
+                confirmed: true
+            })
+        )
+        .error
+        .unwrap()
+        .contains("CONFLICT")
+    );
+    assert!(
+        users(
+            &a,
+            Some(DeleteUser {
+                id: admin,
+                revision: 1
+            })
+        )
+        .error
+        .is_some()
+    );
+    assert_eq!(users(&a, end(true)).ended_sessions, Some(1));
+    assert!(
+        initial_guest
+            .directory(DirectoryRequest {
+                query: Default::default(),
+                action: None
+            })
+            .is_err()
+    );
+    let guest = login("Taylor");
+    assert!(users(&a, save(None, 0, true, "guest")).error.is_some());
+    assert!(
+        users(&a, save(Some(id), 1, false, "viewer"))
+            .error
+            .is_none()
+    );
+    assert!(
+        guest
+            .directory(DirectoryRequest {
+                query: Default::default(),
+                action: None
+            })
+            .is_err()
+    );
+    assert!(
+        users(&a, save(Some(id), 1, true, "member"))
+            .error
+            .unwrap()
+            .contains("CONFLICT")
+    );
+    assert!(users(&a, save(Some(id), 2, true, "member")).error.is_none());
+    assert!(
+        users(&a, Some(DeleteUser { id, revision: 3 }))
+            .error
+            .is_none()
+    );
+    for name in ["member", "unknown"] {
+        let reset = send(
+            host.port,
+            "POST",
+            "/session/forgot-password",
+            &[],
+            &json!({"login":name}).to_string(),
+        );
+        assert_eq!(reset.status, 200);
+    }
+    let reset = users(&a, None)
+        .users
+        .into_iter()
+        .find(|u| u.id == member)
+        .unwrap();
+    assert!(reset.reset_requested);
+    let change_password = SaveUser {
+        id: Some(member),
+        revision: reset.revision,
+        active: true,
+        role: "member".into(),
+        username: "Renamed".into(),
+        email: "renamed@example.invalid".into(),
+        password: "next".into(),
+    };
+    assert!(users(&a, Some(change_password)).error.is_none());
+    assert!(
+        m.directory(DirectoryRequest {
+            query: Default::default(),
+            action: None
+        })
+        .is_err()
+    );
+    let token =
+        boardcraft_account::sign_in(&schema.config, "renamed@example.invalid", "next").unwrap();
+    let m = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    db.execute("INSERT INTO accounts(id,username,email,role,active) SELECT gen_random_uuid(),'Directory '||i::text,'','viewer',true FROM generate_series(1,51) i",&[]).unwrap();
+    let filtered = a
+        .directory(DirectoryRequest {
+            query: DirectoryQuery {
+                users: true,
+                search: "dIrEcToRy".into(),
+                role: "viewer".into(),
+                offset: 50,
+                ..Default::default()
+            },
+            action: None,
+        })
+        .unwrap();
+    assert_eq!((filtered.total, filtered.users.len()), (51, 1));
+    let create = CreateTeam {
+        id: team,
+        name: "Sales".into(),
+        avatar: None,
+        members: vec![],
+    };
+    assert!(teams(&v, Some(create.clone())).error.is_some());
+    let created = teams(&a, Some(create.clone()));
+    assert!(created.error.is_none(), "{:?}", created.error);
+    assert_eq!(teams(&a, Some(create)).detail.unwrap().team.revision, 1);
+    let request = Uuid::new_v4();
+    assert!(
+        teams(&m, Some(RequestJoin { team, request }))
+            .error
+            .is_none()
+    );
+    assert!(teams(&v, None).detail.unwrap().requests.is_empty());
+    let approve = ResolveJoin {
+        team,
+        request,
+        revision: 2,
+        decision: JoinDecision::Approve,
+    };
+    assert!(teams(&a, Some(approve.clone())).error.is_none());
+    let inspected = a
+        .directory(DirectoryRequest {
+            query: DirectoryQuery {
+                users: true,
+                inspect: Some(member),
+                ..Default::default()
+            },
+            action: None,
+        })
+        .unwrap();
+    assert!(inspected.access.iter().any(|line| line.contains("Sales")));
+    let change = |revision, change| {
+        Some(ChangeTeam {
+            id: team,
+            revision,
+            change,
+        })
+    };
+    assert!(
+        teams(&a, change(3, TeamChange::Remove(admin)))
+            .error
+            .is_some()
+    );
+    assert!(
+        teams(&a, change(3, TeamChange::Promote(member)))
+            .error
+            .is_none()
+    );
+    assert!(
+        teams(&a, change(4, TeamChange::Remove(member)))
+            .error
+            .is_none()
+    );
+    assert!(teams(&a, Some(approve)).detail.unwrap().team.member);
+    assert!(!teams(&m, None).detail.unwrap().team.member);
+    assert!(teams(&a, change(5, TeamChange::Delete)).error.is_none());
+    assert!(teams(&m, None).error.is_some());
+    assert!(teams(&m, change(6, TeamChange::Restore)).error.is_some());
+    assert!(teams(&a, change(6, TeamChange::Restore)).error.is_none());
+    let request = Uuid::new_v4();
+    assert!(
+        teams(&m, Some(RequestJoin { team, request }))
+            .error
+            .is_none()
+    );
+    assert!(
+        teams(
+            &m,
+            Some(ResolveJoin {
+                team,
+                revision: 8,
+                request,
+                decision: JoinDecision::Cancel
+            })
+        )
+        .error
+        .is_none()
+    );
+    let request = Uuid::new_v4();
+    assert!(
+        teams(&m, Some(RequestJoin { team, request }))
+            .error
+            .is_none()
+    );
+    assert!(
+        teams(
+            &a,
+            Some(ResolveJoin {
+                team,
+                revision: 10,
+                request,
+                decision: JoinDecision::Reject
+            })
+        )
+        .error
+        .is_none()
+    );
+    assert!(
+        teams(&a, change(11, TeamChange::Add(member)))
+            .error
+            .is_none()
+    );
+    assert!(
+        teams(
+            &a,
+            change(
+                12,
+                TeamChange::Edit {
+                    name: "Revised".into(),
+                    avatar: Some("https://example.invalid".into())
+                }
+            )
+        )
+        .error
+        .is_some()
+    );
+    assert!(
+        teams(
+            &a,
+            change(
+                12,
+                TeamChange::Edit {
+                    name: "Revised".into(),
+                    avatar: Some("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=".into())
+                }
+            )
+        )
+        .error
+        .is_none()
+    );
+    assert!(
+        teams(&m, change(13, TeamChange::Remove(member)))
+            .error
+            .is_none()
+    );
+    drop(host);
+    Host::migrate(&schema.config).unwrap();
+    assert_eq!(
+        boardcraft_account::ensure_owner(&schema.config, "administrator", "different").unwrap(),
+        admin
+    );
+    let restarted = Host::start_with_navigation(&schema.config, board).unwrap();
+    let token = boardcraft_account::sign_in(&schema.config, "administrator", "password").unwrap();
+    let fresh = EditClient::with_bearer(restarted.port, token.encoded()).unwrap();
+    let restored = teams(&fresh, None).detail.unwrap().team;
+    assert_eq!(restored.revision, 14);
+    assert!(
+        restored
+            .avatar
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+}
+
+#[test]
+fn team_assignment_and_mentions_use_current_members_without_granting_access() {
+    use boardcraft_board::{
+        automation as auto,
+        store::{ColumnKind, CreateColumn, conversations},
+    };
+    let schema = fixture::Schema::new();
+    Host::migrate(&schema.config).unwrap();
+    let mut db = schema.config.connect(postgres::NoTls).unwrap();
+    let actor = fixture::seed_account_on(&mut db, "author", "password", Role::Owner);
+    let member = fixture::seed_account_on(&mut db, "recipient", "password", Role::Member);
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    let item = ItemId::new(Uuid::new_v4()).unwrap();
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Sketch").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let team = Uuid::new_v4();
+    let people = Uuid::new_v4();
+    let principal = format!("team:{team}");
+    let mut tx = db.transaction().unwrap();
+    tx.execute("INSERT INTO teams(id,name) VALUES ($1,'Sales')", &[&team])
+        .unwrap();
+    tx.execute(
+        "INSERT INTO team_members(team_id,account_id) VALUES ($1,$2),($1,$3)",
+        &[&team, &actor, &member],
+    )
+    .unwrap();
+    store::create_column(
+        &mut tx,
+        board,
+        &CreateColumn {
+            id: people,
+            board_revision: 1,
+            column_revision: 0,
+            title: "People".into(),
+            kind: ColumnKind::People,
+            position: 1,
+            width: 160,
+            button: None,
+            auto_number: None,
+            progress_tracking: None,
+            formula: None,
+            mirror: None,
+            extraction: None,
+            done_status_labels: None,
+            labels: None,
+        },
+    )
+    .unwrap();
+    let action = auto::Action {
+        kind: auto::ActionKind::AssignPeople,
+        column_id: Some(people.to_string()),
+        value: None,
+        person_ids: vec![principal.clone()],
+        days: 0,
+        recipient: None,
+        title: None,
+        message: None,
+        date_basis: None,
+    };
+    let notify = auto::Action {
+        kind: auto::ActionKind::Notify,
+        column_id: Some(people.to_string()),
+        value: None,
+        person_ids: vec![],
+        days: 0,
+        recipient: Some(auto::Recipient::Assigned),
+        title: Some("Sales".into()),
+        message: Some("New assignment".into()),
+        date_basis: None,
+    };
+    auto::save(
+        &mut tx,
+        board.as_uuid(),
+        &auto::SaveInput {
+            id: format!("custom-{}", Uuid::new_v4().simple()),
+            expected_revision: 0,
+            name: "Assign Sales".into(),
+            enabled: true,
+            definition: auto::Definition {
+                trigger: auto::Trigger {
+                    kind: auto::TriggerKind::ColumnChanged,
+                    column_id: Some("Name".into()),
+                    value: None,
+                    previous_value: None,
+                },
+                conditions: vec![],
+                conditions_mode: auto::ConditionMode::All,
+                action_groups: vec![],
+                actions: vec![action, notify],
+            },
+        },
+        actor,
+    )
+    .unwrap();
+    auto::apply(
+        &mut tx,
+        board,
+        item,
+        auto::Event::renamed(actor, "Old", "Sketch"),
+    )
+    .unwrap();
+    assert_eq!(
+        tx.query_one(
+            "SELECT people FROM item_cells WHERE column_id=$1",
+            &[&people]
+        )
+        .unwrap()
+        .get::<_, Vec<String>>(0),
+        [principal.clone()]
+    );
+    let post = |tx: &mut postgres::Transaction<'_>| {
+        let item_revision = tx
+            .query_one(
+                "SELECT revision FROM board_items WHERE id=$1",
+                &[&item.as_uuid()],
+            )
+            .unwrap()
+            .get(0);
+        conversations::save(
+            tx,
+            board,
+            item,
+            actor,
+            true,
+            &conversations::SavePost {
+                id: Uuid::new_v4(),
+                parent_id: None,
+                item_revision,
+                body: format!(
+                    r#"<p>Hello <span data-type="mention" data-id="{principal}" data-label="Sales">@Sales</span></p>"#
+                ),
+                body_format: "html".into(),
+                attachments: vec![],
+            },
+        )
+    };
+    post(&mut tx).unwrap();
+    tx.execute("DELETE FROM team_members WHERE account_id=$1", &[&member])
+        .unwrap();
+    post(&mut tx).unwrap();
+    assert_eq!(
+        tx.query_one(
+            "SELECT count(*) FROM notification_deliveries WHERE recipient_id=$1",
+            &[&member]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+    assert_eq!(
+        tx.query_one("SELECT count(*) FROM board_subscribers", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    tx.execute("UPDATE teams SET deleted=true WHERE id=$1", &[&team])
+        .unwrap();
+    assert!(post(&mut tx).is_err());
+    assert!(
+        auto::apply(
+            &mut tx,
+            board,
+            item,
+            auto::Event::renamed(actor, "Sketch", "Next")
+        )
+        .is_err()
+    );
+    tx.rollback().unwrap();
+}

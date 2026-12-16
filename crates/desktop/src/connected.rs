@@ -381,6 +381,18 @@ impl Connected {
                 cx.subscribe_in(&sign_in, w, |view, _, event: &SignInSubmitted, w, cx| {
                     if let Some(credentials) = event.take_credentials() {
                         view.submit(credentials, w, cx);
+                    } else if let Some(login) = event.take_reset_login() {
+                        let address = view.address;
+                        let work = cx.background_executor().spawn(async move {
+                            EditClient::request_password_reset(address, login)
+                        });
+                        view.request = Some(cx.spawn_in(w, async move |view, cx| {
+                            let sent = matches!(work.await, Ok(true));
+                            let _ = view.update_in(cx, |view, w, cx| {
+                                view.sign_in
+                                    .update(cx, |form, cx| form.reset_result(sent, w, cx));
+                            });
+                        }));
                     }
                 }),
             ];
@@ -519,6 +531,9 @@ impl Connected {
             .push(cx.subscribe_in(&workspace, w, |view, _, event, w, cx| {
                 match event {
                     WorkspaceEvent::LogOut => view.logout(w, cx),
+                    WorkspaceEvent::TeamsChanged(_)
+                    | WorkspaceEvent::UsersChanged(_)
+                    | WorkspaceEvent::SessionsChanged(_) => {}
                     WorkspaceEvent::SessionRejected => view.signed_out(w, cx),
                     WorkspaceEvent::BoardChanged(destination) => view.destination = *destination,
                     WorkspaceEvent::LinkedItemChanged { destination, .. } => {

@@ -1195,6 +1195,15 @@ impl Session {
             cx,
         )
     }
+    pub(crate) fn pick_team_avatar(&self, cx: &mut gpui_kit::App) -> FilePickFuture {
+        self.pick_files(
+            FilePickOptions {
+                multiple: false,
+                accepted_mime_types: &["image/png", "image/jpeg", "image/webp"],
+            },
+            cx,
+        )
+    }
     pub(crate) fn pick_signature_file(&self, cx: &mut gpui_kit::App) -> FilePickFuture {
         self.pick_files(
             FilePickOptions {

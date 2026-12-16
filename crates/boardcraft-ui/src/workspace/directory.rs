@@ -1,0 +1,2363 @@
+//! Teams and administration share the same retained directory on every presentation.
+use super::*;
+use DirectoryAction as Action;
+use TeamChange as Change;
+use boardcraft_mobile_edit_client::teams::*;
+use gpui_kit::{Div, WeakEntity, assets::IconName, component::checkbox::Checkbox};
+
+impl Workspace {
+    pub(super) fn load_my_teams(&mut self, cx: &mut Context<Self>) {
+        self.settings.teams_message = "Loading your teams…".into();
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let mut teams = Vec::new();
+            let mut message = String::new();
+            loop {
+                let offset = teams.len();
+                match services
+                    .directory(DirectoryRequest {
+                        query: DirectoryQuery {
+                            mine: true,
+                            offset,
+                            ..Default::default()
+                        },
+                        action: None,
+                    })
+                    .await
+                {
+                    Ok(page) if page.error.is_none() => {
+                        teams.extend(page.teams.into_iter().map(|t| (t.id, t.name, t.avatar)));
+                        if teams.len() >= page.total || teams.len() == offset {
+                            break;
+                        }
+                    }
+                    _ => {
+                        message = "Teams could not be loaded. Retry.".into();
+                        break;
+                    }
+                }
+            }
+            _ = this.update(cx, |v, cx| {
+                if message.is_empty() {
+                    v.settings.my_teams = teams;
+                }
+                v.settings.teams_message = message;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub fn dismiss_directory(&mut self, cx: &mut Context<Self>) {
+        self.directory = None;
+        cx.notify();
+    }
+    pub fn open_teams(&mut self, team: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(WorkspaceEvent::TeamsChanged(Some(team)));
+        self.show_directory(
+            DirectoryQuery {
+                team,
+                ..Default::default()
+            },
+            false,
+            window,
+            cx,
+        );
+    }
+    pub fn open_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(WorkspaceEvent::SessionsChanged(true));
+        self.show_directory(
+            DirectoryQuery {
+                users: true,
+                ..Default::default()
+            },
+            true,
+            window,
+            cx,
+        );
+    }
+    pub fn open_users(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(WorkspaceEvent::UsersChanged(true));
+        self.show_directory(
+            DirectoryQuery {
+                users: true,
+                ..Default::default()
+            },
+            false,
+            window,
+            cx,
+        );
+    }
+    fn show_directory(
+        &mut self,
+        query: DirectoryQuery,
+        sessions: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.desktop.account_open = false;
+        let owner = cx.weak_entity();
+
+        self.directory = Some(cx.new(|cx| {
+            Directory::new(
+                owner,
+                self.session.clone(),
+                self.services.clone(),
+                query,
+                sessions,
+                self.presentation.is_touch(),
+                w,
+                cx,
+            )
+        }));
+        cx.notify();
+    }
+}
+
+#[derive(Clone)]
+enum Editor {
+    User(Option<ManagedUser>),
+    Team,
+    Add,
+    Share(String),
+    Confirm(String, Action),
+    Access(String),
+}
+
+pub(super) struct Directory {
+    owner: WeakEntity<Workspace>,
+    parent: Option<Entity<Directory>>,
+    session: Session,
+    services: Rc<dyn WorkspaceTransport>,
+    mobile: bool,
+    sessions: bool,
+    expanded: &'static str,
+    sidebar_open: bool,
+    focus: FocusHandle,
+    query: DirectoryQuery,
+    page: DirectoryPage,
+    search: Entity<InputState>,
+    filter: Entity<InputState>,
+    name: Entity<InputState>,
+    email: Entity<InputState>,
+    password: Entity<InputState>,
+    editor: Option<Editor>,
+    role: String,
+    active: bool,
+    content: bool,
+    mail: bool,
+    menu: bool,
+    draft: Option<Action>,
+    submitted: bool,
+    review: Option<TeamSummary>,
+    saved: Option<String>,
+    writing: bool,
+    storage_error: bool,
+    error: String,
+    notice: String,
+    busy: bool,
+    loading: bool,
+    generation: u64,
+    _events: Vec<Subscription>,
+}
+fn row() -> Div {
+    div().flex().items_center().flex_wrap().gap_2().min_w_0()
+}
+fn col() -> Div {
+    div().flex().flex_col().min_w_0().gap_2()
+}
+fn heading(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_xl()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text.into())
+}
+fn role_name(role: &str) -> &'static str {
+    match role {
+        "owner" => "Admin",
+        "viewer" => "Viewer",
+        "guest" => "Guest",
+        _ => "Member",
+    }
+}
+fn button(
+    cx: &Context<Directory>,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    run: impl Fn(&mut Directory, &mut Window, &mut Context<Directory>) + 'static,
+) -> Button {
+    let id: SharedString = id.into();
+    Button::new(id.clone())
+        .accessibility_id(id)
+        .label(label.into())
+        .on_click(cx.listener(move |view, _, w, cx| {
+            if !view.busy {
+                run(view, w, cx);
+                cx.notify();
+            }
+        }))
+}
+
+impl Directory {
+    fn new(
+        owner: WeakEntity<Workspace>,
+        session: Session,
+        services: Rc<dyn WorkspaceTransport>,
+        query: DirectoryQuery,
+        sessions: bool,
+        mobile: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(w, cx).placeholder(if sessions {
+                "Username or email"
+            } else if query.users {
+                "Search users by username or email"
+            } else {
+                "Search teams"
+            })
+        });
+        let filter = cx.new(|cx| InputState::new(w, cx).placeholder("Search by name or email"));
+        let name = cx.new(|cx| InputState::new(w, cx));
+        let email = cx.new(|cx| InputState::new(w, cx));
+        let password = cx.new(|cx| InputState::new(w, cx).masked(true));
+        let events = vec![
+            cx.observe_window_activation(w, |d, w, cx| {
+                if w.is_window_active() && !d.busy && !d.loading {
+                    d.load(None, w, cx);
+                }
+            }),
+            cx.subscribe_in(&search, w, |d, _, e, w, cx| match e {
+                InputEvent::PressEnter { .. } => d.search(w, cx),
+                InputEvent::Change if !d.query.users => d.search(w, cx),
+                _ => (),
+            }),
+            cx.subscribe_in(&filter, w, |_, _, _: &InputEvent, _, cx| cx.notify()),
+            cx.subscribe_in(&name, w, |d, _, e, _, cx| {
+                if matches!(e, InputEvent::Change) && matches!(d.editor, Some(Editor::Team)) {
+                    let value = d.name.read(cx).value().to_string();
+                    if d.submitted {
+                        return;
+                    }
+                    if let Some(
+                        Action::CreateTeam { name, .. }
+                        | Action::ChangeTeam {
+                            change: Change::Edit { name, .. },
+                            ..
+                        },
+                    ) = &mut d.draft
+                    {
+                        *name = value;
+                        d.persist(cx);
+                    }
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(&password, w, |d, _, e, w, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) {
+                    d.save(w, cx);
+                }
+            }),
+        ];
+        let focus = cx.focus_handle();
+        focus.focus(w, cx);
+        let mut view = Self {
+            owner,
+            parent: None,
+            session,
+            services,
+            mobile,
+            sessions,
+            expanded: if sessions { "Security" } else { "Directory" },
+            sidebar_open: false,
+            focus,
+            query,
+            page: Default::default(),
+            search,
+            filter,
+            name,
+            email,
+            password,
+            editor: None,
+            role: String::new(),
+            active: true,
+            content: false,
+            mail: false,
+            menu: false,
+            draft: None,
+            submitted: false,
+            review: None,
+            saved: None,
+            writing: false,
+            storage_error: false,
+            error: String::new(),
+            notice: String::new(),
+            busy: false,
+            loading: false,
+            generation: 0,
+            _events: events,
+        };
+        view.load(None, w, cx);
+        view
+    }
+    fn search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.query.search = self.search.read(cx).value().to_string();
+        self.query.offset = 0;
+        self.load(None, w, cx);
+    }
+    fn load(&mut self, action: Option<Action>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.generation += 1;
+        let generation = self.generation;
+        self.busy = action.is_some();
+        self.loading = true;
+        self.error.clear();
+        self.notice.clear();
+        let mut query = self.query.clone();
+        match &action {
+            Some(Action::CreateTeam { id, .. }) => {
+                query.team = Some(*id);
+                query.deleted = false;
+            }
+            Some(Action::ChangeTeam {
+                change: Change::Delete | Change::Restore,
+                ..
+            }) => query.team = None,
+            Some(Action::ChangeTeam { id, .. }) => query.team = Some(*id),
+            Some(Action::RequestJoin { team, .. } | Action::ResolveJoin { team, .. }) => {
+                query.team = Some(*team)
+            }
+            _ => (),
+        }
+        let request = self.services.directory(DirectoryRequest {
+            query: query.clone(),
+            action: action.clone(),
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let response = request.await;
+            _ = this.update_in(cx, |d, w, cx| {
+                if generation != d.generation {
+                    return;
+                }
+                d.busy = false;
+                d.loading = false;
+                match response {
+                    Ok(page) if page.error.is_none() => {
+                        let first = d.page.current.is_nil();
+                        d.page = page;
+                        d.query = query;
+                        if d.query.users {
+                            d.query.offset =
+                                d.query.offset.min(d.page.total.saturating_sub(1) / 50 * 50);
+                        }
+                        if !d.query.users {
+                            let owner = d.owner.clone();
+                            let id = d.query.team;
+                            cx.defer(move |cx| {
+                                _ = owner.update(cx, |_, cx| {
+                                    cx.emit(WorkspaceEvent::TeamsChanged(Some(id)))
+                                });
+                            });
+                        }
+                        if first && !d.query.users {
+                            d.restore(cx);
+                        }
+                        if let Some(action) = action {
+                            d.notice = match (&action, &d.editor) {
+                                (Action::EndSessions { .. }, Some(Editor::Confirm(name, _))) => {
+                                    let count = d.page.ended_sessions.unwrap_or_default();
+                                    format!(
+                                        "Ended {count} {} for {name}.",
+                                        if count == 1 { "session" } else { "sessions" }
+                                    )
+                                }
+                                (Action::SaveUser { username, .. }, _) => {
+                                    format!("Saved {username}.")
+                                }
+                                (Action::DeleteUser { .. }, Some(Editor::Confirm(name, _))) => {
+                                    format!("Deleted {name}.")
+                                }
+                                (Action::RequestJoin { .. }, _) => {
+                                    "Membership request submitted.".into()
+                                }
+                                _ => String::new(),
+                            };
+                            d.dismiss(w, cx);
+                            if !d.query.users {
+                                d.submitted = false;
+                                d.draft = None;
+                                d.persist(cx);
+                            }
+                            let owner = d.owner.clone();
+                            cx.defer_in(w, move |_, w, cx| {
+                                _ = owner.update(cx, |v, cx| {
+                                    v.refresh(w, cx);
+                                    if v.settings_visible() {
+                                        v.load_my_teams(cx);
+                                    }
+                                });
+                            });
+                        }
+                    }
+                    Ok(page) => {
+                        d.error = page.error.unwrap_or_default();
+                        if d.sessions && action.is_some() && !d.error.starts_with("ACCESS:") {
+                            let notice = std::mem::take(&mut d.error);
+                            d.dismiss(w, cx);
+                            d.load(None, w, cx);
+                            d.notice = notice;
+                        }
+                        if d.error.starts_with("ACCESS:") {
+                            d.page = Default::default();
+                            d.dismiss(w, cx);
+                        }
+                    }
+                    Err(EditError::SessionRejected) => {
+                        let owner = d.owner.clone();
+                        cx.defer(move |cx| {
+                            _ = owner.update(cx, |_, cx| cx.emit(WorkspaceEvent::SessionRejected));
+                        });
+                    }
+                    Err(_) if d.sessions && action.is_some() => {
+                        d.dismiss(w, cx);
+                        d.load(None, w, cx);
+                        d.notice =
+                            "Could not confirm the result. Review the refreshed session count."
+                                .into();
+                    }
+                    Err(error) => d.error = home::reason(&error).to_string(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn restore(&mut self, cx: &mut Context<Self>) {
+        let key = format!("teams:{}", self.page.current);
+        let session = self.session.clone();
+        self.writing = true;
+        cx.spawn(async move |this, cx| {
+            let result = session.read_label_draft(key).await;
+            _ = this.update(cx, |d, cx| {
+                d.writing = false;
+                match result {
+                    Ok(raw) => {
+                        d.saved = raw;
+                        if let Some(raw) = &d.saved {
+                            let restored =
+                                serde_json::from_str::<(bool, Action)>(raw).or_else(|_| {
+                                    serde_json::from_str(raw).map(|action| (false, action))
+                                });
+                            let parsed = restored.map(|(submitted, action)| {
+                                d.submitted =
+                                    submitted && matches!(action, Action::CreateTeam { .. });
+                                action
+                            });
+                            match parsed {
+                                Ok(
+                                    action @ (Action::CreateTeam { .. }
+                                    | Action::ChangeTeam { .. }
+                                    | Action::RequestJoin { .. }
+                                    | Action::ResolveJoin { .. }),
+                                ) if d.draft.is_none() => d.draft = Some(action),
+                                _ => d.storage_error = true,
+                            }
+                        }
+                    }
+                    Err(()) => d.storage_error = true,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn persist(&mut self, cx: &mut Context<Self>) {
+        if self.writing || self.storage_error || self.query.users {
+            return;
+        }
+        let wanted = self
+            .draft
+            .as_ref()
+            .and_then(|d| serde_json::to_string(&(self.submitted, d)).ok());
+        if self.saved == wanted {
+            return;
+        }
+        self.writing = true;
+        let session = self.session.clone();
+        let key = format!("teams:{}", self.page.current);
+        let previous = self.saved.clone();
+        cx.spawn(async move |this, cx| {
+            let written = session
+                .update_label_draft(key, previous, wanted.clone())
+                .await
+                == Ok(true);
+            _ = this.update(cx, |d, cx| {
+                d.writing = false;
+                if written {
+                    d.saved = wanted;
+                    d.persist(cx);
+                } else {
+                    d.storage_error = true;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.review = None;
+        self.editor = None;
+        self.menu = false;
+        self.query.inspect = None;
+        self.password.update(cx, |s, cx| s.set_value("", w, cx));
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+    pub(super) fn back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if self.editor.is_some() || self.menu {
+            self.error.clear();
+            self.dismiss(w, cx);
+        } else if self.sidebar_open {
+            self.sidebar_open = false;
+            cx.notify();
+        } else if self.mobile && self.query.team.is_some() {
+            self.select(None, w, cx);
+        } else {
+            let parent = self.parent.take();
+            let sessions = self.sessions;
+            let teams = !self.query.users;
+            let owner = self.owner.clone();
+            cx.defer_in(w, move |_, w, cx| {
+                _ = owner.update(cx, |v, cx| {
+                    if parent.is_none() {
+                        if sessions {
+                            cx.emit(WorkspaceEvent::SessionsChanged(false));
+                        } else if teams {
+                            cx.emit(WorkspaceEvent::TeamsChanged(None));
+                        } else {
+                            cx.emit(WorkspaceEvent::UsersChanged(false));
+                        }
+                    }
+                    v.directory = parent;
+                    if let Some(previous) = &v.directory {
+                        cx.emit(WorkspaceEvent::UsersChanged(true));
+                        previous.update(cx, |d, cx| {
+                            d.focus.focus(w, cx);
+                            d.load(None, w, cx);
+                        });
+                    } else {
+                        v.focus.focus(w, cx);
+                    }
+                    cx.notify();
+                });
+            });
+        }
+    }
+    fn select(&mut self, id: Option<Uuid>, w: &mut Window, cx: &mut Context<Self>) {
+        self.query.team = id;
+        self.menu = false;
+        self.content = false;
+        self.filter.update(cx, |s, cx| s.set_value("", w, cx));
+        self.load(None, w, cx);
+    }
+    fn edit_user(&mut self, user: Option<ManagedUser>, w: &mut Window, cx: &mut Context<Self>) {
+        self.error.clear();
+        self.notice.clear();
+        self.active = user.as_ref().is_none_or(|u| u.active);
+        self.role = user.as_ref().map_or("member", |u| &u.role).to_owned();
+        self.email.update(cx, |s, cx| {
+            s.set_value(
+                user.as_ref().map(|u| u.email.clone()).unwrap_or_default(),
+                w,
+                cx,
+            )
+        });
+        self.name.update(cx, |s, cx| {
+            s.set_value(
+                user.as_ref()
+                    .map(|u| u.username.clone())
+                    .unwrap_or_default(),
+                w,
+                cx,
+            );
+            s.focus(w, cx)
+        });
+        self.editor = Some(Editor::User(user));
+    }
+    fn edit_team(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        self.menu = false;
+        self.error.clear();
+        match &action {
+            Action::CreateTeam { name, .. }
+            | Action::ChangeTeam {
+                change: Change::Edit { name, .. },
+                ..
+            } => {
+                self.editor = Some(Editor::Team);
+                self.filter.update(cx, |s, cx| s.set_value("", w, cx));
+                self.name.update(cx, |s, cx| {
+                    s.set_value(name.clone(), w, cx);
+                    s.focus(w, cx);
+                });
+            }
+            _ => {
+                self.editor = Some(Editor::Confirm(
+                    action_name(&action, &self.page),
+                    action.clone(),
+                ))
+            }
+        }
+        self.draft = Some(action);
+        self.persist(cx);
+    }
+    fn review_creation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(Action::CreateTeam { id, .. }) = self.draft else {
+            return;
+        };
+        let request = self.services.directory(DirectoryRequest {
+            query: DirectoryQuery {
+                team: Some(id),
+                ..Default::default()
+            },
+            action: None,
+        });
+        self.busy = true;
+        cx.spawn_in(w,async move|this,cx|{
+            let result=request.await;
+            _=this.update_in(cx,|d,w,cx|{
+                d.busy=false;
+                match result{
+                    Ok(page) if page.detail.is_some()=>{
+                        d.submitted=false;d.draft=None;d.persist(cx);d.dismiss(w,cx);d.query.deleted=false;
+                        d.select(Some(id),w,cx);
+                    }
+                    Ok(page) if page.error.as_deref().is_none_or(|e|e.starts_with("This team is unavailable"))=>{
+                        d.submitted=false;d.persist(cx);
+                        d.error="No active team was found for this creation identity. You may correct the draft and submit it again.".into();
+                    }
+                    Ok(page)=>d.error=page.error.unwrap_or_default(),
+                    Err(e)=>d.error=home::reason(&e).to_owned()
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+    fn review_latest(&mut self, cx: &mut Context<Self>) {
+        let Some((id, _)) = self.revision() else {
+            return;
+        };
+        let query = DirectoryQuery {
+            team: Some(id),
+            deleted: matches!(
+                self.draft,
+                Some(Action::ChangeTeam {
+                    change: Change::Restore,
+                    ..
+                })
+            ),
+            ..Default::default()
+        };
+        let request = self.services.directory(DirectoryRequest {
+            query,
+            action: None,
+        });
+        self.busy = true;
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            _ = this.update(cx, |d, cx| {
+                d.busy = false;
+                match result {
+                    Ok(page) if page.error.is_none() => {
+                        d.review = page.detail.map(|detail| detail.team)
+                    }
+                    Ok(page) => d.error = page.error.unwrap_or_default(),
+                    Err(error) => d.error = home::reason(&error).to_owned(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn revision(&self) -> Option<(Uuid, i32)> {
+        match self.draft.as_ref()? {
+            Action::ChangeTeam { id, revision, .. }
+            | Action::ResolveJoin {
+                team: id, revision, ..
+            } => Some((*id, *revision)),
+            _ => None,
+        }
+    }
+    fn retry_reviewed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(team) = self.review.take() else {
+            return;
+        };
+        let Some(mut action) = self.draft.clone() else {
+            return;
+        };
+        if let Action::ChangeTeam { revision, .. } | Action::ResolveJoin { revision, .. } =
+            &mut action
+        {
+            *revision = team.revision;
+            self.edit_team(action, w, cx);
+            self.save(w, cx);
+        }
+    }
+    fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || (self.query.users && self.error.starts_with("CONFLICT:")) {
+            return;
+        }
+        let action = match &self.editor {
+            Some(Editor::User(user)) => Action::SaveUser {
+                id: user.as_ref().map(|u| u.id),
+                revision: user.as_ref().map_or(0, |u| u.revision),
+                username: self.name.read(cx).value().to_string(),
+                email: self.email.read(cx).value().to_string(),
+                role: self.role.clone(),
+                active: self.active,
+                password: self.password.read(cx).value().to_string(),
+            },
+            Some(Editor::Team) => {
+                let Some(mut action) = self.draft.clone() else {
+                    return;
+                };
+                if let Action::CreateTeam { name, .. }
+                | Action::ChangeTeam {
+                    change: Change::Edit { name, .. },
+                    ..
+                } = &mut action
+                {
+                    *name = self.name.read(cx).value().to_string();
+                }
+                action
+            }
+            Some(Editor::Confirm(_, action)) => action.clone(),
+            _ => return,
+        };
+        if matches!(action, Action::CreateTeam { .. }) {
+            self.submitted = true;
+            self.draft = Some(action.clone());
+            self.persist(cx);
+        }
+        self.load(Some(action), w, cx);
+    }
+}
+
+impl Directory {
+    fn roles(&self, editor: bool, locked: bool, cx: &Context<Self>) -> Div {
+        let current = if editor { &self.role } else { &self.query.role };
+        let label = if current.is_empty() {
+            "All roles"
+        } else {
+            role_name(current)
+        };
+        let weak = cx.weak_entity();
+        row().child(
+            Button::new(if editor { "user-role" } else { "filter-role" })
+                .label(label.to_string())
+                .icon(IconName::ChevronDown)
+                .accessibility_label(if editor { "Role" } else { "Filter by role" })
+                .disabled(locked || self.busy)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for role in ["", "owner", "member", "viewer", "guest"] {
+                        if editor && role.is_empty() {
+                            continue;
+                        }
+                        let weak = weak.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(if role.is_empty() {
+                                "All roles"
+                            } else {
+                                role_name(role)
+                            })
+                            .on_click(move |_, w, cx| {
+                                _ = weak.update(cx, |d, cx| {
+                                    if d.busy {
+                                        return;
+                                    }
+                                    if editor {
+                                        d.role = role.into();
+                                        cx.notify();
+                                    } else {
+                                        d.query.role = role.into();
+                                        d.query.offset = 0;
+                                        d.load(None, w, cx);
+                                    }
+                                });
+                            }),
+                        );
+                    }
+                    menu
+                }),
+        )
+    }
+    fn pages(&self, cx: &Context<Self>) -> Div {
+        row()
+            .child(
+                button(cx, "previous", "Previous", |d, w, cx| {
+                    d.query.offset = d.query.offset.saturating_sub(50);
+                    d.load(None, w, cx)
+                })
+                .ghost()
+                .disabled(self.loading || self.query.offset == 0),
+            )
+            .child(
+                button(cx, "next", "Next", |d, w, cx| {
+                    d.query.offset += 50;
+                    d.load(None, w, cx)
+                })
+                .ghost()
+                .disabled(self.loading || self.query.offset + 50 >= self.page.total),
+            )
+    }
+    fn session_list(&self, cx: &Context<Self>) -> Div {
+        let mut body=col().p_4().gap_3()
+            .child("Sessions are saved sign-ins, not a count of people currently online. Ending them requires the account to sign in again. Personal API keys are unaffected.")
+            .child(row().child(div().min_w(px(140.)).flex_1().child(Input::new(&self.search)))
+                .child(button(cx,"session-search","Search",|d,w,cx|d.search(w,cx)))
+                .child(button(cx,"session-refresh","Refresh",|d,w,cx|d.load(None,w,cx))));
+        if self.loading || !self.error.is_empty() {
+            return body;
+        }
+        if self.page.users.is_empty() {
+            return body.child("No matching accounts.");
+        }
+        body = body
+            .child(format!(
+                "{}–{} of {} accounts",
+                self.query.offset + 1,
+                self.query.offset + self.page.users.len(),
+                self.page.total
+            ))
+            .child(
+                row()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .children(["Account", "Sessions", "Action"].map(|s| div().flex_1().child(s))),
+            );
+        for user in &self.page.users {
+            let id = user.id;
+            let revision = user.revision;
+            let name = user.username.clone();
+            let mut action = div().flex_1();
+            if id == self.page.current {
+                action = action.child("Your account");
+            } else if user.session_count == 0 {
+                action = action.child("—");
+            } else {
+                action = action.child(
+                    button(
+                        cx,
+                        format!("end-sessions-{id}"),
+                        "End sessions",
+                        move |d, _, _| {
+                            d.notice.clear();
+                            d.editor = Some(Editor::Confirm(
+                                name.clone(),
+                                Action::EndSessions {
+                                    id,
+                                    revision,
+                                    confirmed: true,
+                                },
+                            ));
+                        },
+                    )
+                    .accessibility_label(format!("End all sessions for {}", user.username)),
+                );
+            }
+            body = body.child(
+                row()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(div().flex_1().child(format!(
+                        "{}{}",
+                        user.username,
+                        if user.active { "" } else { " · Disabled" }
+                    )))
+                    .child(div().flex_1().child(user.session_count.to_string()))
+                    .child(action),
+            );
+        }
+        body.child(self.pages(cx))
+    }
+    fn users(&self, cx: &Context<Self>) -> Div {
+        let p = &self.page;
+        let mut body = col().p_4().gap_3();
+        if p.role != "owner" {
+            return body;
+        }
+        if self.sessions {
+            return self.session_list(cx);
+        }
+        if p.active_admins == 1 {
+            body=body.child(div().p_3().border_l_4().border_color(cx.theme().warning).bg(cx.theme().muted).child("Only one active admin can sign in. Set up a second admin so someone else can manage users and password resets if access is lost."));
+        }
+        body = body.child(
+            row()
+                .child(
+                    div()
+                        .min_w(px(160.))
+                        .when(self.mobile, |v| v.flex_1())
+                        .when(!self.mobile, |v| v.w(px(174.)))
+                        .child(Input::new(&self.search)),
+                )
+                .child(button(cx, "user-search", "Search", |d, w, cx| {
+                    d.search(w, cx)
+                }))
+                .child(self.roles(false, false, cx))
+                .when(
+                    !self.query.role.is_empty() || !self.query.search.is_empty(),
+                    |r| {
+                        r.child(
+                            button(cx, "clear-filters", "Clear filters", |d, w, cx| {
+                                d.search.update(cx, |s, cx| s.set_value("", w, cx));
+                                d.query.role.clear();
+                                d.search(w, cx);
+                            })
+                            .ghost(),
+                        )
+                    },
+                )
+                .when(!self.mobile, |r| r.child(div().flex_1()))
+                .child(
+                    button(cx, "user-create", "Create user", |d, w, cx| {
+                        d.edit_user(None, w, cx)
+                    })
+                    .primary()
+                    .disabled(p.role != "owner"),
+                ),
+        );
+
+        let range = if p.users.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{}–{} of ",
+                self.query.offset + 1,
+                self.query.offset + p.users.len()
+            )
+        };
+        body = body.child(format!("{range}{} users", p.total));
+        if !self.mobile {
+            body = body.child(
+                row()
+                    .bg(cx.theme().muted)
+                    .py_2()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded_md()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .children(
+                        ["Username", "Login email", "Status", "Role"]
+                            .map(|v| div().flex_1().child(v)),
+                    )
+                    .child(div().w(px(257.)).child("Actions")),
+            );
+        }
+        for user in &p.users {
+            let id = user.id;
+            let edit = user.clone();
+            let name = user.username.clone();
+            let inspect = name.clone();
+            let revision = user.revision;
+            let status = if !user.active {
+                "Disabled"
+            } else if user.needs_password {
+                "Imported · awaiting sign-in setup"
+            } else {
+                "Active"
+            };
+            let status = if user.reset_requested {
+                format!("{status} · Password reset requested")
+            } else {
+                status.into()
+            };
+            let mut entry = row().border_t_1().border_color(cx.theme().border).py_2();
+            for text in [
+                if id == p.current {
+                    format!("{} (you)", user.username)
+                } else {
+                    user.username.clone()
+                },
+                if user.email.is_empty() {
+                    "—".into()
+                } else {
+                    user.email.clone()
+                },
+                status,
+                role_name(&user.role).into(),
+            ] {
+                entry = entry.child(
+                    div()
+                        .when(self.mobile, |c| c.min_w(px(114.)))
+                        .when(!self.mobile, |c| c.flex_1().min_w_0())
+                        .child(text),
+                );
+            }
+            body = body.child(
+                entry.child(
+                    row()
+                        .child(
+                            button(cx, format!("user-edit-{id}"), "Edit", move |d, w, cx| {
+                                d.edit_user(Some(edit.clone()), w, cx)
+                            })
+                            .ghost(),
+                        )
+                        .child(
+                            button(cx, format!("user-remove-{id}"), "Delete", move |d, _, _| {
+                                d.editor = Some(Editor::Confirm(
+                                    name.clone(),
+                                    Action::DeleteUser { id, revision },
+                                ));
+                                d.error.clear();
+                            })
+                            .ghost()
+                            .disabled(id == p.current),
+                        )
+                        .child(
+                            button(
+                                cx,
+                                format!("user-access-{id}"),
+                                "Effective access",
+                                move |d, w, cx| {
+                                    d.query.inspect = Some(id);
+                                    d.editor = Some(Editor::Access(inspect.clone()));
+                                    d.load(None, w, cx);
+                                },
+                            )
+                            .ghost(),
+                        ),
+                ),
+            );
+        }
+        if p.users.is_empty() {
+            body = body.child("No users match these filters. Try another username, email or role.");
+        }
+        body = body.child(self.pages(cx)).child(
+            button(cx, "email-setup", "Email setup", |d, _, _| d.mail = !d.mail)
+                .icon(if self.mail {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .ghost(),
+        );
+        if self.mail {
+            let m = &p.mail;
+            let state = |configured: bool| {
+                if configured {
+                    "Configured"
+                } else {
+                    "Not configured"
+                }
+            };
+            body=body.child(heading(format!("Inbound updates · {}",state(m.inbound_domain.is_some()&&m.inbound_mx_host.is_some()))))
+                .child(format!("Add MX {} 10 {}. The target needs a DNS-only A record and inbound TCP port 25. This is for item replies, not mailboxes for the parent domain.",m.inbound_domain.as_deref().unwrap_or("updates.<hostname>"),m.inbound_mx_host.as_deref().unwrap_or("<DNS-only hostname>")))
+                .child(heading(format!("Outbound notifications · {}",state(m.outbound_domain.is_some()))))
+                .child(format!("Sending does not require an MX record. Use your SMTP relay’s exact SPF (TXT), DKIM (TXT or CNAME), and DMARC (TXT at _dmarc.{}) records. Do not add a second SPF record if one exists.",m.outbound_domain.as_deref().unwrap_or("<sending domain>")))
+                .child("Use the email address assigned in Users for notification delivery and replies.");
+        }
+        body
+    }
+    fn share(&mut self, id: Option<Uuid>) {
+        let url = self.services.board_link(Uuid::nil());
+        let prefix = url.split_once("/boards/").map_or("", |(prefix, _)| prefix);
+        if self.query.users {
+            self.editor = Some(Editor::Share(format!(
+                "{prefix}/admin/{}",
+                if self.sessions {
+                    "security/sessions"
+                } else {
+                    "directory/users"
+                }
+            )));
+            self.notice.clear();
+            return;
+        }
+        self.editor = Some(Editor::Share(format!(
+            "{prefix}/teams{}",
+            id.map(|id| format!("/{id}")).unwrap_or_default()
+        )));
+        self.notice.clear();
+    }
+    fn can_write(&self) -> bool {
+        matches!(self.page.role.as_str(), "owner" | "member")
+    }
+    fn teams(&self, narrow: bool, cx: &Context<Self>) -> Div {
+        let p = &self.page;
+        let mut nav = col()
+            .p_4()
+            .gap_3()
+            .bg(cx.theme().muted)
+            .when(!narrow, |c| c.w(px(324.)).flex_shrink_0())
+            .when(narrow, |c| c.w_full())
+            .child(
+                button(cx, "new-team", "+ New team", |d, w, cx| {
+                    d.load(None, w, cx);
+                    d.edit_team(
+                        Action::CreateTeam {
+                            id: Uuid::new_v4(),
+                            name: String::new(),
+                            avatar: None,
+                            members: vec![],
+                        },
+                        w,
+                        cx,
+                    )
+                })
+                .ghost()
+                .disabled(!self.can_write() || self.submitted),
+            )
+            .child(Input::new(&self.search))
+            .child(
+                Checkbox::new("mine")
+                    .label("My teams")
+                    .checked(self.query.mine)
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|d, checked, w, cx| {
+                        d.query.mine = *checked;
+                        d.query.offset = 0;
+                        d.load(None, w, cx)
+                    })),
+            )
+            .child(
+                button(
+                    cx,
+                    "all-teams",
+                    format!("All teams                       {}", p.total),
+                    |d, w, cx| {
+                        d.query.mine = false;
+                        d.query.deleted = false;
+                        d.query.offset = 0;
+                        d.select(None, w, cx)
+                    },
+                )
+                .ghost(),
+            );
+        for team in &p.teams {
+            let id = team.id;
+            nav = nav.child(
+                button(
+                    cx,
+                    format!("team-{id}"),
+                    format!("{}   {}", team.name, team.count),
+                    move |d, w, cx| d.select(Some(id), w, cx),
+                )
+                .child(avatar(team.avatar.as_deref(), 28.))
+                .when(self.query.team == Some(id), |b| b.primary())
+                .when(self.query.team != Some(id), |b| b.ghost())
+                .w_full(),
+            );
+        }
+        nav = nav.child(self.pages(cx));
+        if p.role == "owner" {
+            nav = nav.child(
+                button(
+                    cx,
+                    "deleted-teams",
+                    if self.query.deleted {
+                        "Show active teams"
+                    } else {
+                        "Deleted teams"
+                    },
+                    |d, w, cx| {
+                        d.query.deleted = !d.query.deleted;
+                        d.query.offset = 0;
+                        d.query.mine = false;
+                        d.select(None, w, cx)
+                    },
+                )
+                .ghost(),
+            );
+        }
+        let mut panel = col().flex_1().p_4();
+        if let Some(id) = self.query.team {
+            panel = panel.child(
+                button(cx, "teams-back", "← All teams", |d, w, cx| {
+                    d.select(None, w, cx)
+                })
+                .ghost(),
+            );
+            if let Some(detail) = p.detail.as_ref().filter(|d| d.team.id == id) {
+                panel = panel.child(self.detail(detail, narrow, cx));
+            } else if !self.loading {
+                panel =
+                    panel.child("This team is unavailable or deleted. Reload the teams directory.");
+            }
+        } else {
+            panel = panel
+                .child(heading("Your account teams"))
+                .child("Select a team to see its users and content, or create a new team.");
+        }
+        div()
+            .flex()
+            .w_full()
+            .min_h_full()
+            .when(!narrow || self.query.team.is_none(), |body| body.child(nav))
+            .when(!narrow || self.query.team.is_some(), |body| {
+                body.child(panel)
+            })
+    }
+    fn detail(&self, detail: &TeamDetail, narrow: bool, cx: &Context<Self>) -> Div {
+        let t = &detail.team;
+        let id = t.id;
+        let revision = t.revision;
+        let manager = self.can_write() && (t.owner || self.page.role == "owner") && !t.deleted;
+        let change = move |change| Action::ChangeTeam {
+            id,
+            revision,
+            change,
+        };
+        let name = t.name.clone();
+        let image = t.avatar.clone();
+        let edit = change(Change::Edit {
+            name: name.clone(),
+            avatar: image.clone(),
+        });
+        let edit_avatar = edit.clone();
+        let mut panel = col()
+            .gap_4()
+            .child(
+                div()
+                    .h(px(if narrow { 60. } else { 180. }))
+                    .bg(cx.theme().muted),
+            )
+            .child(
+                row()
+                    .child(
+                        div()
+                            .id("edit-team-avatar")
+                            .when(manager, |v| {
+                                v.cursor_pointer().on_click(cx.listener(move |d, _, w, cx| {
+                                    d.edit_team(edit_avatar.clone(), w, cx)
+                                }))
+                            })
+                            .child(
+                                avatar(t.avatar.as_deref(), if narrow { 56. } else { 96. })
+                                    .mt(px(-42.))
+                                    .bg(cx.theme().background)
+                                    .border_1()
+                                    .border_color(cx.theme().border),
+                            ),
+                    )
+                    .child(
+                        col()
+                            .flex_1()
+                            .child(
+                                heading(t.name.clone())
+                                    .id("rename-team")
+                                    .when(manager, |v| {
+                                        v.cursor_pointer().on_click(cx.listener(
+                                            move |d, _, w, cx| d.edit_team(edit.clone(), w, cx),
+                                        ))
+                                    }),
+                            )
+                            .child(format!(
+                                "{} {}",
+                                t.count,
+                                if t.count == 1 { "member" } else { "members" }
+                            )),
+                    )
+                    .child(button(cx, "share-team", "Share", move |d, _, _| {
+                        d.share(Some(id))
+                    }))
+                    .when(manager, |r| {
+                        r.child(button(cx, "team-menu", "•••", |d, _, _| d.menu = !d.menu).ghost())
+                    }),
+            );
+        if t.deleted {
+            return panel.child("Existing assignments, update references, memberships and subscriptions are retained.").child(button(cx,"team-restore","Restore team",move|d,w,cx|d.edit_team(change(Change::Restore),w,cx)).primary().disabled(self.page.role!="owner"));
+        }
+        if self.menu && manager {
+            panel = panel.child(
+                row()
+                    .child(button(cx, "edit-team", "Edit team", move |d, w, cx| {
+                        d.edit_team(
+                            change(Change::Edit {
+                                name: name.clone(),
+                                avatar: image.clone(),
+                            }),
+                            w,
+                            cx,
+                        )
+                    }))
+                    .child(
+                        button(cx, "claim-team", "Claim ownership", move |d, w, cx| {
+                            d.edit_team(change(Change::Claim), w, cx)
+                        })
+                        .disabled(!t.owner),
+                    )
+                    .child(button(cx, "delete-team", "Delete team", move |d, w, cx| {
+                        d.edit_team(change(Change::Delete), w, cx)
+                    })),
+            );
+        }
+        panel = panel.child(
+            row()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(
+                    button(
+                        cx,
+                        "team-users",
+                        format!("Users: {}", t.count),
+                        |d, _, _| d.content = false,
+                    )
+                    .ghost()
+                    .when(!self.content, |b| {
+                        b.border_b_2().border_color(cx.theme().primary)
+                    }),
+                )
+                .child(
+                    button(
+                        cx,
+                        "team-content",
+                        format!("Content: {}", detail.boards.len()),
+                        |d, _, _| d.content = true,
+                    )
+                    .ghost()
+                    .when(self.content, |b| {
+                        b.border_b_2().border_color(cx.theme().primary)
+                    }),
+                ),
+        );
+        if self.content {
+            if detail.boards.is_empty() {
+                panel=panel.child(heading("No content yet")).child("This team is not directly subscribed to any board, doc, dashboard or workspace.");
+            }
+            for board in &detail.boards {
+                let board_id = board.id;
+                panel = panel.child(
+                    row()
+                        .child(
+                            button(
+                                cx,
+                                format!("open-board-{board_id}"),
+                                format!("{} · {}", board.name, board.workspace),
+                                move |d, w, cx| {
+                                    let owner = d.owner.clone();
+                                    cx.defer_in(w, move |_, w, cx| {
+                                        _ = owner.update(cx, |v, cx| {
+                                            v.dismiss_directory(cx);
+                                            v.desktop.settings_open = false;
+                                            cx.emit(WorkspaceEvent::TeamsChanged(None));
+                                            v.navigate(
+                                                Some(BoardDestination::board(board_id)),
+                                                w,
+                                                cx,
+                                            );
+                                        });
+                                    });
+                                },
+                            )
+                            .ghost(),
+                        )
+                        .when(manager, |r| {
+                            r.child(button(
+                                cx,
+                                format!("remove-board-{board_id}"),
+                                "Remove subscription",
+                                move |d, w, cx| {
+                                    d.edit_team(
+                                        change(Change::Subscribe {
+                                            board: board_id,
+                                            subscribed: false,
+                                        }),
+                                        w,
+                                        cx,
+                                    )
+                                },
+                            ))
+                        }),
+                );
+            }
+            if manager {
+                panel = panel.child(heading("Add subscription"));
+                for board in self
+                    .page
+                    .boards
+                    .iter()
+                    .filter(|b| !detail.boards.iter().any(|x| x.id == b.id))
+                {
+                    let board_id = board.id;
+                    panel = panel.child(
+                        button(
+                            cx,
+                            format!("subscribe-{board_id}"),
+                            format!("+ {} · {}", board.name, board.workspace),
+                            move |d, w, cx| {
+                                d.edit_team(
+                                    change(Change::Subscribe {
+                                        board: board_id,
+                                        subscribed: true,
+                                    }),
+                                    w,
+                                    cx,
+                                )
+                            },
+                        )
+                        .ghost(),
+                    );
+                }
+            }
+            return panel.child(
+                "Only board subscriptions are supported. Subscribing does not grant access.",
+            );
+        }
+        let actor = self.page.current;
+        let last = detail.requests.iter().find(|request| request.user == actor);
+        panel = panel.child(
+            row()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(160.))
+                        .child(Input::new(&self.filter)),
+                )
+                .when(manager, |r| {
+                    r.child(
+                        button(cx, "team-add", "+ Add users", |d, w, cx| {
+                            d.load(None, w, cx);
+                            d.editor = Some(Editor::Add);
+                            d.filter.update(cx, |s, cx| {
+                                s.set_value("", w, cx);
+                                s.focus(w, cx)
+                            });
+                        })
+                        .primary(),
+                    )
+                })
+                .when(
+                    self.can_write() && !t.member && !last.is_some_and(|r| r.state == "pending"),
+                    |r| {
+                        r.child(
+                            button(cx, "request-join", "Request to join", move |d, w, cx| {
+                                let action = Action::RequestJoin {
+                                    team: id,
+                                    request: Uuid::new_v4(),
+                                };
+                                d.draft = Some(action.clone());
+                                d.persist(cx);
+                                d.load(Some(action), w, cx);
+                            })
+                            .ghost(),
+                        )
+                    },
+                ),
+        );
+        if !t.member
+            && let Some(request) = last.filter(|r| r.state != "pending")
+        {
+            panel = panel.child(format!(
+                "Your last membership request was {}.",
+                request.state
+            ));
+        }
+        let owners = detail.members.iter().filter(|m| m.owner).count();
+        let mut found = false;
+        panel = panel.child(
+            row()
+                .font_weight(FontWeight::SEMIBOLD)
+                .children(["Name", "Email", "Title"].map(|s| div().flex_1().child(s))),
+        );
+        for member in detail.members.iter().filter(|m| self.matches(m, cx)) {
+            found = true;
+            let uid = member.id;
+            let owner = member.owner;
+            let last_owner = owner && owners <= 1;
+            panel = panel.child(
+                col()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_2()
+                    .child(
+                        row()
+                            .child(avatar(member.avatar.as_deref(), 26.))
+                            .child(div().flex_1().child(format!(
+                                "{}{}",
+                                member.name,
+                                if owner { " (owner)" } else { "" }
+                            )))
+                            .child(div().flex_1().child(member.email.clone()))
+                            .child(div().flex_1().child(member.title.clone())),
+                    )
+                    .child(
+                        row()
+                            .when(manager, |r| {
+                                r.child(
+                                    button(
+                                        cx,
+                                        format!("owner-{uid}"),
+                                        if owner {
+                                            "Remove team ownership"
+                                        } else {
+                                            "Make team owner"
+                                        },
+                                        move |d, w, cx| {
+                                            d.edit_team(
+                                                change(if owner {
+                                                    Change::Demote(uid)
+                                                } else {
+                                                    Change::Promote(uid)
+                                                }),
+                                                w,
+                                                cx,
+                                            )
+                                        },
+                                    )
+                                    .ghost()
+                                    .disabled(
+                                        last_owner
+                                            || (!owner
+                                                && matches!(
+                                                    member.role.as_str(),
+                                                    "viewer" | "guest"
+                                                )),
+                                    ),
+                                )
+                            })
+                            .when(manager || actor == uid && self.can_write(), |r| {
+                                r.child(
+                                    button(
+                                        cx,
+                                        format!("remove-{uid}"),
+                                        if actor == uid {
+                                            "Leave team"
+                                        } else {
+                                            "Remove from team"
+                                        },
+                                        move |d, w, cx| {
+                                            d.edit_team(change(Change::Remove(uid)), w, cx)
+                                        },
+                                    )
+                                    .ghost()
+                                    .disabled(last_owner),
+                                )
+                            }),
+                    ),
+            );
+        }
+        if !found {
+            panel = panel.child("No users match this search.");
+        }
+        if owners == 1 {
+            panel=panel.child("The last team owner cannot be removed or demoted. Make another member an owner first.");
+        }
+        if detail.requests.iter().any(|r| r.state == "pending") {
+            panel = panel.child(heading("Membership requests"));
+        }
+        for request in detail.requests.iter().filter(|r| r.state == "pending") {
+            let key = request.id;
+            let mut line = row().child(format!(
+                "{} · {} · {}",
+                request.name, request.state, request.created
+            ));
+            if request.state == "pending" {
+                for (decision, label) in [
+                    (JoinDecision::Approve, "Approve"),
+                    (JoinDecision::Reject, "Reject"),
+                    (JoinDecision::Cancel, "Cancel request"),
+                ] {
+                    if if matches!(decision, JoinDecision::Cancel) {
+                        request.user == actor
+                    } else {
+                        manager
+                    } {
+                        line = line.child(button(
+                            cx,
+                            format!("{label}-{key}"),
+                            label,
+                            move |d, w, cx| {
+                                d.edit_team(
+                                    Action::ResolveJoin {
+                                        team: id,
+                                        revision,
+                                        request: key,
+                                        decision,
+                                    },
+                                    w,
+                                    cx,
+                                )
+                            },
+                        ));
+                    }
+                }
+            }
+            panel = panel.child(line);
+        }
+        panel
+    }
+    fn matches(&self, p: &TeamPerson, cx: &App) -> bool {
+        let filter = self.filter.read(cx).value().trim().to_lowercase();
+        p.name.to_lowercase().contains(&filter) || p.email.to_lowercase().contains(&filter)
+    }
+}
+
+fn action_name(action: &Action, page: &DirectoryPage) -> String {
+    let name = |id: &Uuid| {
+        page.people
+            .iter()
+            .find(|p| p.id == *id)
+            .map_or_else(|| id.to_string(), |p| p.name.clone())
+    };
+    match action {
+        Action::ChangeTeam { change, .. } => match change {
+            Change::Add(id) => format!("Add {}", name(id)),
+            Change::Remove(id) => format!("Remove {} from team", name(id)),
+            Change::Promote(id) => format!("Make {} a team owner", name(id)),
+            Change::Demote(id) => format!("Remove ownership from {}", name(id)),
+            Change::Claim => "Become the only team owner".into(),
+            Change::Subscribe { board, subscribed } => format!(
+                "{} subscription {} {}",
+                if *subscribed { "Add" } else { "Remove" },
+                if *subscribed { "to" } else { "from" },
+                page.boards
+                    .iter()
+                    .find(|b| b.id == *board)
+                    .map_or_else(|| board.to_string(), |b| b.name.clone())
+            ),
+            Change::Delete => "Delete team".into(),
+            Change::Restore => "Restore team".into(),
+            Change::Edit { .. } => "Edit team".into(),
+        },
+        Action::RequestJoin { .. } => "Request to join".into(),
+        Action::ResolveJoin { decision, .. } => match decision {
+            JoinDecision::Approve => "Approve request",
+            JoinDecision::Reject => "Reject request",
+            JoinDecision::Cancel => "Cancel request",
+        }
+        .into(),
+        _ => "New team".into(),
+    }
+}
+
+pub(crate) fn avatar(value: Option<&str>, size: f32) -> Div {
+    let circle = div()
+        .size(px(size))
+        .rounded_full()
+        .overflow_hidden()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center();
+    let Some(data) = value
+        .and_then(|v| v.strip_prefix("data:image/png;base64,"))
+        .filter(|s| {
+            s.len() <= 174764
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c))
+        })
+    else {
+        return circle.child(gpui_kit::assets::IconName::Users);
+    };
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{size}" height="{size}"><defs><clipPath id="circle"><circle cx="50%" cy="50%" r="50%"/></clipPath></defs><image clip-path="url(#circle)" width="{size}" height="{size}" preserveAspectRatio="xMidYMid slice" xlink:href="data:image/png;base64,{data}"/></svg>"#
+    );
+    circle.child(
+        gpui_kit::img(std::sync::Arc::new(gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Svg,
+            svg.into_bytes(),
+        )))
+        .size_full(),
+    )
+}
+fn picture(bytes: &[u8]) -> Result<String, String> {
+    const ERR: &str = "This picture could not be decoded. Choose another image.";
+    if bytes.is_empty() || bytes.len() > 5 * 1024 * 1024 {
+        return Err("Choose a picture no larger than 5 MiB.".into());
+    }
+    let format = image::guess_format(bytes).map_err(|_| ERR)?;
+    if !matches!(
+        format,
+        image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP
+    ) {
+        return Err(
+            "Choose a PNG, JPEG or WebP picture. SVG and external image URLs are not supported."
+                .into(),
+        );
+    }
+    let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .map_err(|_| ERR)?;
+    if width > 16384 || height > 16384 || width * height > 32_000_000 {
+        return Err("This picture is too large to decode safely.".into());
+    }
+    let original = image::load_from_memory_with_format(bytes, format).map_err(|_| ERR)?;
+    for limit in [256, 192, 128] {
+        let mut png = std::io::Cursor::new(Vec::new());
+        let bound = limit.min(width.max(height));
+        original
+            .resize(bound, bound, image::imageops::FilterType::Triangle)
+            .to_rgba8()
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(|_| ERR)?;
+        if png.get_ref().len() > 128 * 1024 {
+            continue;
+        }
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut url = String::from("data:image/png;base64,");
+        for part in png.get_ref().chunks(3) {
+            let n = u32::from_be_bytes([
+                0,
+                part[0],
+                part.get(1).copied().unwrap_or_default(),
+                part.get(2).copied().unwrap_or_default(),
+            ]);
+            for index in 0..4 {
+                url.push(if index > part.len() {
+                    '='
+                } else {
+                    ALPHABET[((n >> (18 - index * 6)) & 63) as usize] as char
+                });
+            }
+        }
+        return Ok(url);
+    }
+    Err("This picture is still too large after resizing. Choose a simpler or smaller image.".into())
+}
+impl Directory {
+    fn set_avatar(&mut self, value: Option<String>, cx: &mut Context<Self>) {
+        if let Some(
+            Action::CreateTeam { avatar, .. }
+            | Action::ChangeTeam {
+                change: Change::Edit { avatar, .. },
+                ..
+            },
+        ) = &mut self.draft
+        {
+            *avatar = value;
+            self.error.clear();
+            self.persist(cx);
+        }
+    }
+    fn pick(&mut self, cx: &mut Context<Self>) {
+        self.busy = true;
+        let selected = self.session.pick_team_avatar(cx);
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                let Some(file) = selected.await?.and_then(|v| v.into_iter().next()) else {
+                    return Ok(None);
+                };
+                if file.size() > 5 * 1024 * 1024 {
+                    return Err("Choose a picture no larger than 5 MiB.".to_string());
+                }
+                picture(&file.read_with_limit(5 * 1024 * 1024).await?).map(Some)
+            }
+            .await;
+            _ = this.update(cx, |d, cx| {
+                d.busy = false;
+                match result {
+                    Ok(Some(url)) => d.set_avatar(Some(url), cx),
+                    Err(message) => d.error = message,
+                    _ => (),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn people(&self, create: bool, cx: &Context<Self>) -> Div {
+        let mut list = col().child(Input::new(&self.filter));
+        let mut found = false;
+        for p in self.page.people.iter().filter(|p| self.matches(p, cx)) {
+            let uid = p.id;
+            let mut label = format!("{}   {}", p.name, p.email);
+            if create {
+                let actor = uid == self.page.current;
+                if actor {
+                    label.push_str(" (you, team owner)");
+                }
+                let checked = actor
+                    || matches!(&self.draft,Some(Action::CreateTeam{members,..}) if members.contains(&uid));
+                list = list.child(
+                    Checkbox::new(SharedString::from(format!("new-member-{uid}")))
+                        .label(label)
+                        .checked(checked)
+                        .on_click(cx.listener(move |d, checked: &bool, _, cx| {
+                            if let Some(Action::CreateTeam { members, .. }) = &mut d.draft {
+                                members.retain(|m| *m != uid);
+                                if *checked {
+                                    members.push(uid);
+                                }
+                                d.persist(cx);
+                                cx.notify();
+                            }
+                        }))
+                        .disabled(actor || self.submitted || self.busy),
+                );
+            } else if let Some(detail) = &self.page.detail {
+                if detail.members.iter().any(|m| m.id == uid) {
+                    continue;
+                }
+                let id = detail.team.id;
+                let revision = detail.team.revision;
+                list = list.child(
+                    button(
+                        cx,
+                        format!("add-member-{uid}"),
+                        format!("+ {label}"),
+                        move |d, w, cx| {
+                            d.edit_team(
+                                Action::ChangeTeam {
+                                    id,
+                                    revision,
+                                    change: Change::Add(uid),
+                                },
+                                w,
+                                cx,
+                            )
+                        },
+                    )
+                    .ghost(),
+                );
+            }
+            found = true;
+        }
+        if !found {
+            list = list.child("No users match this search.");
+        }
+        list
+    }
+    fn dialog(&self, editor: &Editor, cx: &Context<Self>) -> Div {
+        let mut body = col().p_4().gap_3();
+        let mut submit = Some("Save");
+        match editor {
+            Editor::User(u) => {
+                let own = u.as_ref().is_some_and(|u| u.id == self.page.current);
+                let password_label = match u {
+                    None => "Password",
+                    Some(u) if u.needs_password => "Set password to allow sign-in",
+                    _ => "New password (leave blank to keep)",
+                };
+                body = body
+                    .child(heading(if u.is_some() {
+                        "Edit user"
+                    } else {
+                        "Create user"
+                    }))
+                    .child("Username")
+                    .child(Input::new(&self.name))
+                    .child("Login email (optional)")
+                    .child(Input::new(&self.email))
+                    .child(password_label)
+                    .child(Input::new(&self.password))
+                    .child("Role")
+                    .child(self.roles(true, own, cx))
+                    .child(
+                        Checkbox::new("user-disabled")
+                            .label("Disabled")
+                            .checked(!self.active)
+                            .on_click(cx.listener(|d, checked: &bool, _, cx| {
+                                d.active = !*checked;
+                                cx.notify();
+                            }))
+                            .disabled(own || self.busy),
+                    );
+                if own {
+                    body =
+                        body.child("Another admin must change your role or disable your account.");
+                }
+                if u.as_ref().is_some_and(|u| u.reset_requested) {
+                    body=body.child("A password reset was requested. Set a new password to clear the request and end existing sessions.");
+                }
+            }
+            Editor::Team => {
+                let create = matches!(self.draft, Some(Action::CreateTeam { .. }));
+                let image = match &self.draft {
+                    Some(
+                        Action::CreateTeam { avatar, .. }
+                        | Action::ChangeTeam {
+                            change: Change::Edit { avatar, .. },
+                            ..
+                        },
+                    ) => avatar.as_deref(),
+                    _ => None,
+                };
+                body = body
+                    .child(heading(if create {
+                        "Create a new team"
+                    } else {
+                        "Edit team"
+                    }))
+                    .child("Team name")
+                    .child(Input::new(&self.name).disabled(self.busy || self.submitted))
+                    .child(
+                        row()
+                            .child(avatar(image, 48.))
+                            .child(button(cx, "team-image", "Team image", |d, _, cx| {
+                                if !d.submitted {
+                                    d.pick(cx)
+                                }
+                            }))
+                            .child(
+                                button(cx, "remove-image", "Remove image", |d, _, cx| {
+                                    d.set_avatar(None, cx)
+                                })
+                                .disabled(image.is_none() || self.submitted),
+                            ),
+                    );
+                if create {
+                    submit = Some("Create");
+                    if self.submitted {
+                        body = body
+                            .child(
+                                "Your exact submitted draft and team identity are kept for retry.",
+                            )
+                            .child(button(
+                                cx,
+                                "review-create",
+                                "Review create outcome",
+                                |d, w, cx| d.review_creation(w, cx),
+                            ));
+                    }
+                    body = body
+                        .child("You will be the first team owner.")
+                        .child(self.people(true, cx));
+                }
+            }
+            Editor::Add => {
+                submit = None;
+                body = body
+                    .child(heading("Add users"))
+                    .child(self.people(false, cx));
+            }
+            Editor::Share(link) => {
+                let copy = link.clone();
+                submit = None;
+                body = body
+                    .child(heading(if self.sessions{"Share sessions link"}else if self.query.users{"Share users link"}else if link.ends_with("/teams") {
+                        "Share teams"
+                    } else {
+                        "Share team"
+                    }))
+                    .child(link.clone()).when(self.query.users,|c|c.child("Only administrators can open this page. Sharing the link does not grant access."))
+                    .child(
+                        button(cx, "copy-team-link", "Copy link", move |d, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            d.notice = "Link copied".into();
+                        })
+                        .primary(),
+                    )
+                    .child(self.notice.clone());
+            }
+            Editor::Access(name) => {
+                submit = None;
+                body = body.child(heading(format!("Effective access · {name}")));
+                if self.loading {
+                    body = body.child("Loading…");
+                } else {
+                    body = body.children(self.page.access.iter().cloned());
+                }
+            }
+            Editor::Confirm(name, Action::EndSessions { .. }) => {
+                submit = Some("End all sessions");
+                body=body.child(heading("End all sessions?")).child(format!("End every existing sign-in for {name}? They can sign in again with their current password."));
+            }
+            Editor::Confirm(name, Action::DeleteUser { .. }) => {
+                submit = Some("Delete user");
+                body = body
+                    .child(heading("Delete user?"))
+                    .child(format!("Delete {name} and end their sessions?"));
+            }
+            Editor::Confirm(label, action) => {
+                submit = Some("Confirm");
+                body = body.child(heading(label.clone()));
+                body=body.child(match action{
+                    Action::ChangeTeam{change:Change::Delete,..}=>"Delete this account team? Existing assignments, update references, memberships and subscriptions remain. The team stops new mentions and notification targeting. Saved assignment automations referencing it may reject later writes until reviewed, disabled or retargeted. Boards and user profiles are not deleted. An administrator can restore this team.",
+                    Action::ChangeTeam{change:Change::Claim,..}=>"Become the only team owner? Every other owner will remain a member but lose team ownership.",
+                    _=>"Confirm this change?"
+                });
+            }
+        }
+        let conflict = self.query.users && self.error.starts_with("CONFLICT:");
+        if matches!(editor, Editor::Team | Editor::Confirm(..))
+            && let Some((_, revision)) = self.revision()
+        {
+            body = body.child(format!("Based on team revision {revision}."));
+            if !self.error.is_empty() {
+                body = body
+                    .child("Your intended action and original revision are unchanged.")
+                    .child(
+                        button(cx, "team-review", "Review latest team", |d, _, cx| {
+                            d.review_latest(cx)
+                        })
+                        .disabled(self.busy),
+                    );
+                submit = Some("Retry original action");
+            }
+            if let Some(latest) = &self.review {
+                body=body.child(format!("Latest saved team: {}, revision {}, {} members. Review its current users/content before retrying.",latest.name,latest.revision,latest.count))
+                    .child(button(cx,"team-rebase","Keep this action and retry against reviewed revision",|d,w,cx|d.retry_reviewed(w,cx)).disabled(self.busy));
+            }
+        }
+        if !self.error.is_empty() {
+            body = body.child(self.error.clone());
+        }
+        let mut footer = row().justify_end().child(
+            button(
+                cx,
+                "directory-cancel",
+                if conflict && self.query.users {
+                    "Discard draft and reload users"
+                } else if submit.is_none() {
+                    "Close"
+                } else {
+                    "Cancel"
+                },
+                move |d, w, cx| {
+                    d.dismiss(w, cx);
+                    d.error.clear();
+                    if conflict {
+                        d.load(None, w, cx);
+                    }
+                },
+            )
+            .disabled(self.busy),
+        );
+        if let Some(label) = submit {
+            footer = footer.child(
+                button(
+                    cx,
+                    "directory-save",
+                    if self.busy && self.sessions {
+                        "Ending sessions…"
+                    } else if self.busy {
+                        "Saving…"
+                    } else {
+                        label
+                    },
+                    |d, w, cx| d.save(w, cx),
+                )
+                .primary()
+                .disabled(self.busy || conflict),
+            );
+        }
+        body.child(footer)
+    }
+}
+
+impl Directory {
+    fn admin_sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let mut nav = col()
+            .id("admin-sidebar")
+            .h_full()
+            .w(px(268.))
+            .flex_shrink_0()
+            .p_4()
+            .gap_0()
+            .overflow_y_scroll()
+            .bg(cx.theme().muted)
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .text_sm()
+            .text_color(cx.theme().foreground)
+            .child(
+                button(
+                    cx,
+                    if self.sidebar_open {
+                        "admin-back"
+                    } else {
+                        "close-directory"
+                    },
+                    "Back",
+                    |d, w, cx| d.back(w, cx),
+                )
+                .icon(IconName::ArrowLeft)
+                .ghost()
+                .justify_start(),
+            )
+            .child(heading("Administration").px_2().py_4());
+        for (label, icon, items) in [
+            (
+                "General",
+                IconName::Settings,
+                &["Profile", "User defaults", "Account imports"][..],
+            ),
+            ("Customization", IconName::Settings2, &["Boards"]),
+            ("Directory", IconName::Users, &["Users", "Board ownership"]),
+            ("Security", IconName::Lock, &["Sessions", "Admin history"]),
+            ("Usage stats", IconName::ChartPie, &["Basic stats"]),
+            ("Tidy up", IconName::Archive, &["Board cleanup"]),
+            ("Permissions", IconName::Shield, &["Role permissions"]),
+        ] {
+            let expanded = self.expanded == label;
+            nav = nav.child(
+                button(
+                    cx,
+                    format!("admin-section-{label}"),
+                    label,
+                    move |d, _, _| d.expanded = if expanded { "" } else { label },
+                )
+                .ghost()
+                .icon(icon)
+                .w_full()
+                .h(px(35.))
+                .justify_start()
+                .child(div().flex_1())
+                .child(if expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                }),
+            );
+            if expanded {
+                for &item in items {
+                    let sessions = item == "Sessions";
+                    let available = sessions || item == "Users";
+                    let current = available && sessions == self.sessions;
+                    nav = nav.child(
+                        div().pl_6().child(
+                            button(cx, format!("admin-page-{item}"), item, move |d, w, cx| {
+                                d.sidebar_open = false;
+                                if !current && available {
+                                    let owner = d.owner.clone();
+                                    cx.defer_in(w, move |_, w, cx| {
+                                        _ = owner.update(cx, |v, cx| {
+                                            if sessions {
+                                                v.open_sessions(w, cx)
+                                            } else {
+                                                v.open_users(w, cx)
+                                            }
+                                        });
+                                    });
+                                }
+                            })
+                            .ghost()
+                            .disabled(!available)
+                            .w_full()
+                            .h(px(35.))
+                            .justify_start()
+                            .when(current, |b| {
+                                b.bg(cx.theme().accent)
+                                    .border_l_2()
+                                    .border_color(cx.theme().primary)
+                            }),
+                        ),
+                    );
+                }
+            }
+        }
+        nav
+    }
+}
+
+impl Render for Directory {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let narrow = self.mobile || w.viewport_size().width < px(850.);
+        let users = self.query.users;
+        let admin = users && self.page.role == "owner";
+        let sidebar = admin && !narrow;
+        let title = if self.sessions {
+            "Sessions"
+        } else if users {
+            "Users"
+        } else {
+            "Teams"
+        };
+        let mut panel = col()
+            .size_full()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .text_sm()
+            .child(
+                row()
+                    .when(narrow, |r| r.gap_1().px_2().pt_5().pb_2())
+                    .when(!narrow, |r| r.px_4().py_3())
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        col()
+                            .when(narrow, |c| c.w_full().flex_shrink_0())
+                            .when(!narrow, |c| c.flex_1())
+                            .when(users, |c| {
+                                c.child(div().text_color(cx.theme().muted_foreground).child(
+                                    if self.sessions {
+                                        "Administration / Security"
+                                    } else {
+                                        "Administration / Directory"
+                                    },
+                                ))
+                            })
+                            .child(heading(title))
+                            .when(!users && !narrow, |b| {
+                                b.child(
+                            "Organize your account users into teams and assign them to content.",
+                        )
+                            }),
+                    )
+                    .when(admin && narrow, |r| {
+                        r.child(button(cx, "admin-switch", "Menu", |d, _, _| {
+                            d.sidebar_open = true
+                        }))
+                    })
+                    .when(users && !self.sessions && self.page.role == "owner", |r| {
+                        r.child(
+                            button(cx, "manage-teams", "Manage teams", |d, w, cx| {
+                                let owner = d.owner.clone();
+                                cx.defer_in(w, move |_, w, cx| {
+                                    _ = owner.update(cx, |v, cx| {
+                                        let parent = v.directory.take();
+                                        v.open_teams(None, w, cx);
+                                        if let Some(child) = &v.directory {
+                                            child.update(cx, |d, _| d.parent = parent);
+                                        }
+                                    });
+                                });
+                            })
+                            .icon(gpui_kit::assets::IconName::Users),
+                        )
+                    })
+                    .when(!users || self.page.role == "owner", |r| {
+                        r.child(button(cx, "share-teams", "Share", |d, _, _| d.share(None)))
+                    })
+                    .when(!sidebar, |r| {
+                        r.child(
+                            button(cx, "close-directory", "×", |d, w, cx| {
+                                d.query.team = None;
+                                d.back(w, cx)
+                            })
+                            .ghost()
+                            .accessibility_label(if users { "Close users" } else { "Close teams" }),
+                        )
+                    }),
+            );
+        if self.loading {
+            panel = panel.child(if self.sessions {
+                "Loading sessions…"
+            } else if users {
+                "Loading users…"
+            } else {
+                "Loading teams…"
+            });
+        }
+        if self.editor.is_none() {
+            if !self.error.is_empty() {
+                panel = panel.child(row().px_4().child(self.error.clone()).child(button(
+                    cx,
+                    "directory-retry",
+                    if self.sessions {
+                        "Retry"
+                    } else if users {
+                        "Reload users"
+                    } else {
+                        "Retry teams"
+                    },
+                    |d, w, cx| d.load(None, w, cx),
+                )));
+            }
+            if !self.notice.is_empty() {
+                panel = panel.child(div().px_4().child(self.notice.clone()));
+            }
+            if self.storage_error {
+                panel = panel.child(
+                    "Team drafts could not be saved. Keep this window open to retain your changes.",
+                );
+            }
+            if let Some(action) = &self.draft {
+                let action = action.clone();
+                panel = panel.child(
+                    row()
+                        .px_4()
+                        .child(format!(
+                            "Saved draft · {}",
+                            action_name(&action, &self.page)
+                        ))
+                        .child(button(cx, "resume-team", "Resume", move |d, w, cx| {
+                            d.edit_team(action.clone(), w, cx)
+                        }))
+                        .child(button(cx, "discard-team", "Discard", |d, _, cx| {
+                            d.submitted = false;
+                            d.draft = None;
+                            d.persist(cx);
+                        })),
+                );
+            }
+        }
+        panel = panel.child(
+            div()
+                .id("directory-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(if users {
+                    self.users(cx)
+                } else {
+                    self.teams(narrow, cx)
+                }),
+        );
+        let mut layer = div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(cx.theme().overlay)
+            .when(!narrow && !users, |b| b.p_8())
+            .when(!narrow && users, |b| b.pt(px(48.)))
+            .child(
+                div()
+                    .flex()
+                    .size_full()
+                    .min_w_0()
+                    .when(sidebar, |b| b.child(self.admin_sidebar(cx)))
+                    .child(panel.flex_1().min_w_0().when(sidebar, |p| p.px_6().pt_4())),
+            );
+        if admin && narrow && self.sidebar_open {
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(cx.theme().overlay)
+                    .pt_5()
+                    .child(self.admin_sidebar(cx)),
+            );
+        }
+        if let Some(editor) = &self.editor {
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(cx.theme().overlay)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_3()
+                    .child(
+                        div()
+                            .id("directory-editor")
+                            .role(Role::Dialog)
+                            .max_h_full()
+                            .w_full()
+                            .max_w(px(540.))
+                            .rounded_lg()
+                            .bg(cx.theme().background)
+                            .text_color(cx.theme().foreground)
+                            .text_sm()
+                            .overflow_y_scroll()
+                            .child(self.dialog(editor, cx)),
+                    ),
+            );
+        }
+        div()
+            .id("directory")
+            .absolute()
+            .inset_0()
+            .track_focus(&self.focus)
+            .role(Role::Dialog)
+            .aria_label(title)
+            .on_key_down(cx.listener(|d, e: &gpui_kit::KeyDownEvent, w, cx| {
+                if matches!(e.keystroke.key.as_str(), "escape" | "browserback") {
+                    d.back(w, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(layer)
+    }
+}
