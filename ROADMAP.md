@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-16 — Search
+
+The persistent Member search for MCP access check found one item in 38 seconds after the assignment lookup change. Earlier testing took about 220 seconds during concurrent database tests. Both loopback search permission checks passed. No UI change or percentage adjustment.
+
 ### 2026-12-16 — Accounts and access
 
 Codex sessions `/root/ui` and `/root/cross` worked on shared role permissions, sharing, key settings, login, session storage, browser routes and the Monday adapter. The parent compared the signed-in reference, integrated access rules, GraphQL, key protection, MCP and browser persistence, and checked the builds. The Pixel restored admin and logged out through App Settings. Windows opened boardcraft test after interactive sign-in. The local Guest gained and lost a single shareable board, and a live Member key lost edit access on a change to Viewer. The rebuilt Windows, Chrome and Tuesday_Test_Pixel_16G clients used the persistent host concurrently. Verified approval on Sketch, archive denial, distinct archived and deleted labels, Android restore and Chrome retry. The temporary personal keys were revoked. Accounts moved from 35% to 80% pending the expanded GraphQL and MCP compatibility work. See [workflow observations](docs/workflows.md#2026-12-16--accounts-and-access).

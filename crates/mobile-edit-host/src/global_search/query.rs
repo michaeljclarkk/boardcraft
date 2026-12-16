@@ -346,16 +346,16 @@ const CELL_SEARCH_TEXT: &str = "concat_ws(' ',
     LEFT JOIN item_cells c ON (c.board_id,c.column_id,c.item_id)=(col.board_id,col.id,i.id)
     WHERE col.board_id=i.board_id AND col.kind='status' AND col.state=0
         AND label.label<>'' AND c.value IS NULL),
-   (SELECT string_agg(DISTINCT principal.name,' ') FROM (
-        SELECT p.name FROM visible_people p WHERE p.id=i.created_by OR EXISTS (
-            SELECT 1 FROM item_cells c JOIN board_columns col ON (col.board_id,col.id)=(c.board_id,c.column_id)
-            WHERE (c.board_id,c.item_id)=(i.board_id,i.id) AND col.state=0 AND c.kind='people'
-                AND p.id::text=ANY(c.people))
+   (WITH assigned AS MATERIALIZED (
+        SELECT DISTINCT unnest(c.people) AS id FROM item_cells c
+        JOIN board_columns col ON (col.board_id,col.id)=(c.board_id,c.column_id)
+        WHERE (c.board_id,c.item_id)=(i.board_id,i.id) AND col.state=0 AND c.kind='people'
+    ) SELECT string_agg(DISTINCT principal.name,' ') FROM (
+        SELECT p.name FROM visible_people p
+        WHERE p.id=i.created_by OR p.id::text IN (SELECT id FROM assigned)
         UNION SELECT t.name FROM teams t
         WHERE NOT t.deleted AND EXISTS (
-            SELECT 1 FROM item_cells c JOIN board_columns col ON (col.board_id,col.id)=(c.board_id,c.column_id)
-            WHERE (c.board_id,c.item_id)=(i.board_id,i.id) AND col.state=0 AND c.kind='people'
-                AND (t.id::text=ANY(c.people) OR ('team:'||t.id::text)=ANY(c.people)))
+            SELECT 1 FROM assigned a WHERE a.id IN (t.id::text,'team:'||t.id::text))
     ) principal),
    (SELECT string_agg(t.title,' ' ORDER BY t.title,t.id) FROM item_connections e
     JOIN board_columns col ON (col.board_id,col.id)=(e.board_id,e.column_id) AND col.state=0
