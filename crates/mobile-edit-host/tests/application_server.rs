@@ -1788,6 +1788,12 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     assert_eq!(saved["data"]["saveAccountUserDefaults"]["revision"],2,"{saved}");
     assert!(graph(&session.encoded(),change)["errors"].is_array());
     let member_session=boardcraft_account::sign_in(&schema.config,"member","password").unwrap();
+    let captures="{ mondayImportConfiguration { configured } csvImports { id ownerId format state } }";
+    assert!(graph(&session.encoded(),captures)["data"]["csvImports"].is_array());
+    assert!(graph(&member_session.encoded(),captures)["errors"].is_array());
+    let attempt=format!(r#"mutation{{beginMondayImport(id:"{}",workspaceId:"{workspace}",boardName:"Denied",boardUrl:"https://example.monday.com/boards/1234"){{id}}}}"#,Uuid::new_v4());
+    assert!(graph(&member_session.encoded(),&attempt)["errors"].is_array());
+    assert_eq!(db.query_one("SELECT count(*) FROM board_item_imports WHERE format=1",&[]).unwrap().get::<_,i64>(0),0);
     assert_eq!(graph(&member_session.encoded(),"{defaultLandingPage}")["data"]["defaultLandingPage"],"MY_WORK");
     assert!(graph(&member_session.encoded(),read)["errors"].is_array());
     assert!(graph(&member_session.encoded(),rename)["errors"].is_array());
@@ -1975,4 +1981,39 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     assert!(keys(&v, Reveal, 3).error.is_some());
     assert!(keys(&a, Status, 0).key.unwrap().prefix.is_none());
     assert_ne!(owner, member);
+    let capture=Uuid::new_v4();
+    let directory=std::env::temp_dir().join(format!("boardcraft-monday-{capture}"));
+    std::fs::create_dir_all(&directory).unwrap();
+    let original=directory.join("image.txt");
+    std::fs::write(&original,b"test").unwrap();
+    let manifest=json!({
+        "format":"reference.monday-board.v1","coverage":[],"sourceBoardId":"1234","capturedAt":"1797379000","complete":true,
+        "board":{"id":"1234","name":"Source","groups":[{"id":"a","title":"A"}],"columns":[
+            {"id":"a","title":"Progress","type":"status","settings":{"labels":[{"index":1,"hex":"#006699","label":"Review"}]}},
+            {"id":"b","title":"Assigned","type":"people"}]},
+        "items":[{"id":"1","name":"Imported","creator_id":"10","group":{"id":"a"},"column_values":[
+            {"id":"a","text":"Review"},{"id":"b","value":{"personsAndTeams":[{"id":11,"kind":"person"}]}}]}],
+        "people":[{"id":"10","name":"member","email":"other@example.invalid"},{"id":"11","name":"Import person","email":"import@example.invalid"}],
+        "boardUpdates":[{"id":"123","item_id":"1","creator_id":"11","text_body":"File","assets":[{"id":"9","name":"image.txt"}]}],
+        "counts":{"parents":1,"updates":1,"assets":1,"downloadedAssets":1}
+    });
+    let (digest,path)=store::monday::write_archive(&directory.join("source.zip"),&manifest,&[("9".into(),original)]).unwrap();
+    db.execute("INSERT INTO board_item_imports(id,owner_id,file_name,content,state,format,source_archive_path,content_hash,source_board_id,source_board_url)
+        VALUES($1,$2,'source.zip',''::bytea,0,1,$3,$4,'1234','https://example.monday.com/boards/1234')",&[&capture,&owner,&path,&digest]).unwrap();
+    let validate=format!(r#"mutation{{validateSnapshotImport(id:"{capture}",revision:1,workspaceId:"{workspace}",boardName:"Transferred",acceptSourceGaps:false){{state totalRows}}}}"#);
+    assert!(graph(&member_session.encoded(),&validate)["errors"].is_array());
+    let valid=graph(&session.encoded(),&validate);
+    assert_eq!(valid["data"]["validateSnapshotImport"]["state"],"READY","{valid}");
+    assert!(graph(&session.encoded(),&validate)["errors"].is_array());
+    let start=format!(r#"mutation{{startCsvImport(id:"{capture}",revision:2){{state}}}}"#);
+    let queued=graph(&session.encoded(),&start);
+    assert_eq!(queued["data"]["startCsvImport"]["state"],"QUEUED","{queued}");
+    store::item_import::process_one(&mut db,capture).unwrap();
+    let result=db.query_one("SELECT state,error_text,processed_posts,processed_files FROM board_item_imports WHERE id=$1",&[&capture]).unwrap();
+    assert_eq!(result.get::<_,i16>(0),5,"{:?}",result.get::<_,Option<String>>(1));
+    assert_eq!(result.get::<_,i32>(2),1);
+    assert_eq!(result.get::<_,i32>(3),1);
+    assert_eq!(db.query_one("SELECT account_id FROM monday_people WHERE source_id='10'",&[]).unwrap().get::<_,Uuid>(0),member);
+    assert!(db.query_one("SELECT NOT active AND password_verifier IS NULL FROM accounts JOIN monday_people ON accounts.id=account_id WHERE source_id='11'",&[]).unwrap().get::<_,bool>(0));
+    std::fs::remove_dir_all(directory).unwrap();
 }

@@ -31,6 +31,10 @@ struct Settings {
     maximum_response_bytes: u64,
 }
 
+pub(super) fn configured() -> bool {
+    Settings::load().is_ok()
+}
+
 impl Settings {
     fn load() -> Result<Self, String> {
         let token = setting("MONDAY-API-TOKEN")
@@ -180,7 +184,25 @@ pub fn process_due(db: &mut Client, maximum: usize) -> Result<usize, String> {
 fn capture_one(db: &mut Client, claim: CaptureClaim) -> Result<(), String> {
     let record =
         monday::read_capture(db, claim.owner_id, claim.id).map_err(|error| format!("{error:?}"))?;
-    let settings = Settings::load()?;
+    let allowed = db
+        .query_opt(
+            "SELECT FROM accounts a WHERE a.id=$1 AND a.active AND a.role='owner'
+        AND ($2::uuid IS NULL OR EXISTS(SELECT FROM workspaces WHERE id=$2 AND active))",
+            &[&claim.owner_id, &record.workspace_id],
+        )
+        .map_err(|_| "Could not check import access.")?
+        .is_some();
+    let settings = match Settings::load() {
+        Ok(settings) if allowed => settings,
+        result => {
+            let reason = if allowed {
+                result.err().unwrap_or_default()
+            } else {
+                "Import access is no longer available.".into()
+            };
+            return monday::fail_capture(db, claim, &reason).map_err(|error| format!("{error:?}"));
+        }
+    };
     let progress = Arc::new(Mutex::new(CaptureProgress::default()));
     let cancel = Arc::new(AtomicBool::new(false));
     let url = record.source_board_url.clone();
@@ -290,7 +312,7 @@ fn capture_board(
         "id name description state board_kind hierarchy_type items_count url \
              groups { id title color position archived deleted } \
              columns { id title type description archived width settings } \
-             views { id name type }",
+             views { id name type settings sort filter }",
         json!({}),
         cancel,
     )?;
@@ -316,6 +338,7 @@ fn capture_board(
 
     // Items and proven descendants, one cursor page at a time.
     let mut items = Vec::new();
+    let mut parents_read = 0u32;
     let mut cursor = String::new();
     let mut pages = 0;
     loop {
@@ -329,15 +352,15 @@ fn capture_board(
         let fields = if cursor.is_empty() {
             "items_page(limit:100) { cursor items { \
                 id name state created_at updated_at creator_id group { id } parent_item { id } \
-                column_values { id type text value } \
-                subitems { id name state created_at updated_at creator_id group { id } \
+                assets { id name file_size public_url url } column_values { id type text value } \
+                subitems { id name state created_at updated_at creator_id parent_item { id } group { id } assets { id name file_size public_url url } \
                     column_values { id type text value } } } }"
                 .to_owned()
         } else {
             "items_page(limit:100$CURSOR) { cursor items { \
                 id name state created_at updated_at creator_id group { id } parent_item { id } \
-                column_values { id type text value } \
-                subitems { id name state created_at updated_at creator_id group { id } \
+                assets { id name file_size public_url url } column_values { id type text value } \
+                subitems { id name state created_at updated_at creator_id parent_item { id } group { id } assets { id name file_size public_url url } \
                     column_values { id type text value } } } }"
                 .to_owned()
         };
@@ -358,6 +381,7 @@ fn capture_board(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        parents_read += rows.len() as u32;
         for mut item in rows {
             let children = item
                 .get("subitems")
@@ -369,8 +393,13 @@ fn capture_board(
                 object.remove("subitems");
                 object.insert("assets".into(), assets);
             }
+            let parent_id = item["id"].clone();
             items.push(item);
-            for child in children {
+            for mut child in children {
+                if child["parent_item"]["id"].is_null() {
+                    child["parent_item"] = json!({"id":parent_id});
+                }
+                child["assets"] = captured_assets(&child);
                 items.push(child);
             }
         }
@@ -386,7 +415,7 @@ fn capture_board(
             progress,
             "items",
             "Reading items and subitems",
-            items.len() as u32,
+            parents_read,
             declared as u32,
             items.len() as u32,
             0,
@@ -417,6 +446,16 @@ fn capture_board(
 
     // Board discussions are read page by page; a denied field is a warning, not
     // a reason to discard the item capture.
+    report(
+        progress,
+        "updates",
+        "Reading updates",
+        0,
+        0,
+        items.len() as u32,
+        0,
+        0,
+    );
     let mut updates = Vec::new();
     let mut updates_complete = true;
     for page in 1..=10_000u32 {
@@ -425,7 +464,7 @@ fn capture_board(
         }
         match transport.board(
             "updates",
-            &format!("updates(limit:100,page:{page}) {{ id item_id body text_body created_at updated_at creator_id }}"),
+            &format!("updates(limit:100,page:{page}) {{ id item_id body text_body created_at updated_at creator_id assets {{ id name file_size public_url url }} replies {{ id body text_body created_at updated_at creator_id assets {{ id name file_size public_url url }} }} }}"),
             json!({}),
             cancel,
         ) {
@@ -440,6 +479,7 @@ fn capture_board(
                     .unwrap_or_default();
                 let count = rows.len();
                 updates.extend(rows);
+                report(progress,"updates","Reading updates",updates.len() as u32,0,items.len() as u32,updates.len() as u32,0);
                 if count < 100 {
                     break;
                 }
@@ -457,81 +497,150 @@ fn capture_board(
         "details": format!("{} board updates retained.", updates.len()),
     }));
 
-    // Capture people and teams referenced by the items and updates.
-    let mut people = Vec::new();
-    match transport.call(
-        "people",
-        "query BoardcraftPeople { users(limit:500) { id name email } }",
-        json!({}),
-        cancel,
-    ) {
-        Ok(data) => {
-            people = data
-                .get("users")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-        }
-        Err(error) => warnings.push(format!("People directory was limited: {error}")),
-    }
-
-    // Download bounded original files. The archive is the source of record; the
-    // manifest records an explicit unavailable status for anything skipped.
-    let mut assets = Vec::new();
-    let mut archived_assets: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut downloaded = 0u32;
-    let mut downloaded_bytes = 0u64;
-    let mut seen = std::collections::HashSet::new();
-    for item in &items {
-        for asset in item
-            .get("assets")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-        {
-            let id = asset
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            if id.is_empty() || !seen.insert(id.clone()) {
+    // Only creators and assigned people on this board, including replies and children.
+    let replies = updates
+        .iter()
+        .filter_map(|u| u["replies"].as_array())
+        .flatten();
+    let records = items.iter().chain(updates.iter()).chain(replies);
+    let mut referenced = std::collections::BTreeSet::new();
+    for record in records.clone() {
+        let mut remember = |value: &Value| {
+            if let Some(id) = value
+                .as_u64()
+                .or_else(|| value.as_str()?.parse().ok())
+                .filter(|id| *id != 0)
+            {
+                referenced.insert(id.to_string());
+            }
+        };
+        remember(&record["creator_id"]);
+        for cell in record["column_values"].as_array().into_iter().flatten() {
+            if cell["type"] != "people" {
                 continue;
             }
-            let mut asset = asset;
-            let size = asset.get("file_size").and_then(Value::as_u64).unwrap_or(0);
-            let url = asset
-                .get("public_url")
-                .and_then(Value::as_str)
-                .or_else(|| asset.get("url").and_then(Value::as_str));
-            let mut content = None;
-            if let Some(url) = url
-                && size <= 10 * 1024 * 1024
-                && downloaded_bytes + size <= 500 * 1024 * 1024
-                && let Ok(bytes) = transport.asset(url)
+            let raw = &cell["value"];
+            let parsed = raw
+                .as_str()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok());
+            for p in parsed.as_ref().unwrap_or(raw)["personsAndTeams"]
+                .as_array()
+                .into_iter()
+                .flatten()
             {
-                if bytes.len() as u64 == size || size == 0 {
-                    downloaded_bytes += bytes.len() as u64;
-                    content = Some(bytes);
+                if p["kind"] == "person" {
+                    remember(&p["id"]);
                 }
             }
-            let status = if content.is_some() {
-                downloaded += 1;
+        }
+    }
+    let ids = referenced.into_iter().collect::<Vec<_>>();
+    let mut people = Vec::new();
+    for batch in ids.chunks(100) {
+        match transport.call(
+            "people",
+            "query BoardcraftPeople($ids:[ID!]!) { users(ids:$ids,limit:100) { id name email } }",
+            json!({"ids":batch}),
+            cancel,
+        ) {
+            Ok(data) => people.extend(
+                data["users"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| {
+                        p["id"]
+                            .as_str()
+                            .is_some_and(|id| batch.iter().any(|key| key == id))
+                    })
+                    .cloned(),
+            ),
+            Err(error) => warnings.push(format!("Referenced people were limited: {error}")),
+        }
+    }
+    // Download bounded original files. The archive is the source of record; the
+    // manifest records an explicit unavailable status for anything skipped.
+    let originals = directory.join("originals");
+    fs::create_dir_all(&originals).map_err(|_| "Could not create the original file directory.")?;
+    let mut unique = std::collections::BTreeMap::new();
+    for asset in records.flat_map(|item| item["assets"].as_array().into_iter().flatten()) {
+        let Some(id) = asset["id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        else {
+            continue;
+        };
+        if asset["public_url"].is_string() || !unique.contains_key(id) {
+            unique.insert(id, asset);
+        }
+    }
+    let files = unique.into_iter().collect::<Vec<_>>();
+    let mut assets = Vec::new();
+    let mut archived_assets = Vec::new();
+    let mut downloaded = 0u32;
+    let mut downloaded_bytes = 0u64;
+    for batch in files.chunks(8) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Capture paused.".into());
+        }
+        let results = thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for &(id, asset) in batch {
+                let path = originals.join(id);
+                let client = &transport;
+                let size = asset["file_size"].as_u64().unwrap_or(0);
+                if size > monday::MAXIMUM_ASSET_BYTES
+                    || downloaded_bytes + size
+                        > monday::MAXIMUM_ARCHIVE_BYTES - monday::MAXIMUM_MANIFEST_BYTES
+                {
+                    return Err("The source attachments exceed the archive size limit.");
+                }
+                downloaded_bytes += size;
+                workers.push(scope.spawn(move || {
+                    let url = asset["public_url"]
+                        .as_str()
+                        .or_else(|| asset["url"].as_str());
+                    let hash = url
+                        .filter(|url| url.starts_with("https://"))
+                        .and_then(|url| client.asset(url, &path, size).ok());
+                    (id, asset.clone(), path, hash)
+                }));
+            }
+            workers
+                .into_iter()
+                .map(|h| h.join().map_err(|_| "The original file transfer stopped."))
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        for (id, mut asset, path, hash) in results {
+            asset["downloadStatus"] = json!(if hash.is_some() {
                 "downloaded"
             } else {
                 "unavailable"
-            };
-            let hash = content.as_ref().map(|content| hex_sha256(content));
-            if let Some(content) = content {
-                archived_assets.push((id.clone(), content));
-            }
-            if let Some(object) = asset.as_object_mut() {
-                object.insert("downloadStatus".into(), json!(status));
-                object.insert("archivePath".into(), json!(format!("assets/{id}")));
-                object.insert("sha256".into(), json!(hash.unwrap_or_default()));
+            });
+            asset["archivePath"] = json!(format!("assets/{id}"));
+            if let Some(digest) = hash {
+                downloaded += 1;
+                asset["sha256"] = json!(digest);
+                archived_assets.push((id.to_string(), path));
             }
             assets.push(asset);
         }
+        report(
+            progress,
+            "assets",
+            "Reading attachments",
+            assets.len() as u32,
+            files.len() as u32,
+            items.len() as u32,
+            updates.len() as u32,
+            downloaded,
+        );
     }
+    let downloaded_bytes = archived_assets
+        .iter()
+        .filter_map(|(_, p)| fs::metadata(p).ok())
+        .map(|v| v.len())
+        .sum::<u64>();
     let assets_complete = assets
         .iter()
         .all(|asset| asset.get("downloadStatus").and_then(Value::as_str) == Some("downloaded"));
@@ -548,13 +657,18 @@ fn capture_board(
         "details": format!("{downloaded}/{} original files captured.", assets.len()),
     }));
 
+    let replies = updates
+        .iter()
+        .filter_map(|u| u["replies"].as_array())
+        .map(Vec::len)
+        .sum::<usize>();
     let posts = updates.len() as u32;
     let complete = complete_items;
     let counts = json!({
         "parents": parents,
         "subitems": items.len() - parents,
         "updates": posts,
-        "replies": 0,
+        "replies": replies,
         "assets": assets.len(),
         "downloadedAssets": downloaded,
         "downloadedBytes": downloaded_bytes,
@@ -602,6 +716,9 @@ fn capture_board(
         .join("source.zip");
     let (hash, path) = monday::write_archive(&destination, &manifest, &archived_assets)
         .map_err(|error| format!("{error:?}"))?;
+    for (_, path) in &archived_assets {
+        let _ = fs::remove_file(path);
+    }
     Ok(CaptureOutcome {
         archive_path: path,
         content_hash: hash,
@@ -649,7 +766,7 @@ fn hex_sha256(bytes: &[u8]) -> String {
 }
 
 fn captured_assets(item: &Value) -> Value {
-    let mut assets = Vec::new();
+    let mut assets = item["assets"].as_array().cloned().unwrap_or_default();
     for value in item
         .get("column_values")
         .and_then(Value::as_array)
@@ -688,8 +805,10 @@ fn captured_assets(item: &Value) -> Value {
                     .or_else(|| file.get("name").and_then(Value::as_str))
                     .unwrap_or("file"),
                 "file_size": asset.get("file_size").and_then(Value::as_u64).unwrap_or(0),
-                "public_url": asset.get("public_url").and_then(Value::as_str),
-                "url": asset.get("url").and_then(Value::as_str),
+                // URLs embedded in raw column JSON are not a download authority.
+                // Only use URLs from the typed assets collection returned by Monday.
+                "public_url": null,
+                "url": null,
                 "created_at": file.get("created_at").and_then(Value::as_str),
             }));
         }
@@ -894,24 +1013,45 @@ impl<'a> Transport<'a> {
     }
 
     /// Original file bytes never receive the API credential.
-    fn asset(&self, url: &str) -> Result<Vec<u8>, String> {
-        let mut response = self
-            .agent
-            .get(url)
-            .call()
-            .map_err(|_| "The original file could not be downloaded.".to_owned())?;
-        if response.status().as_u16() != 200 {
-            return Err("The original file could not be downloaded.".into());
+    fn asset(&self, url: &str, path: &Path, size: u64) -> Result<String, ()> {
+        if path.is_file() && (size == 0 || fs::metadata(path).map_err(|_| ())?.len() == size) {
+            return monday::sha256_file(path).map_err(|_| ());
         }
-        response
+        let pending = path.with_extension("pending");
+        for attempt in 0..self.maximum_attempts.min(3) {
+            if attempt > 0 {
+                thread::sleep(Duration::from_secs(attempt as u64))
+            }
+            if self.download_original(url, &pending, size).is_ok() {
+                if path.is_file() {
+                    fs::remove_file(path).map_err(|_| ())?
+                }
+                fs::rename(&pending, path).map_err(|_| ())?;
+                return monday::sha256_file(path).map_err(|_| ());
+            }
+            let _ = fs::remove_file(&pending);
+        }
+        Err(())
+    }
+    fn download_original(&self, url: &str, pending: &Path, size: u64) -> Result<(), ()> {
+        let mut response = self.agent.get(url).call().map_err(|_| ())?;
+        if response.status().as_u16() != 200 {
+            return Err(());
+        }
+        let mut output = fs::File::create(pending).map_err(|_| ())?;
+        let mut reader = response
             .body_mut()
             .with_config()
-            .limit(10 * 1024 * 1024)
-            .read_to_vec()
-            .map_err(|_| "The original file could not be read.".to_owned())
+            .limit(monday::MAXIMUM_ASSET_BYTES)
+            .reader();
+        let length = std::io::copy(&mut reader, &mut output).map_err(|_| ())?;
+        drop(output);
+        if length == 0 || (size != 0 && size != length) {
+            return Err(());
+        }
+        Ok(())
     }
 }
-
 fn error_summary(errors: &[Value]) -> String {
     let mut parts = Vec::new();
     for error in errors.iter().take(3) {
@@ -970,4 +1110,65 @@ mod tests {
             assert!(!value.is_empty());
         }
     }
+}
+
+#[derive(Clone, juniper::GraphQLObject)]
+pub(super) struct MondayApiUsage {
+    available: bool,
+    daily_limit: Option<i32>,
+    used: Option<f64>,
+    remaining: Option<f64>,
+    checked_at: String,
+    source_updated_at: Option<String>,
+    resets_at: String,
+    message: String,
+}
+
+pub(super) fn api_usage(checked_at: String, resets_at: String) -> MondayApiUsage {
+    use std::time::Instant;
+    static CACHE: Mutex<Option<(Instant, MondayApiUsage)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((time, usage)) = cache.as_ref()
+        && time.elapsed() < Duration::from_secs(60)
+        && usage.resets_at == resets_at
+    {
+        return usage.clone();
+    }
+    let mut usage = MondayApiUsage {
+        checked_at,
+        resets_at,
+        available: false,
+        daily_limit: None,
+        used: None,
+        remaining: None,
+        source_updated_at: None,
+        message: "Monday API usage is unavailable. Try again shortly.".into(),
+    };
+    let Ok(settings) = Settings::load() else {
+        usage.message = "Configure the Monday API token on the server.".into();
+        return usage;
+    };
+    let client = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(10)))
+            .build(),
+    );
+    if let Ok(mut response)=client.post(API_ENDPOINT).header("Authorization",&settings.token).header("API-Version",&settings.api_version)
+        .send_json(json!({"query":"query BoardcraftApiUsage { platform_api { daily_limit { total consumption } daily_analytics { last_updated } } }"}))
+        && let Ok(bytes)=response.body_mut().with_config().limit(65536).read_to_vec()
+        && let Ok(data)=serde_json::from_slice::<Value>(&bytes) {
+        let api=&data["data"]["platform_api"];
+        if let Some(total)=api["daily_limit"]["total"].as_i64().and_then(|n|i32::try_from(n).ok())
+            && let Some(used)=api["daily_limit"]["consumption"].as_f64(){
+            usage.available=true;
+            usage.daily_limit=Some(total);
+            usage.used=Some(used);
+            usage.remaining=Some((total as f64-used).max(0.0));
+            usage.source_updated_at=api["daily_analytics"]["last_updated"].as_str().map(str::to_owned);
+            usage.message="Monday account API usage for the current UTC day.".into();
+        }
+    }
+    *cache = Some((Instant::now(), usage.clone()));
+    usage
 }

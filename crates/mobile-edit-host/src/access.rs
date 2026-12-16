@@ -63,6 +63,7 @@ pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
     tx.batch_execute(include_str!("../migrations/0021_workspace_archive.sql"))?;
     tx.batch_execute(include_str!("../migrations/0022_team_dates.sql"))?;
     tx.batch_execute(include_str!("../migrations/0023_account_defaults.sql"))?;
+    tx.batch_execute(include_str!("../migrations/0024_monday_people.sql"))?;
     tx.commit()
 }
 

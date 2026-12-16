@@ -2,7 +2,7 @@
 id: import
 name: Import and export
 order: 14
-percent: 25
+percent: 30
 code: crates/board/src/import, crates/desktop/src/import
 ---
 # Import and export
@@ -18,6 +18,8 @@ Spreadsheet and archive import, mapping, progress, cancellation, retry and publi
 - [ ] Keep history separate from editable current state
 
 ## Notes
+
+2026-12-16 — Verified the Owner-approved single-board transfer on the persistent host. Read-only Monday capture is restricted to board data, referenced identities and original files. Match stored source identity, unique email or unique exact display name. New directory identities are inactive. The Owner approved local verification for multiple boards and the dashboard parent count. The two untyped chart views required local supplemental definitions based on read-only inspection. Those private definitions are outside Git. Multi-board resolution, account sync and the import management screens still require verification.
 
 An existing-board CSV/TSV item import exists in `crates/board/src/store/item_import` with upload, preview, mapping validation, Add/Skip/Update duplicate handling and an atomic receipt. 2026-12-04 added durable processing: Ready → Queued → Running → Completed/Failed, a two-minute claim lease with expired-lease recovery, progress/receipt fields, the `run-board-imports` recurring job and an after-commit nudge from the GraphQL apply. A stale board fails the import with its review message and can be re-reviewed and queued again. Live imports completed two and then two more rows on a scratch board; the second was queued while the server was stopped and completed by the recurring worker after restart.
 

@@ -334,9 +334,22 @@ pub(super) fn append_visible_results(
         for (key, column) in &formulas {
             let applicable = column.settings.scope.applies(subitem);
             let (number_text, error) = if applicable {
-                match evaluator.value(key) {
-                    Ok(number) => (Some(number.to_string()), None),
-                    Err(error) => (None, Some(error)),
+                if let Some(source) = column
+                    .expression
+                    .as_ref()
+                    .ok()
+                    .and_then(|e| e.iso_date.as_deref())
+                {
+                    if let Some(error) = invalid.get(key.as_str()) {
+                        (None, Some(error.clone()))
+                    } else {
+                        (evaluator.inputs.iso_dates.get(source).cloned(), None)
+                    }
+                } else {
+                    match evaluator.value(key) {
+                        Ok(number) => (Some(number.to_string()), None),
+                        Err(error) => (None, Some(error)),
+                    }
                 }
             } else {
                 (None, None)
@@ -363,6 +376,7 @@ pub(super) fn append_visible_results(
 struct ItemInputs<'a> {
     numbers: HashMap<&'a str, Decimal>,
     dates: HashMap<&'a str, i64>,
+    iso_dates: HashMap<&'a str, String>,
 }
 
 pub(crate) struct ChartFormulaValues {
@@ -471,6 +485,7 @@ impl<'a> ItemInputs<'a> {
     fn date(&mut self, key: &'a str, value: &str) {
         if let Some(day) = calendar_day(value) {
             self.dates.insert(key, day);
+            self.iso_dates.insert(key, value.to_owned());
         }
     }
 }
@@ -499,6 +514,13 @@ impl<'a> ItemEvaluation<'a> {
             return Err(error.clone());
         }
         let column = &self.columns[id];
+        if column
+            .expression
+            .as_ref()
+            .is_ok_and(|e| e.iso_date.is_some())
+        {
+            return Err("A formatted date is not a numeric value.".into());
+        }
         if column.kind == ColumnKind::Number {
             return Ok(self
                 .inputs

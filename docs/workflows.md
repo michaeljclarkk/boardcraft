@@ -2,6 +2,15 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+## 2026-12-16 — Private Monday transfer
+
+| Workflow | Observation |
+| --- | --- |
+| Capture and recovery | Reused checkpoints after interruption. Verified the archive digest and all 2,159 originals including oversized files. The approved transfer contained 3,196 parents, 2,873 subitems and 13,913 posts and replies. |
+| Identity and visibility | Reused 16 accounts and created one inactive directory entry. Admin opened the private board and archive. Member was denied board data, preview and archive. |
+| Reconstruction | Six filtered or ordered tables and two chart views plus Main. Repeating reconstruction preserved revisions and removed no user edits. Chrome opened Main and Charts. GraphQL evaluated six tables without issues and nine widgets. Approved counts 11 and 84, assigned 11 and 112, developer chart eight series over 65 weeks. Dashboard uses the Owner-approved 3,196 parent count. A local date change recalculated FORMAT_DATE and restoring it restored the result. |
+| Limits | The source API omitted dashboard settings. Used a private supplement for these two views. No extra source boards are authorized. Verify multi-board workflows locally. Per-client review of all views and import management remains open. |
+
 ## 2026-12-16 — Accounts and access
 
 The Owner included persistent sign-in, interactive account roles and access, personal keys, MCP and the Monday compatibility layer. Admin history is deferred. LiteDB, Aircall and Sidekick OAuth are excluded. Unchanged Tuesday MCP clients and the other GraphQL product operations remain in scope.

@@ -526,10 +526,29 @@ pub fn queue_snapshot(
 /// or paths. The archive stays the immutable source of record.
 pub struct SnapshotArchive {
     pub manifest: serde_json::Value,
-    pub assets: HashMap<String, Vec<u8>>,
+    assets: HashMap<String, usize>,
+    zip: std::cell::RefCell<zip::ZipArchive<fs::File>>,
 }
 
 impl SnapshotArchive {
+    fn original(&self, id: &str) -> Result<Option<Vec<u8>>, ItemImportError> {
+        let Some(index) = self.assets.get(id) else {
+            return Ok(None);
+        };
+        let mut zip = self.zip.borrow_mut();
+        let file = zip
+            .by_index(*index)
+            .map_err(|_| rejected("The snapshot file entry is missing."))?;
+        let size = file.size();
+        let mut bytes = Vec::with_capacity(size as usize);
+        file.take(size + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| rejected("The original file is unreadable."))?;
+        if bytes.len() as u64 != size {
+            return Err(rejected("The original file size changed."));
+        }
+        Ok(Some(bytes))
+    }
     pub fn open(path: &Path) -> Result<Self, ItemImportError> {
         let file = fs::File::open(path)
             .map_err(|_| rejected("The preserved snapshot ZIP could not be opened."))?;
@@ -577,8 +596,17 @@ impl SnapshotArchive {
                 ));
             }
             expanded += expected;
+            if name != "snapshot.json" {
+                if assets.insert(name[7..].to_owned(), index).is_some() {
+                    return Err(rejected("Duplicate asset identity."));
+                }
+                continue;
+            }
+            if manifest.is_some() {
+                return Err(rejected("Duplicate snapshot manifest."));
+            }
             let mut bytes = Vec::with_capacity(expected as usize);
-            let mut reader = entry;
+            let mut reader = entry.take(expected + 1);
             reader
                 .read_to_end(&mut bytes)
                 .map_err(|_| rejected("The snapshot ZIP ended before its declared size."))?;
@@ -592,8 +620,6 @@ impl SnapshotArchive {
                     serde_json::from_slice(&bytes)
                         .map_err(|_| rejected("The snapshot manifest is malformed."))?,
                 );
-            } else {
-                assets.insert(name[7..].to_owned(), bytes);
             }
         }
         let manifest =
@@ -604,7 +630,11 @@ impl SnapshotArchive {
         {
             return Err(rejected("Choose a Monday board snapshot ZIP."));
         }
-        Ok(Self { manifest, assets })
+        Ok(Self {
+            manifest,
+            assets,
+            zip: std::cell::RefCell::new(zip),
+        })
     }
 }
 
@@ -614,7 +644,7 @@ impl SnapshotArchive {
 pub fn write_archive(
     destination: &Path,
     manifest: &serde_json::Value,
-    assets: &[(String, Vec<u8>)],
+    assets: &[(String, std::path::PathBuf)],
 ) -> Result<(String, String), ItemImportError> {
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)
@@ -639,7 +669,9 @@ pub fn write_archive(
         for (id, content) in assets {
             zip.start_file(format!("assets/{id}"), options)
                 .map_err(|_| rejected("The snapshot archive could not be written."))?;
-            zip.write_all(content)
+            let mut input = fs::File::open(content)
+                .map_err(|_| rejected("The original file checkpoint is missing."))?;
+            std::io::copy(&mut input, &mut zip)
                 .map_err(|_| rejected("The snapshot archive could not be written."))?;
         }
         zip.finish()
@@ -890,7 +922,8 @@ fn monday_kind(value: &str) -> Kind {
 
 fn column_kind(kind: Kind) -> ColumnKind {
     match kind {
-        Kind::Text | Kind::People | Kind::Connect => ColumnKind::Text,
+        Kind::Text | Kind::Connect => ColumnKind::Text,
+        Kind::People => ColumnKind::People,
         Kind::LongText => ColumnKind::LongText,
         Kind::Status => ColumnKind::Status,
         Kind::Number => ColumnKind::Number,
@@ -967,6 +1000,55 @@ fn group_id(value: &str, used: &mut HashSet<String>) -> String {
     id
 }
 
+fn match_people(
+    tx: &mut Transaction<'_>,
+    manifest: &serde_json::Value,
+) -> Result<HashMap<String, Uuid>, ItemImportError> {
+    let mut identities = HashMap::new();
+    if array(manifest, "people").is_empty()
+        || !tx
+            .query_one("SELECT to_regclass('monday_people') IS NOT NULL", &[])?
+            .get::<_, bool>(0)
+    {
+        return Ok(identities);
+    }
+    for person in array(manifest, "people") {
+        let source = text(person, "id");
+        let name = text(person, "name").trim().to_string();
+        let email = text(person, "email").trim().to_string();
+        if source.is_empty() || !source.bytes().all(|b| b.is_ascii_digit()) || name.is_empty() {
+            continue;
+        }
+        if let Some(row) = tx.query_opt(
+            "SELECT account_id FROM monday_people WHERE source_id=$1",
+            &[&source],
+        )? {
+            identities.insert(source, row.get(0));
+            continue;
+        }
+        let existing = tx.query_opt(
+            "SELECT id FROM accounts WHERE (email<>'' AND lower(email)=lower($1)) OR username=$2
+            ORDER BY (email<>'' AND lower(email)=lower($1)) DESC LIMIT 1 FOR SHARE",
+            &[&email, &name],
+        )?;
+        let account = if let Some(row) = existing {
+            row.get(0)
+        } else {
+            let account = stable(Uuid::nil(), "monday-person", &source);
+            if tx.execute("INSERT INTO accounts(id,username,email,active,role) VALUES($1,$2,$3,false,'member') ON CONFLICT DO NOTHING",&[&account,&name,&email])?==0{
+                return Err(rejected("A directory identity conflicts with a referenced Monday person. Review the matching name or email before retrying."));
+            }
+            account
+        };
+        tx.execute(
+            "INSERT INTO monday_people(source_id,account_id) VALUES($1,$2)",
+            &[&source, &account],
+        )?;
+        identities.insert(source, account);
+    }
+    Ok(identities)
+}
+
 fn save_status_labels(
     tx: &mut Transaction<'_>,
     board: BoardId,
@@ -976,11 +1058,15 @@ fn save_status_labels(
     let settings = text(source, "settings");
     let parsed: serde_json::Value =
         serde_json::from_str(&settings).unwrap_or(serde_json::Value::Null);
-    let labels = parsed
-        .get("labels")
-        .and_then(|value| value.as_object())
-        .cloned()
-        .unwrap_or_default();
+    let mut colors = HashMap::new();
+    let mut labels = parsed["labels"].as_object().cloned().unwrap_or_default();
+    for entry in array(&parsed, "labels") {
+        let index = text(entry, "index");
+        if !index.is_empty() {
+            colors.insert(index.clone(), text(entry, "hex"));
+            labels.insert(index, entry["label"].clone());
+        }
+    }
     let mut by_text = HashMap::new();
     for (key, label) in labels {
         let name = label.as_str().unwrap_or(&key).trim();
@@ -1000,6 +1086,13 @@ fn save_status_labels(
                 (format!("l-{id}"), "#579bfc")
             }
         };
+        let color = colors
+            .get(&key)
+            .map(String::as_str)
+            .filter(|s| {
+                s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+            })
+            .unwrap_or(color);
         crate::columns::save_status_label(
             tx,
             board,
@@ -1047,7 +1140,7 @@ fn cell_value(
                 } else {
                     names.join(", ")
                 };
-                return Some(CellValue::Text(Some(names)));
+                return (!names.is_empty()).then_some(CellValue::Text(Some(names)));
             }
             let text = if display.is_empty() {
                 value_text.clone()
@@ -1266,11 +1359,17 @@ pub fn apply_snapshot(
         "INSERT INTO boards(id,revision) VALUES($1,1)",
         &[&board.as_uuid()],
     )?;
-    tx.execute(
-        "INSERT INTO board_columns(board_id) VALUES($1)",
-        &[&board.as_uuid()],
-    )?;
+    if !array(board_json, "columns")
+        .iter()
+        .any(|c| monday_kind(&text(c, "type")) == Kind::Status)
+    {
+        tx.execute(
+            "INSERT INTO board_columns(board_id) VALUES($1)",
+            &[&board.as_uuid()],
+        )?;
+    }
 
+    let identities = match_people(tx, manifest)?;
     let mut used_groups = HashSet::new();
     let mut groups = Vec::new();
     for (position, group) in array(board_json, "groups").iter().enumerate() {
@@ -1318,7 +1417,10 @@ pub fn apply_snapshot(
     for source in array(board_json, "columns") {
         let source_id = text(source, "id");
         let title = text(source, "title");
-        if source_id.is_empty() || title.trim().is_empty() {
+        if source_id.is_empty()
+            || title.trim().is_empty()
+            || matches!(text(source, "type").as_str(), "name" | "subtasks")
+        {
             continue;
         }
         let kind = monday_kind(&text(source, "type"));
@@ -1385,7 +1487,9 @@ pub fn apply_snapshot(
                 &id,
                 &board.as_uuid(),
                 &group,
-                &actor,
+                identities
+                    .get(&text(source, "creator_id"))
+                    .unwrap_or(&actor),
                 &text(source, "name").chars().take(255).collect::<String>(),
                 position,
                 &parent_id,
@@ -1407,18 +1511,59 @@ pub fn apply_snapshot(
         items: items.len() as u32,
         ..SnapshotReceipt::default()
     };
+    let mut initial_cells = Vec::new();
     for (_, item, source) in &items {
         for value in array(source, "column_values") {
             let column_source = text(value, "id");
             let Some((column, kind, keys)) = column_map.get(&column_source) else {
                 continue;
             };
-            let current = tx.query_one(
-                "SELECT revision FROM board_items WHERE board_id=$1 AND id=$2",
-                &[&board.as_uuid(), &item.as_uuid()],
-            )?;
-            let revision: i64 = current.get(0);
-            if let Some(value) = cell_value(*kind, value, value, keys) {
+            let mapped = if *kind == Kind::People {
+                let parsed = parse_cell(value);
+                let mut people = array(&parsed, "personsAndTeams")
+                    .iter()
+                    .filter(|person| text(person, "kind") == "person")
+                    .filter_map(|person| identities.get(&text(person, "id")).map(Uuid::to_string))
+                    .collect::<Vec<_>>();
+                people.sort();
+                people.dedup();
+                (!people.is_empty())
+                    .then(|| CellValue::People(Some(store::PeopleValue::new(people))))
+            } else {
+                cell_value(*kind, value, value, keys)
+            };
+            if let Some(value) = mapped {
+                // These are the initial field values of unpublished rows. Keep their
+                // original revision and avoid replaying tens of thousands of edits.
+                let initial = match &value {
+                    CellValue::Status(Some(key)) if keys.values().any(|v| v == key) => {
+                        Some(serde_json::json!({"kind":"status","value":key}))
+                    }
+                    CellValue::People(Some(people)) => {
+                        Some(serde_json::json!({"kind":"people","people":people.people()}))
+                    }
+                    CellValue::Checkbox(Some(checked)) => {
+                        Some(serde_json::json!({"kind":"checkbox","checked_value":checked}))
+                    }
+                    CellValue::Date(Some(date))
+                        if date.time.is_none() && store::columns::valid_date(&date.date) =>
+                    {
+                        Some(serde_json::json!({"kind":"date","date_value":date.date}))
+                    }
+                    _ => None,
+                };
+                if let Some(mut row) = initial {
+                    row["item_id"] = serde_json::json!(item.as_uuid());
+                    row["column_id"] = serde_json::json!(column);
+                    initial_cells.push(row);
+                    continue;
+                }
+                let revision: i64 = tx
+                    .query_one(
+                        "SELECT revision FROM board_items WHERE board_id=$1 AND id=$2",
+                        &[&board.as_uuid(), &item.as_uuid()],
+                    )?
+                    .get(0);
                 store::columns::save_cell(tx, board, *column, *item, revision, value).map_err(
                     |error| match error {
                         ColumnError::Database(error) => ItemImportError::Database(error),
@@ -1429,6 +1574,90 @@ pub fn apply_snapshot(
         }
     }
 
+    for batch in initial_cells.chunks(1000) {
+        let data =
+            serde_json::to_string(batch).map_err(|_| rejected("Could not read source cells."))?;
+        tx.execute("WITH inserted AS (
+            INSERT INTO item_cells(board_id,column_id,item_id,kind,value,people,checked_value,date_value,revision)
+            SELECT $1,c.column_id,c.item_id,c.kind,c.value,c.people,c.checked_value,c.date_value,i.revision
+            FROM jsonb_to_recordset($2::text::jsonb) AS c(column_id uuid,item_id uuid,kind text,value text,people text[],checked_value bool,date_value date)
+            JOIN board_items i ON i.board_id=$1 AND i.id=c.item_id
+            RETURNING board_id,item_id,column_id,revision)
+            INSERT INTO item_field_revisions(board_id,item_id,field,revision)
+            SELECT board_id,item_id,'cell:'||column_id::text,revision FROM inserted",&[&board.as_uuid(),&data])?;
+    }
+    drop(initial_cells);
+    // Keep the source IDs immutable. A source author must never inherit the
+    // importing Admin's privileges or become a local sign-in by name matching.
+    let item_ids: HashMap<_, _> = items
+        .iter()
+        .map(|(key, id, _)| (key.as_str(), id.as_uuid()))
+        .collect();
+    let mut posts = Vec::new();
+    let mut post_files = Vec::new();
+    for update in array(manifest, "boardUpdates") {
+        let Some(item) = item_ids.get(text(update, "item_id").as_str()) else {
+            continue;
+        };
+        let root = text(update, "id");
+        if root.is_empty() {
+            continue;
+        }
+        for (parent, post) in std::iter::once((None, update)).chain(
+            array(update, "replies")
+                .iter()
+                .map(|r| (Some(stable(import, "post", &root)), r)),
+        ) {
+            let key = text(post, "id");
+            if key.is_empty() {
+                continue;
+            }
+            let mut body = text(post, "text_body");
+            if body.trim().is_empty() {
+                body = array(post, "assets")
+                    .iter()
+                    .map(|file| text(file, "name"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if body.trim().is_empty() {
+                    body = "Update".into()
+                }
+            }
+            for file in array(post, "assets") {
+                post_files.push((item, stable(import, "post", &key), file));
+            }
+            posts.push(serde_json::json!({
+                "id":stable(import,"post",&key),"item_id":item,"parent_id":parent,
+                "author_id":identities.get(&text(post,"creator_id")).copied().unwrap_or_else(||stable(import,"author",&text(post,"creator_id"))),
+                "body":body.chars().take(100000).collect::<String>(),"source_id":key,
+                "created_at":post["created_at"],"updated_at":post["updated_at"]
+            }));
+        }
+    }
+    for batch in posts.chunks(500) {
+        let data = serde_json::to_string(batch)
+            .map_err(|_| rejected("Unable to read source conversations."))?;
+        receipt.posts+=tx.execute(
+            "INSERT INTO item_updates(id,board_id,item_id,parent_id,author_id,body,source_id,created_at,updated_at)
+             SELECT id,$1,item_id,parent_id,author_id,body,source_id,COALESCE(created_at,now()),COALESCE(updated_at,created_at,now())
+             FROM jsonb_to_recordset($2::text::jsonb) AS p(id uuid,item_id uuid,parent_id uuid,author_id uuid,body text,source_id text,created_at timestamptz,updated_at timestamptz)
+             ON CONFLICT (id) DO NOTHING",&[&board.as_uuid(),&data])? as u32;
+    }
+
+    for (item, post, asset) in post_files {
+        let id = text(asset, "id");
+        let Some(content) = archive.original(&id)? else {
+            continue;
+        };
+        if content.is_empty() || content.len() > super::files::MAXIMUM_BYTES {
+            continue;
+        }
+        let name = text(asset, "name").chars().take(240).collect::<String>();
+        let file = stable(import, "attachment", &format!("{post}:{id}"));
+        receipt.files+=tx.execute("INSERT INTO column_files(id,board_id,item_id,post_id,owner_id,name,size,content_type,content,created_at)
+            SELECT $1,$2,$3,$4,author_id,$5,$6,$7,$8,created_at FROM item_updates WHERE id=$4 ON CONFLICT(id) DO NOTHING",
+            &[&file,&board.as_uuid(),item,&post,&name,&(content.len() as i64),&super::files::content_type(&content),&content])? as u32;
+    }
     // Preserve original files in a Files column when the capture downloaded them.
     for (_, item, source) in &items {
         let file_column = column_map
@@ -1438,7 +1667,7 @@ pub fn apply_snapshot(
         let Some(column) = file_column else { continue };
         for asset in array(source, "assets") {
             let id = text(asset, "id");
-            let Some(content) = archive.assets.get(&id) else {
+            let Some(content) = archive.original(&id)? else {
                 continue;
             };
             let name = text(asset, "name");
@@ -1459,7 +1688,7 @@ pub fn apply_snapshot(
                     &column,
                     &actor,
                     &name.chars().take(240).collect::<String>(),
-                    content,
+                    &content,
                     &(content.len() as i64),
                 ],
             )?;
@@ -1472,4 +1701,193 @@ pub fn apply_snapshot(
         &[&board.as_uuid()],
     )?;
     Ok(receipt)
+}
+
+pub fn view_identity(import: Uuid, key: &str) -> Uuid {
+    stable(import, "view", key)
+}
+
+/// Restore supported source definitions on an already published snapshot without
+/// replaying the item import or replacing edits to an existing saved view.
+pub fn rebuild_configuration(
+    tx: &mut Transaction<'_>,
+    import: Uuid,
+    board: BoardId,
+    actor: Uuid,
+    source: &serde_json::Value,
+    selected: Option<(&str, &str)>,
+) -> Result<(), ItemImportError> {
+    use crate::views::{
+        self, ViewFilter, ViewFilterOperator, ViewRelativeDate, ViewSettings, ViewSort,
+        ViewSortDirection, VisualViewDraft,
+    };
+    let board_id = board.as_uuid();
+    let columns:HashMap<String,Uuid>=tx.query("SELECT monday_source_key,id FROM board_columns WHERE board_id=$1 AND monday_source_key IS NOT NULL AND state=0",&[&board_id])?.into_iter().map(|r|(r.get(0),r.get(1))).collect();
+    if selected.is_none() {
+        for col in array(source, "columns") {
+            if text(col, "type") != "formula" {
+                continue;
+            }
+            let Some(id) = columns.get(&text(col, "id")) else {
+                continue;
+            };
+            let formula = text(&col["settings"], "formula");
+            let Some(key) = formula
+                .trim()
+                .strip_prefix("FORMAT_DATE({")
+                .and_then(|s| s.strip_suffix("}, \"YYYY-MM-DD\")"))
+            else {
+                continue;
+            };
+            let Some(date) = columns.get(key) else {
+                continue;
+            };
+            let expression = format!("FORMAT_DATE({{{date}}}, \"YYYY-MM-DD\")");
+            if tx.query_opt("SELECT FROM board_columns WHERE id=$1 AND board_id=$2 AND kind='date' AND state=0",&[date,&board_id])?.is_none(){continue}
+            if tx.execute("UPDATE board_columns SET kind='formula',formula_expression=$2,revision=revision+1 WHERE id=$1 AND board_id=$3 AND kind='text' AND revision=1 AND NOT EXISTS(SELECT FROM item_cells WHERE column_id=$1)",&[id,&expression,&board_id])?>0{
+                tx.execute("UPDATE boards SET revision=revision+1 WHERE id=$1",&[&board_id])?;
+            }
+        }
+    }
+    let mut found = false;
+    for view in array(source, "views") {
+        let key = text(view, "id");
+        let kind = if let Some((wanted, kind)) = selected {
+            if wanted != key {
+                continue;
+            }
+            kind
+        } else {
+            match text(view, "type").as_str() {
+                "TableBoardView" | "table" => "table",
+                "KanbanBoardView" => "kanban",
+                _ if !array(&view["settings"], "chart_widgets").is_empty() => "charts",
+                _ => continue,
+            }
+        };
+        found = true;
+        let id = view_identity(import, &key);
+        let name = text(view, "name");
+        if tx
+            .query_opt(
+                "SELECT FROM saved_views WHERE board_id=$1 AND id=$2 AND NOT deleted",
+                &[&board_id, &id],
+            )?
+            .is_some()
+        {
+            reconcile_preset(tx, board_id, id, &name, kind)?;
+            continue;
+        }
+        let mut settings = ViewSettings::default();
+        if kind == "charts" && !array(&view["settings"], "chart_widgets").is_empty() {
+            settings.chart_widgets =
+                serde_json::from_value(view["settings"]["chart_widgets"].clone())
+                    .map_err(|_| rejected("Invalid dashboard widget configuration."))?;
+        }
+        for k in array(&view["settings"]["columns"], "column_order") {
+            if let Some(uuid) = k.as_str().and_then(|s| columns.get(s)) {
+                let value = uuid.to_string();
+                if !settings.column_order.contains(&value) {
+                    settings.column_order.push(value)
+                }
+            }
+        }
+        for group in array(&view["filter"], "groups") {
+            for rule in array(group, "rules") {
+                let Some(column) = columns.get(&text(rule, "column_id")) else {
+                    continue;
+                };
+                let mut filter = ViewFilter::new(column.to_string(), ViewFilterOperator::Equals);
+                let values = array(rule, "compare_value");
+                match (
+                    text(rule, "operator").as_str(),
+                    values.first().and_then(|v| v.as_str()),
+                ) {
+                    ("ANY_OF", Some("assigned_to_me")) => {
+                        filter.current_user = true;
+                        filter.operator = ViewFilterOperator::Contains
+                    }
+                    ("LOWER_THAN_OR_EQUAL", Some("TODAY")) => {
+                        filter.operator = ViewFilterOperator::OnOrBefore;
+                        filter.relative_date = Some(ViewRelativeDate::Today)
+                    }
+                    _ => {
+                        return Err(rejected(
+                            "A source filter needs a supported comparison before this view can be rebuilt.",
+                        ));
+                    }
+                }
+                settings.filters.push(filter);
+            }
+        }
+        for sort in array(view, "sort") {
+            if let Some(column) = columns.get(&text(sort, "column_id")) {
+                let mut order = ViewSort::new(column.to_string());
+                if text(sort, "direction") == "DESC" {
+                    order.direction = ViewSortDirection::Desc
+                }
+                settings.sorts.push(order)
+            }
+        }
+        views::save_board_view(
+            tx,
+            board,
+            actor,
+            true,
+            VisualViewDraft {
+                id,
+                name: text(view, "name"),
+                kind: kind.into(),
+                expected_revision: 0,
+                settings,
+            },
+        )
+        .map_err(|error| match error {
+            views::ViewError::Database(e) => ItemImportError::Database(e),
+            other => rejected(&format!(
+                "The source view cannot be reconstructed: {other:?}"
+            )),
+        })?;
+        reconcile_preset(tx, board_id, id, &name, kind)?;
+    }
+    if selected.is_some() && !found {
+        return Err(ItemImportError::Missing);
+    }
+    Ok(())
+}
+
+// A board matching the legacy layout may already have factory tabs. Preserve
+// personal tabs, edited definitions and each viewer's choice and order.
+fn reconcile_preset(
+    tx: &mut Transaction<'_>,
+    board: Uuid,
+    id: Uuid,
+    name: &str,
+    kind: &str,
+) -> Result<(), ItemImportError> {
+    let Some(row) = tx.query_opt(
+        "UPDATE saved_views p SET deleted=true,revision=p.revision+1
+         WHERE p.board_id=$1 AND p.name=$2 AND p.kind=$3 AND p.is_preset AND NOT p.is_main
+         AND p.revision=1 AND NOT p.deleted AND p.id<>$4
+         AND EXISTS(SELECT FROM saved_views v WHERE v.id=$4 AND v.board_id=p.board_id
+           AND v.shared AND NOT v.deleted AND v.name=p.name AND v.kind=p.kind AND v.revision=1)
+         RETURNING p.id,p.position",
+        &[&board, &name, &kind, &id],
+    )?
+    else {
+        return Ok(());
+    };
+    let old: Uuid = row.get(0);
+    tx.execute(
+        "UPDATE saved_views SET position=$2 WHERE id=$1",
+        &[&id, &row.get::<_, i64>(1)],
+    )?;
+    tx.execute("UPDATE view_selections SET view_id=CASE WHEN view_id=$2 THEN $3 ELSE view_id END,
+        view_order=CASE WHEN $3=ANY(view_order) THEN array_remove(view_order,$2) ELSE array_replace(view_order,$2,$3) END,
+        revision=revision+1 WHERE board_id=$1 AND (view_id=$2 OR $2=ANY(view_order))", &[&board,&old,&id])?;
+    tx.execute(
+        "UPDATE boards SET revision=revision+1 WHERE id=$1",
+        &[&board],
+    )?;
+    Ok(())
 }

@@ -126,6 +126,52 @@ pub(crate) struct GraphqlContext {
 impl juniper::Context for GraphqlContext {}
 
 impl GraphqlContext {
+    fn reconstruct(&self,id:Uuid,selected:Option<(&str,item_import::BoardViewKind)>)->FieldResult<item_import::SnapshotImportSummary>{
+        self.import_owner()?;
+        let board=BoardId::new(id).ok_or_else(bad_input)?;
+        let mut db=self.db.lock().map_err(|_|internal())?;
+        {
+            let mut tx=db.transaction().map_err(|_|internal())?;
+            self.check_import_owner(&mut tx)?;
+            access::authorize(&mut tx,&self.account,board,access::Operation::SelectedOwner).map_err(|s|status_error(s.into()))?;
+            item_import::reconstruct(&mut tx,self.account.id,board,selected).map_err(status_error)?;
+            tx.commit().map_err(|_|internal())?;
+        }
+        item_import::summary(&mut db,self.account.id,None,Some(id)).map_err(status_error)?.ok_or_else(||status_error(404u16.into()))
+    }
+    fn change_import(&self,id:Uuid,change:impl FnOnce(&mut Transaction<'_>)->Result<(),ApiError>)->FieldResult<GqlItemImportRecord>{
+        self.import_owner()?;
+        {
+            let mut db=self.db.lock().map_err(|_|internal())?;
+            let mut tx=db.transaction().map_err(|_|internal())?;
+            self.check_import_owner(&mut tx)?;
+            change(&mut tx).map_err(status_error)?;
+            tx.commit().map_err(|_|internal())?;
+        }
+        self.import_receipt(id)
+    }
+
+    fn import_receipt(&self,id:Uuid)->FieldResult<GqlItemImportRecord>{
+        self.import_owner()?;
+        let mut db=self.db.lock().map_err(|_|internal())?;
+        item_import::import_records(&mut db,self.account.id,Some(id),None).map_err(|s|status_error(s.into()))?
+            .pop().ok_or_else(||status_error(404u16.into()))
+    }
+
+    fn import_owner(&self)->FieldResult<()> {
+        if self.mode==Mode::Scoped || self.account.role!=boardcraft_account::Role::Owner {
+            return Err(status_error(403u16.into()));
+        }
+        Ok(())
+    }
+
+    fn check_import_owner(&self,tx:&mut Transaction<'_>)->FieldResult<()> {
+        let actor=self.actor.resolve(tx).map_err(|s|status_error(s.into()))?;
+        if actor.role!=boardcraft_account::Role::Owner {
+            return Err(status_error(403u16.into()));
+        }
+        Ok(())
+    }
     /// Run one ported operation through the shared dispatcher.
     fn call(&self, method: Method, path: String, body: Option<&Value>) -> FieldResult<String> {
         let request = match body {
@@ -637,6 +683,29 @@ struct Query;
 
 #[graphql_object(context = GraphqlContext)]
 impl Query {
+    fn snapshot_import_preview(context:&GraphqlContext,id:Uuid)->FieldResult<item_import::SnapshotImportSummary>{
+        context.import_owner()?;
+        let mut db=context.db.lock().map_err(|_|internal())?;
+        item_import::summary(&mut db,context.account.id,Some(id),None).map_err(status_error)?.ok_or_else(||status_error(404u16.into()))
+    }
+    fn board_import_source(context:&GraphqlContext,board_id:Uuid)->FieldResult<Option<item_import::SnapshotImportSummary>>{
+        context.import_owner()?;
+        let mut db=context.db.lock().map_err(|_|internal())?;
+        item_import::summary(&mut db,context.account.id,None,Some(board_id)).map_err(status_error)
+    }
+
+    fn monday_api_usage(context:&GraphqlContext)->FieldResult<crate::monday_capture::MondayApiUsage>{
+        context.import_owner()?;
+        let clock={
+            let mut db=context.db.lock().map_err(|_|internal())?;
+            db.query_one("SELECT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),to_char((now() AT TIME ZONE 'UTC')::date+1,'YYYY-MM-DD\"T00:00:00Z\"')",&[]).map_err(|_|internal())?
+        };
+        Ok(crate::monday_capture::api_usage(clock.get(0),clock.get(1)))
+    }
+    fn monday_import_configuration(context:&GraphqlContext)->FieldResult<item_import::MondayImportConfiguration>{
+        context.import_owner()?;
+        Ok(item_import::MondayImportConfiguration::read())
+    }
     fn board_ownership_accounts(context:&GraphqlContext,recipients:bool,search:Option<String>)->FieldResult<Vec<accounts::BoardOwnershipAccount>>{
         accounts::owners(context,recipients,search)
     }
@@ -1684,10 +1753,11 @@ impl Query {
 
     fn csv_import(
         context: &GraphqlContext,
-        board_id: Uuid,
+        board_id: Option<Uuid>,
         id: Uuid,
-        header_row: i32,
+        #[graphql(default = 1)] header_row: i32,
     ) -> FieldResult<GqlItemImportRecord> {
+        let Some(board_id)=board_id else{return context.import_receipt(id)};
         let header_row = u32::try_from(header_row).map_err(|_| bad_input())?;
         context.item_import(board_id, |tx, board, actor| {
             store::item_import::read(tx, board, actor, id, header_row)
@@ -1697,8 +1767,13 @@ impl Query {
 
     fn csv_imports(
         context: &GraphqlContext,
-        board_id: Uuid,
+        board_id: Option<Uuid>,
     ) -> FieldResult<Vec<GqlItemImportRecord>> {
+        let Some(board_id)=board_id else{
+            context.import_owner()?;
+            let mut db=context.db.lock().map_err(|_|internal())?;
+            return item_import::import_records(&mut db,context.account.id,None,None).map_err(|s|status_error(s.into()));
+        };
         context.item_import(board_id, |tx, board, actor| {
             store::item_import::recent(tx, board, actor).map_err(item_import::import_error)
         })
@@ -1708,6 +1783,7 @@ impl Query {
         context: &GraphqlContext,
         workspace_id: Option<Uuid>,
     ) -> FieldResult<Vec<GqlMondayImportRecord>> {
+        context.import_owner()?;
         let mut db = context.db.lock().map_err(|_| internal())?;
         let records = store::monday::recent_captures(&mut *db, context.account.id, workspace_id)
             .map_err(item_import::import_error)
@@ -1719,6 +1795,7 @@ impl Query {
         context: &GraphqlContext,
         id: Uuid,
     ) -> FieldResult<Vec<GqlMondayImportRecord>> {
+        context.import_owner()?;
         let mut db = context.db.lock().map_err(|_| internal())?;
         let records = store::monday::set_members(&mut *db, id)
             .map_err(item_import::import_error)
@@ -2750,14 +2827,54 @@ impl Mutation {
         )?)
     }
 
+    fn validate_snapshot_import(context:&GraphqlContext,id:Uuid,revision:i32,workspace_id:Uuid,board_name:String,accept_source_gaps:bool)->FieldResult<GqlItemImportRecord>{
+        let review=Query::snapshot_import_preview(context,id)?;
+        context.change_import(id,|tx|item_import::validate_snapshot(tx,context.account.id,revision,workspace_id,&board_name,accept_source_gaps,review))
+    }
+    fn start_csv_import(context:&GraphqlContext,id:Uuid,revision:i32)->FieldResult<GqlItemImportRecord>{
+        context.change_import(id,|tx|item_import::transition(tx,context.account.id,id,revision,item_import::Transition::Start))
+    }
+    fn cancel_csv_import(context:&GraphqlContext,id:Uuid,revision:i32)->FieldResult<GqlItemImportRecord>{
+        context.change_import(id,|tx|item_import::transition(tx,context.account.id,id,revision,item_import::Transition::Cancel))
+    }
+    fn retry_csv_import(context:&GraphqlContext,id:Uuid,revision:i32)->FieldResult<GqlItemImportRecord>{
+        context.change_import(id,|tx|item_import::transition(tx,context.account.id,id,revision,item_import::Transition::Retry))
+    }
+    fn reconstruct_imported_configuration(context:&GraphqlContext,board_id:Uuid)->FieldResult<item_import::SnapshotImportSummary>{
+        context.reconstruct(board_id,None)
+    }
+    fn rebuild_imported_view(context:&GraphqlContext,board_id:Uuid,source_view_id:String,kind:item_import::BoardViewKind)->FieldResult<item_import::SnapshotImportSummary>{
+        context.reconstruct(board_id,Some((&source_view_id,kind)))
+    }
+    fn begin_monday_import(context:&GraphqlContext,id:Uuid,board_url:String,workspace_id:Uuid,board_name:String)->FieldResult<GqlItemImportRecord>{
+        context.import_owner()?;
+        if !crate::monday_capture::configured(){
+            return Err(FieldError::new("Configure MONDAY_API_TOKEN or MONDAY_API_KEY on the server.",graphql_value!({"code":"CONFIGURATION","http":422})));
+        }
+        Self::start_monday_capture(context,GqlStartMondayCapture{id,workspace_id:Some(workspace_id),source_board_url:board_url,board_name})?;
+        context.import_receipt(id)
+    }
+    fn pause_monday_import(context:&GraphqlContext,id:Uuid)->FieldResult<GqlItemImportRecord>{
+        Self::pause_monday_capture(context,id)?;
+        context.import_receipt(id)
+    }
+
     fn start_monday_capture(
         context: &GraphqlContext,
         input: GqlStartMondayCapture,
     ) -> FieldResult<GqlMondayImportRecord> {
+        context.import_owner()?;
         let (source_id, url) = crate::monday_capture::parse_board_url(&input.source_board_url)
             .map_err(|message| FieldError::new(message, graphql_value!({ "http": 422 })))?;
         let mut db = context.db.lock().map_err(|_| internal())?;
         let mut tx = db.transaction().map_err(|_| internal())?;
+        context.check_import_owner(&mut tx)?;
+        if input.board_name.trim().is_empty() || input.board_name.trim().encode_utf16().count()>160 || input.board_name.chars().any(char::is_control){return Err(bad_input());}
+        if let Some(workspace)=input.workspace_id {
+            if tx.query_opt("SELECT FROM workspaces WHERE id=$1 AND active FOR SHARE",&[&workspace]).map_err(|_|internal())?.is_none(){
+                return Err(status_error(404u16.into()))
+            }
+        }
         let record = store::monday::start_capture(
             &mut tx,
             input.id,
@@ -2779,6 +2896,7 @@ impl Mutation {
         context: &GraphqlContext,
         input: GqlBeginMondaySet,
     ) -> FieldResult<Vec<GqlMondayImportRecord>> {
+        context.import_owner()?;
         let (source_id, url) = crate::monday_capture::parse_board_url(&input.source_board_url)
             .map_err(|message| FieldError::new(message, graphql_value!({ "http": 422 })))?;
         let mut related = Vec::new();
@@ -2795,6 +2913,7 @@ impl Mutation {
         }
         let mut db = context.db.lock().map_err(|_| internal())?;
         let mut tx = db.transaction().map_err(|_| internal())?;
+        context.check_import_owner(&mut tx)?;
         let records = store::monday::begin_set(
             &mut tx,
             context.account.id,
@@ -2820,8 +2939,10 @@ impl Mutation {
         context: &GraphqlContext,
         id: Uuid,
     ) -> FieldResult<GqlMondayImportRecord> {
+        context.import_owner()?;
         let mut db = context.db.lock().map_err(|_| internal())?;
         let mut tx = db.transaction().map_err(|_| internal())?;
+        context.check_import_owner(&mut tx)?;
         let record = store::monday::request_pause(&mut tx, context.account.id, id)
             .map_err(item_import::import_error)
             .map_err(status_error)?;
@@ -2833,8 +2954,10 @@ impl Mutation {
         context: &GraphqlContext,
         id: Uuid,
     ) -> FieldResult<GqlMondayImportRecord> {
+        context.import_owner()?;
         let mut db = context.db.lock().map_err(|_| internal())?;
         let mut tx = db.transaction().map_err(|_| internal())?;
+        context.check_import_owner(&mut tx)?;
         let record = store::monday::resume_capture(&mut tx, context.account.id, id)
             .map_err(item_import::import_error)
             .map_err(status_error)?;
@@ -2849,8 +2972,10 @@ impl Mutation {
         id: Uuid,
         revision: i32,
     ) -> FieldResult<GqlMondayImportRecord> {
+        context.import_owner()?;
         let mut db = context.db.lock().map_err(|_| internal())?;
         let mut tx = db.transaction().map_err(|_| internal())?;
+        context.check_import_owner(&mut tx)?;
         let _record =
             store::monday::queue_snapshot(&mut tx, context.account.id, id, i64::from(revision))
                 .map_err(item_import::import_error)

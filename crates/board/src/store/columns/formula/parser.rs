@@ -7,6 +7,7 @@ const EXPRESSION_LENGTH: &str = "Enter a numeric formula of 1–2,000 characters
 
 pub(super) struct Expression {
     root: Node,
+    pub(super) iso_date: Option<String>,
     pub(super) references: Vec<String>,
     pub(super) date_references: HashSet<String>,
 }
@@ -25,6 +26,33 @@ impl Expression {
             date_references: HashSet::new(),
             number_references: HashSet::new(),
         };
+        parser.whitespace();
+        if parser.source[parser.position..].starts_with("FORMAT_DATE(") {
+            parser.position += "FORMAT_DATE(".len();
+            parser.whitespace();
+            if !parser.source[parser.position..].starts_with('{') {
+                return Err(parser.error("Choose a date column"));
+            }
+            let id = parser.reference(true)?;
+            let Some(format) = parser.source[parser.position..]
+                .trim()
+                .strip_prefix(',')
+                .map(str::trim)
+                .and_then(|s| s.strip_suffix(')'))
+                .map(str::trim)
+            else {
+                return Err(parser.error("Choose a date format"));
+            };
+            if format != "\"YYYY-MM-DD\"" {
+                return Err(parser.error("Use YYYY-MM-DD for the date format"));
+            }
+            return Ok(Self {
+                root: Node::Reference(id.clone()),
+                iso_date: Some(id),
+                references: parser.references,
+                date_references: parser.date_references,
+            });
+        }
         let root = parser.binary(0)?;
         parser.whitespace();
         if parser.position != source.len() {
@@ -32,6 +60,7 @@ impl Expression {
         }
         Ok(Self {
             root,
+            iso_date: None,
             references: parser.references,
             date_references: parser.date_references,
         })

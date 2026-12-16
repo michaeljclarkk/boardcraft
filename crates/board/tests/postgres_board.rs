@@ -11408,7 +11408,8 @@ fn monday_capture_lease_pause_and_snapshot_publication_are_durable() {
                  {"id": "notes", "type": "text", "text": "preserved", "value": "\"preserved\""}
              ]}
         ],
-        "boardUpdates": [],
+        "boardUpdates": [{"id":"400","item_id":"1","creator_id":"10","text_body":"Question","created_at":"2026-12-01T15:00:00Z",
+            "replies":[{"id":"401","creator_id":"11","text_body":"Answer","created_at":"2026-12-02T05:30:00Z"}]}],
         "assets": [],
         "people": [],
         "teams": [],
@@ -11471,6 +11472,10 @@ fn monday_capture_lease_pause_and_snapshot_publication_are_durable() {
         .unwrap()
         .get(0);
     assert_eq!(group, "Topics");
+    let thread=db.query_one("SELECT u.body,r.body,r.author_id<>u.author_id,u.author_id<>$2 FROM item_updates u JOIN item_updates r ON r.parent_id=u.id WHERE u.board_id=$1 AND u.source_id='400' AND r.source_id='401'",&[&board,&owner]).unwrap();
+    assert_eq!(thread.get::<_,String>(0),"Question");
+    assert_eq!(thread.get::<_,String>(1),"Answer");
+    assert!(thread.get::<_,bool>(2) && thread.get::<_,bool>(3));
     let (item, title, source_id): (Uuid, String, Option<String>) = {
         let row = db
             .query_one(

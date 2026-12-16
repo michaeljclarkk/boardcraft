@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-16 — Import and export (25% → 30%)
+
+Verified the private single-board transfer, archive, referenced-person matching, denied Member reads and recovery from interrupted capture. The focused PostgreSQL publication check passed. Checked the imported Main table and Charts in running Chrome against the approved Monday board. Six table definitions and two chart definitions survived replay. A local edit and restore proved the imported date formula recalculates. Dashboard definitions use the private supplement because the source API omitted them. No private data or credentials are committed. This was server and store work using existing shared screens. Multi-board transfers remain local-only for testing.
+
 ### 2026-12-16 — Accounts and access (80% → 85%)
 
 Codex sessions `/root/ui` and `/root/cross` resumed the shared Directory screen and platform connections. Compared the signed-in Tuesday Board ownership screen with Windows, Chrome and the dedicated Tuesday Pixel. Chrome applied one co-owner change. Android skipped its stale selection and the Windows preview no longer offered that board. Both owners remained in PostgreSQL. The focused GPUI checks and account server test passed, including restricted-name privacy, Member denial, defaults and stale revisions. The expanded GraphQL product scope remains open.

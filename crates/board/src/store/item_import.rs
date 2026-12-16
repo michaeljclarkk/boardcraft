@@ -490,8 +490,12 @@ fn process_claim_transaction(db: &mut Client, claim: ImportClaim) -> Result<(), 
         .query_one("SELECT to_regclass('accounts') IS NOT NULL", &[])?
         .get(0);
     let actor_name: String = if has_accounts {
-        tx.query_opt("SELECT username FROM accounts WHERE id=$1", &[&owner])?
-            .map_or_else(|| "Owner".into(), |row| row.get(0))
+        tx.query_opt(
+            "SELECT username FROM accounts WHERE id=$1 AND active AND role='owner' FOR SHARE",
+            &[&owner],
+        )?
+        .ok_or_else(|| rejected("Only an active Admin can publish a Monday snapshot."))?
+        .get::<_, String>(0)
     } else {
         "Owner".into()
     };
@@ -537,8 +541,12 @@ fn process_snapshot_claim(db: &mut Client, claim: ImportClaim) -> Result<(), Ite
         .query_one("SELECT to_regclass('accounts') IS NOT NULL", &[])?
         .get(0);
     let actor_name: String = if has_accounts {
-        tx.query_opt("SELECT username FROM accounts WHERE id=$1", &[&owner])?
-            .map_or_else(|| "Owner".into(), |row| row.get(0))
+        tx.query_opt(
+            "SELECT username FROM accounts WHERE id=$1 AND active AND role='owner' FOR SHARE",
+            &[&owner],
+        )?
+        .ok_or_else(|| rejected("Only an active Admin can publish a Monday snapshot."))?
+        .get::<_, String>(0)
     } else {
         "Owner".into()
     };
@@ -550,6 +558,17 @@ fn process_snapshot_claim(db: &mut Client, claim: ImportClaim) -> Result<(), Ite
         .query_one("SELECT to_regclass('board_policies') IS NOT NULL", &[])?
         .get(0);
     if has_policies && let Some(workspace) = workspace {
+        if tx
+            .query_opt(
+                "SELECT FROM workspaces WHERE id=$1 AND active FOR SHARE",
+                &[&workspace],
+            )?
+            .is_none()
+        {
+            return Err(rejected(
+                "Restore the destination workspace before retrying.",
+            ));
+        }
         tx.execute(
             "INSERT INTO board_policies(
                 board_id,workspace_id,name,position,kind,creator_id,active)
@@ -564,6 +583,10 @@ fn process_snapshot_claim(db: &mut Client, claim: ImportClaim) -> Result<(), Ite
                 &board_name.chars().take(160).collect::<String>(),
                 &owner,
             ],
+        )?;
+        tx.execute(
+            "INSERT INTO board_owners(board_id,account_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+            &[&receipt.board_id, &owner],
         )?;
     }
     let stored = ItemImportReceipt {
