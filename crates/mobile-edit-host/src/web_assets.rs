@@ -154,6 +154,7 @@ fn is_app_route(path: &str) -> bool {
     };
     if path == "/web/admin/security/sessions"
         || path == "/web/admin/permissions/overview"
+        || path == "/web/admin/directory/board-ownership"
         || path == "/web/settings/api-keys"
         || path
             .strip_prefix("/web/workspaces/")
@@ -222,6 +223,8 @@ mod tests {
             "/web/boards/{board}/views/{view}/pulses/{item}"
         )));
         assert!(is_app_route("/web/my-work"));
+        assert!(is_app_route("/web/admin/directory/board-ownership"));
+        assert!(!is_app_route("/web/admin/directory/board-ownership/extra"));
         assert!(!is_app_route("/web/my-work/extra"));
         assert!(!is_app_route("/web/boards/not-a-uuid"));
         assert!(!is_app_route(&format!(

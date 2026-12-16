@@ -2,7 +2,7 @@
 id: accounts
 name: Accounts and access
 order: 2
-percent: 80
+percent: 85
 code: crates/account/src, crates/board/src/store, crates/board/src/views/forms.rs, crates/board/migrations, crates/mobile-edit-client/src, crates/mobile-edit-host/src, crates/mobile-edit-host/migrations, crates/boardcraft-ui/src, crates/desktop/src/connected.rs, crates/web/src/shell.rs, android/src
 ---
 # Accounts and access
@@ -16,6 +16,8 @@ Sign-in, sessions, roles, workspace and board visibility, and permissions. A boa
 - [x] List visible boards for the signed-in account
 - [x] Account management, roles and teams (see [Teams and users](teams.md))
 - [x] Compare role permissions as Admin
+- [x] Preview eligible boards, add co-owners and skip stale selections in Administration
+- [x] Read and update account display name and defaults via GraphQL with revision checks
 - [x] Verify persistent sign-in, explicit logout, administrator revocation and password recovery
 - [x] Generate, reveal, copy, regenerate and revoke a personal key
 - [x] Use the current role across GraphQL, MCP and the Monday compatibility endpoints
@@ -29,4 +31,4 @@ The Teams and users work already delivered account lifecycle, roles, team member
 
 ## Owner-defined scope, 2026-12-16
 
-Include Windows Credential Manager, browser session restoration after a server restart, Android Keystore, workspace membership, board visibility, enforcement and recovery. A personal key is shared across GraphQL, MCP and the Monday compatibility layer. Include workspace creation and deletion with recovery, and the legacy Approved field on the original board and the local boardcraft test board. The Owner deferred Admin history and excluded LiteDB, Aircall and Sidekick OAuth. Unchanged Tuesday MCP clients and the remaining GraphQL product operations are required for completion. Preserve the signed-in Tuesday account and use the reference source for signed-out screens.
+Include Windows Credential Manager, browser session restoration after a server restart, Android Keystore, workspace membership, board visibility, enforcement and recovery. A personal key is shared across GraphQL, MCP and the Monday compatibility layer. Include workspace creation and deletion with recovery, and the legacy Approved field on the original board and the local boardcraft test board. The Owner deferred Admin history and excluded LiteDB, Aircall and Sidekick OAuth. Unchanged Tuesday MCP clients and the remaining GraphQL product operations are required for completion. Board ownership includes the interactive screen. Account display name and defaults are GraphQL-only. Test notification email locally without sending. Monday transfers are limited to the approved source board, referenced people and attachments. Match stored identities, unique email and unique exact names before adding inactive accounts. Preserve the signed-in Tuesday account and use the reference source for signed-out screens.

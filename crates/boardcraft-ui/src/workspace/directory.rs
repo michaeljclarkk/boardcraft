@@ -1,4 +1,5 @@
 //! Teams and administration share the same retained directory on every presentation.
+mod ownership;
 mod permissions;
 use super::*;
 use DirectoryAction as Action;
@@ -58,6 +59,19 @@ impl Workspace {
         self.show_directory(
             DirectoryQuery {
                 team,
+                ..Default::default()
+            },
+            false,
+            window,
+            cx,
+        );
+    }
+    pub fn open_ownership(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(WorkspaceEvent::OwnershipChanged(true));
+        self.show_directory(
+            DirectoryQuery {
+                users: true,
+                ownership: true,
                 ..Default::default()
             },
             false,
@@ -146,6 +160,7 @@ pub(super) struct Directory {
     services: Rc<dyn WorkspaceTransport>,
     mobile: bool,
     sessions: bool,
+    ownership: Option<ownership::OwnerForm>,
     permissions: Option<permissions::Guide>,
     expanded: &'static str,
     sidebar_open: bool,
@@ -294,6 +309,7 @@ impl Directory {
             services,
             mobile,
             sessions,
+            ownership: None,
             permissions: query.permissions.then(|| permissions::Guide::new(w, cx)),
             expanded: if query.permissions {
                 "Permissions"
@@ -379,6 +395,10 @@ impl Directory {
                 }
                 d.busy = false;
                 d.loading = false;
+                if d.query.ownership {
+                    d.accept_ownership(response, w, cx);
+                    return;
+                }
                 match response {
                     Ok(page) if page.error.is_none() => {
                         let first = d.page.current.is_nil();
@@ -568,12 +588,15 @@ impl Directory {
             let parent = self.parent.take();
             let sessions = self.sessions;
             let permissions = self.query.permissions;
+            let ownership = self.query.ownership;
             let teams = !self.query.users;
             let owner = self.owner.clone();
             cx.defer_in(w, move |_, w, cx| {
                 _ = owner.update(cx, |v, cx| {
                     if parent.is_none() {
-                        if permissions {
+                        if ownership {
+                            cx.emit(WorkspaceEvent::OwnershipChanged(false));
+                        } else if permissions {
                             cx.emit(WorkspaceEvent::PermissionsChanged(false));
                         } else if sessions {
                             cx.emit(WorkspaceEvent::SessionsChanged(false));
@@ -932,6 +955,12 @@ impl Directory {
         if p.role != "owner" {
             return body;
         }
+        if self.query.ownership {
+            if let Some(form) = &self.ownership {
+                return form.render(self.mobile, self.busy || self.loading, cx);
+            }
+            return body;
+        }
         if let Some(permissions) = &self.permissions {
             if self.loading || !self.error.is_empty() {
                 return body;
@@ -1117,7 +1146,9 @@ impl Directory {
         if self.query.users {
             self.editor = Some(Editor::Share(format!(
                 "{prefix}/admin/{}",
-                if self.query.permissions {
+                if self.query.ownership {
+                    "directory/board-ownership"
+                } else if self.query.permissions {
                     "permissions/overview"
                 } else if self.sessions {
                     "security/sessions"
@@ -2020,7 +2051,7 @@ impl Directory {
                 let copy = link.clone();
                 submit = None;
                 body = body
-                    .child(heading(if self.query.permissions{"Share role permissions link"}else if self.sessions{"Share sessions link"}else if self.query.users{"Share users link"}else if link.ends_with("/teams") {
+                    .child(heading(if self.query.ownership{"Share board ownership link"}else if self.query.permissions{"Share role permissions link"}else if self.sessions{"Share sessions link"}else if self.query.users{"Share users link"}else if link.ends_with("/teams") {
                         "Share teams"
                     } else {
                         "Share team"
@@ -2206,9 +2237,11 @@ impl Directory {
                 for &item in items {
                     let sessions = item == "Sessions";
                     let permissions = item == "Role permissions";
-                    let available = permissions || sessions || item == "Users";
+                    let ownership = item == "Board ownership";
+                    let available = ownership || permissions || sessions || item == "Users";
                     let current = available
                         && sessions == self.sessions
+                        && ownership == self.query.ownership
                         && permissions == self.query.permissions;
                     nav = nav.child(
                         div().pl_6().child(
@@ -2218,7 +2251,9 @@ impl Directory {
                                     let owner = d.owner.clone();
                                     cx.defer_in(w, move |_, w, cx| {
                                         _ = owner.update(cx, |v, cx| {
-                                            if permissions {
+                                            if ownership {
+                                                v.open_ownership(w, cx)
+                                            } else if permissions {
                                                 v.open_permissions(w, cx)
                                             } else if sessions {
                                                 v.open_sessions(w, cx)
@@ -2258,7 +2293,9 @@ impl Render for Directory {
             let workspace = owner.read(cx);
             (workspace.safe_top, workspace.safe_bottom)
         });
-        let title = if self.query.permissions {
+        let title = if self.query.ownership {
+            "Board ownership"
+        } else if self.query.permissions {
             "Role permissions"
         } else if self.sessions {
             "Sessions"
@@ -2331,23 +2368,26 @@ impl Render for Directory {
                         )
                             }),
                     )
-                    .when(admin && !self.sessions && !self.query.permissions, |r| {
-                        r.child(
-                            button(cx, "manage-teams", "Manage teams", |d, w, cx| {
-                                let owner = d.owner.clone();
-                                cx.defer_in(w, move |_, w, cx| {
-                                    _ = owner.update(cx, |v, cx| {
-                                        let parent = v.directory.take();
-                                        v.open_teams(None, w, cx);
-                                        if let Some(child) = &v.directory {
-                                            child.update(cx, |d, _| d.parent = parent);
-                                        }
+                    .when(
+                        admin && !self.sessions && !self.query.permissions && !self.query.ownership,
+                        |r| {
+                            r.child(
+                                button(cx, "manage-teams", "Manage teams", |d, w, cx| {
+                                    let owner = d.owner.clone();
+                                    cx.defer_in(w, move |_, w, cx| {
+                                        _ = owner.update(cx, |v, cx| {
+                                            let parent = v.directory.take();
+                                            v.open_teams(None, w, cx);
+                                            if let Some(child) = &v.directory {
+                                                child.update(cx, |d, _| d.parent = parent);
+                                            }
+                                        });
                                     });
-                                });
-                            })
-                            .icon(gpui_kit::assets::IconName::Users),
-                        )
-                    })
+                                })
+                                .icon(gpui_kit::assets::IconName::Users),
+                            )
+                        },
+                    )
                     .when(!users || self.page.role == "owner", |r| {
                         r.child(button(cx, "share-teams", "Share", |d, _, _| d.share(None)))
                     })
@@ -2363,7 +2403,9 @@ impl Render for Directory {
                     }),
             );
         if self.loading {
-            panel = panel.child(if self.query.permissions {
+            panel = panel.child(if self.query.ownership {
+                "Loading accounts…"
+            } else if self.query.permissions {
                 "Loading role permissions…"
             } else if self.sessions {
                 "Loading sessions…"
@@ -2378,7 +2420,9 @@ impl Render for Directory {
                 panel = panel.child(row().px_4().child(self.error.clone()).child(button(
                     cx,
                     "directory-retry",
-                    if self.sessions || self.query.permissions {
+                    if self.query.ownership && self.error == ownership::DENIED {
+                        "Check access again"
+                    } else if self.query.ownership || self.sessions || self.query.permissions {
                         "Retry"
                     } else if users {
                         "Reload users"

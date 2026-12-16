@@ -5,6 +5,8 @@ use uuid::Uuid;
 pub struct DirectoryQuery {
     #[serde(default)]
     pub permissions: bool,
+    #[serde(default)]
+    pub ownership: bool,
     pub users: bool,
     pub search: String,
     pub role: String,
@@ -23,6 +25,7 @@ pub struct DirectoryRequest {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub enum DirectoryAction {
+    Ownership(OwnershipAction),
     ApiKey {
         operation: KeyOperation,
         revision: i32,
@@ -99,6 +102,8 @@ pub enum JoinDecision {
 
 #[derive(Default, Clone, Deserialize, Serialize)]
 pub struct DirectoryPage {
+    #[serde(default)]
+    pub ownership: Option<OwnershipPage>,
     #[serde(default)]
     pub key: Option<KeyStatus>,
     #[serde(default)]
@@ -246,5 +251,159 @@ pub struct WorkspaceSharing {
     pub open: bool,
     pub creator: Uuid,
     pub members: Vec<Uuid>,
+    pub revision: i32,
+}
+
+// Reference permission descriptions are shared by GraphQL and the interactive guide.
+pub type PermissionCells = [&'static str; 4];
+type Entry = (&'static str, &'static str, PermissionCells);
+const ADMIN: PermissionCells = ["Yes", "No", "No", "No"];
+const WRITE: PermissionCells = ["Yes", "Yes", "No", "No"];
+const AUTHORED: PermissionCells = ["Any author", "Own only", "No", "No"];
+const INTERNAL: PermissionCells = ["Yes", "Yes", "Yes", "No"];
+pub const PERMISSION_GROUPS: &[(&str, &[Entry])] = &[
+    (
+        "Boards",
+        &[
+            (
+                "Read main boards",
+                "Members and Viewers must also have workspace access: an open workspace, or creator or member of a closed workspace.",
+                INTERNAL,
+            ),
+            (
+                "Read private boards",
+                "Workspace access still applies. Admin's account role passes both visibility checks.",
+                [
+                    "Yes",
+                    "Creator or subscriber",
+                    "Creator or subscriber",
+                    "No",
+                ],
+            ),
+            (
+                "Read shareable boards",
+                "An individual board subscription gives a Guest access even in a closed workspace. It does not open other boards.",
+                [
+                    "Yes",
+                    "Creator or subscriber",
+                    "Creator or subscriber",
+                    "Subscriber only",
+                ],
+            ),
+            (
+                "Create or rename a board",
+                "Board ownership or a subscription does not grant the account Admin role required here.",
+                ADMIN,
+            ),
+        ],
+    ),
+    (
+        "Items and updates",
+        &[
+            (
+                "Change an item name",
+                "On an accessible active board; assignment and authorship are not required.",
+                WRITE,
+            ),
+            (
+                "Change item approval",
+                "Changing the approval value requires Admin, even for the item's creator.",
+                ADMIN,
+            ),
+            (
+                "Post an update or reply",
+                "Applies to a new post on an accessible item.",
+                WRITE,
+            ),
+            (
+                "Edit an update or reply",
+                "Imported historical posts cannot be edited, even by Admin.",
+                AUTHORED,
+            ),
+        ],
+    ),
+    (
+        "Teams",
+        &[
+            ("Browse the team directory", "Lists active teams.", INTERNAL),
+            (
+                "Rename a team",
+                "Team ownership is recorded on the team membership; belonging to the team alone is insufficient.",
+                ["Yes", "Team owner only", "No", "No"],
+            ),
+        ],
+    ),
+    (
+        "Views and workflows",
+        &[
+            (
+                "Select a saved view",
+                "Changes the signed-in person's selection on an accessible board.",
+                ["Yes"; 4],
+            ),
+            (
+                "Edit an author-created view",
+                "Author restriction applies to non-preset views. Admin and Member may also edit presets.",
+                AUTHORED,
+            ),
+            (
+                "Save a board automation rule",
+                "The account role is checked, not rule authorship. An archived or unresolved rule must be restored or resolved before editing.",
+                ADMIN,
+            ),
+        ],
+    ),
+    (
+        "Account and API",
+        &[
+            (
+                "Manage local accounts",
+                "Requires a current interactive Admin. You cannot demote, disable or delete yourself.",
+                ADMIN,
+            ),
+            (
+                "Create a personal API key",
+                "Requires an interactive session. A key acts as its account and cannot manage keys or open the account directory.",
+                ["Own only", "Own only", "Own only", "No"],
+            ),
+        ],
+    ),
+];
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum OwnershipAction {
+    Choices {
+        recipients: bool,
+        search: String,
+    },
+    Preview {
+        current_owner_id: Option<Uuid>,
+        recipient_id: Uuid,
+        after: Option<Uuid>,
+    },
+    Add {
+        current_owner_id: Option<Uuid>,
+        recipient_id: Uuid,
+        selection: Vec<(Uuid, i32)>,
+    },
+}
+#[derive(Clone, Default, Debug, Deserialize, Serialize)]
+pub struct OwnershipPage {
+    pub sources: Vec<OwnershipAccount>,
+    pub recipients: Vec<OwnershipAccount>,
+    pub boards: Vec<OwnershipBoard>,
+    pub has_more: bool,
+    pub result: Option<(i32, i32)>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct OwnershipAccount {
+    pub id: Uuid,
+    pub username: String,
+    pub disabled: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct OwnershipBoard {
+    pub board_id: Uuid,
+    pub name: Option<String>,
     pub revision: i32,
 }

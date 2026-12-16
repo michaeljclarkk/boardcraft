@@ -78,7 +78,7 @@ pub(super) fn directory(
         team_query,
     } = crate::read_json_limit(req, 512 * 1024)?;
     if !matches!(actor, access::Actor::Session(_))
-        && (request.query.permissions
+        && (request.query.ownership || matches!(&request.action,Some(DirectoryAction::Ownership(_))) || request.query.permissions
             || request.query.users
             || request.query.inspect.is_some()
             || matches!(
@@ -100,6 +100,9 @@ pub(super) fn directory(
             &[],
         )
         .map_err(|_| 503u16)?;
+    }
+    if request.query.ownership {
+        tx.batch_execute("LOCK TABLE accounts IN SHARE MODE").map_err(|_|503u16)?;
     }
     let account = actor.resolve(&mut tx)?;
     let mut metadata = TeamMetadata::default();
@@ -152,6 +155,16 @@ fn process(
         role: actor.role.as_str().into(),
         ..Default::default()
     };
+    if q.ownership {
+        if !admin {return Err(ADMIN.into());}
+        let action=match request.action {
+            None=>None,
+            Some(DirectoryAction::Ownership(action))=>Some(action),
+            _=>return Err("Reload Board ownership.".into())
+        };
+        let page=crate::graphql::accounts::ownership_directory(tx,action)?;
+        return Ok(DirectoryPage{ownership:Some(page),..base()})
+    }
     if q.permissions {
         if !admin {
             return Err(ADMIN.into());
@@ -164,6 +177,7 @@ fn process(
     if let Some(action) = request.action {
         use DirectoryAction::*;
         match action {
+            Ownership(_)=>return Err("Open Board ownership first.".into()),
             ApiKey {
                 operation,
                 revision,
@@ -193,7 +207,7 @@ fn process(
                 active,
                 password,
             } => {
-                users::save(
+                let saved = users::save(
                     tx,
                     actor,
                     users::UserEdit {
@@ -206,6 +220,12 @@ fn process(
                         password: &password,
                     },
                 )?;
+                if id.is_none() {
+                    tx.execute("INSERT INTO account_notification_preferences
+                        (account_id,email,mentions,assignments,replies,reactions,automations,push_enabled)
+                        SELECT a.id,a.email,d.mentions,d.assignments,d.replies,d.reactions,d.automations,d.push_enabled
+                        FROM accounts a CROSS JOIN account_defaults d WHERE a.id=$1", &[&saved])?;
+                }
             }
             EndSessions {
                 id,

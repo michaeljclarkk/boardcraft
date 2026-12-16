@@ -221,6 +221,7 @@ impl Shell {
                             BrowserAddress::Users => view.open_users(w, cx),
                             BrowserAddress::Sessions => view.open_sessions(w, cx),
                             BrowserAddress::Permissions => view.open_permissions(w, cx),
+                            BrowserAddress::Ownership => view.open_ownership(w, cx),
                             BrowserAddress::ApiKeys => view.open_api_keys(w, cx),
                             BrowserAddress::Chats(id) => view.open_workspace_chats(id, w, cx),
                             BrowserAddress::Board(board) => {
@@ -396,6 +397,7 @@ impl Shell {
             | BrowserAddress::Users
             | BrowserAddress::Sessions
             | BrowserAddress::Permissions
+            | BrowserAddress::Ownership
             | BrowserAddress::ApiKeys
             | BrowserAddress::MyWork
             | BrowserAddress::Workspace(_)
@@ -473,6 +475,7 @@ impl Shell {
                     WorkspaceEvent::TeamsChanged(Some(_)) | WorkspaceEvent::UsersChanged(true)
                     | WorkspaceEvent::SessionsChanged(true)
                     | WorkspaceEvent::PermissionsChanged(true)
+                    | WorkspaceEvent::OwnershipChanged(true)
                     | WorkspaceEvent::ApiKeysChanged(true) => {
                         if !browser_address().is_directory() {
                             shell.directory_return = web_sys::window().map(|window| current_address(&window));
@@ -482,6 +485,7 @@ impl Shell {
                             WorkspaceEvent::TeamsChanged(Some(None)) => push_address("/web/teams"),
                             WorkspaceEvent::SessionsChanged(true) => push_address(SESSIONS_PATH),
                             WorkspaceEvent::PermissionsChanged(true) => push_address(PERMISSIONS_PATH),
+                            WorkspaceEvent::OwnershipChanged(true) => push_address(OWNERSHIP_PATH),
                             WorkspaceEvent::ApiKeysChanged(true) => push_address(API_KEYS_PATH),
                             _ => push_address(USERS_PATH),
                         }
@@ -489,6 +493,7 @@ impl Shell {
                     WorkspaceEvent::TeamsChanged(None) | WorkspaceEvent::UsersChanged(false)
                     | WorkspaceEvent::SessionsChanged(false)
                     | WorkspaceEvent::PermissionsChanged(false)
+                    | WorkspaceEvent::OwnershipChanged(false)
                     | WorkspaceEvent::ApiKeysChanged(false) => {
                         if browser_address().is_directory() {
                             push_address(shell.directory_return.as_deref().unwrap_or("/web/"));
@@ -525,6 +530,9 @@ impl Shell {
             }
             BrowserAddress::Permissions => {
                 workspace.update(cx, |view, cx| view.open_permissions(w, cx));
+            }
+            BrowserAddress::Ownership => {
+                workspace.update(cx, |view, cx| view.open_ownership(w, cx));
             }
             BrowserAddress::ApiKeys => {
                 workspace.update(cx, |view, cx| view.open_api_keys(w, cx));
@@ -639,6 +647,7 @@ const UNAVAILABLE_ITEM_TAB: &str = "This item tab is unavailable. Open the item 
 const USERS_PATH: &str = "/web/admin/directory/users";
 const SESSIONS_PATH: &str = "/web/admin/security/sessions";
 const PERMISSIONS_PATH: &str = "/web/admin/permissions/overview";
+const OWNERSHIP_PATH: &str = "/web/admin/directory/board-ownership";
 const API_KEYS_PATH: &str = "/web/settings/api-keys";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -646,6 +655,7 @@ enum BrowserAddress {
     Users,
     Sessions,
     Permissions,
+    Ownership,
     ApiKeys,
     Workspace(Uuid),
     Teams(Option<Uuid>),
@@ -661,7 +671,12 @@ impl BrowserAddress {
     fn is_directory(self) -> bool {
         matches!(
             self,
-            Self::Teams(_) | Self::Users | Self::Sessions | Self::Permissions | Self::ApiKeys
+            Self::Teams(_)
+                | Self::Users
+                | Self::Sessions
+                | Self::Permissions
+                | Self::Ownership
+                | Self::ApiKeys
         )
     }
 }
@@ -685,6 +700,9 @@ fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
     }
     if path == PERMISSIONS_PATH {
         return BrowserAddress::Permissions;
+    }
+    if path == OWNERSHIP_PATH {
+        return BrowserAddress::Ownership;
     }
     if path == API_KEYS_PATH {
         return BrowserAddress::ApiKeys;

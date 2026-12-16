@@ -10,121 +10,6 @@ use gpui_kit::{
 
 const ROLES: [&str; 4] = ["Admin", "Member", "Viewer", "Guest"];
 const ALL: &str = "Compare all roles";
-type Cells = [&'static str; 4];
-type Entry = (&'static str, &'static str, Cells);
-const ADMIN: Cells = ["Yes", "No", "No", "No"];
-const WRITE: Cells = ["Yes", "Yes", "No", "No"];
-const AUTHORED: Cells = ["Any author", "Own only", "No", "No"];
-const INTERNAL: Cells = ["Yes", "Yes", "Yes", "No"];
-const GROUPS: &[(&str, &[Entry])] = &[
-    (
-        "Boards",
-        &[
-            (
-                "Read main boards",
-                "Members and Viewers must also have workspace access: an open workspace, or creator or member of a closed workspace.",
-                INTERNAL,
-            ),
-            (
-                "Read private boards",
-                "Workspace access still applies. Admin's account role passes both visibility checks.",
-                [
-                    "Yes",
-                    "Creator or subscriber",
-                    "Creator or subscriber",
-                    "No",
-                ],
-            ),
-            (
-                "Read shareable boards",
-                "An individual board subscription gives a Guest access even in a closed workspace. It does not open other boards.",
-                [
-                    "Yes",
-                    "Creator or subscriber",
-                    "Creator or subscriber",
-                    "Subscriber only",
-                ],
-            ),
-            (
-                "Create or rename a board",
-                "Board ownership or a subscription does not grant the account Admin role required here.",
-                ADMIN,
-            ),
-        ],
-    ),
-    (
-        "Items and updates",
-        &[
-            (
-                "Change an item name",
-                "On an accessible active board; assignment and authorship are not required.",
-                WRITE,
-            ),
-            (
-                "Change item approval",
-                "Changing the approval value requires Admin, even for the item's creator.",
-                ADMIN,
-            ),
-            (
-                "Post an update or reply",
-                "Applies to a new post on an accessible item.",
-                WRITE,
-            ),
-            (
-                "Edit an update or reply",
-                "Imported historical posts cannot be edited, even by Admin.",
-                AUTHORED,
-            ),
-        ],
-    ),
-    (
-        "Teams",
-        &[
-            ("Browse the team directory", "Lists active teams.", INTERNAL),
-            (
-                "Rename a team",
-                "Team ownership is recorded on the team membership; belonging to the team alone is insufficient.",
-                ["Yes", "Team owner only", "No", "No"],
-            ),
-        ],
-    ),
-    (
-        "Views and workflows",
-        &[
-            (
-                "Select a saved view",
-                "Changes the signed-in person's selection on an accessible board.",
-                ["Yes"; 4],
-            ),
-            (
-                "Edit an author-created view",
-                "Author restriction applies to non-preset views. Admin and Member may also edit presets.",
-                AUTHORED,
-            ),
-            (
-                "Save a board automation rule",
-                "The account role is checked, not rule authorship. An archived or unresolved rule must be restored or resolved before editing.",
-                ADMIN,
-            ),
-        ],
-    ),
-    (
-        "Account and API",
-        &[
-            (
-                "Manage local accounts",
-                "Requires a current interactive Admin. You cannot demote, disable or delete yourself.",
-                ADMIN,
-            ),
-            (
-                "Create a personal API key",
-                "Requires an interactive session. A key acts as its account and cannot manage keys or open the account directory.",
-                ["Own only", "Own only", "Own only", "No"],
-            ),
-        ],
-    ),
-];
-
 pub(super) struct Guide {
     filter: Entity<SelectState<Vec<&'static str>>>,
 }
@@ -152,7 +37,7 @@ impl Guide {
             .child(row().child("Show roles").child(div().w(px(190.)).child(
                 Select::new(&self.filter).id("permissions-filter").accessibility_label("Show roles").w_full()
             )));
-        let line = |action: &'static str, detail: &'static str, cells: Cells| {
+        let line = |action: &'static str, detail: &'static str, cells: PermissionCells| {
             let mut row = div()
                 .flex()
                 .items_start()
@@ -190,7 +75,7 @@ impl Guide {
             }
             row
         };
-        for &(title, entries) in GROUPS {
+        for &(title, entries) in PERMISSION_GROUPS {
             let mut table = div()
                 .w_full()
                 .when(compare, |d| d.min_w(rems(40.)))

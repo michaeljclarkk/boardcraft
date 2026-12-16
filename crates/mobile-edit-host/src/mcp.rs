@@ -60,8 +60,8 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "get_board_items_page",
         description: "Read up to 100 items from a board. Start offset at zero.",
-        args: "boardId viewId? offset? search?",
-        document: "query($boardId:UUID!,$viewId:UUID,$offset:Int!=0,$search:String){board(boardId:$boardId,viewId:$viewId,includeItems:false,search:$search){board{id name revision} groups{itemCount} issues} mainTableWindow(boardId:$boardId,viewId:$viewId,offset:$offset,limit:100,search:$search){offset boardRevision items{id title groupId revision parentItemId updateCount} columns{columns{id legacyField} cells{...Cell}}}}",
+        args: "boardId viewId? offset? search? mine? includeInactiveItems?",
+        document: "query($boardId:UUID!,$viewId:UUID,$offset:Int!=0,$search:String,$mine:Boolean!=false,$includeInactiveItems:Boolean!=false){board(boardId:$boardId,viewId:$viewId,includeItems:false){board{id name revision}} mainTableWindow(boardId:$boardId,viewId:$viewId,offset:$offset,limit:100,search:$search,parentsOnly:true,mine:$mine,includeInactiveItems:$includeInactiveItems){offset boardRevision totalMatches viewIssues items{id title groupId revision parentItemId updateCount} columns{columns{id legacyField} cells{...Cell}}}}",
     },
     Tool {
         name: "get_item",

@@ -78,6 +78,7 @@ fn create_board(
             &[&input.id, &workspace, &name, &account.id],
         )
         .map_err(unavailable)?;
+        access::founding_owner(&mut tx,input.id,account.id).map_err(unavailable)?;
         name.to_owned()
     } else {
         tx.query_opt(

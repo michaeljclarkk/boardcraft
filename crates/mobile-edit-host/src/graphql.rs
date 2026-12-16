@@ -39,7 +39,7 @@ use crate::{
 mod graphql_types;
 use graphql_types::*;
 #[path="graphql_accounts.rs"]
-mod accounts;
+pub(crate) mod accounts;
 #[path = "graphql_teams.rs"]
 mod graphql_teams;
 
@@ -204,6 +204,17 @@ impl GraphqlContext {
         serde_json::to_value(result)
             .and_then(serde_json::from_value)
             .map_err(|_| internal())
+    }
+
+    fn read_items<T>(&self,id:Uuid,read:impl FnOnce(&mut Transaction<'_>)->FieldResult<T>)->FieldResult<T>{
+        if self.mode==Mode::Scoped{return Err(status_error(404u16.into()))}
+        let board=BoardId::new(id).ok_or_else(bad_input)?;
+        let mut db=self.db.lock().map_err(|_|internal())?;
+        let mut tx=db.build_transaction().isolation_level(postgres::IsolationLevel::RepeatableRead).start().map_err(|_|internal())?;
+        access::authorize(&mut tx,&self.account,board,access::Operation::SelectedRead).map_err(|s|status_error(s.into()))?;
+        let result=read(&mut tx)?;
+        tx.commit().map_err(|_|internal())?;
+        Ok(result)
     }
 
     fn read_board(
@@ -626,6 +637,27 @@ struct Query;
 
 #[graphql_object(context = GraphqlContext)]
 impl Query {
+    fn board_ownership_accounts(context:&GraphqlContext,recipients:bool,search:Option<String>)->FieldResult<Vec<accounts::BoardOwnershipAccount>>{
+        accounts::owners(context,recipients,search)
+    }
+    fn board_ownership_preview(context:&GraphqlContext,current_owner_id:Option<String>,recipient_id:String,after:Option<Uuid>)->FieldResult<accounts::BoardOwnershipPreview>{
+        accounts::ownership(context,current_owner_id,recipient_id,after,None).map(|r|r.0)
+    }
+    fn account_permissions(context:&GraphqlContext)->FieldResult<Vec<accounts::AccountPermissionGroup>> {
+        accounts::permissions(context)
+    }
+    fn default_landing_page(context:&GraphqlContext)->FieldResult<accounts::LandingPage>{
+        Ok(accounts::defaults(context, false, None)?.landing_page)
+    }
+    fn account_user_defaults(context:&GraphqlContext)->FieldResult<accounts::AccountUserDefaults>{
+        accounts::defaults(context, true, None)
+    }
+    fn account_profile(context:&GraphqlContext)->FieldResult<accounts::AccountName>{
+        accounts::name(context,None)
+    }
+    fn person_profile(context:&GraphqlContext,id:String)->FieldResult<Option<accounts::PersonProfile>>{
+        accounts::person(context,id)
+    }
     fn admin_usage(context:&GraphqlContext)->FieldResult<accounts::AdminUsageSummary>{accounts::usage(context)}
     fn admin_cleanup_boards(context:&GraphqlContext,archived:bool,offset:i32)->FieldResult<accounts::AdminCleanupBoardPage>{accounts::cleanup(context,archived,offset)}
     fn teams(context:&GraphqlContext, search:Option<String>, #[graphql(default = false)] mine_only:bool, #[graphql(default = 0)] skip:i32, #[graphql(default = 50)] take:i32)->FieldResult<graphql_teams::TeamPage>{graphql_teams::teams(context,search,mine_only,skip,take)}
@@ -878,9 +910,68 @@ impl Query {
         )
     }
 
+    fn group_items(context:&GraphqlContext,board_id:Uuid,group_id:String,offset:i32,view_id:Option<Uuid>,view_settings:Option<String>,search:Option<String>,
+        include_inactive_items:bool,mine:bool,include_children:bool)->FieldResult<GroupItemPage>{
+        if offset<0{return Err(bad_input())}
+        let board=BoardId::new(board_id).ok_or_else(bad_input)?;
+        let search=main_table_search(search.as_deref())?;
+        context.read_items(board_id,|tx|{
+            let input=table_query_input(tx,board,context.account.id,view_id,view_settings,"",&ViewFilters::default())?;
+            let (page,total_count,view_issues)=boardcraft_board::views::parent_item_page(tx,board,context.account.id,&input,mine,include_inactive_items,search,Some(&group_id),i64::from(offset),100).map_err(table_error)?;
+            let mut items=page.items.into_iter().map(|i|Ok(GqlWorkItem{id:i.id,board_id,name:i.title,group_id:i.group_id,revision:i32_revision(i.revision)?,
+                parent_item_id:None,update_count:i.update_count as i32})).collect::<FieldResult<Vec<_>>>()?;
+            let has_more=offset.saturating_add(items.len() as i32)<total_count;
+            if include_children && !items.is_empty(){
+                let parents:Vec<_>=items.iter().map(|i|i.id).collect();
+                let rows=tx.query("SELECT id,group_id,title,revision,parent_item_id,(SELECT count(*)::int FROM item_updates u WHERE u.board_id=$1 AND u.item_id=c.id AND u.parent_id IS NULL AND NOT u.deleted)
+                    FROM (SELECT id,group_id,title,revision,parent_item_id,row_number() OVER (PARTITION BY parent_item_id ORDER BY position,created_at,id) n
+                    FROM board_items WHERE board_id=$1 AND parent_item_id=ANY($2) AND ($3 OR state=0)) c WHERE n<=100 ORDER BY array_position($2,parent_item_id),n",
+                    &[&board_id,&parents,&include_inactive_items]).map_err(|_|internal())?;
+                for r in rows{
+                    items.push(GqlWorkItem{id:r.get(0),board_id,group_id:r.get(1),name:r.get(2),revision:i32_revision(r.get(3))?,parent_item_id:r.get(4),update_count:r.get(5)});
+                }
+            }
+            Ok(GroupItemPage{board_id,group_id,offset,items,has_more,total_count,view_issues})
+        })
+    }
+
+    fn selected_items(context:&GraphqlContext,board_id:Uuid,ids:Vec<Uuid>)->FieldResult<Vec<ItemSelectionSummary>>{
+        if ids.is_empty() || ids.len()>10_000 || ids.iter().collect::<std::collections::HashSet<_>>().len()!=ids.len(){
+            return Err(FieldError::new("Choose 1–10,000 distinct selected items.",graphql_value!({"code":"VALIDATION","http":422})));
+        }
+        context.read_items(board_id,|tx|{
+            tx.query("SELECT i.id,i.group_id,i.parent_item_id,i.title,i.revision FROM board_items i
+                JOIN board_groups g ON g.board_id=i.board_id AND g.id=i.group_id AND g.active AND NOT g.deleted
+                LEFT JOIN board_items p ON p.board_id=i.board_id AND p.id=i.parent_item_id
+                WHERE i.board_id=$1 AND i.id=ANY($2) AND i.state=0 AND (i.parent_item_id IS NULL OR p.state=0)
+                ORDER BY g.position,g.id,coalesce(p.position,i.position),coalesce(p.created_at,i.created_at),coalesce(p.id,i.id),
+                i.parent_item_id IS NOT NULL,i.position,i.created_at,i.id",&[&board_id,&ids]).map_err(|_|internal())?
+                .into_iter().map(|r|Ok(ItemSelectionSummary{id:r.get(0),board_id,group_id:r.get(1),parent_item_id:r.get(2),
+                name:r.get(3),revision:i32_revision(r.get(4))?,state:GqlResourceState::Active})).collect()
+        })
+    }
+
+    fn subitems(context:&GraphqlContext,board_id:Uuid,parent_item_id:Uuid,offset:i32,include_inactive:bool)->FieldResult<SubitemPage>{
+        if offset<0{return Err(bad_input())}
+        context.read_items(board_id,|tx|{
+            if tx.query_opt("SELECT FROM board_items WHERE board_id=$1 AND id=$2 AND parent_item_id IS NULL AND ($3 OR state=0)",
+                &[&board_id,&parent_item_id,&include_inactive]).map_err(|_|internal())?.is_none(){return Err(status_error(404u16.into()))}
+            let rows=tx.query("SELECT id,group_id,title,revision,(SELECT count(*)::int FROM item_updates u WHERE u.board_id=$1 AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted)
+                FROM board_items i WHERE board_id=$1 AND parent_item_id=$2 AND ($3 OR state=0) ORDER BY position,created_at,id LIMIT 101 OFFSET $4",
+                &[&board_id,&parent_item_id,&include_inactive,&i64::from(offset)]).map_err(|_|internal())?;
+            let has_more=rows.len()>100;
+            let items=rows.into_iter().take(100).map(|r|Ok(GqlWorkItem{id:r.get(0),board_id,group_id:r.get(1),name:r.get(2),revision:i32_revision(r.get(3))?,
+                update_count:r.get(4),parent_item_id:Some(parent_item_id)})).collect::<FieldResult<Vec<_>>>()?;
+            Ok(SubitemPage{items,has_more})
+        })
+    }
+
     fn main_table_window(
         context: &GraphqlContext,
         board_id: Uuid,
+        #[graphql(default = false)] parents_only: bool,
+        #[graphql(default = false)] mine: bool,
+        #[graphql(default = false)] include_inactive_items: bool,
         offset: i32,
         limit: i32,
         search: Option<String>,
@@ -920,27 +1011,34 @@ impl Query {
             context.account.id,
             view_id,
             view_settings,
-            search,
+            if parents_only { "" } else { search },
             &filters,
         )?;
-        let accepted_table = context
-            .hub
-            .table_reads
-            .lock()
-            .map_err(|_| internal())?
-            .read(&mut tx, board, context.account.id, &input)
-            .map_err(table_error)?;
-        let page = accepted_table
-            .window(i64::from(offset), i64::from(limit), item_id)
-            .map_err(table_error)?;
+        let (accepted_table,page,total_matches,view_issues) = if parents_only {
+            if item_id.is_some() || limit>100 {return Err(bad_input());}
+            let (page,count,issues)=boardcraft_board::views::parent_item_page(
+                &mut tx,board,context.account.id,&input,mine,include_inactive_items,search,None,
+                i64::from(offset),i64::from(limit)).map_err(table_error)?;
+            (None,page,Some(count),issues)
+        } else {
+            if mine || include_inactive_items {return Err(bad_input());}
+            let table=context.hub.table_reads.lock().map_err(|_| internal())?
+                .read(&mut tx, board, context.account.id, &input).map_err(table_error)?;
+            let page=table.window(i64::from(offset),i64::from(limit),item_id).map_err(table_error)?;
+            (Some(table),page,None,Vec::new())
+        };
         let board_revision = page.board_revision;
         let view_revision = page.view_revision;
         let offset = page.offset;
         let items = page.items;
         let search_revision = Some(page.search_revision);
         let ids: Vec<_> = items.iter().map(|item| item.id).collect();
-        let hidden_column_ids = accepted_table.hidden_column_ids();
-        let projection = store::read_visible_column_window(&mut tx, board, &ids, hidden_column_ids)
+        let hidden_column_ids = accepted_table.as_ref().map_or(&[][..],|t|t.hidden_column_ids());
+        let projection = if include_inactive_items {
+            store::read_inactive_column_window(&mut tx,board,&ids)
+        } else {
+            store::read_visible_column_window(&mut tx, board, &ids, hidden_column_ids)
+        }
             .map_err(|error| status_error(column_cells::error(error)))?;
         // The compatibility Status table names the first active Status column,
         // ordered exactly like the store's status reader. Hiding it must not
@@ -970,12 +1068,14 @@ impl Query {
             None
         };
         tx.commit().map_err(|_| internal())?;
+        if let Some(accepted_table)=accepted_table {
         context
             .hub
             .table_reads
             .lock()
             .map_err(|_| internal())?
             .accept(accepted_table);
+        }
         let items = items
             .into_iter()
             .map(|item| {
@@ -990,6 +1090,7 @@ impl Query {
             })
             .collect::<FieldResult<_>>()?;
         Ok(GqlMainTableWindow {
+            total_matches,view_issues,
             offset: i32::try_from(offset).map_err(|_| internal())?,
             board_revision: i32_revision(board_revision)?,
             view_revision: i32_revision(view_revision)?,
@@ -1897,6 +1998,15 @@ struct Mutation;
 
 #[graphql_object(context = GraphqlContext)]
 impl Mutation {
+    fn add_board_owner(context:&GraphqlContext,current_owner_id:Option<String>,recipient_id:String,selection:Vec<accounts::BoardOwnershipSelectionInput>)->FieldResult<accounts::BoardOwnershipResult>{
+        accounts::ownership(context,current_owner_id,recipient_id,None,Some(selection)).map(|r|r.1)
+    }
+    fn save_account_user_defaults(context:&GraphqlContext,expected_revision:i32,landing_page:accounts::LandingPage,inbox:accounts::InboxDefaultsInput)->FieldResult<accounts::AccountUserDefaults>{
+        accounts::defaults(context,true,Some((expected_revision,landing_page,inbox)))
+    }
+    fn save_account_display_name(context:&GraphqlContext,display_name:String,expected_revision:i32)->FieldResult<accounts::AccountName>{
+        accounts::name(context,Some((expected_revision,display_name)))
+    }
     fn set_admin_board_archived(context:&GraphqlContext,board_id:Uuid,expected_revision:i32,archived:bool)->FieldResult<i32>{
         accounts::set_archived(context,board_id,expected_revision,archived)
     }

@@ -29,6 +29,47 @@ impl WorkspaceTransport for Services {
                 current: Uuid::from_u128(601),
                 ..Default::default()
             };
+            if request.query.ownership {
+                let source = OwnershipAccount {
+                    id: Uuid::from_u128(601),
+                    username: "Source".into(),
+                    disabled: true,
+                };
+                let recipient = OwnershipAccount {
+                    id: Uuid::from_u128(602),
+                    username: "Recipient".into(),
+                    disabled: false,
+                };
+                let mut data = OwnershipPage::default();
+                match request.action {
+                    Some(DirectoryAction::Ownership(OwnershipAction::Preview {
+                        current_owner_id,
+                        recipient_id,
+                        after,
+                    })) => {
+                        assert_eq!(current_owner_id, Some(source.id));
+                        assert_eq!(recipient_id, recipient.id);
+                        assert_eq!(after, None);
+                        data.boards = vec![OwnershipBoard {
+                            board_id: Uuid::from_u128(603),
+                            revision: 12,
+                            name: None,
+                        }];
+                    }
+                    Some(DirectoryAction::Ownership(OwnershipAction::Add {
+                        selection, ..
+                    })) => {
+                        assert_eq!(selection, vec![(Uuid::from_u128(603), 12)]);
+                        data.result = Some((0, 1));
+                    }
+                    _ => {
+                        data.sources = vec![source];
+                        data.recipients = vec![recipient];
+                    }
+                }
+                page.ownership = Some(data);
+                return Ok(page);
+            }
             match request.action {
                 Some(DirectoryAction::SaveUser { username, .. }) if username.trim().is_empty() => {
                     page.error = Some("Enter a username".into())
@@ -5752,4 +5793,75 @@ fn workspace_creation_validates_retries_and_recovery_selects_the_restored_worksp
             Some(Uuid::from_u128(1))
         );
     });
+}
+
+#[gpui_kit::test]
+fn ownership_preview_hides_names_and_reports_skips(cx: &mut TestAppContext) {
+    let (window, visit) = visit_open(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Desktop,
+        None,
+        Rc::new(Services),
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |v, cx| v.open_users(w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("admin-page-Board ownership", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for picker in ["ownership-current", "ownership-new"] {
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("ownership-preview").disabled(), Some(true));
+            w.click(picker, cx);
+            w.render_frame(cx);
+            w.press("down", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_ne!(w.find("ownership-preview").disabled(), Some(true));
+        w.click("ownership-preview", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let board = format!("ownership-board-{}", Uuid::from_u128(603));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find(board.clone()).label(),
+            Some("Restricted board · 00000000")
+        );
+        assert_eq!(
+            w.find("ownership-add").label(),
+            Some("Add owner to 1 board")
+        );
+        w.click(board.clone(), cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("ownership-add").disabled(), Some(true));
+        w.click(board.clone(), cx);
+        w.render_frame(cx);
+        w.click("ownership-add", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find(board).is_none());
+        assert_eq!(
+            w.find("ownership-result").label(),
+            Some("0 changed · 1 skipped. Preview again for remaining eligible boards.")
+        );
+    })
+    .unwrap();
 }

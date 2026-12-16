@@ -942,8 +942,12 @@ impl<'a> Query<'a> {
         settings: &ViewSettings,
         include_subitems: bool,
     ) -> String {
+        self.item_predicate(board,settings,include_subitems,false)
+    }
+    fn item_predicate(&mut self,board:BoardId,settings:&ViewSettings,include_subitems:bool,include_inactive:bool)->String {
         let board = self.parameter(board.as_uuid());
-        let mut clauses=vec![format!("i.board_id={board}"),"i.state=0".into(),"EXISTS(SELECT 1 FROM board_groups g WHERE g.board_id=i.board_id AND g.id=i.group_id AND g.active AND NOT g.deleted)".into()];
+        let state=if include_inactive {"TRUE"} else {"i.state=0"};
+        let mut clauses=vec![format!("i.board_id={board}"),state.into(),"EXISTS(SELECT 1 FROM board_groups g WHERE g.board_id=i.board_id AND g.id=i.group_id AND g.active AND NOT g.deleted)".into()];
         clauses.push(if include_subitems {
             "(i.parent_item_id IS NULL OR EXISTS(SELECT 1 FROM board_items parent WHERE parent.board_id=i.board_id AND parent.id=i.parent_item_id AND parent.state=0))".into()
         } else { "i.parent_item_id IS NULL".into() });

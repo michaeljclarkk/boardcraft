@@ -483,3 +483,416 @@ pub(super) fn set_archived(
     )?)?;
     Ok(saved.revision)
 }
+
+#[derive(GraphQLObject)]
+pub(super) struct AccountPermissionGroup {
+    name: String,
+    rows: Vec<AccountPermissionRow>,
+}
+#[derive(GraphQLObject)]
+struct AccountPermissionRow {
+    label: String,
+    detail: String,
+    admin: String,
+    member: String,
+    viewer: String,
+    guest: String,
+}
+pub(super) fn permissions(c: &GraphqlContext) -> FieldResult<Vec<AccountPermissionGroup>> {
+    admin(c)?;
+    Ok(boardcraft_mobile_edit_client::teams::PERMISSION_GROUPS
+        .iter()
+        .map(|&(name, entries)| AccountPermissionGroup {
+            name: name.into(),
+            rows: entries
+                .iter()
+                .map(
+                    |&(label, detail, [admin, member, viewer, guest])| AccountPermissionRow {
+                        label: label.into(),
+                        detail: detail.into(),
+                        admin: admin.into(),
+                        member: member.into(),
+                        viewer: viewer.into(),
+                        guest: guest.into(),
+                    },
+                )
+                .collect(),
+        })
+        .collect())
+}
+
+#[derive(GraphQLObject)]
+pub(super) struct AccountName {
+    display_name: String,
+    revision: i32,
+}
+#[derive(GraphQLObject)]
+pub(super) struct PersonProfile {
+    id: String,
+    name: String,
+    label: Option<String>,
+    avatar_data_url: Option<String>,
+}
+#[derive(Copy, Clone, GraphQLEnum)]
+pub(super) enum LandingPage {
+    Home,
+    MyWork,
+}
+#[derive(GraphQLObject)]
+pub(super) struct AccountUserDefaults {
+    revision: i32,
+    pub(super) landing_page: LandingPage,
+    inbox: InboxDefaults,
+}
+#[derive(GraphQLInputObject)]
+pub(super) struct InboxDefaultsInput {
+    mentions: bool,
+    assignments: bool,
+    replies: bool,
+    reactions: bool,
+    automations: bool,
+    push_enabled: bool,
+}
+#[derive(GraphQLObject)]
+struct InboxDefaults {
+    mentions: bool,
+    assignments: bool,
+    replies: bool,
+    reactions: bool,
+    automations: bool,
+    push_enabled: bool,
+}
+
+fn require_settings_access(
+    c: &GraphqlContext,
+    tx: &mut Transaction<'_>,
+    owner: bool,
+) -> FieldResult<()> {
+    if owner {
+        tx.batch_execute("LOCK TABLE accounts IN SHARE MODE")
+            .map_err(|_| internal())?;
+    }
+    let account = c.actor.resolve(tx).map_err(|s| status_error(s.into()))?;
+    if !matches!(c.actor, access::Actor::Session(_))
+        || (owner && account.role != boardcraft_account::Role::Owner)
+    {
+        return Err(status_error(403u16.into()));
+    }
+    Ok(())
+}
+pub(super) fn defaults(
+    c: &GraphqlContext,
+    owner: bool,
+    save: Option<(i32, LandingPage, InboxDefaultsInput)>,
+) -> FieldResult<AccountUserDefaults> {
+    let mut db = c.db.lock().map_err(|_| internal())?;
+    let mut tx = db.transaction().map_err(|_| internal())?;
+    require_settings_access(c, &mut tx, owner || save.is_some())?;
+    if let Some((revision, page, i)) = save {
+        let my_work = matches!(page, LandingPage::MyWork);
+        let changed=tx.execute("UPDATE account_defaults SET
+          revision=revision+((my_work,mentions,assignments,replies,reactions,automations,push_enabled)
+          IS DISTINCT FROM ($2,$3,$4,$5,$6,$7,$8))::int,
+          my_work=$2,mentions=$3,assignments=$4,replies=$5,reactions=$6,automations=$7,push_enabled=$8
+          WHERE revision=$1",&[&revision,&my_work,&i.mentions,&i.assignments,&i.replies,&i.reactions,&i.automations,&i.push_enabled]).map_err(|_|internal())?;
+        if changed != 1 {
+            return Err(FieldError::new(
+                "Account defaults changed. Reload before saving.",
+                graphql_value!({"code":"CONFLICT","http":409}),
+            ));
+        }
+    }
+    let r=tx.query_one("SELECT revision,my_work,mentions,assignments,replies,reactions,automations,push_enabled FROM account_defaults",&[]).map_err(|_|internal())?;
+    tx.commit().map_err(|_| internal())?;
+    Ok(AccountUserDefaults {
+        revision: r.get(0),
+        landing_page: if r.get(1) {
+            LandingPage::MyWork
+        } else {
+            LandingPage::Home
+        },
+        inbox: InboxDefaults {
+            mentions: r.get(2),
+            assignments: r.get(3),
+            replies: r.get(4),
+            reactions: r.get(5),
+            automations: r.get(6),
+            push_enabled: r.get(7),
+        },
+    })
+}
+pub(super) fn name(c: &GraphqlContext, save: Option<(i32, String)>) -> FieldResult<AccountName> {
+    let mut db = c.db.lock().map_err(|_| internal())?;
+    let mut tx = db.transaction().map_err(|_| internal())?;
+    require_settings_access(c, &mut tx, save.is_some())?;
+    if let Some((revision, raw)) = save {
+        let name = raw.trim();
+        if name.is_empty()
+            || name.encode_utf16().count() > 100
+            || name.chars().any(char::is_control)
+        {
+            return Err(FieldError::new(
+                "Enter an account name of 1–100 characters on one line.",
+                graphql_value!({"code":"VALIDATION","http":422}),
+            ));
+        }
+        if tx.execute("UPDATE account_defaults SET display_name=$2,name_revision=name_revision+(display_name<>$2)::int WHERE name_revision=$1",&[&revision,&name]).map_err(|_|internal())?!=1{
+            return Err(FieldError::new("Account name changed. Reload before saving.",graphql_value!({"code":"CONFLICT","http":409})))
+        }
+    }
+    let r = tx
+        .query_one(
+            "SELECT display_name,name_revision FROM account_defaults",
+            &[],
+        )
+        .map_err(|_| internal())?;
+    tx.commit().map_err(|_| internal())?;
+    Ok(AccountName {
+        display_name: r.get(0),
+        revision: r.get(1),
+    })
+}
+
+pub(super) fn person(c: &GraphqlContext, id: String) -> FieldResult<Option<PersonProfile>> {
+    let Ok(key) = Uuid::parse_str(&id) else {
+        return Ok(None);
+    };
+    let mut db = c.db.lock().map_err(|_| internal())?;
+    let r=db.query_opt("SELECT a.username,NULLIF(p.title,''),p.avatar_data_url FROM accounts a LEFT JOIN personal_profiles p ON p.account_id=a.id WHERE a.id=$1",&[&key]).map_err(|_|internal())?;
+    Ok(r.map(|r| PersonProfile {
+        id,
+        name: r.get(0),
+        label: r.get(1),
+        avatar_data_url: r.get(2),
+    }))
+}
+
+#[derive(GraphQLObject)]
+pub(super) struct BoardOwnershipAccount {
+    id: String,
+    username: String,
+    disabled: bool,
+}
+#[derive(GraphQLObject)]
+struct BoardOwnershipCandidate {
+    board_id: Uuid,
+    name: Option<String>,
+    revision: i32,
+}
+#[derive(GraphQLInputObject)]
+pub(super) struct BoardOwnershipSelectionInput {
+    board_id: Uuid,
+    expected_revision: i32,
+}
+#[derive(GraphQLObject)]
+pub(super) struct BoardOwnershipPreview {
+    boards: Vec<BoardOwnershipCandidate>,
+    has_more: bool,
+}
+#[derive(GraphQLObject)]
+pub(super) struct BoardOwnershipResult {
+    changed: i32,
+    skipped: i32,
+}
+
+pub(super) fn owners(
+    c: &GraphqlContext,
+    recipients: bool,
+    search: Option<String>,
+) -> FieldResult<Vec<BoardOwnershipAccount>> {
+    admin(c)?;
+    let mut db = c.db.lock().map_err(|_| internal())?;
+    owner_choices(&mut *db, recipients, search)
+}
+fn owner_choices(
+    db: &mut impl postgres::GenericClient,
+    recipients: bool,
+    search: Option<String>,
+) -> FieldResult<Vec<BoardOwnershipAccount>> {
+    let rows=db.query("SELECT id,username,NOT active FROM accounts a
+        WHERE CASE WHEN $1 THEN active AND password_verifier IS NOT NULL AND role IN ('owner','member')
+        ELSE EXISTS(SELECT FROM board_owners WHERE account_id=a.id) END
+        AND strpos(lower(username),lower($2))>0 ORDER BY lower(username),id LIMIT 50",
+        &[&recipients,&search.unwrap_or_default().trim()]).map_err(|_|internal())?;
+    Ok(rows
+        .iter()
+        .map(|r| BoardOwnershipAccount {
+            id: r.get::<_, Uuid>(0).to_string(),
+            username: r.get(1),
+            disabled: r.get(2),
+        })
+        .collect())
+}
+pub(super) fn ownership(
+    c: &GraphqlContext,
+    source: Option<String>,
+    recipient: String,
+    after: Option<Uuid>,
+    selection: Option<Vec<BoardOwnershipSelectionInput>>,
+) -> FieldResult<(BoardOwnershipPreview, BoardOwnershipResult)> {
+    admin(c)?;
+    let invalid = || {
+        FieldError::new(
+            "Choose distinct accounts and an enabled Admin or Member with sign-in set up.",
+            graphql_value!({"code":"VALIDATION","http":422}),
+        )
+    };
+    let recipient = Uuid::parse_str(&recipient).map_err(|_| invalid())?;
+    let source = source
+        .map(|s| Uuid::parse_str(&s))
+        .transpose()
+        .map_err(|_| invalid())?;
+    let mut db = c.db.lock().map_err(|_| internal())?;
+    let mut tx = db.transaction().map_err(|_| internal())?;
+    require_settings_access(c, &mut tx, true)?;
+    let result = ownership_in(&mut tx, source, recipient, after, selection)?;
+    tx.commit().map_err(|_| internal())?;
+    Ok(result)
+}
+fn ownership_in(
+    tx: &mut Transaction<'_>,
+    source: Option<Uuid>,
+    recipient: Uuid,
+    after: Option<Uuid>,
+    selection: Option<Vec<BoardOwnershipSelectionInput>>,
+) -> FieldResult<(BoardOwnershipPreview, BoardOwnershipResult)> {
+    let invalid = || {
+        FieldError::new(
+            "Choose distinct accounts and an enabled Admin or Member with sign-in set up.",
+            graphql_value!({"code":"VALIDATION","http":422}),
+        )
+    };
+    if source==Some(recipient) || tx.query_opt("SELECT FROM accounts WHERE id=$1 AND active AND password_verifier IS NOT NULL AND role IN ('owner','member')",&[&recipient]).map_err(|_|internal())?.is_none(){return Err(invalid())}
+    let mut ids = None;
+    let mut revisions = HashMap::new();
+    if let Some(items) = selection {
+        let n = items.len();
+        revisions.extend(items.into_iter().map(|s| (s.board_id, s.expected_revision)));
+        if !(1..=50).contains(&n) || revisions.len() != n {
+            return Err(FieldError::new(
+                "Select up to 50 distinct previewed boards.",
+                graphql_value!({"code":"VALIDATION","http":422}),
+            ));
+        }
+        let keys = revisions.keys().copied().collect::<Vec<_>>();
+        tx.query("SELECT FROM boards r JOIN board_policies b ON b.board_id=r.id WHERE r.id=ANY($1) ORDER BY r.id FOR UPDATE OF r,b",&[&keys]).map_err(|_|internal())?;
+        tx.query("SELECT FROM workspaces WHERE id IN (SELECT workspace_id FROM board_policies WHERE board_id=ANY($1)) ORDER BY id FOR SHARE",&[&keys]).map_err(|_|internal())?;
+        ids = Some(keys);
+    }
+    let rows=tx.query(&format!("SELECT b.board_id,CASE WHEN b.kind='main' AND w.is_open THEN b.name END,r.revision
+        FROM board_policies b JOIN workspaces w ON w.id=b.workspace_id JOIN boards r ON r.id=b.board_id
+        WHERE {} AND {} AND ($3::uuid IS NULL OR b.board_id>$3)
+        AND ($4::uuid[] IS NULL OR b.board_id=ANY($4))
+        AND NOT EXISTS(SELECT FROM board_owners WHERE board_id=b.board_id AND account_id=$1)
+        AND CASE WHEN $2::uuid IS NOT NULL THEN EXISTS(SELECT FROM board_owners WHERE board_id=b.board_id AND account_id=$2)
+        ELSE NOT EXISTS(SELECT FROM board_owners o JOIN accounts a ON a.id=o.account_id WHERE o.board_id=b.board_id
+        AND a.active AND a.password_verifier IS NOT NULL AND a.role IN ('owner','member')) END
+        ORDER BY b.board_id LIMIT 51",access::workspace_visible(""),access::board_visible("")),&[&recipient,&source,&after,&ids]).map_err(|_|internal())?;
+    let has_more = rows.len() > 50;
+    let mut boards = Vec::new();
+    let mut changed = 0;
+    for r in rows.iter().take(50) {
+        let board_id = r.get(0);
+        let revision = i32_revision(r.get(2))?;
+        if revisions.get(&board_id) == Some(&revision) {
+            changed+=tx.execute("INSERT INTO board_owners(board_id,account_id) VALUES($1,$2) ON CONFLICT DO NOTHING",&[&board_id,&recipient]).map_err(|_|internal())? as i32;
+        }
+        boards.push(BoardOwnershipCandidate {
+            board_id,
+            name: r.get(1),
+            revision,
+        });
+    }
+
+    Ok((
+        BoardOwnershipPreview { boards, has_more },
+        BoardOwnershipResult {
+            changed,
+            skipped: revisions.len() as i32 - changed,
+        },
+    ))
+}
+
+pub(crate) fn ownership_directory(
+    tx: &mut Transaction<'_>,
+    action: Option<boardcraft_mobile_edit_client::teams::OwnershipAction>,
+) -> crate::teams::Result<boardcraft_mobile_edit_client::teams::OwnershipPage> {
+    use crate::teams::Failure;
+    use boardcraft_mobile_edit_client::teams::{
+        OwnershipAccount, OwnershipAction::*, OwnershipBoard, OwnershipPage,
+    };
+    let mut page = OwnershipPage::default();
+    let selection_error = |error: FieldError| {
+        if error.message().starts_with("Choose") || error.message().starts_with("Select") {
+            Failure::Message(
+                "Check the selection and choose an enabled Admin or Member with sign-in set up.",
+            )
+        } else {
+            Failure::Database
+        }
+    };
+    let mut choices = |recipients, search| -> crate::teams::Result<Vec<OwnershipAccount>> {
+        owner_choices(tx, recipients, search)
+            .map_err(|_| Failure::Database)?
+            .into_iter()
+            .map(|r| {
+                Ok(OwnershipAccount {
+                    id: r.id.parse().map_err(|_| Failure::Database)?,
+                    username: r.username,
+                    disabled: r.disabled,
+                })
+            })
+            .collect()
+    };
+    match action {
+        None => {
+            page.sources = choices(false, None)?;
+            page.recipients = choices(true, None)?;
+        }
+        Some(Choices { recipients, search }) => {
+            let rows = choices(recipients, Some(search))?;
+            if recipients {
+                page.recipients = rows
+            } else {
+                page.sources = rows
+            }
+        }
+        Some(Preview {
+            current_owner_id,
+            recipient_id,
+            after,
+        }) => {
+            let (preview, _) = ownership_in(tx, current_owner_id, recipient_id, after, None)
+                .map_err(selection_error)?;
+            page.has_more = preview.has_more;
+            page.boards = preview
+                .boards
+                .into_iter()
+                .map(|b| OwnershipBoard {
+                    board_id: b.board_id,
+                    name: b.name,
+                    revision: b.revision,
+                })
+                .collect();
+        }
+        Some(Add {
+            current_owner_id,
+            recipient_id,
+            selection,
+        }) => {
+            let items = selection
+                .into_iter()
+                .map(
+                    |(board_id, expected_revision)| BoardOwnershipSelectionInput {
+                        board_id,
+                        expected_revision,
+                    },
+                )
+                .collect();
+            let (_, result) = ownership_in(tx, current_owner_id, recipient_id, None, Some(items))
+                .map_err(selection_error)?;
+            page.result = Some((result.changed, result.skipped));
+        }
+    }
+    Ok(page)
+}

@@ -917,7 +917,12 @@ pub fn read_search_columns(
     read_column_table(db, board, ColumnRows::Search(item_ids))
 }
 
+pub fn read_inactive_column_window(db:&mut impl GenericClient,board:BoardId,ids:&[Uuid])->Result<ColumnTable,ColumnError>{
+    read_column_table(db,board,ColumnRows::WithInactive(ids))
+}
+
 enum ColumnRows<'a> {
+    WithInactive(&'a [Uuid]),
     All,
     Structure,
     Window(&'a [Uuid]),
@@ -959,6 +964,7 @@ fn read_column_table(
         .filter(|column| !hidden_ids.contains(&column.id))
         .collect();
     let (row_scope, item_ids, link_limit) = match rows {
+        ColumnRows::WithInactive(ids) => ("i.id=ANY($2) AND g.active",Some(ids),5),
         ColumnRows::Search(ids) => (
             "i.id=ANY($2) AND i.state IN (0,1) AND NOT g.deleted",
             Some(ids),

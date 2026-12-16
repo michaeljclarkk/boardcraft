@@ -64,6 +64,10 @@ pub(super) fn search_input(input: &Value) -> Result<String, String> {
     }
     Ok(data.to_string())
 }
+fn role_name(role:&str)->&str{
+    match role{"member"=>"Member","owner"=>"Owner","viewer"=>"Viewer","guest"=>"Guest",other=>other}
+}
+
 fn cell(c: &Value) -> Value {
     let value = &c["value"]["value"];
     let mut out = json!({"columnId":c["columnId"]});
@@ -160,6 +164,9 @@ pub(super) fn shape(
         );
     }
     if name == "get_user_context" {
+        if let Some(role)=data["navigation"]["me"]["role"].as_str(){
+            data["navigation"]["me"]["role"]=json!(role_name(role));
+        }
         return Ok(data);
     }
     let id = Uuid::parse_str(args["boardId"].as_str().unwrap_or_default()).map_err(|_| MISSING)?;
@@ -203,8 +210,23 @@ pub(super) fn shape(
                 .sum::<i64>()
         );
         board["viewIssues"] = board["issues"].take();
-        let people=access::connection_people(&mut tx,b).map_err(|_|MISSING)?;
-        board["people"]=json!(people.into_iter().map(|p|json!({"id":p.id,"name":p.username,"role":p.role,"canAssign":matches!(p.role.as_str(),"owner"|"member"),"canMention":p.role!="guest"})).collect::<Vec<_>>());
+        let guest=a.role==boardcraft_account::Role::Guest;
+        let mut people=Vec::new();
+        for r in tx.query("SELECT a.id,a.username,a.role FROM accounts a
+            WHERE active AND (NOT $2 OR a.id=$3 OR EXISTS(SELECT FROM board_policies b WHERE b.board_id=$1 AND b.creator_id=a.id)
+            OR EXISTS(SELECT FROM board_subscribers s WHERE s.board_id=$1 AND s.account_id=a.id))
+            ORDER BY lower(a.username),a.id",&[&id,&guest,&a.id]).map_err(|_|MISSING)?{
+            let role=role_name(r.get(2));
+            people.push(json!({"id":r.get::<_,Uuid>(0),"name":r.get::<_,String>(1),"role":role,
+                "canAssign":matches!(role,"Owner"|"Member"),"canMention":true}));
+        }
+        if !guest {
+            for p in boardcraft_board::views::view_principals(&mut tx,b,a.id,&[]).map_err(|_|MISSING)?.into_iter().filter(|p|p.kind=="Team"){
+                let name=if p.eligible {p.name} else {format!("{} (deleted team)",p.name)};
+                people.push(json!({"id":p.id,"name":name,"role":"Team","canAssign":p.eligible,"canMention":p.eligible}));
+            }
+        }
+        board["people"]=Value::Array(people);
         return Ok(json!({"board":board}));
     }
     let mut extra = json!({});
@@ -243,13 +265,8 @@ pub(super) fn shape(
             json!({"item":{"item":items.first().ok_or(MISSING)?,"posts":posts,"files":data["itemFiles"]["files"],"hasMorePosts":data["itemConversation"]["hasMore"],"hasMoreFiles":data["itemFiles"]["hasMore"]}}),
         );
     }
-    let count = data["board"]["groups"]
-        .as_array()
-        .ok_or(MISSING)?
-        .iter()
-        .filter_map(|g| g["itemCount"].as_u64())
-        .sum::<u64>();
+    let count = data["mainTableWindow"]["totalMatches"].as_u64().ok_or(MISSING)?;
     Ok(
-        json!({"board":{"board":data["board"]["board"],"items":items,"totalMatches":count,"hasMore":args["offset"].as_u64().unwrap_or(0)+(items.len() as u64) < count,"viewIssues":data["board"]["issues"]}}),
+        json!({"board":{"board":data["board"]["board"],"items":items,"totalMatches":count,"hasMore":args["offset"].as_u64().unwrap_or(0)+(items.len() as u64) < count,"viewIssues":data["mainTableWindow"]["viewIssues"]}}),
     )
 }

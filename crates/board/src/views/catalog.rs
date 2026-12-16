@@ -556,7 +556,7 @@ fn ensure_defaults(db: &mut Transaction<'_>, board: BoardId, actor: Uuid) -> Res
     Ok(())
 }
 
-fn preset_identity(board: Uuid, name: &str) -> Uuid {
+pub(super) fn preset_identity(board: Uuid, name: &str) -> Uuid {
     let digest = Sha256::digest(format!("{}:{name}", board.simple()).as_bytes());
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&digest[..16]);

@@ -62,6 +62,7 @@ pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
     tx.batch_execute(include_str!("../migrations/0020_legacy_approval.sql"))?;
     tx.batch_execute(include_str!("../migrations/0021_workspace_archive.sql"))?;
     tx.batch_execute(include_str!("../migrations/0022_team_dates.sql"))?;
+    tx.batch_execute(include_str!("../migrations/0023_account_defaults.sql"))?;
     tx.commit()
 }
 
@@ -418,4 +419,11 @@ pub(super) fn connection_people(
             teams: Vec::new(),
         })
         .collect())
+}
+
+pub(super) fn founding_owner(tx:&mut Transaction<'_>, board:uuid::Uuid, actor:uuid::Uuid)->Result<(),postgres::Error> {
+    tx.execute("INSERT INTO board_owners(board_id,account_id)
+                SELECT $1,id FROM accounts WHERE id=$2 AND active AND role='owner'
+                AND password_verifier IS NOT NULL", &[&board,&actor])?;
+    Ok(())
 }

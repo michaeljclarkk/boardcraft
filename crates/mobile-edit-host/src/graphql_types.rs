@@ -1654,6 +1654,8 @@ pub(crate) struct GqlColumnTable {
 #[derive(GraphQLObject)]
 #[graphql(name = "MainTableWindow")]
 pub(crate) struct GqlMainTableWindow {
+    pub total_matches: Option<i32>,
+    pub view_issues: Vec<String>,
     pub offset: i32,
     pub board_revision: i32,
     pub view_revision: i32,
@@ -2362,4 +2364,32 @@ pub(super) struct PostSeenPage {
     pub count: i32,
     pub readers: Vec<PostReader>,
     pub has_more: bool,
+}
+
+#[derive(GraphQLObject)]
+pub(crate) struct ItemSelectionSummary {
+    pub id: Uuid,
+    pub board_id: Uuid,
+    pub group_id: String,
+    pub parent_item_id: Option<Uuid>,
+    pub name: String,
+    pub revision: i32,
+    pub state: GqlResourceState,
+}
+
+#[derive(GraphQLObject)]
+pub(crate) struct SubitemPage {
+    pub items: Vec<GqlWorkItem>,
+    pub has_more: bool,
+}
+
+#[derive(GraphQLObject)]
+pub(crate) struct GroupItemPage {
+    pub board_id: Uuid,
+    pub group_id: String,
+    pub offset: i32,
+    pub items: Vec<GqlWorkItem>,
+    pub has_more: bool,
+    pub total_count: i32,
+    pub view_issues: Vec<String>,
 }

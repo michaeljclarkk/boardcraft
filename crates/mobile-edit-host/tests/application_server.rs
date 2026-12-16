@@ -1770,6 +1770,47 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
         )
     };
     let rpc = |name: &str, arguments: Value| json!({"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":name,"arguments":arguments}});
+    let session=boardcraft_account::sign_in(&schema.config,"owner","password").unwrap();
+    let graph=|token:&str,q:&str|{
+        let response=call(token,"/graphql",json!({"query":q}));
+        serde_json::from_str::<Value>(&response.body).unwrap()
+    };
+    let read="{accountProfile{displayName revision} accountUserDefaults{revision landingPage inbox{mentions}} accountPermissions{name rows{label detail admin member viewer guest}} managedAccountDirectory(offset:0){matchingCount} teams(take:1){totalCount}}";
+    let initial=graph(&session.encoded(),read);
+    assert_eq!(initial["data"]["accountProfile"]["revision"],1,"{initial}");
+    assert_eq!(initial["data"]["accountPermissions"][0]["name"],"Boards");
+    assert!(graph(&key,read)["errors"].is_array());
+    let rename=r#"mutation{saveAccountDisplayName(displayName:"  Testing  ",expectedRevision:1){displayName revision}}"#;
+    assert_eq!(graph(&session.encoded(),rename)["data"]["saveAccountDisplayName"]["displayName"],"Testing");
+    assert!(graph(&session.encoded(),rename)["errors"].is_array());
+    let change="mutation{saveAccountUserDefaults(expectedRevision:1,landingPage:MY_WORK,inbox:{mentions:false,assignments:true,replies:true,reactions:true,automations:false,pushEnabled:true}){landingPage revision}}";
+    let saved=graph(&session.encoded(),change);
+    assert_eq!(saved["data"]["saveAccountUserDefaults"]["revision"],2,"{saved}");
+    assert!(graph(&session.encoded(),change)["errors"].is_array());
+    let member_session=boardcraft_account::sign_in(&schema.config,"member","password").unwrap();
+    assert_eq!(graph(&member_session.encoded(),"{defaultLandingPage}")["data"]["defaultLandingPage"],"MY_WORK");
+    assert!(graph(&member_session.encoded(),read)["errors"].is_array());
+    assert!(graph(&member_session.encoded(),rename)["errors"].is_array());
+    let ownership_page=|client:&EditClient,action:Option<OwnershipAction>|client.directory(DirectoryRequest{
+        query:DirectoryQuery{ownership:true,users:true,..Default::default()},action:action.map(DirectoryAction::Ownership)
+    }).unwrap();
+    assert!(ownership_page(&m,None).error.is_some());
+    assert_eq!(ownership_page(&a,None).ownership.unwrap().recipients.len(),2);
+    let open=ownership_page(&a,Some(OwnershipAction::Preview{current_owner_id:None,recipient_id:owner,after:None}));
+    let first=&open.ownership.as_ref().unwrap().boards[0];
+    assert_eq!(first.board_id,board.as_uuid());
+    assert!(first.name.is_none());
+    let preview=format!(r#"{{boardOwnershipPreview(recipientId:"{owner}"){{boards{{boardId name revision}}}}}}"#);
+    let result=graph(&session.encoded(),&preview);
+    let candidate=&result["data"]["boardOwnershipPreview"]["boards"][0];
+    assert_eq!(candidate["boardId"],board.as_uuid().to_string(),"{result}");
+    assert!(candidate["name"].is_null());
+    let assign=|revision:i64|format!(r#"mutation{{addBoardOwner(recipientId:"{owner}",selection:[{{boardId:"{}",expectedRevision:{revision}}}]){{changed skipped}}}}"#,board.as_uuid());
+    let rev=candidate["revision"].as_i64().unwrap();
+    assert_eq!(graph(&session.encoded(),&assign(rev+1))["data"]["addBoardOwner"]["skipped"],1);
+    assert!(graph(&member_session.encoded(),&assign(rev))["errors"].is_array());
+    assert_eq!(graph(&session.encoded(),&assign(rev))["data"]["addBoardOwner"]["changed"],1);
+    assert_eq!(graph(&session.encoded(),&assign(rev))["data"]["addBoardOwner"]["skipped"],1);
     let context = rpc("get_user_context", json!({}));
     let monday = json!({"query":"{ boards { id name } }"});
     let v2 = |token: &str, query: &str, variables: Value| {
@@ -1786,6 +1827,16 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     let created = v2(&member_key, create, vars.clone());
     let item = &created["data"]["create_item"]["id"];
     assert!(item.as_str().is_some(), "{created}");
+    let source_row=db.query_one("SELECT id,group_id FROM board_items WHERE board_id=$1 AND title='First'",&[&board.as_uuid()]).unwrap();
+    let source_item:Uuid=source_row.get(0);
+    let source_group:String=source_row.get(1);
+    let selected=format!(r#"{{ selectedItems(boardId:"{0}",ids:["{source_item}"]){{name state}} subitems(boardId:"{0}",parentItemId:"{source_item}",offset:0,includeInactive:false){{hasMore}} groupItems(boardId:"{0}",groupId:"{source_group}",offset:0,includeInactiveItems:false,mine:false,includeChildren:true){{items{{id name}} totalCount}} }}"#,board.as_uuid());
+    let selected_result=graph(&member_session.encoded(),&selected);
+    assert_eq!(selected_result["data"]["selectedItems"][0]["name"],"First","{selected_result}");
+    assert_eq!(selected_result["data"]["subitems"]["hasMore"],false,"{selected_result}");
+    assert!(selected_result["data"]["groupItems"]["items"].as_array().unwrap().iter().any(|r|r["name"]=="First"),"{selected_result}");
+    let denied=selected.replace(&board.as_uuid().to_string(),&Uuid::new_v4().to_string());
+    assert!(graph(&member_session.encoded(),&denied)["errors"].is_array());
     let vars = json!({"b":bid,"i":item});
     let single = v2(
         &member_key,
@@ -1842,6 +1893,8 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
         body["result"]["structuredContent"]["data"].clone()
     };
     let bid = board.as_uuid();
+    let actor=named(&member_key,"get_user_context",json!({}));
+    assert_eq!(actor["navigation"]["me"]["role"],"Member");
     let text = Uuid::new_v4();
     db.execute("INSERT INTO board_columns(board_id,id,title,kind,position) VALUES($1,$2,'Notes','text',9)", &[&bid,&text]).unwrap();
     let info = named(&member_key,"get_board_info",json!({"boardId":bid}));
@@ -1859,6 +1912,10 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     let detail = named(&member_key,"get_item",json!({"id":note}));
     assert_eq!(detail["item"]["posts"][0]["id"],json!(post));
     let page = named(&member_key,"get_board_items_page",json!({"boardId":bid}));
+    let mine=named(&member_key,"get_board_items_page",json!({"boardId":bid,"mine":true}));
+    assert_eq!(mine["board"]["totalMatches"],0,"{mine}");
+    let all=named(&member_key,"get_board_items_page",json!({"boardId":bid,"includeInactiveItems":true}));
+    assert!(all["board"]["totalMatches"].as_i64().unwrap()>=page["board"]["totalMatches"].as_i64().unwrap());
     let batch = named(&admin_key,"change_items",json!({"input":{"boardId":bid,"operationId":Uuid::new_v4(),"expectedBoardRevision":page["board"]["board"]["revision"],"items":[{"id":note,"expectedRevision":detail["item"]["item"]["revision"]}],"action":"DUPLICATE","destinationGroupId":group}}));
     assert!(!batch["changeItems"]["itemIds"].as_array().unwrap().is_empty());
     let found = named(&member_key,"search",json!({"input":{"query":"Tuesday shape","types":["ITEM"]}}));
@@ -1903,7 +1960,7 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
         json!({"query":"query { ...hidden } fragment hidden on Query { alias: myWork { __typename } }"}),
     );
     assert_eq!(denied.status, 403);
-    assert!(call(&key, "/mcp", context.clone()).body.contains("guest"));
+    assert_eq!(named(&key,"get_user_context",json!({}))["navigation"]["me"]["role"],"Guest");
     db.execute("UPDATE accounts SET role='viewer' WHERE id=$1", &[&viewer])
         .unwrap();
     let next = keys(&v, Regenerate, 1).key.unwrap().secret.unwrap();

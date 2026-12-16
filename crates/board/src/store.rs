@@ -26,7 +26,7 @@ pub use columns::{
     ProgressWeight, StatusCompletionLabel, TagsValue, TimelineValue, TypedCell, UserDateFormat,
     UserPresentation, UserTimeFormat, VoteValue, change_column_state, create_column, current_cell,
     hydrate_mirror_cells, list_tags, read_column_structure, read_column_window, read_columns,
-    read_mirror_column_choices, read_mirror_connection_boards, read_search_columns,
+    read_mirror_column_choices, read_mirror_connection_boards, read_inactive_column_window, read_search_columns,
     read_user_presentation, read_visible_column_window, reorder_columns, save_cell,
     save_dropdown_options,
 };

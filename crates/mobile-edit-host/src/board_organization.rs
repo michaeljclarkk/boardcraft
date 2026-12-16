@@ -345,6 +345,7 @@ pub(super) fn route(
                 ],
             )
             .map_err(unavailable)?;
+            crate::access::founding_owner(&mut tx,copy.as_uuid(),account.id).map_err(unavailable)?;
             if source.access_type != "main" {
                 tx.execute(
                     "INSERT INTO board_subscribers(board_id,account_id)

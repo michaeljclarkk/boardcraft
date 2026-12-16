@@ -344,6 +344,7 @@ pub enum WorkspaceEvent {
     UsersChanged(bool),
     SessionsChanged(bool),
     PermissionsChanged(bool),
+    OwnershipChanged(bool),
     ApiKeysChanged(bool),
     WorkspaceOpened(Uuid),
     BoardChanged(Option<BoardDestination>),
