@@ -81,7 +81,6 @@ impl Updates {
         self.reaction_hover = None;
         self.reaction_picker = (self.reaction_picker != Some(id)).then_some(id);
         self.reaction_category = None;
-        self.reaction_limit = 60;
         self.reaction_search.update(cx, |input, cx| {
             input.set_value("", window, cx);
             if self.reaction_picker.is_some() {
@@ -153,7 +152,6 @@ impl Updates {
                     .selected(category == self.reaction_category)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.reaction_category = category;
-                        view.reaction_limit = 60;
                         cx.notify();
                     })),
             );
@@ -175,18 +173,6 @@ impl Updates {
                 continue;
             }
             count += 1;
-            if count > self.reaction_limit {
-                grid = grid.child(
-                    Button::new("more-reactions")
-                        .small()
-                        .label("More reactions")
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.reaction_limit += 60;
-                            cx.notify()
-                        })),
-                );
-                break;
-            }
             let selected = post.reactions.iter().any(|r| r.kind == kind && r.selected);
             grid = grid.child(
                 Button::new(SharedString::from(format!("choose-{kind}")))

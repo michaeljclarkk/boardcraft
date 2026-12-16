@@ -624,17 +624,16 @@ impl Render for Scheduled {
                 )
                 .child(content);
             if let Some(file) = post.files.first() {
+                let attachment = file.clone();
                 card = card.child(
-                    div()
-                        .id(SharedString::from(format!("scheduled-attachment-{id}")))
-                        .test_support()
-                        .aria_label(format!("{} {}", file.name, file.id))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(12.))
-                        .text_color(muted)
-                        .child(format!("Attachment: {}", file.name)),
+                    Button::new(SharedString::from(format!("scheduled-attachment-{id}")))
+                        .accessibility_label(format!("Open attachment {} {}", file.name, file.id))
+                        .label(format!("Attachment: {}", file.name))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.updates.update(cx, |_, cx| {
+                                cx.emit(updates::UpdatesEvent::OpenFile(attachment.clone()))
+                            });
+                        })),
                 );
             }
             if let Some(error) = post.error.as_deref().filter(|error| !error.is_empty()) {
@@ -1617,6 +1616,10 @@ mod tests {
             window.render_frame(cx);
             window.click(format!("{key}-input-state"), cx);
             window.input(" edited", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             window.click(format!("{key}-updates-submit"), cx);
         })

@@ -4036,9 +4036,12 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .children(
-                        (chrome && !self.desktop.theme_loading).then(|| self.navigation.clone()),
-                    )
+                    .children((chrome && !self.desktop.theme_loading).then(|| {
+                        self.navigation.update(cx, |nav, cx| {
+                            nav.set_chats_active(matches!(self.page, Page::Chats), cx)
+                        });
+                        self.navigation.clone()
+                    }))
                     .child(if chrome && self.desktop.theme_loading {
                         div()
                             .id("desktop-theme-loading")

@@ -555,7 +555,6 @@ pub(super) struct Updates {
     reaction_leave: Option<Task<()>>,
     reaction_search: Entity<InputState>,
     reaction_category: Option<&'static str>,
-    reaction_limit: usize,
     seen: BTreeMap<Uuid, seen::Receipt>,
     readers: Option<Uuid>,
     link_range: Option<std::ops::Range<usize>>,
@@ -857,8 +856,7 @@ impl Updates {
             cx.new(|cx| InputState::new(window, cx).placeholder("2026-12-20T09:00:00Z"));
         let reaction_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search reactions"));
-        cx.subscribe(&reaction_search, |view, _, _: &InputEvent, cx| {
-            view.reaction_limit = 60;
+        cx.subscribe(&reaction_search, |_, _, _: &InputEvent, cx| {
             cx.notify();
         })
         .detach();
@@ -947,7 +945,6 @@ impl Updates {
             reaction_hover: None,
             reaction_leave: None,
             reaction_category: None,
-            reaction_limit: 60,
             seen: BTreeMap::new(),
             readers: None,
             link_range: None,
@@ -3479,6 +3476,7 @@ impl Updates {
                 if let Some(edit) = self.scheduled_edit.as_mut() {
                     edit.revision = post.revision;
                 }
+                self.conflict = false;
             }
             _ => {
                 self.error = Some(
@@ -3637,7 +3635,11 @@ impl Updates {
                     ),
             );
         }
-        column.into_any_element()
+        // Scheduled renders the composer outside the Updates feed, so it
+        // must mount the same retained text input handler here as well.
+        column
+            .child(self.retained_document_input(cx))
+            .into_any_element()
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -11177,6 +11179,31 @@ mod tests {
             assert_eq!(state.drafts["new"].body, "Two files");
             assert_eq!(state.drafts["new"].attachments.len(), 2);
             assert!(state.drafts["new"].scheduled_at.is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn reaction_catalog_includes_choices_beyond_first_page(cx: &mut TestAppContext) {
+        use boardcraft_mobile_edit_client::REACTIONS;
+        assert!(REACTIONS.len() > 60);
+        let (window, updates) = visit_with_session(cx, Session::unavailable());
+        let id = Uuid::from_u128(REPLY_ROOT);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                let mut page = reply_page_with(Uuid::from_u128(1), Uuid::from_u128(2), 4, 0, 0);
+                page.posts = vec![reply_root(0)];
+                view.page = Some(page);
+                view.reaction_picker = Some(id);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(format!("choose-{}", REACTIONS[60].0))
+                    .is_some()
+            );
+            assert!(window.try_find("more-reactions").is_none());
         })
         .unwrap();
     }

@@ -47,8 +47,6 @@ pub(super) struct Chats {
     refresh: Option<Task<()>>,
     error: Option<&'static str>,
     confirm: Option<Uuid>,
-    share: bool,
-    copied: Option<bool>,
     scroll: ScrollHandle,
 }
 impl Chats {
@@ -82,8 +80,6 @@ impl Chats {
             refresh: None,
             error: None,
             confirm: None,
-            share: false,
-            copied: None,
             scroll: ScrollHandle::new(),
         }
     }
@@ -150,8 +146,6 @@ impl Workspace {
         state.read_revision = state.read_revision.wrapping_add(1);
         state.refresh = None;
         state.confirm = None;
-        state.share = false;
-        state.copied = None;
         state.scroll = ScrollHandle::new();
         if let Some(id) = id {
             let restore = !state.drafts.contains_key(&id);
@@ -264,8 +258,9 @@ impl Workspace {
     }
 
     pub(super) fn dismiss_chat(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.chats.share || self.chats.confirm.is_some() {
-            self.chats.share = false;
+        if w.has_active_dialog(cx) {
+            w.close_dialog(cx);
+        } else if self.chats.confirm.is_some() {
             self.chats.confirm = None;
             cx.notify();
         } else if self.chats.id.is_some() {
@@ -660,6 +655,7 @@ impl Workspace {
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
         let loading = s.read.is_some();
+        let touch = self.presentation.is_touch();
         let mut panel = div()
             .id("workspace-chats")
             .flex()
@@ -667,12 +663,12 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .p_3()
-            .gap_3();
+            .when(touch, |p| p.p_3().gap_3());
         let title = |text: String| {
             div()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_lg()
+                .when(!touch, |t| t.text_size(px(22.)))
                 .truncate()
                 .child(text)
         };
@@ -683,13 +679,17 @@ impl Workspace {
             .justify_between()
             .border_b_1()
             .border_color(border)
-            .pb_2();
+            .when(touch, |h| h.pb_2())
+            .when(!touch, |h| {
+                h.flex_shrink_0().gap_3().px(px(24.)).py(px(20.))
+            });
         let mut list = div()
             .id("chat-log")
             .track_scroll(&s.scroll)
             .overflow_y_scroll()
             .flex_1()
-            .min_h_0();
+            .min_h_0()
+            .when(!touch, |l| l.px(px(24.)).py(px(16.)));
         if let Some(error) = s.error {
             panel = panel.child(
                 div().flex().items_center().gap_2().child(error).child(
@@ -711,7 +711,6 @@ impl Workspace {
             );
         }
         let Some(id) = s.id else {
-            let touch = self.presentation.is_touch();
             let search = Input::new(&s.search).aria_label("Search workspace chats");
             let refresh = Button::new("chat-refresh")
                 .label("Refresh")
@@ -738,14 +737,17 @@ impl Workspace {
                             .child("Workspace chats"),
                     )
             } else {
-                panel
-                    .child(header.child(title("Chats".into())).child(refresh))
+                list = list
                     .child(
                         div()
+                            .mt(px(24.))
+                            .mb_3()
+                            .text_size(px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Workspace group chats"),
                     )
-                    .child(search)
+                    .child(div().w_full().max_w(px(560.)).mb_3().child(search));
+                panel.child(header.child(title("Chats".into())).child(refresh.ghost()))
             };
             if let Some(page) = &s.page {
                 if page.channels.is_empty() {
@@ -785,10 +787,26 @@ impl Workspace {
                             .items_center()
                             .gap_3()
                             .p_3()
+                            .when(!touch, |r| {
+                                r.max_w(px(720.)).py(px(16.)).gap(px(14.)).rounded_md()
+                            })
                             .border_b_1()
                             .border_color(border)
                             .hover(|d| d.bg(cx.theme().secondary))
-                            .child("#")
+                            .child(
+                                div()
+                                    .when(!touch, |icon| {
+                                        icon.flex()
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(40.))
+                                            .rounded(px(10.))
+                                            .bg(cx.theme().secondary)
+                                            .text_color(muted)
+                                    })
+                                    .child("#"),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -854,28 +872,23 @@ impl Workspace {
             )
             .child(
                 Button::new("chat-share")
+                    .ghost()
                     .label("Copy link")
                     .accessibility_label("Copy workspace chat link")
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.chats.share = true;
-                        v.chats.copied = None;
-                        cx.notify();
+                    .disabled(s.detail.is_none())
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        if let Some(detail) = &v.chats.detail {
+                            crate::item::ShareLink::workspace_chat(
+                                v.session.clone(),
+                                id,
+                                detail.channel.name.clone(),
+                                w,
+                                cx,
+                            );
+                        }
                     })),
             );
         panel = panel.child(header);
-        if s.share {
-            panel=panel.child(div().flex().flex_col().gap_2().child(title("Share workspace chat".into()))
-                .child("This conversation is shared with people who can access this workspace in Boardcraft. The link does not grant access.")
-                .child(div().flex().gap_2().child(Button::new("chat-copy").label(match s.copied{Some(true)=>"Copied",Some(false)=>"Retry copy",None=>"Workspace chat"})
-                    .on_click(cx.listener(move|v,_,_,cx|{
-                        let copied=v.session.copy_text_to_clipboard(v.session.workspace_chat_link(id),cx);
-                        cx.spawn(async move|view,cx|{
-                            let ok=copied.await;
-                            _=view.update(cx,|v,cx|if v.chats.id==Some(id){v.chats.copied=Some(ok);cx.notify();});
-                        }).detach();
-                    })))
-                    .child(Button::new("chat-close").label("Close").on_click(cx.listener(|v,_,_,cx|{v.chats.share=false;cx.notify();})))));
-        }
         let Some(d) = &s.detail else {
             return panel.when(loading, |p| p.child("Loading conversation…"));
         };
@@ -927,8 +940,15 @@ impl Workspace {
             list = list.child(
                 div()
                     .py_3()
-                    .border_b_1()
-                    .border_color(border)
+                    .when(touch, |r| r.border_b_1().border_color(border))
+                    .when(!touch, |r| {
+                        r.max_w(px(900.))
+                            .mx_auto()
+                            .mb_4()
+                            .px_4()
+                            .rounded_lg()
+                            .bg(cx.theme().secondary)
+                    })
                     .child(row)
                     .child(if m.deleted_at.is_some() {
                         "Message deleted".to_owned()
@@ -986,7 +1006,12 @@ impl Workspace {
         let long = value.encode_utf16().count() > 10000;
         let pending = draft.pending.is_some();
         let sending = pending && draft.writing.is_some();
-        panel
+        let composer = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .when(!touch, |c| c.max_w(px(900.)).mx_auto())
             .child(
                 div()
                     .capture_key_down(cx.listener(|v, e: &gpui_kit::KeyDownEvent, w, cx| {
@@ -1038,6 +1063,19 @@ impl Workspace {
                             )
                             .on_click(cx.listener(|v, _, w, cx| v.write_chat(None, w, cx))),
                     ),
-            )
+            );
+        panel.child(
+            div()
+                .flex_shrink_0()
+                .when(!touch, |footer| {
+                    footer
+                        .border_t_1()
+                        .border_color(border)
+                        .px(px(24.))
+                        .pt_3()
+                        .pb_4()
+                })
+                .child(composer),
+        )
     }
 }

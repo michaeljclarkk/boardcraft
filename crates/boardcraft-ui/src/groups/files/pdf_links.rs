@@ -13,8 +13,8 @@
 
 use craft_pdf::interpret::TransformExt;
 use craft_pdf::syntax::{
-    object::{Array, Dict, Name, Rect as PdfRect, String as PdfString},
-    page::Page,
+    object::{Array, Dict, MaybeRef, Name, Object, Rect as PdfRect, String as PdfString},
+    page::{Page, Pages},
 };
 use kurbo::{Affine, Point, Rect};
 
@@ -31,13 +31,18 @@ const URI: &str = "URI";
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PdfLink {
     pub rect: Rect,
-    /// Already checked against `craft_pdf::safe_url`: web and mail targets only.
-    pub url: String,
+    pub target: PdfTarget,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum PdfTarget {
+    External(String),
+    Page(usize),
 }
 
 /// Every safe link on one page, in document order. Malformed annotations are
 /// skipped one at a time: a bad rectangle must not hide the rest of the page.
-pub(super) fn extract_pdf_links(page: &Page<'_>) -> Vec<PdfLink> {
+pub(super) fn extract_pdf_links(page: &Page<'_>, pages: &Pages<'_>) -> Vec<PdfLink> {
     let (width, height) = page.render_dimensions();
     if !(width.is_finite() && height.is_finite() && width > 0. && height > 0.) {
         return Vec::new();
@@ -54,36 +59,99 @@ pub(super) fn extract_pdf_links(page: &Page<'_>) -> Vec<PdfLink> {
         let Some(rect) = annot.get::<PdfRect>(RECT) else {
             continue;
         };
-        let Some(url) = link_target(&annot) else {
+        let Some(target) = link_target(&annot, pages) else {
             continue;
         };
-        if !craft_pdf::safe_url(&url) {
-            continue;
-        }
         let Some(rect) = normalize_rect(transform, rect, width, height) else {
             continue;
         };
-        links.push(PdfLink { rect, url });
+        links.push(PdfLink { rect, target });
     }
     links
 }
 
-/// A link's URL from its `/A` action. External links carry `/S /URI`; internal
-/// `/Dest` links and multiple-action arrays are not rendered as links yet.
-fn link_target(annot: &Dict<'_>) -> Option<String> {
-    let action = annot.get::<Dict<'_>>(ACTION)?;
-    if action
-        .get::<Name<'_>>(ACTION_TYPE)
-        .as_ref()
-        .map(Name::as_str)
-        != Some("URI")
-    {
+fn link_target(annot: &Dict<'_>, pages: &Pages<'_>) -> Option<PdfTarget> {
+    let dest = if let Some(action) = annot.get::<Dict<'_>>(ACTION) {
+        match action.get::<Name<'_>>(ACTION_TYPE)?.as_str() {
+            "URI" => {
+                let uri = action.get::<PdfString<'_>>(URI)?;
+                let url = pdf_uri(uri.as_bytes())?;
+                return craft_pdf::safe_url(&url).then_some(PdfTarget::External(url));
+            }
+            "GoTo" => action.get::<Object<'_>>("D")?,
+            _ => return None,
+        }
+    } else {
+        annot.get::<Object<'_>>("Dest")?
+    };
+    let destination = match dest {
+        Object::Array(array) => array,
+        Object::Name(name) => named_destination(pages, name.as_str().as_bytes())?,
+        Object::String(name) => named_destination(pages, name.as_bytes())?,
+        _ => return None,
+    };
+    let mut parts = destination.raw_iter();
+    // A jump back to the page containing this annotation is valid. Resolve
+    // from the document root so it isn't treated as a cyclic child object.
+    let MaybeRef::Ref(reference) = parts.next()? else {
+        return None;
+    };
+    let target = pages.xref().get::<Dict<'_>>(reference.into())?;
+    let MaybeRef::NotRef(Object::Name(kind)) = parts.next()? else {
+        return None;
+    };
+    if !matches!(
+        kind.as_str(),
+        "XYZ" | "Fit" | "FitH" | "FitV" | "FitR" | "FitB" | "FitBH" | "FitBV"
+    ) {
         return None;
     }
-    let uri = action.get::<PdfString<'_>>(URI)?;
-    pdf_uri(uri.as_bytes())
+    pages
+        .iter()
+        // Unencrypted objects may have no object number in their reader
+        // context. Match the actual dictionary slice in this PDF, including
+        // when distinct pages happen to contain byte-identical dictionaries.
+        .position(|page| std::ptr::eq(page.raw().data(), target.data()))
+        .map(PdfTarget::Page)
 }
 
+fn named_destination<'a>(pages: &Pages<'a>, name: &[u8]) -> Option<Array<'a>> {
+    let xref = pages.xref();
+    let catalog = xref.get::<Dict<'_>>(xref.root_id())?;
+    let array = |value| match value {
+        Object::Array(a) => Some(a),
+        Object::Dict(d) => d.get::<Array<'_>>("D"),
+        _ => None,
+    };
+    if let Some(value) = catalog
+        .get::<Dict<'_>>("Dests")
+        .and_then(|d| d.get::<Object<'_>>(name))
+    {
+        return array(value);
+    }
+    let root = catalog.get::<Dict<'_>>("Names")?.get::<Dict<'_>>("Dests")?;
+    // Bound traversal for corrupt name trees with cycles or repeated children.
+    let mut nodes = vec![root];
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..4096 {
+        let node = nodes.pop()?;
+        if !seen.insert(node.data().as_ptr()) {
+            continue;
+        }
+        if let Some(entries) = node.get::<Array<'_>>("Names") {
+            let mut pairs = entries.iter::<Object<'_>>();
+            while let (Some(key), Some(value)) = (pairs.next(), pairs.next()) {
+                if matches!(key, Object::String(key) if key.as_bytes() == name) {
+                    return array(value);
+                }
+            }
+        }
+        if let Some(kids) = node.get::<Array<'_>>("Kids") {
+            nodes.extend(kids.iter::<Dict<'_>>().take(4096 - nodes.len()));
+        }
+    }
+    None
+}
 /// Decode a PDF text string: UTF-16BE with a byte-order mark, UTF-8 with one, or
 /// the single-byte code page URLs are written in. Trimming matches the reference
 /// reader, which ignores whitespace around a target.
@@ -156,7 +224,7 @@ mod tests {
         // A refused scheme, which must never become clickable.
         "6 0 obj << /Type /Annot /Subtype /Link /Rect [30 80 150 120]",
         " /A << /S /URI /URI (javascript:alert\\(1\\)) >> >> endobj\n",
-        // An internal jump: not a URL, so not a link yet.
+        // An internal jump stays in the viewer.
         "7 0 obj << /Type /Annot /Subtype /Link /Rect [30 140 150 180]",
         " /Dest [3 0 R /Fit] >> endobj\n",
         // Not a link annotation at all.
@@ -170,9 +238,13 @@ mod tests {
     fn pdf_links_keep_only_safe_uri_actions_and_normalize_their_rects() {
         let pdf = Pdf::new(PDF_LINKS.to_vec()).expect("fixture parses");
         let pages = pdf.pages();
-        let links = extract_pdf_links(&pages[0]);
-        assert_eq!(links.len(), 1, "only the web link is clickable: {links:?}");
-        assert_eq!(links[0].url, "https://example.com/gpo");
+        let links = extract_pdf_links(&pages[0], pages);
+        assert_eq!(links.len(), 2);
+        assert_eq!(
+            links[0].target,
+            PdfTarget::External("https://example.com/gpo".into())
+        );
+        assert_eq!(links[1].target, PdfTarget::Page(0));
         let rect = links[0].rect;
         assert!((rect.x0 - 0.1).abs() < 0.001, "{rect:?}");
         assert!((rect.x1 - 0.5).abs() < 0.001, "{rect:?}");

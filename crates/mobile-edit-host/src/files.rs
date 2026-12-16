@@ -230,7 +230,29 @@ fn item_route(
             .map_err(|_| 503u16)?
         }
         (Method::Get, Some(file)) if query.is_empty() => {
-            store::read_item_file(&mut tx, board, item, file).map_err(error)?
+            match store::read_item_file(&mut tx, board, item, file) {
+                Ok(bytes) => bytes,
+                Err(store::FileError::Missing) => tx
+                    .query_opt(
+                        "SELECT s.file_content FROM scheduled_updates s
+                         JOIN board_items i ON (i.board_id,i.id)=(s.board_id,s.item_id)
+                         JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
+                         WHERE s.board_id=$1 AND s.item_id=$2 AND s.file_id=$3
+                           AND i.state=0 AND g.active AND s.state IN ('pending','failed')
+                           AND (s.author_id=$4 OR $5::boolean) AND s.file_content IS NOT NULL",
+                        &[
+                            &board.as_uuid(),
+                            &item.as_uuid(),
+                            &file,
+                            &account.id,
+                            &owner,
+                        ],
+                    )
+                    .map_err(|_| 503u16)?
+                    .ok_or(404u16)?
+                    .get(0),
+                Err(err) => return Err(error(err)),
+            }
         }
         (Method::Post, Some(file)) => {
             let (revision, name) = item_upload_query(query)?;

@@ -28,7 +28,7 @@ use std::{ops::Range, sync::Arc};
 mod pdf_links;
 mod pdf_text;
 mod text;
-use pdf_links::{PdfLink, extract_pdf_links};
+use pdf_links::{PdfLink, PdfTarget, extract_pdf_links};
 use pdf_text::{PdfMatch, PdfTextPage, extract_pdf_text, find_pdf_matches, rotate_pdf_rect};
 
 const PAGE_SIZE: u32 = 50;
@@ -942,7 +942,7 @@ fn pdf_page_raster(
     }
     // Link annotations travel with the page's own geometry, so a click target
     // always lands where the picture of that page is drawn.
-    let links = extract_pdf_links(page);
+    let links = extract_pdf_links(page, pages);
     let scale = (target_width / page_width)
         .min(max_height / page_height)
         .min(max_scale)
@@ -1986,6 +1986,61 @@ impl FilesCell {
         .detach();
     }
 
+    fn text_touch_events(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = cx.weak_entity();
+        canvas(
+            |_, _, _| (),
+            move |_, (), w, _| {
+                // GPUI consumes the long press when it selects a word. Read
+                // its result after dispatch, including the final drag range.
+                w.on_mouse_event(move |event: &LongPressEvent, phase, w, cx| {
+                    if !phase.capture()
+                        || !matches!(event.phase, TouchPhase::Started | TouchPhase::Ended)
+                    {
+                        return;
+                    }
+                    let owner = owner.clone();
+                    w.defer(cx, move |w, cx| {
+                        _ = owner.update(cx, |cell, cx| cell.remember_selection(w, cx));
+                    });
+                });
+            },
+        )
+        .absolute()
+        .size(px(1.))
+    }
+
+    fn remember_selection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let text = gpui_kit::base::TextSelection::selected_text(w, cx);
+        self.text_selection = self
+            .preview
+            .as_ref()
+            .filter(|_| !text.is_empty())
+            .map(|preview| (preview.file.id, self.text_raw, text));
+        self.selection_copied = None;
+        cx.notify();
+    }
+
+    fn copy_selection_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let (id, raw, _) = self.text_selection.as_ref()?;
+        if self.preview.as_ref()?.file.id != *id || self.text_raw != *raw {
+            return None;
+        }
+        Some(
+            Button::new("preview-copy-selection")
+                .small()
+                .label(match self.selection_copied {
+                    Some(true) => "Copied",
+                    Some(false) => "Retry copy",
+                    None => "Copy selection",
+                })
+                .on_click(cx.listener(|cell, _, _, cx| {
+                    if let Some((_, _, text)) = &cell.text_selection {
+                        cell.copy_text_selection(text.clone(), cx);
+                    }
+                })),
+        )
+    }
     fn text_body(&self, source: &str, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let notice = self
             .text_preview
@@ -2033,28 +2088,7 @@ impl FilesCell {
                     .items_center()
                     .gap_2()
                     .children(self.text_modes(false, cx))
-                    .when_some(
-                        self.text_selection.as_ref().filter(|(id, raw, _)| {
-                            self.preview.as_ref().is_some_and(|p| p.file.id == *id)
-                                && self.text_raw == *raw
-                        }),
-                        |row, _| {
-                            row.child(
-                                Button::new("preview-copy-selection")
-                                    .small()
-                                    .label(match self.selection_copied {
-                                        Some(true) => "Copied",
-                                        Some(false) => "Retry copy",
-                                        None => "Copy selection",
-                                    })
-                                    .on_click(cx.listener(|cell, _, _, cx| {
-                                        if let Some((_, _, text)) = &cell.text_selection {
-                                            cell.copy_text_selection(text.clone(), cx);
-                                        }
-                                    })),
-                            )
-                        },
-                    ),
+                    .children(self.copy_selection_button(cx)),
             )
             .when(!notice.is_empty(), |body| {
                 body.child(
@@ -2075,17 +2109,11 @@ impl FilesCell {
                     .id("file-text-body-scroll")
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|cell, _, w, cx| {
-                            let text = gpui_kit::base::TextSelection::selected_text(w, cx);
-                            cell.text_selection = cell
-                                .preview
-                                .as_ref()
-                                .filter(|_| !text.is_empty())
-                                .map(|preview| (preview.file.id, cell.text_raw, text));
-                            cell.selection_copied = None;
-                            cx.notify();
-                        }),
+                        cx.listener(|cell, _, w, cx| cell.remember_selection(w, cx)),
                     )
+                    .when(self.presentation.is_touch(), |body| {
+                        body.child(self.text_touch_events(cx))
+                    })
                     .flex_1()
                     .min_h_0()
                     .w_full()
@@ -2131,7 +2159,15 @@ impl FilesCell {
             .px(px(16.))
             .py(px(8.))
             .bg(gpui_kit::rgba(0x000000cc));
-        footer = footer.children(self.text_modes(true, cx));
+        footer = footer.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .justify_center()
+                .children(self.text_modes(true, cx))
+                .children(self.copy_selection_button(cx)),
+        );
         let fallback = if !self.native_fallback.is_empty() {
             self.native_fallback.clone()
         } else if preview.is_some_and(|preview| matches!(preview.state, PreviewState::Text(_))) {
@@ -2148,7 +2184,7 @@ impl FilesCell {
                 .test_support()
                 .aria_label(fallback.clone())
                 .text_size(px(12.))
-                .text_color(cx.theme().muted_foreground)
+                .text_color(gpui_kit::rgb(0xcccccc))
                 .child(fallback),
         );
         footer = footer.child(
@@ -2188,6 +2224,13 @@ impl FilesCell {
         {
             div()
                 .id("column-file-preview-text")
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|cell, _, w, cx| cell.remember_selection(w, cx)),
+                )
+                .when(self.presentation.is_touch(), |body| {
+                    body.child(self.text_touch_events(cx))
+                })
                 .test_support()
                 .size_full()
                 .overflow_x_hidden()
@@ -2278,7 +2321,7 @@ impl FilesCell {
             .pl(visible.left())
             .pr(viewport.width - visible.right())
             .bg(gpui_kit::rgb(0x000000))
-            .text_color(cx.theme().foreground)
+            .text_color(gpui_kit::rgb(0xffffff))
             .child(
                 div()
                     .id("native-file-preview-header")
@@ -2897,6 +2940,15 @@ impl FilesCell {
             .page
             .as_ref()
             .and_then(|page| page.files.iter().find(|file| file.id == id))
+            .or_else(|| {
+                // Staged attachments and files beyond the first gallery page
+                // have their metadata on the post. The byte read still checks
+                // access and current publication state on the server.
+                self.preview
+                    .as_ref()
+                    .filter(|p| self.standalone && p.file.id == id)
+                    .map(|p| &p.file)
+            })
             .cloned()
         else {
             return;
@@ -4195,19 +4247,14 @@ impl FilesCell {
         None
     }
 
-    /// Open a page link through the shell's existing external-URL boundary. The
-    /// target was already checked against `craft-pdf`'s safe-URL policy when the
-    /// annotation was read, so only web and mail links reach a shell. The
-    /// reference viewer opens a PDF link in a new tab, which is also what Ctrl or
-    /// Cmd-click does here: the shortcut is accepted instead of being ignored.
-    fn open_pdf_link(&self, link: &PdfLink, cx: &mut Context<Self>) {
-        self.binding
-            .open_external_url(&link.url, session::ExternalUrlTarget::NewWindow, cx);
-    }
-
     /// Open the pressed link when the gesture ended as a click on it. A press
     /// that moved is a drag (text selection) and opens nothing.
-    fn finish_pdf_link_press(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+    fn finish_pdf_link_press(
+        &mut self,
+        position: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(press) = self.pdf_link_press.take() else {
             return false;
         };
@@ -4218,7 +4265,15 @@ impl FilesCell {
         // A click on a link is not a text selection.
         self.pdf_selection = None;
         self.pdf_drag = None;
-        self.open_pdf_link(&press.link, cx);
+        match press.link.target {
+            PdfTarget::External(url) => {
+                self.binding
+                    .open_external_url(&url, session::ExternalUrlTarget::NewWindow, cx);
+            }
+            PdfTarget::Page(index) => {
+                self.show_pdf_page(index, self.pdf_rotation().unwrap_or_default(), w, cx)
+            }
+        }
         true
     }
 
@@ -4322,11 +4377,11 @@ impl FilesCell {
                                     // link it started on; a drag keeps its
                                     // selection and drops the press.
                                     cell.pdf_drag = None;
-                                    cell.finish_pdf_link_press(event.position, cx);
+                                    cell.finish_pdf_link_press(event.position, w, cx);
                                 }
                                 true
                             }
-                            TouchPhase::Ended => cell.finish_pdf_link_press(event.position, cx),
+                            TouchPhase::Ended => cell.finish_pdf_link_press(event.position, w, cx),
                             TouchPhase::Cancelled => {
                                 cell.pdf_link_press = None;
                                 cell.pdf_drag.take().is_some()
@@ -5594,9 +5649,9 @@ impl FilesCell {
                         }))
                         .on_mouse_up(
                             MouseButton::Left,
-                            cx.listener(|cell, event: &MouseUpEvent, _, cx| {
+                            cx.listener(|cell, event: &MouseUpEvent, w, cx| {
                                 cell.move_pdf_selection(event.position, false, cx);
-                                if !cell.finish_pdf_link_press(event.position, cx) {
+                                if !cell.finish_pdf_link_press(event.position, w, cx) {
                                     cell.pdf_drag = None;
                                 }
                             }),
@@ -7083,6 +7138,8 @@ mod tests {
                 "Name,Note\n",
                 "cut leaves both selection and original content unchanged"
             );
+            w.render_frame(cx);
+            assert!(w.find("preview-copy-selection").visible());
             w.click("native-file-preview-open", cx);
         })
         .unwrap();
@@ -7831,7 +7888,10 @@ mod tests {
     fn files_pdf_links_arrive_with_the_page_geometry() {
         let render = render_pdf_page(PDF_LINK_PAGE, 0, 0, "").unwrap();
         assert_eq!(render.links.len(), 1);
-        assert_eq!(render.links[0].url, "https://example.com/gpo");
+        assert_eq!(
+            render.links[0].target,
+            PdfTarget::External("https://example.com/gpo".into())
+        );
         let rect = render.links[0].rect;
         assert!((rect.x0 - 0.2).abs() < 0.001, "{rect:?}");
         assert!((rect.x1 - 0.8).abs() < 0.001, "{rect:?}");
@@ -7875,6 +7935,44 @@ mod tests {
             })
             .unwrap();
         };
+    }
+
+    #[gpui_kit::test]
+    fn files_pdf_link_named_destination_changes_page(cx: &mut TestAppContext) {
+        let (window, table) = super::super::columns::tests::visit(cx);
+        let document = std::str::from_utf8(PDF_TWO_PAGES)
+            .unwrap()
+            .replace("/Catalog", "/Catalog /Names << /Dests << /Kids [8 0 R] >> >>")
+            .replace("/Contents 5 0 R", "/Contents 5 0 R /Annots [9 0 R]")
+            .replace("trailer", concat!(
+                "8 0 obj << /Names [(next) << /D [4 0 R /XYZ null null null] >>] >> endobj\n",
+                "9 0 obj << /Subtype /Link /Rect [60 30 240 80] /A << /S /GoTo /D (next) >> >> endobj\n",
+                "trailer"
+            ));
+        let bytes = Arc::new(document.into_bytes());
+        let render = render_pdf_page(&bytes, 0, 0, "").unwrap();
+        assert_eq!(render.links[0].target, PdfTarget::Page(1));
+        cx.update_window(window, |_, w, cx| {
+            let mut read = snapshot();
+            read.cells[0].value = CellValue::Files(1);
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+            w.render_frame(cx);
+            w.click(trigger(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        fill_pdf_preview!(window, table, bytes, render, cx);
+        cx.update_window(window, |_, w, cx| {
+            let size = w.find("column-file-preview-pdf-page").bounds().size;
+            w.click_at(
+                "column-file-preview-pdf-page",
+                point(size.width * 0.5, size.height * 0.72),
+                cx,
+            );
+            w.render_frame(cx);
+            assert_eq!(w.find("column-file-pdf-page-number").label(), Some("2 / 2"));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

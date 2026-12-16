@@ -98,6 +98,7 @@ pub(crate) struct Navigation {
     switch_open: bool,
     managing: bool,
     my_work_active: bool,
+    chats_active: bool,
     authenticated: bool,
     can_create_board: bool,
     busy: bool,
@@ -156,6 +157,7 @@ impl Navigation {
             switch_open: false,
             managing: false,
             my_work_active: false,
+            chats_active: false,
             authenticated: false,
             can_create_board: false,
             busy: false,
@@ -237,6 +239,19 @@ impl Navigation {
         cx.notify();
     }
 
+    pub(crate) fn set_chats_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.chats_active != active {
+            self.chats_active = active;
+            self.drawer_open = false;
+            self.transition = None;
+            self.pointer = [false; 2];
+            if self.presentation == Presentation::Peek {
+                self.presentation = Presentation::Collapsed;
+            }
+            cx.notify();
+        }
+    }
+
     pub(crate) fn set_my_work_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if active {
             self.managing = false;
@@ -265,7 +280,7 @@ impl Navigation {
     fn set_pinned(&mut self, pinned: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.transition = None;
         self.pointer = [false; 2];
-        if self.compact {
+        if self.compact || self.chats_active {
             self.drawer_open = pinned;
             if pinned {
                 self.panel_focus.focus(w, cx);
@@ -294,6 +309,7 @@ impl Navigation {
         self.pointer[region] = over;
         if self.busy
             || self.compact
+            || self.chats_active
             || self.drawer_open
             || self.presentation == Presentation::Pinned
             || !hover_enabled()
@@ -375,6 +391,7 @@ impl Navigation {
     }
 
     fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let chats = self.chats_active;
         div()
             .id("main-navigation")
             .role(Role::Navigation)
@@ -390,22 +407,26 @@ impl Navigation {
                 // Track the trigger region on a distinct element, never twice.
                 div()
                     .id("workspace-hover-trigger")
-                    .on_hover(cx.listener(|s, over, w, cx| s.pointer_changed(0, *over, w, cx)))
+                    .when(!chats, |trigger| {
+                        trigger.on_hover(
+                            cx.listener(|s, over, w, cx| s.pointer_changed(0, *over, w, cx)),
+                        )
+                    })
                     .child(
                         Button::new("workspace-navigation-toggle")
                             .ghost()
-                            .selected(true)
+                            .selected(!chats)
                             .w_full()
                             .h_12()
                             .px_0()
                             .accessibility_label("Workspace navigation")
-                            .tooltip(
-                                if !self.compact && self.presentation == Presentation::Pinned {
-                                    "Collapse workspace navigation"
-                                } else {
-                                    "Open workspace navigation"
-                                },
-                            )
+                            .tooltip(if chats {
+                                "Workspace"
+                            } else if !self.compact && self.presentation == Presentation::Pinned {
+                                "Collapse workspace navigation"
+                            } else {
+                                "Open workspace navigation"
+                            })
                             .aria_expanded(self.panel_visible())
                             .track_focus(&self.rail_focus)
                             .disabled(self.busy)
@@ -422,9 +443,9 @@ impl Navigation {
                                     })
                                     .child(div().text_xs().child("Workspace")),
                             )
-                            .on_click(cx.listener(|s, _, w, cx| {
+                            .on_click(cx.listener(move |s, _, w, cx| {
                                 s.set_pinned(
-                                    if s.compact {
+                                    if s.compact || chats {
                                         !s.drawer_open
                                     } else {
                                         s.presentation != Presentation::Pinned
@@ -444,6 +465,7 @@ impl Navigation {
                     .map(|(id, label, icon)| {
                         Button::new(id)
                             .ghost()
+                            .selected(chats && label == "Chats")
                             .w_full()
                             .h_12()
                             .px_0()
@@ -468,7 +490,8 @@ impl Navigation {
     }
 
     fn panel_visible(&self) -> bool {
-        self.drawer_open || (!self.compact && self.presentation != Presentation::Collapsed)
+        self.drawer_open
+            || (!self.chats_active && !self.compact && self.presentation != Presentation::Collapsed)
     }
 
     fn workspace_switcher(&self, disabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1024,7 +1047,8 @@ pub(crate) fn add_content_menu(
 impl Render for Navigation {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let visible = self.panel_visible();
-        let pinned = !self.compact && self.presentation == Presentation::Pinned;
+        let pinned =
+            !self.chats_active && !self.compact && self.presentation == Presentation::Pinned;
         let rail_width = rems(4.5).to_pixels(w.rem_size());
         let width = rems(17.5)
             .to_pixels(w.rem_size())

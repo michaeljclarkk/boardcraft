@@ -10004,6 +10004,7 @@ fn scheduled_attachment_survives_edit_retry_and_publishes_real_file() {
     };
     let f = Fixture::with_titles(["Attached", "Other"]);
     let owner = f.seed_account("attached-owner", "password", Role::Owner);
+    f.seed_account("attached-reader", "password", Role::Member);
     f.set_creator(owner);
     let mut db = f.connect();
     let workspace = Uuid::new_v4();
@@ -10021,6 +10022,8 @@ fn scheduled_attachment_survives_edit_retry_and_publishes_real_file() {
         Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
     let token = sign_in(&f.schema.config, "attached-owner", "password").unwrap();
     let client = EditClient::with_bearer(native.port, token.encoded()).unwrap();
+    let reader_token = sign_in(&f.schema.config, "attached-reader", "password").unwrap();
+    let reader = EditClient::with_bearer(native.port, reader_token.encoded()).unwrap();
     let future = |db: &mut postgres::Client, minutes: i32| -> String {
         db.query_one(
             "SELECT to_char((clock_timestamp() + ($1::int * interval '1 minute'))
@@ -10067,6 +10070,13 @@ fn scheduled_attachment_survives_edit_retry_and_publishes_real_file() {
     assert_eq!(first.files[0].content_type, "image/png");
     assert_eq!(first.files[0].owner_id, owner);
     assert_eq!(first.files[0].post_id, Some(first.id));
+    assert_eq!(
+        client.read_item_file(f.board, FIRST, photo_id).unwrap(),
+        photo_bytes
+    );
+    assert!(client.read_item_file(f.board, SECOND, photo_id).is_err());
+    reader.read_item_files(f.board, FIRST, 0).unwrap();
+    assert!(reader.read_item_file(f.board, FIRST, photo_id).is_err());
     let marker = format!("data-reference-attachment=\"{photo_id}\"");
     assert!(first.html.contains(&marker));
     assert!(first.body_source.contains(&marker));
@@ -10145,6 +10155,10 @@ fn scheduled_attachment_survives_edit_retry_and_publishes_real_file() {
     assert_eq!(item_revision(&mut db), 4);
     assert_eq!(published.files.len(), 1);
     assert_eq!(published.files[0].id, photo_id);
+    assert_eq!(
+        reader.read_item_file(f.board, FIRST, photo_id).unwrap(),
+        photo_bytes
+    );
     assert_eq!(
         client.read_item_file(f.board, FIRST, photo_id).unwrap(),
         photo_bytes,
@@ -10281,10 +10295,21 @@ fn scheduled_attachment_survives_edit_retry_and_publishes_real_file() {
         )
         .unwrap();
     assert_eq!(item_revision(&mut db), 8);
+    assert_eq!(
+        client
+            .read_item_file(f.board, FIRST, cancelled_file)
+            .unwrap(),
+        b"cancel me"
+    );
     let cancelled = client
         .cancel_scheduled_post(f.board, FIRST, third.id, third.revision)
         .unwrap();
     assert_eq!(cancelled.state, ScheduledPostState::Cancelled);
+    assert!(
+        client
+            .read_item_file(f.board, FIRST, cancelled_file)
+            .is_err()
+    );
     assert_eq!(item_revision(&mut db), 9);
     let content_cleared: bool = db
         .query_one(
@@ -10490,7 +10515,20 @@ fn scheduled_publish_reuses_conversation_side_effects_and_current_mentions() {
         scheduled_html.contains("@effects-peer-renamed"),
         "historical source is re-rendered with the current mention name: {scheduled_html}"
     );
-    assert_eq!(scheduled_html, normal_root_post.html.as_deref().unwrap());
+    // The two items own distinct file records. Require each rendered link to
+    // point at its own file before comparing the rest of the markup verbatim.
+    let normalized = |html: &str, file: Uuid| {
+        let marker = format!("data-reference-attachment=\"{file}\"");
+        assert_eq!(html.matches(&marker).count(), 1, "{html}");
+        html.replace(&marker, "data-reference-attachment=\"file\"")
+    };
+    assert_eq!(
+        normalized(scheduled_html, root_attachment),
+        normalized(
+            normal_root_post.html.as_deref().unwrap(),
+            normal_root_attachment
+        )
+    );
 
     let peer_token = sign_in(&f.schema.config, "effects-peer-renamed", "password").unwrap();
     let peer_client = EditClient::with_bearer(native.port, peer_token.encoded()).unwrap();
@@ -10549,7 +10587,14 @@ fn scheduled_publish_reuses_conversation_side_effects_and_current_mentions() {
         .find(|post| post.id == normal_reply_id)
         .unwrap();
     assert_eq!(
-        scheduled_reply_post.html, normal_reply_post.html,
+        normalized(
+            scheduled_reply_post.html.as_deref().unwrap(),
+            reply_attachment
+        ),
+        normalized(
+            normal_reply_post.html.as_deref().unwrap(),
+            normal_reply_attachment
+        ),
         "scheduled replies render like normally saved replies"
     );
 
