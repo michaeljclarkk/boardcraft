@@ -4,7 +4,7 @@
 
 ## Delivery order (owner direction, 2026-11-28)
 
-Ship one shared vertical journey at a time. Keep Windows, browser and Android running concurrently against the same fixture; mobile conditions belong in the shared UI. Do not start the next until the current journey is demoable with the internal tool open beside it.
+Ship one shared vertical journey at a time. Keep Windows, browser and Android running concurrently against the same fixture; mobile conditions belong in the shared UI. Within Files and conversations, work on related workflows concurrently until the [Owner-defined target](areas/files.md#owner-defined-100-target-2026-12-16) is met. For other journeys, do not start the next until the current journey is demoable with the internal tool open beside it.
 
 1. **Board journey.** Launch the desktop app, see the boards available in the running app, open a board, rename an item, restart and confirm the saved name. The screen, controls, labels and states match the internal tool.
 2. **Groups and items.** Groups are visible; create, rename, collapse and reorder them. Create, move, select and reorder items. Match the internal tool's table, menus and drag behaviour.

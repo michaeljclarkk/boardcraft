@@ -9,6 +9,14 @@ code: crates/boardcraft-ui/src/groups/files.rs, crates/boardcraft-ui/src/groups/
 
 Attachments, previews, comments and chat. Files are stored once, previewed safely and reachable from the record they belong to.
 
+## Owner-defined 100% target (2026-12-16)
+
+- Complete and verify the rich composer, mentions, reactions, Android shared-link reopening and multi-cell touch selection and copying.
+- Wire inbound email through to the intended conversation and verify locally. Display the required MX records. Only opening the port and publishing those records should remain. Live hosting, public DNS and live delivery tests are waived.
+- Exclude PDF printing, precise PDF destination positioning and zoom, LiteDB previews, additional media codecs and AI assistant integration. Keep existing PDF page navigation and codec support.
+
+This scope supersedes older gap lists below.
+
 ## Workflows
 
 - [x] Upload and attach a file to an item
@@ -19,7 +27,7 @@ Attachments, previews, comments and chat. Files are stored once, previewed safel
 
 ## Notes
 
-2026-12-16 — **94% retained.** Scheduled rich text editing, preview before publication and chat delivery were observed on local Review. Publication effects passed PostgreSQL checks. Windows, web and Android followed an internal PDF link to page 2. Android clipboard previews confirmed selected Markdown and CSV text. The full reaction list has focused coverage. Printing, precise PDF coordinates, richer mentions, email receipt, database and media variants and remaining mobile checks prevent completion. [Evidence and limits](../docs/workflows.md#2026-12-16--scheduled-files-pdf-destinations-and-chat-review).
+2026-12-16 — **94% retained.** Scheduled rich text editing, preview before publication and chat delivery were observed on local Review. Publication effects passed PostgreSQL checks. Windows, web and Android followed an internal PDF link to page 2. Android clipboard previews confirmed selected Markdown and CSV text. The full reaction list has focused coverage. The remaining work is listed in the Owner-defined target above. [Evidence and limits](../docs/workflows.md#2026-12-16--scheduled-files-pdf-destinations-and-chat-review).
 
 2026-12-16 — **93% → 94%.** Updates and replies can now be scheduled from the shared rich/desktop, rich-mobile and non-rich composer menus: Tomorrow/Monday 09:00 local presets, custom RFC3339 time, scheduled-mode submit label/status, Change time, Send now instead, draft/format/attachment/time retention on failure, and the accepted 'Your message is scheduled.' notice with a See scheduled updates route. One scheduled attachment is durably staged, preserved through edit/retry, rendered inline and published into the item's real files; lifecycle mutations now consistently bump item revisions, including failures and the legacy schedule path. Five composer tests, six scheduled-view tests, client tests, two PostgreSQL scheduled integration tests and three publisher unit tests pass. Chrome custom-time scheduling, Windows tomorrow-preset scheduling and Pixel non-rich menu scheduling were observed live, with all three rows visible together in Scheduled; temporary rows were removed. Scheduled content editing and live attachment UI verification remain open. [Evidence and limits](../docs/workflows.md#2026-12-16--scheduled-authoring-and-attachments).
 
