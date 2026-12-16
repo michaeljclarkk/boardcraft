@@ -13,6 +13,15 @@ External reference addresses and source identifiers in this register are anonymi
 
 ## 2026-12-16 — Accounts and access
 
+**Owner pause at 85% verified.** The following observations cover the local working tree. They do not close the expanded scope.
+
+| Workflow | Observation |
+| --- | --- |
+| Personal settings | Live reference compared. Android showed Profile without the draft warning and recovered from blank time-off dates. Dec 17–18 saved as two days, then removal restored the empty year. Repeat on current Windows and Chrome builds. Verify remaining profile, regional, status and notification actions on all three. |
+| Notification permission | Chrome requested permission on localhost. Block displayed the blocked state. Allow removed the permission prompt. Restored Ask (default) and left clipboard settings alone. No external email. |
+| GraphQL and imports | Complete the remaining Tuesday operations and verify unchanged MCP requests. Use local records for multiple boards and the saved capture for full and incremental sync. Workbook decoding and new-board file imports remain in Import and export. |
+
+
 The Owner included persistent sign-in, interactive account roles and access, personal keys, MCP and the Monday compatibility layer. Admin history is deferred. LiteDB, Aircall and Sidekick OAuth are excluded. Unchanged Tuesday MCP clients and the other GraphQL product operations remain in scope.
 
 | Workflow | Observation |

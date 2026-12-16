@@ -32,6 +32,12 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-16 — Accounts and access paused by Owner (85% verified)
+
+Codex sessions `/root/ui` and `/root/cross` resumed work on shared personal settings and the native and browser adapters. Compared the signed-in Tuesday Profile, Schedule, Working status, Notifications and Language & region screens. Preserved the live session. All 34 focused GPUI checks passed after fixing focus, date selection and submission. Android rejected empty PTO dates, saved a two-day entry from the calendar and removed it. Chrome showed the native Block and Allow outcomes. Restored Ask (default). The first-open draft warning was traced to the personal key allowlists and cleared on Android. The latest desktop and browser UI still require a running comparison. Personal settings and additional GraphQL operations remain local work in progress.
+
+The two focused PostgreSQL tests passed for Monday publication and set resolution. The later full and incremental sync, recovery and delimited preview changes still need integration checks. Use the saved capture and local records for sync and multi-board tests. Keep the private archive outside version control. No further live reads are needed for that transfer.
+
 ### 2026-12-16 — Import and export (25% → 30%)
 
 Verified the private single-board transfer, archive, referenced-person matching, denied Member reads and recovery from interrupted capture. The focused PostgreSQL publication check passed. Checked the imported Main table and Charts in running Chrome against the approved Monday board. Six table definitions and two chart definitions survived replay. A local edit and restore proved the imported date formula recalculates. Dashboard definitions use the private supplement because the source API omitted them. No private data or credentials are committed. This was server and store work using existing shared screens. Multi-board transfers remain local-only for testing.
