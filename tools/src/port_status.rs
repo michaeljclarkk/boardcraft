@@ -17,8 +17,6 @@ struct Area {
     name: String,
     order: i32,
     percent: u32,
-    code: Vec<String>,
-    scope: String,
 }
 
 pub(crate) fn run(root: &Path, mode: Mode) -> Result<()> {
@@ -104,16 +102,7 @@ fn parse_area(path: &Path, text: &str) -> Result<Area> {
             "name" => name = Some(value),
             "order" => order = Some(value.parse::<i32>()?),
             "percent" => percent = Some(value.parse::<u32>()?),
-            "code" => {
-                code = Some(
-                    value
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .collect::<Vec<_>>(),
-                )
-            }
+            "code" => code = Some(value),
             _ => {}
         }
     }
@@ -131,21 +120,17 @@ fn parse_area(path: &Path, text: &str) -> Result<Area> {
         .position(|l| l.starts_with("## "))
         .map(|i| i + title + 1)
         .unwrap_or(lines.len());
-    let scope = lines[title + 1..end]
-        .iter()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    ensure!(!scope.is_empty(), "{label}: missing scope paragraph");
+    ensure!(
+        lines[title + 1..end].iter().any(|line| !line.trim().is_empty()),
+        "{label}: missing scope paragraph"
+    );
+    code.context(format!("{label}: missing code"))?;
 
     Ok(Area {
         id: id.context(format!("{label}: missing id"))?,
         name: name.context(format!("{label}: missing name"))?,
         order: order.context(format!("{label}: missing order"))?,
         percent,
-        code: code.context(format!("{label}: missing code"))?,
-        scope,
     })
 }
 
@@ -153,28 +138,18 @@ fn table(areas: &[Area], total: u32) -> String {
     let mut out = String::new();
     out.push_str("## Port map\n\n");
     out.push_str(&format!(
-        "**Overall: {total}%** — mean across {} areas. A handoff names one area; it includes its Rust rules, UI and desktop/browser/Android behaviour. Once the contract is stable, UI and cross-platform work run as two concurrent subagents.\n\n",
+        "**{total}% ported** · Average across {} areas · [View chart](docs/port-status.svg)\n\n",
         areas.len()
     ));
-    out.push_str("| Area | What it covers | Code home | Ported |\n|---|---|---|---|\n");
+    out.push_str("<details>\n<summary>Progress by area</summary>\n\n");
+    out.push_str("| Area | Ported |\n|---|---:|\n");
     for a in areas {
-        let code = a
-            .code
-            .iter()
-            .map(|c| format!("`{c}`"))
-            .collect::<Vec<_>>()
-            .join(", ");
         out.push_str(&format!(
-            "| [{}](areas/{}.md) | {} | {} | {}% |\n",
-            a.name,
-            a.id,
-            a.scope.replace('|', "\\|"),
-            code,
-            a.percent
+            "| [{}](areas/{}.md) | {}% |\n",
+            a.name, a.id, a.percent
         ));
     }
-    out.push_str("\n![Port status](docs/port-status.svg)\n\n");
-    out.push_str("**How the percentage works.** 0% is not started. 100% means every workflow in that area matches the internal tool on desktop, browser and Android — behaviour and UI, observed in the running app. Count verified user-visible behaviour only, never code, tests or scaffolding. When unsure, lower it. Change an area's `percent` in `areas/<id>.md`; the table and chart regenerate on commit.\n");
+    out.push_str("\nEach area counts equally. An area reaches 100% when its workflows and UI match the original tool on every applicable platform. See the [workflow register](docs/workflows.md) for verification details and remaining gaps.\n\n</details>\n");
     out
 }
 
@@ -194,13 +169,10 @@ fn replace_block(text: &str, body: &str) -> Result<String> {
 fn chart(areas: &[Area], total: u32) -> String {
     const W: u32 = 980;
     const ROW: u32 = 26;
-    const TOP: u32 = 96;
-    const LABEL: u32 = 250;
-    const BAR: u32 = 580;
-    const RADIUS: f64 = 62.0;
+    const TOP: u32 = 76;
+    const LABEL: u32 = 260;
+    const BAR: u32 = W - LABEL - 90;
     let height = TOP + ROW * areas.len() as u32 + 24;
-    let circumference = 2.0 * std::f64::consts::PI * RADIUS;
-    let dash = total as f64 / 100.0 * circumference;
 
     let mut bars = String::new();
     for (i, a) in areas.iter().enumerate() {
@@ -232,22 +204,14 @@ fn chart(areas: &[Area], total: u32) -> String {
   .pct{font:600 13px -apple-system,Segoe UI,Roboto,sans-serif;fill:#1f2937}
   .track{fill:#e8edf5}.title{font:600 18px -apple-system,Segoe UI,Roboto,sans-serif;fill:#111827}
   .sub{font:13px -apple-system,Segoe UI,Roboto,sans-serif;fill:#6b7280}
-  .donut{fill:none;stroke:#e8edf5;stroke-width:16}.arc{fill:none;stroke:#4f8cff;stroke-width:16;stroke-linecap:round}
-  .big{font:600 28px -apple-system,Segoe UI,Roboto,sans-serif;fill:#111827}
   @media (prefers-color-scheme: dark){
-    .bg{fill:#0d1117}.label,.pct{fill:#e6edf3}.title,.big{fill:#f0f6fc}.sub{fill:#8b949e}
-    .track{fill:#21262d}.donut{stroke:#22272e}
+    .bg{fill:#0d1117}.label,.pct{fill:#e6edf3}.title{fill:#f0f6fc}.sub{fill:#8b949e}
+    .track{fill:#21262d}
   }
 </style>
 <rect class="bg" width="__W__" height="__H__" rx="12"/>
-<text x="24" y="34" class="title">Port status</text>
-<text x="24" y="56" class="sub">Mean across __COUNT__ areas; verified behaviour and UI only.</text>
-<g transform="translate(24,__DONUT_Y__)">
-  <circle class="donut" cx="__R__" cy="__R__" r="__R__"/>
-  <circle class="arc" cx="__R__" cy="__R__" r="__R__" stroke-dasharray="__DASH__ __REST__" transform="rotate(-90 __R__ __R__)"/>
-  <text x="__R__" y="__BIG_Y__" text-anchor="middle" class="big">__TOTAL__%</text>
-  <text x="__R__" y="__SUB_Y__" text-anchor="middle" class="sub">overall</text>
-</g>
+<text x="24" y="34" class="title">Port status · __TOTAL__% overall</text>
+<text x="24" y="56" class="sub">Average across __COUNT__ areas based on verified workflows and UI.</text>
 __BARS__
 </svg>
 "#;
@@ -256,12 +220,6 @@ __BARS__
         .replace("__H__", &height.to_string())
         .replace("__TOTAL__", &total.to_string())
         .replace("__COUNT__", &areas.len().to_string())
-        .replace("__DONUT_Y__", &(TOP - 10).to_string())
-        .replace("__R__", &RADIUS.to_string())
-        .replace("__DASH__", &format!("{dash:.1}"))
-        .replace("__REST__", &format!("{:.1}", circumference - dash))
-        .replace("__BIG_Y__", &format!("{}", RADIUS.round() as u32 + 4))
-        .replace("__SUB_Y__", &format!("{}", RADIUS.round() as u32 + 26))
         .replace("__BARS__", &bars)
 }
 

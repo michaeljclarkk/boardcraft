@@ -1,88 +1,68 @@
 # boardcraft
 
-boardcraft is the native Rust port of an tool I made for my jobs' internal workflows: its entire C# and React/TSX surface rebuilt in Rust with Longbridge GPUI Kit and PostgreSQL. The whole product is the scope.
+boardcraft is a shared workspace for teams to track work on boards. Each item brings together who’s responsible, when it’s due, the latest discussion and the files people need.
 
-**The only job is to get boardcraft running 1:1 with the internal tool, in Rust only. Write Rust code, run it, and test the UI with Computer Use and GPUI Kit tests. No extra harnesses or infrastructure.**
+- **Organise work** into groups and customise columns for people, dates, status, numbers and formulas.
+- **Collect requests** through forms that add items directly to a board.
+- **Save views** with filters, sorting and grouping. Drill into a chart to see the items behind a number.
+- **Collaborate on an item** by posting updates, mentioning teammates and previewing attachments. Board changes appear live for other users.
 
-**Parity includes workflow, UI and UX.** Match the result and the experience of reaching it: layout and density, controls and labels, defaults, feedback, keyboard/touch, focus and dismissal, navigation, failure/retry, and preserved selection and drafts. A screen is complete only after comparison in the running apps; tests or screenshots alone do not close it. Remaining differences are recorded in [the workflow register](docs/workflows.md).
-
-Delivery shape: two containers — `boardcraft` on **5078** for every client, and the database private behind it. Documented in [docs/deployment.md](docs/deployment.md); not built yet.
-
-Everything here is our own work: our schema, our rules, our controls, our names and our fixtures. This repository contains no other product's code, assets or wording. See [AGENTS.md](AGENTS.md) for the rule that applies to every change.
+Originally built as an internal tool in C# and React, boardcraft is being rebuilt in Rust with PostgreSQL and [GPUI Kit](https://github.com/longbridge/gpui-kit). Windows, the browser and Android share one Rust UI, with layouts and controls tailored to desktop and touch.
 
 <!-- PORT-STATUS:START -->
 ## Port map
 
-**Overall: 73%** — mean across 16 areas. A handoff names one area; it includes its Rust rules, UI and desktop/browser/Android behaviour. Once the contract is stable, UI and cross-platform work run as two concurrent subagents.
+**73% ported** · Average across 16 areas · [View chart](docs/port-status.svg)
 
-| Area | What it covers | Code home | Ported |
-|---|---|---|---|
-| [Foundation: database and store](areas/foundation.md) | Schema, migrations, board/group/item persistence, transactions and failure recovery. Everything else depends on these rules being correct and durable. | `crates/board/src/store`, `crates/board/migrations` | 100% |
-| [Accounts and access](areas/accounts.md) | Sign-in, sessions, roles, workspace and board visibility, and permissions. A board action is allowed only when the owning rule says so. | `crates/account/src`, `crates/board/src/store`, `crates/board/src/views/forms.rs`, `crates/board/migrations`, `crates/mobile-edit-client/src`, `crates/mobile-edit-host/src`, `crates/mobile-edit-host/migrations`, `crates/boardcraft-ui/src`, `crates/desktop/src/connected.rs`, `crates/web/src/shell.rs`, `android/src` | 100% |
-| [Teams and users](areas/teams.md) | Users, roles, teams and membership: create and manage accounts, assign roles, add people to teams and keep access rules consistent with board permissions. | `crates/account/src/users.rs`, `crates/mobile-edit-host/src/teams.rs`, `crates/boardcraft-ui/src/workspace/directory.rs` | 100% |
-| [Boards, groups and items](areas/boards.md) | The board list, groups, items, rename, ordering, selection, move, archive and trash, across desktop, browser and Android. | `crates/board/src`, `crates/boardcraft-ui/src/workspace.rs`, `crates/boardcraft-ui/src/navigation.rs`, `crates/boardcraft-ui/src/groups.rs`, `crates/boardcraft-ui/src/groups`, `crates/boardcraft-ui/src/board_view.rs` | 100% |
-| [Columns and cells](areas/columns.md) | Every column type: setup, defaults, validation, editors, display, formulas, linked items and file cells. The same rule serves direct edits, batch writes and imports. | `crates/board/src/columns`, `crates/board/src/store/columns.rs`, `crates/board/src/store/files.rs`, `crates/board/src/store/connections.rs`, `crates/mobile-edit-host/src/columns.rs`, `crates/mobile-edit-host/src/column_cells.rs`, `crates/mobile-edit-host/src/files.rs`, `crates/mobile-edit-host/src/connections.rs`, `crates/mobile-edit-host/src/web_session.rs`, `crates/mobile-edit-client/src/status.rs`, `crates/mobile-edit-client/src/columns.rs`, `crates/mobile-edit-client/src/files.rs`, `crates/mobile-edit-client/src/connections.rs`, `crates/boardcraft-ui/src/status_labels.rs`, `crates/boardcraft-ui/src/status_palette.rs`, `crates/boardcraft-ui/src/groups/status_column.rs`, `crates/boardcraft-ui/src/groups/status_column`, `crates/boardcraft-ui/src/groups/columns.rs`, `crates/boardcraft-ui/src/groups/text_cell.rs`, `crates/boardcraft-ui/src/groups/files.rs`, `crates/boardcraft-ui/src/groups/connections.rs`, `crates/boardcraft-ui/src/groups/connections` | 100% |
-| [Views and charts](areas/views.md) | Saved views, filters, sorting, grouping, chart settings and forms. Shared and personal settings stay distinct. | `crates/board/src/views.rs`, `crates/boardcraft-ui/src/groups/views.rs`, `crates/boardcraft-ui/src/groups/map.rs`, `crates/boardcraft-ui/src/session.rs` | 100% |
-| [Automation engine](areas/automation.md) | Triggers, conditions, actions, scheduling and retries. Port the rule engine, its editor UI and its desktop/browser/Android behaviour together. | `crates/board/src/automation`, `crates/boardcraft-ui/src/automation.rs`, `crates/boardcraft-ui/src/automation` | 58% |
-| [Notifications](areas/notifications.md) | Inbox, preferences, seen state and email/push delivery. A notification points at the record and action that produced it. | `crates/board/src/notifications.rs`, `crates/mobile-edit-host/src/notifications.rs`, `crates/mobile-edit-client/src/notifications.rs`, `crates/boardcraft-ui/src/inbox.rs`, `crates/boardcraft-ui/src/workspace.rs` | 15% |
-| [History and activity](areas/history.md) | Activity log, updates, revisions and undo. History is append-only and survives restart. | `crates/board/src/history`, `crates/mobile-edit-host/src/activity.rs`, `crates/mobile-edit-client/src/activity.rs`, `crates/boardcraft-ui/src/activity.rs`, `crates/boardcraft-ui/src/workspace.rs` | 10% |
-| [Realtime](areas/realtime.md) | Live board refresh and presence: the SignalR equivalent. A second client sees an accepted change without a manual reload. | `crates/mobile-edit-host/src/realtime.rs`, `crates/mobile-edit-client/src/realtime.rs`, `crates/boardcraft-ui/src/groups.rs`, `crates/desktop/src/connected.rs`, `android/src/realtime.rs`, `crates/web/src/session.rs` | 100% |
-| [Durable jobs](areas/jobs.md) | Background scheduling that survives restart: the Hangfire equivalent. Enqueue only after the owning transaction commits, and make retries safe. | `crates/jobs` | 100% |
-| [UI components](areas/ui.md) | GPUI Kit controls, layout, theme, dialogs, keyboard and focus. The entire shared application UI lives in `boardcraft-ui`: screens, composition, retained drafts, controls and platform presentation conditions. Windows and browser present the reference app's desktop layout; Android presents the reference mobile app's phone screens from the same components. 2026-12-16 — **56% → 57%.** The shared composer footer now exposes a working schedule dropdown in rich desktop, rich-mobile and non-rich presentations. It offers Tomorrow/Monday 09:00 local presets, Custom time validation, scheduled-mode submit text and status, Change time/Send now instead, draft/time retention, the accepted notice and See scheduled updates routing. The visible trigger now uses the bundled ChevronDown icon after a live check caught a missing text glyph/clipped arrow. Five focused composer tests and existing draft/recovery regressions pass; live Chrome, Windows and Pixel authoring confirmed the shared controls. [Evidence](../docs/workflows.md#2026-12-16--scheduled-authoring-and-attachments). 2026-12-16 — **55% → 56%.** The shared item panel now has a Scheduled tab after Activity log. Its paged scheduled-updates view shows rendered content, time, state/error and Post update/reply, Delete confirmation, Retry/Reschedule inline date entry and load-more controls. Successful actions refresh the same shared Updates entity. Six new GPUI tests and the tab-placement wiring test pass; live observations cover Chrome, Windows and the Pixel rich-mobile presentation. The Edit button is explicitly disabled pending an editing slice, and composer-side scheduling is not yet connected. [Evidence](../docs/workflows.md#2026-12-16--scheduled-updates-management). 2026-12-16 — **54% → 55%.** Shared Updates now render `Load more replies ({reply_count})` for roots with replies beyond the bounded first 100-reply slice. Per-root loading, page merge, revision advancement, stale-snapshot rejection, retry and in-flight discard use the same shared Rust implementation on Windows, Chrome and Android; all 36 shared Updates tests pass including six new reply-paging tests. [Evidence](../docs/workflows.md#2026-12-16--bounded-reply-paging). 2026-12-15 — **53% → 54%.** Shared table Updates bubbles now carry a theme-aware numeric badge when the root update count is positive and expose the `N updates` description while keeping the existing tooltip, focus/disabled states and click route. The changes live in the shared Rust UI and were observed in Chrome, Windows and Android; focused desktop/mobile GPUI tests pass. [Evidence](../docs/workflows.md#2026-12-15--row-update-count-badges). 2026-12-14 checkpoint: **52 →53%** for the observed shared CSV/TSV, lossless JSON and inert Markdown preview displays, native presentation conditions and linked-entry outline/routing corrections. Windows, browser and the dedicated Pixel run the same FilesCell. Rendered CSV/Markdown selection and actual browser Copy remain gaps; no completed-preview claim. The Owner requested commit/push and a stop here. [Verification and limits](../docs/workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint). | `crates/boardcraft-ui`, `crates/desktop/src`, `crates/web/src`, `android/src` | 57% |
-| [Files and conversations](areas/files.md) | Attachments, previews, comments and chat. Files are stored once, previewed safely and reachable from the record they belong to. | `crates/boardcraft-ui/src/groups/files.rs`, `crates/boardcraft-ui/src/groups/files`, `crates/boardcraft-ui/src/groups.rs`, `crates/boardcraft-ui/src/groups/map.rs`, `crates/boardcraft-ui/src/groups/map/kanban.rs`, `crates/boardcraft-ui/src/media.rs`, `crates/boardcraft-ui/src/item.rs`, `crates/boardcraft-ui/src/item/activity.rs`, `crates/boardcraft-ui/src/item/scheduled.rs`, `crates/boardcraft-ui/src/item/updates.rs`, `crates/boardcraft-ui/src/item/updates`, `crates/boardcraft-ui/assets/fonts`, `crates/boardcraft-ui/src/workspace.rs`, `crates/boardcraft-ui/src/workspace/chats.rs`, `crates/boardcraft-ui/src/workspace/desktop.rs`, `crates/boardcraft-ui/src/navigation.rs`, `crates/boardcraft-ui/src/tab_bar.rs`, `crates/boardcraft-ui/src/workspace/tests.rs`, `crates/boardcraft-ui/src/session.rs`, `crates/boardcraft-ui/src/session/native.rs`, `crates/board/src/store/files.rs`, `crates/board/src/store/conversations.rs`, `crates/board/src/store/conversations`, `crates/board/src/store.rs`, `crates/board/src/automation.rs`, `crates/board/src/automation/engine.rs`, `crates/board/migrations`, `crates/mobile-edit-host/src/files.rs`, `crates/mobile-edit-host/src/conversations.rs`, `crates/mobile-edit-host/src/conversations/mail.rs`, `crates/mobile-edit-host/src/realtime.rs`, `crates/mobile-edit-host/Cargo.toml`, `crates/mobile-edit-host/src/activity.rs`, `crates/mobile-edit-host/src/graphql.rs`, `crates/mobile-edit-host/src/graphql_types.rs`, `crates/mobile-edit-host/src/access.rs`, `crates/mobile-edit-host/migrations/0014_workspace_chats.sql`, `crates/mobile-edit-client/src/files.rs`, `crates/mobile-edit-client/src/conversations.rs`, `crates/mobile-edit-client/src/activity.rs`, `crates/mobile-edit-client/src/gql.rs`, `crates/web/src/board_transport.rs`, `crates/web/src/binding.rs`, `crates/web/src/startup.rs`, `crates/web/src/file_picker.rs`, `crates/web/src/shell.rs`, `crates/desktop/src/main.rs`, `crates/desktop/src/connected.rs`, `android/Cargo.toml`, `android/src/lib.rs`, `android/src/clipboard.rs`, `android/src/file_picker.rs`, `crates/boardcraft-ui/assets/files_empty.svg`, `crates/mobile-edit-host/src/lib.rs`, `crates/mobile-edit-host/src/web_assets.rs`, `Cargo.toml`, `Cargo.lock`, `android/Cargo.lock`, `tools/src/web_platform.rs`, `tools/patches/gpui-pre-wgpu.patch`, `tools/patches/cosmic-text.patch`, `android/AndroidManifest.xml`, `android/res/xml/boardcraft_file_paths.xml`, `android/res/raw/noto_color_emoji_license.txt`, `android/src/file_opener.rs`, `tools/android/src/package.rs` | 100% |
-| [Import and export](areas/import.md) | Spreadsheet and archive import, mapping, progress, cancellation, retry and publication. Reject bad input without exposing partial results. | `crates/board/src/import`, `crates/desktop/src/import` | 30% |
-| [Search](areas/search.md) | Board, workspace and global search. Results respect access and return the record, not just a label. | `crates/boardcraft-ui/src/board_search.rs`, `crates/boardcraft-ui/src/global_search.rs`, `crates/boardcraft-ui/src/global_search`, `crates/boardcraft-ui/src/navigation.rs`, `crates/mobile-edit-host/src/global_search`, `crates/mobile-edit-client/src/global_search.rs` | 45% |
-| [Android](areas/android.md) | the reference mobile app's phone screens: native Home (Rise and shine), Chats (Pal), My Work, Notifications and the item screen; the board keeps the reference app's board content with a native top bar and dock; More is deprecated into App Settings. Each screen is built once in the shared UI and presented only on mobile. Boardcraft's Android target is only the dedicated Pixel 10 AVD `Reference_Test_Pixel_16G` at `emulator-5556`; the old `Rustday_Edit_X64` emulator and every other device are not boardcraft targets. 2026-12-16 — **47% → 48%.** The rebuilt signed APK's plain update composer now shows the schedule chevron. On the dedicated Pixel, a typed draft offered the Tomorrow/Monday/Custom time menu; choosing Tomorrow 09:00 created the scheduled row. After entering the rich-mobile item presentation, Updates showed `Your message is scheduled.` with `See scheduled updates`, and Scheduled listed the Windows, Pixel and Chrome authored rows in scheduled-time order. Temporary rows were removed. Rich-mobile composer scheduling and scheduled content editing remain without separate live observations. [Evidence](../docs/workflows.md#2026-12-16--scheduled-authoring-and-attachments). 2026-12-16 — **46% → 47%.** The rebuilt signed APK's rich-mobile item presentation (opened with Aa from the update composer) shows the Scheduled tab with pending/failed rows. On the dedicated Pixel, Post update published a scheduled probe, reduced the scheduled count and made the rendered update appear in Updates. The plain four-tab phone strip remains Columns/Updates/Files/Item Card; composer scheduling and mobile scheduled editing remain open. [Evidence](../docs/workflows.md#2026-12-16--scheduled-updates-management). 2026-12-16 — **45% → 46%.** The rebuilt signed APK on the available Pixel 10 AVD shows the thread view's `Load more replies (105)` control for a 105-reply root, loads replies 101–105, and removes the control after all replies arrive. This uses the same shared Updates implementation as Windows and Chrome. [Bounded-reply evidence](../docs/workflows.md#2026-12-16--bounded-reply-paging). 2026-12-15 — **44% → 45%.** The rebuilt signed APK on the available Pixel 10 AVD (`Tuesday_Test_Pixel_16G`, emulator-5556) shows the shared table's numeric Updates bubbles in the phone Software Development board (2, 2, 8, 1, 3, 1 and no badge on the zero-update row). Native CSV preview and a cross-cell highlight were also observed, but Android clipboard readback and rendered Markdown selection remain unverified. [Row-badge evidence](../docs/workflows.md#2026-12-15--row-update-count-badges). 2026-12-14 checkpoint: **42 →44%** for the dedicated Pixel's observed shared native Files viewer: CSV/Raw, JSON/Raw, Markdown/Raw, malformed fallbacks, real variable bold/italic, emoji, safe Close and the previously verified image/text external opening. The reference app's actual native viewer now supplies same-fixture reference observations. The Owner confirms emulator usability after restarting the same AVD/data. Database/media previews, rendered-text selection and the wider phone workflows remain incomplete. The Owner requested commit/push and a stop here. [Verification and limits](../docs/workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint). | `crates/boardcraft-ui/src`, `android/src` | 48% |
+<details>
+<summary>Progress by area</summary>
 
-![Port status](docs/port-status.svg)
+| Area | Ported |
+|---|---:|
+| [Foundation: database and store](areas/foundation.md) | 100% |
+| [Accounts and access](areas/accounts.md) | 100% |
+| [Teams and users](areas/teams.md) | 100% |
+| [Boards, groups and items](areas/boards.md) | 100% |
+| [Columns and cells](areas/columns.md) | 100% |
+| [Views and charts](areas/views.md) | 100% |
+| [Automation engine](areas/automation.md) | 58% |
+| [Notifications](areas/notifications.md) | 15% |
+| [History and activity](areas/history.md) | 10% |
+| [Realtime](areas/realtime.md) | 100% |
+| [Durable jobs](areas/jobs.md) | 100% |
+| [UI components](areas/ui.md) | 57% |
+| [Files and conversations](areas/files.md) | 100% |
+| [Import and export](areas/import.md) | 30% |
+| [Search](areas/search.md) | 45% |
+| [Android](areas/android.md) | 48% |
 
-**How the percentage works.** 0% is not started. 100% means every workflow in that area matches the internal tool on desktop, browser and Android — behaviour and UI, observed in the running app. Count verified user-visible behaviour only, never code, tests or scaffolding. When unsure, lower it. Change an area's `percent` in `areas/<id>.md`; the table and chart regenerate on commit.
+Each area counts equally. An area reaches 100% when its workflows and UI match the original tool on every applicable platform. See the [workflow register](docs/workflows.md) for verification details and remaining gaps.
+
+</details>
 <!-- PORT-STATUS:END -->
 
-**First workflow:** Two items on a board are both called “Review”. Rename the second one to “Review artwork”, close the app, then reopen the board. The first row should still say “Review”; the second should keep its new name. The edit targets the item's ID, so matching titles never decide which row changes.
+## Development requirements
 
-**Available today:** The [board integration test](crates/board/tests/board_edit.rs) verifies the rename in memory. The [PostgreSQL test](crates/board/tests/postgres_board.rs) checks persisted results after reconnecting. [Shared Workspace tests](crates/boardcraft-ui/src/workspace/tests.rs) cover navigation, pending edits, focus and recoverable auxiliary reads; every client mounts that same implementation. The legacy desktop-only renderer and its tests are retired. Follow the [persistent development loop](docs/development.md#persistent-application-development-loop). The [workflow register](docs/workflows.md) tracks what is verified and what is still open.
-
-Windows is the active desktop target; Android runs only on its dedicated Pixel 10 emulator (`Reference_Test_Pixel_16G`, `emulator-5556`), never the old `Rustday_Edit_X64` or any other device. iOS follows Android, once Android's checks pass and a Mac is available. Rust owns the rules for board operations, PostgreSQL stores saved board data, and [Longbridge GPUI Kit](https://github.com/longbridge/gpui-kit) supplies the desktop controls.
+Install Rust with Cargo, rustfmt and Clippy. Windows desktop builds also need Visual Studio’s **Desktop development with C++** workload, the Windows SDK and CMake. Use a development account without production credentials. Run Android only on the dedicated Pixel 10 emulator (`Reference_Test_Pixel_16G`, `emulator-5556`).
 
 ## Open a board in the browser
 
-The normal development loop uses the persistent application server, not the disposable viewer. From the checkout root on Windows, with the existing database URL in `RUSTDAY_DATABASE_URL`:
+On Windows, follow the [development guide](docs/development.md#persistent-application-development-loop) to set up the database and web toolchain. With `RUSTDAY_DATABASE_URL` set, run these commands from the checkout root.
 
 ```powershell
 cargo run --locked --manifest-path tools/Cargo.toml -- dev -- cargo build --locked -p boardcraft-mobile-edit-host
-# Build the current web bundle first; see docs/development.md.
-cargo run --locked -p boardcraft-mobile-edit-host -- serve --database $env:RUSTDAY_DATABASE_URL --bind 127.0.0.1:5085 --web crates/web/dist
-```
-
-Open **http://127.0.0.1:5085/** and sign in using the development identity configured in ignored `.env` (`admin` / `admin` locally). The server reuses the existing Review board and database after restart. Windows and Android connect to that same listener and mount the same Rust Workspace. See the [persistent development loop](docs/development.md#persistent-application-development-loop) for build, launch and Android commands. The passwordless disposable-viewer client path is retired; it is not the full-app acceptance path.
-
-## Requirements
-
-Install Rust with Cargo, rustfmt and clippy. Desktop work adds Visual Studio's **Desktop development with C++** workload, the Windows SDK, CMake and a graphical session. Local app runs default to a persistent pgrust0.3 development database; tests use isolated schemas in their dedicated test database. Cargo build scripts and tests run with your account's permissions, so use a checkout and development account that hold no production credentials. A fresh public checkout must build without private material; the [development runbook](docs/development.md) names the tools and environment variables.
-
-## Developer commands
-
-Work directly from the checkout: pick the current delivery step, build it, run it, and report what you saw. The tools binary only prepares, builds and runs:
-
-```sh
-cargo run --locked --manifest-path tools/Cargo.toml -- dev -- cargo build --locked -p boardcraft-desktop
-cargo run --locked --manifest-path tools/Cargo.toml -- postgres start|stop|exec -- PROGRAM [ARG...]
 cargo run --locked --manifest-path tools/Cargo.toml -- prepare-web
+Push-Location crates/web
+trunk build
+Pop-Location
 cargo run --locked -p boardcraft-mobile-edit-host -- serve --database $env:RUSTDAY_DATABASE_URL --bind 127.0.0.1:5085 --web crates/web/dist
 ```
 
-The queue runner and unattended dispatch were removed. Do not rebuild them.
+Open [boardcraft](http://127.0.0.1:5085/) and sign in with the development account configured in `.env`. Windows and Android can connect to the same server and open the same board.
 
-Use Computer Use for live UI observations and GPUI Kit tests for control behavior. The former browser and Android UI drivers are historical; do not rebuild them.
+## Project guide
 
-## Where to read next
-
-| Question | Read |
-|---|---|
-| What do I build next, and what counts as done? | [ROADMAP.md](ROADMAP.md#delivery-order-owner-direction-2026-11-28) and [docs/workflows.md](docs/workflows.md) |
-| How do I build, run and recover the environment? | [docs/development.md](docs/development.md) |
-| Where does behaviour live? | [docs/architecture.md](docs/architecture.md) |
-| What is verified, and what is still unknown? | [docs/workflows.md](docs/workflows.md) |
-| Which document do I update for this change? | [docs/README.md](docs/README.md) |
-| How must a worker behave? | [AGENTS.md](AGENTS.md) |
+- [Development setup and client commands](docs/development.md)
+- [Architecture](docs/architecture.md) and [deployment plan](docs/deployment.md)
+- [Roadmap](docs/roadmap.md#next-task) and [known gaps](docs/gaps.md)
+- [Contribution rules](AGENTS.md) and [documentation guide](docs/README.md)
