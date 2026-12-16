@@ -195,7 +195,7 @@ fn supports(column: &BoardColumn) -> bool {
     ) && !column.is_imported_connection
         && !matches!(
             column.legacy_field.as_deref(),
-            Some("recorded" | "enteredBy" | "name")
+            Some("recorded" | "enteredBy" | "name" | "approved")
         )
 }
 fn choices(columns: &[BoardColumn], id: &str) -> Vec<(String, String)> {

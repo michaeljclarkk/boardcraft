@@ -1,6 +1,6 @@
 use super::*;
 use boardcraft_mobile_edit_client::Credentials;
-use boardcraft_ui::{SignIn, SignInFailure, SignInSubmitted};
+use boardcraft_ui::{LoginForm, SignIn, SignInFailure, SignInSubmitted};
 use session::{Open, SessionError};
 
 fn development_password() -> Option<&'static str> {
@@ -44,35 +44,21 @@ impl Login {
         Self::SignIn(form)
     }
 
-    pub(super) fn form(
-        &self,
-        column: Div,
-        message: &'static str,
-        cx: &mut Context<BoardView>,
-    ) -> Div {
+    pub(super) fn form(&self, message: &'static str, cx: &mut Context<BoardView>) -> Div {
         if let Self::SignIn(form) = self {
             return div().size_full().child(form.clone());
         }
-        if matches!(self, Self::Loading) {
-            return column
-                .child(boardcraft_ui::LoginForm::new(Button::new("continue")).loading(true));
-        }
-        let button = match self {
-            Self::RetryLoad => "Retry connection",
-            Self::RetryStorage => "Retry storage",
-            Self::RetryForget => "Retry cleanup",
-            Self::Denied => "Log out",
-            _ => unreachable!("credential and loading views returned above"),
+        let action = Button::new("continue")
+            .on_click(cx.listener(|view, _, window, cx| view.advance_login(window, cx)));
+        let form = match self {
+            Self::Loading => LoginForm::loading(),
+            Self::RetryLoad => LoginForm::retry(action, message),
+            Self::RetryStorage => LoginForm::status(action, "Retry storage", message),
+            Self::RetryForget => LoginForm::status(action, "Retry cleanup", message),
+            Self::Denied => LoginForm::status(action, "Log out", message),
+            Self::SignIn(_) => unreachable!(),
         };
-        column.child(
-            boardcraft_ui::LoginForm::new(
-                Button::new("continue")
-                    .label(button)
-                    .on_click(cx.listener(|view, _, window, cx| view.advance_login(window, cx))),
-            )
-            .touch(true)
-            .message(message),
-        )
+        div().size_full().child(form)
     }
 }
 
@@ -158,7 +144,7 @@ impl BoardView {
             }
             Some(Login::RetryForget) => {
                 let sign_in = Login::sign_in(window, cx);
-                self.forget_session(connection, sign_in, cx);
+                self.forget_session(connection, sign_in, window, cx);
             }
             Some(Login::Denied) => self.logout(window, cx),
             _ => return,
@@ -266,7 +252,7 @@ impl BoardView {
             }
         } else {
             let identifier = Login::sign_in(window, cx);
-            self.forget_session(connection, identifier, cx);
+            self.forget_session(connection, identifier, window, cx);
         }
     }
 
@@ -305,7 +291,7 @@ impl BoardView {
                         );
                     }
                     Open::Rejected => {
-                        view.forget_session(conn, identifier, cx);
+                        view.forget_session(conn, identifier, window, cx);
                     }
                     Open::Unavailable => {
                         view.login = Some(Login::RetryLoad);
@@ -322,6 +308,7 @@ impl BoardView {
         &mut self,
         conn: Connection,
         identifier: Login,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.clear_workspace();
@@ -330,10 +317,13 @@ impl BoardView {
         let work = cx
             .background_executor()
             .spawn(async move { session::forget(conn.address) });
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             let result = work.await;
-            _ = view.update(cx, |view, cx| {
+            _ = view.update_in(cx, |view, window, cx| {
                 view.login = Some(if result.is_ok() {
+                    if let Login::SignIn(form) = &identifier {
+                        form.update(cx, |form, cx| form.focus_first(window, cx));
+                    }
                     identifier
                 } else {
                     view.message = "Could not remove stored session.";

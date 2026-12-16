@@ -7885,7 +7885,7 @@ use fixture::{FIRST, Fixture, SECOND};
 fn rows(second: &str, revision: i64) -> [SavedItem; 2] {
     [(FIRST, "Review", 1), (SECOND, second, revision)].map(|(id, title, revision)| SavedItem {
         parent_item_id: None,
-        group_id: None,
+        group_id: Some("main".into()),
         update_count: 0,
         id,
         title: title.into(),

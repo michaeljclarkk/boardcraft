@@ -38,6 +38,10 @@ use crate::{
 #[path = "graphql_types.rs"]
 mod graphql_types;
 use graphql_types::*;
+#[path="graphql_accounts.rs"]
+mod accounts;
+#[path = "graphql_teams.rs"]
+mod graphql_teams;
 
 #[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
 struct GqlConversationReaction {
@@ -508,11 +512,17 @@ impl GraphqlContext {
                 subscriber_ids: row.get(7),
             });
         }
+        let account=self.actor.resolve(&mut tx).map_err(|s|status_error(s.into()))?;
+        let username=tx.query_one("SELECT username FROM accounts WHERE id=$1",&[&account.id]).map_err(|_|internal())?.get(0);
+        let me=GqlDevelopmentPerson{id:account.id.to_string(),name:username,role:account.role.as_str().into(),can_assign:!account.role.is_read_only(),can_mention:account.role!=boardcraft_account::Role::Guest,can_edit_board:!account.role.is_read_only(),profile_label:None,avatar_data_url:None};
+        let workspaces=tx.query(&format!("SELECT w.id,w.name,w.position,w.access_revision,NOT w.is_open,w.creator_id,ARRAY(SELECT account_id::text FROM workspace_members m WHERE m.workspace_id=w.id ORDER BY account_id) FROM workspaces w WHERE {} ORDER BY w.position,w.name,w.id LIMIT 2000",access::workspace_visible("")),&[&account.id]).map_err(|_|internal())?.into_iter().map(|r|GqlWorkspaceRecord{
+            id:r.get(0),name:r.get(1),position:r.get(2),revision:r.get(3),state:GqlResourceState::Active,is_closed:r.get(4),created_by:r.get::<_,Uuid>(5).to_string(),member_ids:if account.role==boardcraft_account::Role::Guest{vec![]}else{r.get(6)},folders:vec![]
+        }).collect();
         tx.commit().map_err(|_| internal())?;
         Ok(GqlBoardNavigation {
-            me: None,
+            me: Some(me),
             people: Vec::new(),
-            workspaces: Vec::new(),
+            workspaces,
             boards,
             recent_workspace_ids: Vec::new(),
             favorite_board_ids: Vec::new(),
@@ -616,6 +626,34 @@ struct Query;
 
 #[graphql_object(context = GraphqlContext)]
 impl Query {
+    fn admin_usage(context:&GraphqlContext)->FieldResult<accounts::AdminUsageSummary>{accounts::usage(context)}
+    fn admin_cleanup_boards(context:&GraphqlContext,archived:bool,offset:i32)->FieldResult<accounts::AdminCleanupBoardPage>{accounts::cleanup(context,archived,offset)}
+    fn teams(context:&GraphqlContext, search:Option<String>, #[graphql(default = false)] mine_only:bool, #[graphql(default = 0)] skip:i32, #[graphql(default = 50)] take:i32)->FieldResult<graphql_teams::TeamPage>{graphql_teams::teams(context,search,mine_only,skip,take)}
+    fn team(context:&GraphqlContext,id:Uuid,#[graphql(default = false)] include_deleted:bool)->FieldResult<Option<graphql_teams::TeamDetail>>{graphql_teams::team(context,id,include_deleted)}
+    fn my_teams(context:&GraphqlContext,user_id:Option<String>)->FieldResult<Vec<graphql_teams::TeamSummary>>{graphql_teams::my_teams(context,user_id)}
+    fn team_eligible_people(context:&GraphqlContext,team_id:Uuid,search:Option<String>,#[graphql(default = 50)] take:i32)->FieldResult<Vec<GqlDevelopmentPerson>>{graphql_teams::team_eligible_people(context,team_id,search,take)}
+    fn account_recovery(context:&GraphqlContext,state:GqlResourceState,#[graphql(default = String::new())] search:String,kind:Option<accounts::RecoveryResource>,#[graphql(default=0)] offset:i32)->FieldResult<accounts::AccountRecoveryPage>{
+        accounts::recovery(context,state,search,kind,offset)
+    }
+    fn managed_accounts(context:&GraphqlContext,search:Option<String>,offset:i32)->FieldResult<Vec<accounts::ManagedAccount>> {
+        Ok(accounts::directory(context,search,None,offset)?.users)
+    }
+    fn managed_account_directory(context:&GraphqlContext,search:Option<String>,role:Option<accounts::AccountRole>,offset:i32)->FieldResult<accounts::ManagedAccountDirectory> {
+        accounts::directory(context,search,role,offset)
+    }
+    fn admin_sessions(context:&GraphqlContext,search:Option<String>,offset:i32)->FieldResult<accounts::AdminSessionPage> {
+        accounts::sessions(context,search,offset)
+    }
+    fn mail_dns_setup(context:&GraphqlContext)->FieldResult<accounts::MailDnsSetup> {
+        accounts::mail(context)
+    }
+    fn notification_unread_count(context: &GraphqlContext) -> FieldResult<i32> {
+        let inbox: GqlNotificationInbox = payload(context.call(Method::Get,"/navigation/notifications?unread=1".into(),None)?)?;
+        Ok(inbox.unread)
+    }
+    fn saved_views(context: &GraphqlContext, board_id: Uuid) -> FieldResult<GqlViewCatalog> {
+        payload(context.call(Method::Get,format!("/navigation/boards/{board_id}/views/catalogue"),None)?)
+    }
     /// Version metadata for clients that gate optional fields.
     fn api_version() -> &'static str {
         "boardcraft-graphql-1"
@@ -1817,10 +1855,99 @@ fn read_recovery_dialog(
     })
 }
 
+#[derive(juniper::GraphQLInputObject)]
+struct SaveWorkspaceInput {
+    id: Uuid,
+    expected_revision: i32,
+    name: String,
+    #[graphql(default = 0)]
+    position: i32,
+}
+
+fn change_workspace(
+    context: &GraphqlContext,
+    id: Uuid,
+    change: boardcraft_mobile_edit_client::teams::WorkspaceChange,
+) -> FieldResult<GqlWorkspaceRecord> {
+    use boardcraft_mobile_edit_client::teams::{DirectoryAction, DirectoryPage, DirectoryRequest};
+    let request = DirectoryRequest {
+        query: Default::default(),
+        action: Some(DirectoryAction::WorkspaceAccess { id, change }),
+    };
+    let page: DirectoryPage = payload(context.call(Method::Post, "/navigation/directory".into(),
+        Some(&serde_json::to_value(request).map_err(|_| internal())?))?)?;
+    if let Some(error) = page.error {
+        return Err(FieldError::new(error, graphql_value!({"code":"WORKSPACE_CHANGE"})));
+    }
+    let saved = page.workspaces.first().ok_or_else(internal)?;
+    let mut db = context.db.lock().map_err(|_|internal())?;
+    let row = db.query_one(
+        "SELECT position,creator_id,ARRAY(SELECT account_id::text FROM workspace_members WHERE workspace_id=$1 ORDER BY account_id) FROM workspaces WHERE id=$1",
+        &[&id],
+    ).map_err(|_|internal())?;
+    Ok(GqlWorkspaceRecord {
+        id, name: saved.name.clone(), position: row.get(0), revision: saved.revision,
+        state: if saved.active { GqlResourceState::Active } else if saved.archived { GqlResourceState::Archived } else { GqlResourceState::Deleted },
+        is_closed: !saved.open, created_by: row.get::<_,Uuid>(1).to_string(),
+        member_ids: row.get(2), folders: vec![],
+    })
+}
+
 struct Mutation;
 
 #[graphql_object(context = GraphqlContext)]
 impl Mutation {
+    fn set_admin_board_archived(context:&GraphqlContext,board_id:Uuid,expected_revision:i32,archived:bool)->FieldResult<i32>{
+        accounts::set_archived(context,board_id,expected_revision,archived)
+    }
+    fn create_team(context:&GraphqlContext,input:graphql_teams::CreateTeamInput)->FieldResult<graphql_teams::TeamDetail>{graphql_teams::create_team(context,input)}
+    fn save_team(context:&GraphqlContext,input:graphql_teams::SaveTeamInput)->FieldResult<graphql_teams::TeamDetail>{graphql_teams::save_team(context,input)}
+    fn change_team_member(context:&GraphqlContext,input:graphql_teams::ChangeTeamMemberInput)->FieldResult<graphql_teams::TeamDetail>{graphql_teams::change_team_member(context,input)}
+    fn request_team_membership(context:&GraphqlContext,input:graphql_teams::RequestTeamMembershipInput)->FieldResult<graphql_teams::TeamDetail>{graphql_teams::request_team_membership(context,input)}
+    fn resolve_team_membership(context:&GraphqlContext,input:graphql_teams::ResolveTeamMembershipInput)->FieldResult<graphql_teams::TeamDetail>{graphql_teams::resolve_team_membership(context,input)}
+    fn set_team_board_subscription(context:&GraphqlContext,input:graphql_teams::SetTeamBoardSubscriptionInput)->FieldResult<graphql_teams::TeamDetail>{graphql_teams::set_team_board_subscription(context,input)}
+    fn delete_team(context:&GraphqlContext,input:graphql_teams::TeamLifecycleInput)->FieldResult<graphql_teams::TeamDetail>{graphql_teams::delete_team(context,input)}
+    fn restore_team(context:&GraphqlContext,input:graphql_teams::TeamLifecycleInput)->FieldResult<graphql_teams::TeamDetail>{graphql_teams::restore_team(context,input)}
+    fn save_account(context:&GraphqlContext,input:accounts::SaveAccountInput)->FieldResult<accounts::ManagedAccount> {
+        accounts::save(context,input)
+    }
+    fn delete_account(context:&GraphqlContext,id:String,revision:i32)->FieldResult<bool> {
+        accounts::delete(context,id,revision)
+    }
+    fn revoke_account_sessions(context:&GraphqlContext,account_id:String,revision:i32,confirmed:bool)->FieldResult<i32> {
+        accounts::revoke(context,account_id,revision,confirmed)
+    }
+    fn save_workspace(context: &GraphqlContext, input: SaveWorkspaceInput) -> FieldResult<GqlWorkspaceRecord> {
+        change_workspace(context, input.id, boardcraft_mobile_edit_client::teams::WorkspaceChange::Save {
+            name: input.name, revision: input.expected_revision, position: input.position,
+        })
+    }
+    fn change_workspace_state(context: &GraphqlContext, id: Uuid, expected_revision: i32, state: GqlResourceState) -> FieldResult<GqlWorkspaceRecord> {
+        use boardcraft_mobile_edit_client::teams::WorkspaceChange;
+        let revision = expected_revision;
+        change_workspace(context, id, match state {
+            GqlResourceState::Active => WorkspaceChange::Restore { revision },
+            GqlResourceState::Archived => WorkspaceChange::Archive { revision },
+            GqlResourceState::Deleted => WorkspaceChange::Delete { revision },
+            GqlResourceState::Staging => return Err(bad_input()),
+        })
+    }
+    fn set_workspace_closed(context: &GraphqlContext, workspace_id: Uuid, expected_revision: i32, closed: bool) -> FieldResult<GqlWorkspaceRecord> {
+        change_workspace(context, workspace_id, boardcraft_mobile_edit_client::teams::WorkspaceChange::SetOpen {
+            open: !closed, revision: expected_revision,
+        })
+    }
+    fn set_workspace_member(context: &GraphqlContext, workspace_id: Uuid, person_id: String, joined: bool) -> FieldResult<GqlWorkspaceRecord> {
+        change_workspace(context, workspace_id, boardcraft_mobile_edit_client::teams::WorkspaceChange::Member {
+            account: person_id.parse().map_err(|_|bad_input())?, joined,
+        })
+    }
+    fn select_view(context: &GraphqlContext, board_id: Uuid, id: Uuid) -> FieldResult<GqlViewCatalog> {
+        payload(context.call(Method::Post,format!("/navigation/boards/{board_id}/views/{id}/select"),None)?)
+    }
+    fn set_notification_read(context: &GraphqlContext, id: Uuid, read: bool) -> FieldResult<GqlInboxNotification> {
+        payload(context.call(Method::Post,format!("/navigation/notifications/{id}/read"),Some(&serde_json::json!({"read":read})))?)
+    }
     fn account_directory(context: &GraphqlContext, input: String) -> FieldResult<String> {
         context.call_text(Method::Post, "/navigation/directory".into(), &input)
     }
@@ -3453,7 +3580,10 @@ pub(crate) fn route(
         log::error!("begin GraphQL authentication: {error}");
         ApiError::Status(503)
     })?;
-    let account: Account = actor.resolve(&mut tx).map_err(ApiError::Status)?;
+    let account = crate::api_keys::admit(&mut tx,&actor).map_err(ApiError::Status)?;
+    if account.role == boardcraft_account::Role::Guest && !guest_request(&request,&schema){
+        return Err(ApiError::Status(403))
+    }
     tx.commit().map_err(|error| {
         log::error!("commit GraphQL authentication: {error}");
         ApiError::Status(503)
@@ -3816,4 +3946,54 @@ fn lock_chat(tx: &mut Transaction<'_>, account: &Account, workspace: Uuid) -> Fi
         .map_err(|_| internal())?
         .ok_or_else(|| status_error(ApiError::Status(404)))?;
     Ok(())
+}
+
+// Authorize the selected root fields, including aliases and named/inline fragments.
+// Nested fields use the selected resource's existing authorization.
+fn guest_request(request:&GraphQLRequest<DefaultScalarValue>,schema:&Schema)->bool {
+    use juniper::{Definition,Selection};
+    let Ok(doc)=juniper::parser::parse_document_source(&request.query,&schema.schema) else{return false};
+    let mut pending=Vec::new();
+    let mut seen=std::collections::HashSet::new();
+    for d in &doc {
+        if let Definition::Operation(op)=d && request.operation_name.as_deref().is_none_or(|n|op.item.name.as_ref().is_some_and(|s|s.item==n)){
+            pending.extend(op.item.selection_set.iter());
+        }
+    }
+    while let Some(selection)=pending.pop(){
+        match selection {
+            Selection::InlineFragment(f)=>pending.extend(f.item.selection_set.iter()),
+            Selection::FragmentSpread(f)=>{
+                if seen.insert(f.item.name.item){
+                    for d in &doc {
+                        if let Definition::Fragment(def)=d && def.item.name.item==f.item.name.item{
+                            pending.extend(def.item.selection_set.iter())
+                        }
+                    }
+                }
+            }
+            Selection::Field(f)=>if !matches!(f.item.name.item,
+                // accountDirectory returns an explicit Guest denial for every action.
+                "__typename"|"accountDirectory"|"apiVersion"|"navigation"|"workspaceDetails"|"home"|"personalProfile"|"theme"|
+                "board"|"boardRecord"|"mainTableWindow"|"mainTableItem"|"groupSelection"|"rangeSelection"|
+                "savedViews"|"selectView"|"notificationUnreadCount"|"viewCatalog"|"chartReport"|"mapReport"|"visualReport"|"viewFacets"|"columns"|"statusTable"|"statusLabels"|
+                "itemConversation"|"conversationReplies"|"linkedUpdate"|"itemFiles"|"scheduledPosts"|"boardFileColumn"|
+                "boardActivity"|"itemActivity"|"capturedItemActivity"|"connectionCell"|"connectionPreview"|"postSeen"|"notificationInbox"|
+                "searchHome"|"globalSearch"|"searchSuggestions"|"quickSearch"|"searchWorkspaceChoices"|
+                "recordQuickSearchVisit"|"recordBoardVisit"|"setBoardFavorite"|"markNotificationsSeen"|"selectBoardView"
+            ){return false},
+        }
+    }
+    true
+}
+
+pub(super) fn matches_operation(query:&str,name:Option<&str>,write:bool)->bool{
+    use juniper::{Definition,OperationType};
+    let schema=schema();
+    let Ok(doc)=juniper::parser::parse_document_source(query,&schema.schema) else{return false};
+    let mut operations=doc.iter().filter_map(|d|match d{
+        Definition::Operation(op) if name.is_none_or(|n|op.item.name.as_ref().is_some_and(|s|s.item==n))=>Some(op.item.operation_type),
+        _=>None
+    });
+    operations.next()==Some(if write{OperationType::Mutation}else{OperationType::Query})&&operations.next().is_none()
 }

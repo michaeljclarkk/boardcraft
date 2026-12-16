@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-16 — Accounts and access
+
+Codex sessions `/root/ui` and `/root/cross` worked on shared role permissions, sharing, key settings, login, session storage, browser routes and the Monday adapter. The parent compared the signed-in reference, integrated access rules, GraphQL, key protection, MCP and browser persistence, and checked the builds. The Pixel restored admin and logged out through App Settings. Windows opened boardcraft test after interactive sign-in. The local Guest gained and lost a single shareable board, and a live Member key lost edit access on a change to Viewer. The rebuilt Windows, Chrome and Tuesday_Test_Pixel_16G clients used the persistent host concurrently. Verified approval on Sketch, archive denial, distinct archived and deleted labels, Android restore and Chrome retry. The temporary personal keys were revoked. Accounts moved from 35% to 80% pending the expanded GraphQL and MCP compatibility work. See [workflow observations](docs/workflows.md#2026-12-16--accounts-and-access).
+
 ### 2026-12-16 — Teams and users on the second workstation (85% → 100%)
 
 Codex sessions `/root/ui` (Terra Medium) and `/root/cross_platform` worked on the shared directory, browser notification handling and item previews. The parent session compared the signed-in Tuesday tab read-only. Windows paged through 86 accounts. The Pixel exposed a status bar overlap and later showed the newly created member in Add users without reopening the team. After fixes, Windows, Chrome and Android each showed 87 accounts in Users and Sessions.

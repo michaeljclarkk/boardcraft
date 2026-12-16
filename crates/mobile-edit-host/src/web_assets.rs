@@ -153,6 +153,11 @@ fn is_app_route(path: &str) -> bool {
             .is_ok_and(|id| !id.is_nil() && id.to_string().eq_ignore_ascii_case(segment))
     };
     if path == "/web/admin/security/sessions"
+        || path == "/web/admin/permissions/overview"
+        || path == "/web/settings/api-keys"
+        || path
+            .strip_prefix("/web/workspaces/")
+            .is_some_and(|s| valid(s.strip_suffix("/home").unwrap_or(s)))
         || path == "/web/admin/directory/users"
         || path == "/web/teams"
         || path.strip_prefix("/web/teams/").is_some_and(valid)

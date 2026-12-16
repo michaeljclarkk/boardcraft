@@ -3,6 +3,8 @@ use uuid::Uuid;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct DirectoryQuery {
+    #[serde(default)]
+    pub permissions: bool,
     pub users: bool,
     pub search: String,
     pub role: String,
@@ -21,6 +23,14 @@ pub struct DirectoryRequest {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub enum DirectoryAction {
+    ApiKey {
+        operation: KeyOperation,
+        revision: i32,
+    },
+    WorkspaceAccess {
+        id: Uuid,
+        change: WorkspaceChange,
+    },
     SaveUser {
         id: Option<Uuid>,
         revision: i32,
@@ -89,6 +99,12 @@ pub enum JoinDecision {
 
 #[derive(Default, Clone, Deserialize, Serialize)]
 pub struct DirectoryPage {
+    #[serde(default)]
+    pub key: Option<KeyStatus>,
+    #[serde(default)]
+    pub sharing: Option<WorkspaceSharing>,
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceEntry>,
     pub error: Option<String>,
     pub current: Uuid,
     pub role: String,
@@ -163,4 +179,72 @@ pub struct TeamDetail {
     pub members: Vec<TeamPerson>,
     pub requests: Vec<JoinRequest>,
     pub boards: Vec<TeamBoard>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+pub enum KeyOperation {
+    Status,
+    Create,
+    Reveal,
+    Regenerate,
+    Revoke,
+}
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub struct KeyStatus {
+    pub revision: i32,
+    pub prefix: Option<String>,
+    pub created: Option<String>,
+    pub used: Option<String>,
+    pub secret: Option<String>,
+}
+#[derive(Clone, Deserialize, Serialize)]
+pub enum WorkspaceChange {
+    Read,
+    Create {
+        name: String,
+    },
+    Save {
+        name: String,
+        revision: i32,
+        position: i32,
+    },
+    Rename {
+        name: String,
+        revision: i32,
+    },
+    Archive {
+        revision: i32,
+    },
+    Delete {
+        revision: i32,
+    },
+    Restore {
+        revision: i32,
+    },
+    Recovery,
+    SetOpen {
+        open: bool,
+        revision: i32,
+    },
+    Member {
+        account: Uuid,
+        joined: bool,
+    },
+}
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct WorkspaceEntry {
+    pub id: Uuid,
+    pub name: String,
+    pub revision: i32,
+    pub active: bool,
+    #[serde(default)]
+    pub archived: bool,
+    pub open: bool,
+}
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub struct WorkspaceSharing {
+    pub open: bool,
+    pub creator: Uuid,
+    pub members: Vec<Uuid>,
+    pub revision: i32,
 }

@@ -37,7 +37,16 @@ enum Presentation {
     Peek,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum WorkspaceAction {
+    Create,
+    Rename(Uuid),
+    Delete(Uuid),
+    Recovery,
+}
+
 pub(crate) enum NavigationEvent {
+    Workspace(WorkspaceAction),
     Open(Option<Uuid>),
     NewBoard(Uuid),
     Refresh,
@@ -174,7 +183,7 @@ impl Navigation {
         self.workspaces = workspaces.to_vec();
         self.workspaces
             .sort_by_cached_key(|workspace| workspace.name.to_lowercase());
-        if self.workspace.is_none() {
+        if !self.workspaces.iter().any(|w| Some(w.id) == self.workspace) {
             self.workspace = self.workspaces.first().map(|workspace| workspace.id);
         }
         cx.notify();
@@ -182,6 +191,21 @@ impl Navigation {
 
     pub(crate) fn current_workspace(&self) -> Option<Uuid> {
         self.workspace
+    }
+
+    pub(crate) fn visible_width(&self, w: &Window) -> Pixels {
+        let pinned =
+            !self.chats_active && !self.compact && self.presentation == Presentation::Pinned;
+        rems(if pinned { 22. } else { 4.5 }).to_pixels(w.rem_size())
+    }
+
+    pub(crate) fn refresh_workspace_boards(
+        &mut self,
+        boards: &[BoardRecord],
+        cx: &mut Context<Self>,
+    ) {
+        self.boards = BoardList::Ready(boards.to_vec());
+        cx.notify();
     }
 
     pub(crate) fn show_workspace(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -593,14 +617,20 @@ impl Navigation {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        Button::new("add-workspace")
-                            .ghost()
-                            .w_full()
-                            .justify_start()
-                            .label("Add workspace")
-                            .disabled(true),
-                    ),
+                    .when(self.can_create_board, |footer| {
+                        footer.child(
+                            Button::new("add-workspace")
+                                .ghost()
+                                .w_full()
+                                .justify_start()
+                                .label("Add workspace")
+                                .on_click(cx.listener(|nav, _, window, cx| {
+                                    nav.switch_open = false;
+                                    nav.dismiss(window, cx);
+                                    cx.emit(NavigationEvent::Workspace(WorkspaceAction::Create));
+                                })),
+                        )
+                    }),
             )
     }
 
@@ -836,38 +866,58 @@ impl Navigation {
                     .items_center()
                     .px_2()
                     .child(div().flex_1().min_w_0().truncate().child("Workspace"))
-                    .child(
-                        Button::new("workspace-sidebar-actions")
-                            .ghost()
-                            .icon(IconName::Ellipsis)
-                            .accessibility_label("Workspace options")
-                            .disabled(disabled)
-                            .dropdown_menu({
-                                let weak = cx.weak_entity();
-                                move |menu, _, _| {
-                                    menu.item(PopupMenuItem::new("Add workspace").disabled(true))
-                                        .item(PopupMenuItem::new("Rename workspace").disabled(true))
-                                        .item(PopupMenuItem::new("Delete workspace").disabled(true))
-                                        .item(
-                                            PopupMenuItem::new(
+                    .when(self.can_create_board, |bar| {
+                        bar.child(
+                            Button::new("workspace-sidebar-actions")
+                                .ghost()
+                                .icon(IconName::Ellipsis)
+                                .accessibility_label("Workspace actions")
+                                .disabled(disabled)
+                                .dropdown_menu({
+                                    let weak = cx.weak_entity();
+                                    let id = self.workspace;
+                                    move |mut menu, _, _| {
+                                        for (label, action) in [
+                                            ("Add workspace", Some(WorkspaceAction::Create)),
+                                            ("Rename workspace", id.map(WorkspaceAction::Rename)),
+                                            ("Delete workspace", id.map(WorkspaceAction::Delete)),
+                                            (
                                                 "View archived & deleted workspaces",
-                                            )
-                                            .disabled(true),
-                                        )
-                                        .item(
+                                                Some(WorkspaceAction::Recovery),
+                                            ),
+                                        ] {
+                                            let weak = weak.clone();
+                                            menu = menu.item(
+                                                PopupMenuItem::new(label)
+                                                    .disabled(action.is_none())
+                                                    .on_click(move |_, w, cx| {
+                                                        if let Some(action) = action {
+                                                            _ = weak.update(cx, |nav, cx| {
+                                                                nav.dismiss(w, cx);
+                                                                cx.emit(
+                                                                    NavigationEvent::Workspace(
+                                                                        action,
+                                                                    ),
+                                                                );
+                                                            });
+                                                        }
+                                                    }),
+                                            );
+                                        }
+                                        let weak = weak.clone();
+                                        menu.item(
                                             PopupMenuItem::new("View archived & deleted boards")
-                                                .on_click({
-                                                    let weak = weak.clone();
-                                                    move |_, _, cx| {
-                                                        let _ = weak.update(cx, |_, cx| {
-                                                            cx.emit(NavigationEvent::ArchivedBoards)
-                                                        });
-                                                    }
+                                                .disabled(id.is_none())
+                                                .on_click(move |_, _, cx| {
+                                                    _ = weak.update(cx, |_, cx| {
+                                                        cx.emit(NavigationEvent::ArchivedBoards)
+                                                    });
                                                 }),
                                         )
-                                }
-                            }),
-                    )
+                                    }
+                                }),
+                        )
+                    })
                     .child(
                         Button::new("workspace-search-toggle")
                             .ghost()
@@ -910,17 +960,20 @@ impl Navigation {
                             .min_w_0()
                             .child(self.workspace_switcher(disabled, cx)),
                     )
-                    .child(
-                        Button::new("workspace-quick-add")
-                            .outline()
-                            .icon(IconName::Plus)
-                            .h(px(40.))
-                            .accessibility_label("Add workspace")
-                            .disabled(disabled)
-                            .dropdown_menu(|menu, _, _| {
-                                menu.item(PopupMenuItem::new("Add workspace").disabled(true))
-                            }),
-                    ),
+                    .when(self.can_create_board, |bar| {
+                        bar.child(
+                            Button::new("workspace-quick-add")
+                                .outline()
+                                .icon(IconName::Plus)
+                                .h(px(40.))
+                                .accessibility_label("Add workspace")
+                                .disabled(disabled)
+                                .on_click(cx.listener(|nav, _, w, cx| {
+                                    nav.dismiss(w, cx);
+                                    cx.emit(NavigationEvent::Workspace(WorkspaceAction::Create));
+                                })),
+                        )
+                    }),
             )
             .child(
                 Button::new("workspace-my-work")
@@ -944,15 +997,27 @@ impl Navigation {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Content"))
                     .children(self.can_create_board.then(|| {
                         let nav = cx.weak_entity();
-                        add_content_menu(self.workspace, disabled, move |workspace, _, cx| {
-                            let _ = nav.update(cx, |nav, cx| {
-                                if nav.can_create_board
-                                    && nav.current_workspace() == Some(workspace)
-                                {
-                                    cx.emit(NavigationEvent::NewBoard(workspace));
-                                }
-                            });
-                        })
+                        let create = nav.clone();
+                        add_content_menu(
+                            self.workspace,
+                            disabled,
+                            false,
+                            move |w, cx| {
+                                _ = create.update(cx, |nav, cx| {
+                                    nav.dismiss(w, cx);
+                                    cx.emit(NavigationEvent::Workspace(WorkspaceAction::Create));
+                                });
+                            },
+                            move |workspace, _, cx| {
+                                let _ = nav.update(cx, |nav, cx| {
+                                    if nav.can_create_board
+                                        && nav.current_workspace() == Some(workspace)
+                                    {
+                                        cx.emit(NavigationEvent::NewBoard(workspace));
+                                    }
+                                });
+                            },
+                        )
                     })),
             )
             .children(self.workspace.map(|id| {
@@ -1019,11 +1084,15 @@ fn row_action_item(
 pub(crate) fn add_content_menu(
     workspace: Option<Uuid>,
     disabled: bool,
+    touch: bool,
+    open_workspace: impl Fn(&mut Window, &mut App) + 'static,
     open_new_board: impl Fn(Uuid, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let open_new_board = std::rc::Rc::new(open_new_board);
+    let open_workspace = std::rc::Rc::new(open_workspace);
     Button::new("workspace-add-content")
-        .ghost()
+        .when(!touch, |button| button.ghost())
+        .when(touch, |button| button.outline().size(px(40.)))
         .icon(IconName::Plus)
         .accessibility_label("Add to workspace")
         .disabled(disabled)
@@ -1040,7 +1109,13 @@ pub(crate) fn add_content_menu(
                     }),
             )
             .item(PopupMenuItem::new("Import data").disabled(true))
-            .item(PopupMenuItem::new("New workspace").disabled(true))
+            .item(PopupMenuItem::new("New workspace").on_click({
+                let open = open_workspace.clone();
+                move |_, w, cx| {
+                    let open = open.clone();
+                    w.defer(cx, move |w, cx| open(w, cx));
+                }
+            }))
         })
 }
 

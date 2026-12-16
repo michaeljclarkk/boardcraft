@@ -2,15 +2,15 @@
 use crate::UiPresentation;
 use boardcraft_mobile_edit_client::Credentials;
 use gpui_kit::{
-    App, AppContext, Context, ElementId, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, Render, RenderOnce, SharedString, Styled, Subscription, Window,
+    App, AppContext, Context, Div, Entity, EventEmitter, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window,
     component::{
-        Disableable, Sizable,
-        button::Button,
+        ActiveTheme, Disableable, Sizable,
+        button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
-        label::Label,
     },
-    div,
+    div, px, relative,
 };
 use std::cell::RefCell;
 
@@ -60,17 +60,27 @@ impl EventEmitter<SignInSubmitted> for SignIn {}
 impl SignIn {
     pub fn new(presentation: UiPresentation, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let identifier = cx.new(|cx| InputState::new(window, cx).placeholder("Username or email"));
-        let password = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Password")
-                .masked(true)
-        });
+        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let events = [&identifier, &password]
             .into_iter()
             .map(|input| {
-                cx.subscribe_in(input, window, |view, _, event, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        view.advance(window, cx);
+                cx.subscribe_in(input, window, |view, source, event, window, cx| {
+                    // A queued event from the previous input must not submit the next step.
+                    let active = match view.step {
+                        SignInStep::Identifier | SignInStep::Forgot => &view.identifier,
+                        SignInStep::Password => &view.password,
+                        SignInStep::Sent => return,
+                    };
+                    if source != active || view.pending {
+                        return;
+                    }
+                    match event {
+                        InputEvent::PressEnter { .. } => view.advance(window, cx),
+                        InputEvent::Change if !view.message.is_empty() => {
+                            view.message = SharedString::default();
+                            cx.notify();
+                        }
+                        _ => {}
                     }
                 })
             })
@@ -130,12 +140,14 @@ impl SignIn {
         self.pending = false;
         self.step = SignInStep::Password;
         self.message = match failure {
-            SignInFailure::Rejected => "Incorrect username or password",
+            SignInFailure::Rejected => "Incorrect username or password.",
             SignInFailure::Unavailable => "Sign-in unavailable. Try again.",
             SignInFailure::Storage => "Could not store session. Try again.",
         }
         .into();
-        self.clear_password(window, cx);
+        if !matches!(failure, SignInFailure::Rejected) {
+            self.clear_password(window, cx);
+        }
         self.focus_first(window, cx);
         cx.notify();
     }
@@ -205,6 +217,9 @@ impl SignIn {
                 self.message = SharedString::default();
                 self.focus_first(window, cx);
             }
+        } else if self.password.read(cx).value().is_empty() {
+            self.message = "Enter your password".into();
+            self.focus_first(window, cx);
         } else {
             self.pending = true;
             self.message = SharedString::default();
@@ -221,177 +236,303 @@ impl SignIn {
 }
 
 impl Render for SignIn {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (input, id, label) = match self.step {
-            SignInStep::Identifier => (&self.identifier, "identifier", "Next"),
-            SignInStep::Password => (&self.password, "password", "Sign in"),
-            SignInStep::Forgot => (&self.identifier, "identifier", "Request password reset"),
-            SignInStep::Sent => (&self.identifier, "identifier", "Back to login"),
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut form = div().flex().flex_col().w_full().gap_2();
+        let touch = self.presentation.is_touch();
+        let back = || {
+            Button::new("back")
+                .link()
+                .disabled(self.pending)
+                .on_click(cx.listener(|view, _, window, cx| {
+                    view.back(window, cx);
+                }))
         };
-        let mut form = LoginForm::new(
+        if self.step == SignInStep::Password {
+            form =
+                form.child(back().label(format!("{} · Change", self.identifier.read(cx).value())));
+        }
+        if self.step != SignInStep::Sent {
+            let (input, id, label) = if self.step == SignInStep::Password {
+                (&self.password, "password", "Enter your password")
+            } else {
+                (
+                    &self.identifier,
+                    "identifier",
+                    "Enter your username or email address",
+                )
+            };
+            form = form
+                .child(
+                    div()
+                        .text_center()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(label),
+                )
+                .child(
+                    div().mb_3().child(
+                        Input::new(input)
+                            .id(id)
+                            .disabled(self.pending)
+                            .large()
+                            .min_h(px(if touch { 48. } else { 42. })),
+                    ),
+                );
+        }
+        if !self.message.is_empty() {
+            form = form.child(
+                div()
+                    .text_center()
+                    .text_color(if self.step == SignInStep::Sent {
+                        cx.theme().muted_foreground
+                    } else {
+                        cx.theme().danger
+                    })
+                    .child(self.message.clone()),
+            );
+        }
+        let label = match self.step {
+            SignInStep::Identifier => "Next →",
+            SignInStep::Password => "Log in",
+            SignInStep::Forgot => "Request password reset",
+            SignInStep::Sent => "Back to login",
+        };
+        form = form.child(
             Button::new("continue")
+                .large()
+                .primary()
+                .w_full()
+                .min_h(px(if touch { 48. } else { 42. }))
                 .label(if self.pending {
                     "Please wait…"
                 } else {
                     label
                 })
-                .on_click(cx.listener(|view, _, window, cx| view.advance(window, cx))),
-        )
-        .pending(self.pending)
-        .touch(self.presentation.is_touch());
-        if self.step != SignInStep::Sent {
-            form = form.input(input, id).message(self.message.clone());
-        }
-        if matches!(self.step, SignInStep::Password | SignInStep::Forgot) {
-            let back_label = if self.step == SignInStep::Forgot {
-                "Back to login"
-            } else {
-                "Back"
-            };
-            form = form.back(Button::new("back").label(back_label).on_click(cx.listener(
-                |view, _, window, cx| {
-                    view.back(window, cx);
-                },
-            )))
-        }
-        let mut page = div().flex().flex_col().gap_3();
-        if matches!(self.step, SignInStep::Forgot | SignInStep::Sent) {
-            page = page.child(Label::new("Reset your password"));
-            page = page.child(Label::new(if self.step == SignInStep::Sent {
-                self.message.clone()
-            } else {
-                "Enter your username or email address".into()
-            }));
-        }
-        page = page.child(form);
-        if matches!(self.step, SignInStep::Identifier | SignInStep::Password) {
-            let forgot = Button::new("forgot-password")
-                .label("Forgot password?")
                 .disabled(self.pending)
-                .on_click(cx.listener(|view, _, window, cx| view.forgot(window, cx)));
-            page = page.child(if self.presentation.is_touch() {
-                forgot.large().min_h(gpui_kit::rems(3.25))
-            } else {
-                forgot
-            });
+                .on_click(cx.listener(|view, _, window, cx| view.advance(window, cx))),
+        );
+        let link = match self.step {
+            SignInStep::Identifier | SignInStep::Password => Some(
+                Button::new("forgot-password")
+                    .link()
+                    .label("Forgot password?")
+                    .disabled(self.pending)
+                    .on_click(cx.listener(|view, _, window, cx| view.forgot(window, cx))),
+            ),
+            SignInStep::Forgot => Some(back().label("Back to login")),
+            SignInStep::Sent => None,
+        };
+        if let Some(link) = link {
+            form = form.child(
+                div()
+                    .mt_2()
+                    .flex()
+                    .justify_center()
+                    .child(link.min_h(px(if touch { 44. } else { 32. }))),
+            );
         }
-        page.size_full()
-            .p_4()
-            .capture_action(cx.listener(
-                |view, _: &gpui_kit::component::input::Escape, window, cx| {
-                    if view.back(window, cx) {
-                        cx.stop_propagation();
-                    } else {
-                        cx.propagate();
-                    }
-                },
-            ))
-            .on_action(
-                cx.listener(|view, _: &gpui_kit::base::actions::Cancel, window, cx| {
-                    if view.back(window, cx) {
-                        cx.stop_propagation();
-                    } else {
-                        cx.propagate();
-                    }
-                }),
-            )
-            .on_key_down(
-                cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" && view.back(window, cx) {
-                        cx.stop_propagation();
-                    }
-                }),
-            )
+        login_page(
+            form,
+            matches!(self.step, SignInStep::Forgot | SignInStep::Sent),
+            window,
+            cx,
+        )
+        .capture_action(
+            cx.listener(|view, _: &gpui_kit::component::input::Escape, window, cx| {
+                if view.back(window, cx) {
+                    cx.stop_propagation();
+                } else {
+                    cx.propagate();
+                }
+            }),
+        )
+        .on_action(
+            cx.listener(|view, _: &gpui_kit::base::actions::Cancel, window, cx| {
+                if view.back(window, cx) {
+                    cx.stop_propagation();
+                } else {
+                    cx.propagate();
+                }
+            }),
+        )
+        .on_key_down(
+            cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && view.back(window, cx) {
+                    cx.stop_propagation();
+                }
+            }),
+        )
     }
+}
+
+fn login_page(form: Div, reset: bool, window: &Window, cx: &App) -> Div {
+    let wide = window.viewport_size().width > px(760.);
+    let theme = cx.theme();
+    let title = if reset {
+        "Reset your password"
+    } else {
+        "Log in to your account"
+    };
+    let mut brand = div().flex().items_center().justify_center().gap_2().mb_6();
+    let mut mark = div().flex().gap_1().items_center();
+    for color in [theme.danger, theme.warning, theme.success] {
+        mark = mark.child(div().w(px(6.)).h(px(18.)).rounded_full().bg(color));
+    }
+    brand = brand.child(mark).child(
+        div()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(20.))
+            .child("Boardcraft"),
+    );
+    let content = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .max_w(px(360.))
+        .child(brand)
+        .child(
+            div()
+                .text_center()
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(if wide { 32. } else { 28. }))
+                .line_height(px(38.))
+                .mb(px(22.))
+                .child(title),
+        )
+        .child(form);
+    let mut page = div()
+        .flex()
+        .size_full()
+        .bg(theme.background)
+        .text_color(theme.foreground)
+        .text_size(px(16.))
+        .child(
+            div()
+                .id("login-side")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_h_full()
+                        .items_center()
+                        .justify_center()
+                        .p_6()
+                        .child(content),
+                ),
+        );
+    if wide {
+        let mut board = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .w(relative(0.78))
+            .max_w(px(460.))
+            .p(px(30.))
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(px(14.))
+            .shadow_lg()
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(25.))
+                    .mb(px(16.))
+                    .child("Boardcraft"),
+            );
+        for (label, color) in [
+            ("Planning", gpui_kit::rgb(0xa25ddc).into()),
+            ("In progress", theme.warning),
+            ("Done", theme.success),
+        ] {
+            board = board.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .p(px(6.))
+                    .bg(theme.muted)
+                    .child(div().flex_1().rounded_sm().h(px(8.)).bg(theme.border))
+                    .child(
+                        div()
+                            .w(px(105.))
+                            .p(px(6.))
+                            .rounded_sm()
+                            .text_center()
+                            .bg(color)
+                            .text_color(theme.primary_foreground)
+                            .child(label),
+                    ),
+            );
+        }
+        page = page.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .border_l_1()
+                .border_color(theme.border)
+                .bg(theme.muted)
+                .p_6()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(board),
+        );
+    }
+    page
 }
 
 #[derive(IntoElement)]
 pub struct LoginForm {
-    input: Option<(Entity<InputState>, ElementId)>,
-    action: Button,
-    back: Option<Button>,
-    message: SharedString,
-    pending: bool,
-    loading: bool,
-    touch: bool,
+    action: Option<Button>,
+    message: &'static str,
 }
 
 impl LoginForm {
-    pub fn new(action: Button) -> Self {
+    pub fn loading() -> Self {
         Self {
-            input: None,
-            action,
-            back: None,
-            message: SharedString::default(),
-            pending: false,
-            loading: false,
-            touch: false,
+            action: None,
+            message: "Connecting to Boardcraft…",
         }
     }
-
-    pub fn input(mut self, input: &Entity<InputState>, id: impl Into<ElementId>) -> Self {
-        self.input = Some((input.clone(), id.into()));
-        self
+    pub fn retry(action: Button, message: &'static str) -> Self {
+        Self::status(
+            action,
+            "Retry connection",
+            if message.is_empty() {
+                "Could not reach Boardcraft."
+            } else {
+                message
+            },
+        )
     }
-
-    pub fn back(mut self, button: Button) -> Self {
-        self.back = Some(button);
-        self
-    }
-
-    pub fn message(mut self, message: impl Into<SharedString>) -> Self {
-        self.message = message.into();
-        self
-    }
-
-    pub fn pending(mut self, pending: bool) -> Self {
-        self.pending = pending;
-        self
-    }
-
-    pub fn loading(mut self, loading: bool) -> Self {
-        self.loading = loading;
-        self
-    }
-
-    pub fn touch(mut self, touch: bool) -> Self {
-        self.touch = touch;
-        self
+    pub fn status(action: Button, label: &'static str, message: &'static str) -> Self {
+        Self {
+            action: Some(action.label(label).primary().large().min_h(px(44.))),
+            message,
+        }
     }
 }
 
 impl RenderOnce for LoginForm {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let mut form = div().flex().flex_col().gap_3();
-        if self.loading {
-            return form.child(Label::new("Loading…"));
-        }
-        if let Some((state, id)) = self.input {
-            let input = Input::new(&state).id(id).disabled(self.pending);
-            form = form.child(if self.touch {
-                input.large().min_h(gpui_kit::rems(3.25))
-            } else {
-                input
-            });
-        }
-        let action = self.action.disabled(self.pending);
-        form = form.child(if self.touch {
-            action.large().min_h(gpui_kit::rems(3.25))
-        } else {
-            action
-        });
-        if let Some(back) = self.back {
-            let back = back.disabled(self.pending);
-            form = form.child(if self.touch {
-                back.large().min_h(gpui_kit::rems(3.25))
-            } else {
-                back
-            });
-        }
-        if !self.message.is_empty() {
-            form = form.child(Label::new(self.message));
-        }
-        form
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let form = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_center()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.message),
+            )
+            .children(self.action);
+        login_page(form, false, window, cx)
     }
 }
 
@@ -443,9 +584,18 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find("password").focused(), Some(true));
+            assert!(view.read(cx).message.is_empty());
             if presentation.is_touch() {
                 assert!(window.find("continue").bounds().size.height >= px(40.));
             }
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).message.as_ref(), "Enter your password");
+            assert!(requests.borrow().is_empty());
             window.input("test-only-password", cx);
             window.press("enter", cx);
         })
@@ -471,13 +621,17 @@ mod tests {
                 view.fail(SignInFailure::Rejected, window, cx)
             });
             window.render_frame(cx);
-            assert!(view.read(cx).password.read(cx).value().is_empty());
+            assert_eq!(
+                view.read(cx).password.read(cx).value().as_ref(),
+                "test-only-password"
+            );
             assert_eq!(window.find("password").focused(), Some(true));
             assert_eq!(
                 view.read(cx).message.as_ref(),
-                "Incorrect username or password"
+                "Incorrect username or password."
             );
             window.press("escape", cx);
+            assert!(view.read(cx).password.read(cx).value().is_empty());
             assert_eq!(
                 window.find("identifier").value(),
                 Some("member@example.test")

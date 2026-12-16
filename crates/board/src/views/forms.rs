@@ -69,7 +69,7 @@ fn supports(column: &query::Column) -> bool {
     !column.is_imported_connection
         && !matches!(
             column.legacy_field.as_deref(),
-            Some("recorded" | "enteredBy" | "name")
+            Some("recorded" | "enteredBy" | "name" | "approved")
         )
         && matches!(
             column.kind.as_str(),

@@ -419,7 +419,7 @@ impl SettingsContent {
                 );
         } else {
             field = field.child(
-                self.desktop_button(
+                self.settings_button(
                     "desktop-profile-edit-title",
                     SettingsEvent::ProfileTitle(ProfileTitleEvent::Begin {
                         trigger: focus.trigger.clone(),
@@ -552,7 +552,7 @@ impl SettingsContent {
         disabled: bool,
         event: ProfileTitleEvent,
     ) -> gpui_kit::component::button::Button {
-        self.desktop_button(id, SettingsEvent::ProfileTitle(event))
+        self.settings_button(id, SettingsEvent::ProfileTitle(event))
             .accessibility_label(label)
             .ghost()
             .xsmall()

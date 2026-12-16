@@ -1825,6 +1825,8 @@ pub(crate) struct GqlConnectionPreview {
     pub group_color: String,
     #[serde(default)]
     pub can_edit: bool,
+    #[serde(default)]
+    pub can_approve: bool,
     pub columns: GqlColumnTable,
     pub status_labels: Vec<GqlStatusLabels>,
     pub people: Vec<GqlDirectoryUser>,

@@ -631,6 +631,7 @@ impl Table {
                 })
             });
             cell.update(cx, |cell, cx| {
+                cell.approval = (column.legacy_field.as_deref() == Some("approved")).then_some(read.can_manage);
                 cell.sync(accepted, &column.title, &name, &column.labels, cx);
                 cell.sync_button_settings(column.button.as_ref(), cx);
                 cell.configure(self.presentation, self.read.is_editable(), blocked, cx);
@@ -780,7 +781,7 @@ impl Table {
             })
             .unwrap_or_default();
         for accepted in cells {
-            let Some((title, labels, button)) = self.columns.accepted.as_ref().and_then(|read| {
+            let Some((title, labels, button, approval)) = self.columns.accepted.as_ref().and_then(|read| {
                 read.columns
                     .iter()
                     .find(|column| column.id == accepted.column_id && text_cell_kind(column.kind))
@@ -789,6 +790,7 @@ impl Table {
                             column.title.clone(),
                             column.labels.clone(),
                             column.button.clone(),
+                            (column.legacy_field.as_deref() == Some("approved")).then_some(read.can_manage),
                         )
                     })
             }) else {
@@ -801,6 +803,7 @@ impl Table {
             let id = (accepted.column_id, item);
             if let Some(cell) = self.columns.text.get(&id) {
                 cell.update(cx, |cell, cx| {
+                    cell.approval = approval;
                     cell.sync(&accepted, &title, &name, &labels, cx);
                     cell.sync_button_settings(button.as_ref(), cx);
                 });
@@ -816,6 +819,7 @@ impl Table {
                     )
                 });
                 cell.update(cx, |cell, cx| {
+                    cell.approval = approval;
                     cell.sync(&accepted, &title, &name, &labels, cx);
                     cell.sync_button_settings(button.as_ref(), cx);
                 });
@@ -883,6 +887,7 @@ impl Table {
         });
         let blocked = self.busy();
         cell.update(cx, |cell, cx| {
+            cell.approval = (column.legacy_field.as_deref() == Some("approved")).then_some(read.can_manage);
             cell.sync(&accepted, &column.title, &name, &column.labels, cx);
             cell.sync_button_settings(column.button.as_ref(), cx);
             cell.configure(self.presentation, self.read.is_editable(), blocked, cx);
@@ -1100,7 +1105,7 @@ impl Table {
         }
     }
 
-    pub(crate) fn accept_item_extraction(
+    pub(crate) fn accept_item_cell(
         &mut self,
         board: Uuid,
         saved: TypedCell,

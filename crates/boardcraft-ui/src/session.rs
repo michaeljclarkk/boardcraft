@@ -864,6 +864,7 @@ impl Session {
     pub fn save_map_view(&self, board: Uuid, input: SaveMapView) -> BoardFuture<SavedView> {
         self.transport.save_map_view(board, input)
     }
+    pub(crate) fn web_origin(&self) -> String { self.transport.web_origin() }
     pub(crate) fn workspace_chat_link(&self, id: Uuid) -> String {
         format!("{}/web/chats/workspaces/{id}", self.transport.web_origin())
     }

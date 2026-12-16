@@ -33,6 +33,56 @@ impl WorkspaceTransport for Services {
                 Some(DirectoryAction::SaveUser { username, .. }) if username.trim().is_empty() => {
                     page.error = Some("Enter a username".into())
                 }
+                Some(DirectoryAction::ApiKey { operation, .. }) => {
+                    page.key = Some(KeyStatus {
+                        revision: 1,
+                        prefix: Some("test".into()),
+                        secret: (operation == KeyOperation::Reveal).then(|| "test-only-key".into()),
+                        ..Default::default()
+                    });
+                }
+                Some(DirectoryAction::WorkspaceAccess { id, change }) => {
+                    let editing = matches!(
+                        change,
+                        WorkspaceChange::Create { .. } | WorkspaceChange::Rename { .. }
+                    );
+                    let recovery = matches!(change, WorkspaceChange::Recovery);
+                    let entry = WorkspaceEntry {
+                        id: if recovery { Uuid::from_u128(1) } else { id },
+                        name: match &change {
+                            WorkspaceChange::Create { name }
+                            | WorkspaceChange::Rename { name, .. } => name.clone(),
+                            _ => "Review".into(),
+                        },
+                        revision: 2,
+                        active: !recovery && !matches!(change, WorkspaceChange::Delete { .. }),
+                        archived: recovery,
+                        open: true,
+                    };
+                    if editing && entry.name == "Taken" {
+                        page.error = Some("Name already used".into());
+                    }
+                    page.workspaces.push(entry);
+                    let account = Uuid::from_u128(602);
+                    let joined = matches!(change, WorkspaceChange::Member { account: id, joined: true } if id == account);
+                    page.sharing = Some(WorkspaceSharing {
+                        creator: page.current,
+                        members: if joined { vec![account] } else { vec![] },
+                        ..Default::default()
+                    });
+                    page.people = [page.current, account]
+                        .into_iter()
+                        .map(|id| TeamPerson {
+                            id,
+                            name: if id == account { "Member" } else { "Creator" }.into(),
+                            email: String::new(),
+                            title: String::new(),
+                            role: "member".into(),
+                            avatar: None,
+                            owner: id == page.current,
+                        })
+                        .collect();
+                }
                 Some(DirectoryAction::CreateTeam { name, .. }) if name.trim().is_empty() => {
                     page.error = Some("Enter a team name".into())
                 }
@@ -5494,4 +5544,212 @@ fn directory_validation_keeps_editor_and_escape_returns_to_list(cx: &mut TestApp
         cx.run_until_parked();
         cx.read(|cx| assert!(workspace.read(cx).directory.is_none()));
     }
+}
+
+#[gpui_kit::test]
+fn mobile_role_permissions_compare_then_filter(cx: &mut TestAppContext) {
+    let (window, visit) = visit_open(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Mobile,
+        None,
+        Rc::new(Services),
+    );
+    cx.simulate_window_resize(window, size(px(390.), px(844.)));
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |v, cx| v.open_users(w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("admin-switch", cx);
+        w.render_frame(cx);
+        w.click("admin-section-Permissions", cx);
+        w.render_frame(cx);
+        w.click("admin-page-Role permissions", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("permissions-Boards").label(),
+            Some("Boards permissions · Compare all roles")
+        );
+        assert!(w.try_find("manage-teams").is_none());
+        w.click("permissions-filter", cx);
+        w.render_frame(cx);
+        w.press("down", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("permissions-Boards").label(),
+            Some("Boards permissions · Member")
+        );
+        w.click("admin-back", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert!(workspace.read(cx).directory.is_none()));
+}
+
+#[gpui_kit::test]
+fn workspace_sharing_adds_collaborator_and_protects_creator(cx: &mut TestAppContext) {
+    let (window, visit) = visit_open(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Mobile,
+        None,
+        Rc::new(Services),
+    );
+    cx.simulate_window_resize(window, size(px(390.), px(844.)));
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |v, cx| {
+            v.sharing_dialog(
+                Uuid::from_u128(1),
+                Some(boardcraft_mobile_edit_client::teams::WorkspaceChange::Read),
+                w,
+                cx,
+            )
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("workspace-add").disabled(), Some(true));
+        assert!(
+            w.try_find(format!("workspace-remove-{}", Uuid::from_u128(601)))
+                .is_none()
+        );
+        w.click("workspace-picker", cx);
+        w.render_frame(cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_ne!(w.find("workspace-add").disabled(), Some(true));
+        w.click("workspace-add", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.try_find(format!("workspace-remove-{}", Uuid::from_u128(602)))
+                .is_some()
+        );
+        assert_eq!(w.find("workspace-add").disabled(), Some(true));
+        w.click("close-workspace-sharing", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert!(workspace.read(cx).sharing.is_none()));
+}
+
+#[gpui_kit::test]
+fn api_keys_failed_copy_selects_visible_key_and_back_conceals(cx: &mut TestAppContext) {
+    let session = Session::with_snapshot_for_tests(read()).with_text_clipboard_writer(|text| {
+        assert_eq!(text, "test-only-key");
+        false
+    });
+    let (window, visit) = visit_open(cx, session, UiPresentation::Mobile, None, Rc::new(Services));
+    cx.simulate_window_resize(window, size(px(390.), px(844.)));
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |v, cx| v.open_api_keys(w, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("key-hidden").is_some());
+        w.click("key-copy", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("key-visible").focused(), Some(true));
+        assert_eq!(w.find("key-show").label(), Some("Hide"));
+        workspace.update(cx, |v, cx| assert!(v.back(w, cx)));
+        w.render_frame(cx);
+        assert!(w.try_find("key-visible").is_none());
+        assert!(w.try_find("key-hidden").is_some());
+        w.click("key-rotate", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("key-confirm").label(), Some("Regenerate key"));
+        w.click("key-cancel", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("key-confirm").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn workspace_creation_validates_retries_and_recovery_selects_the_restored_workspace(
+    cx: &mut TestAppContext,
+) {
+    let (window, visit) = visit_open(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Desktop,
+        None,
+        Rc::new(Services),
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |v, cx| v.edit_workspace(WorkspaceAction::Create, w, cx));
+        w.render_frame(cx);
+        assert_eq!(w.find("workspace-submit").disabled(), Some(true));
+        w.input("Taken", cx);
+        w.render_frame(cx);
+        w.click("workspace-submit", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_ne!(w.find("workspace-submit").disabled(), Some(true));
+        w.click("workspace-name", cx);
+        w.press("secondary-a", cx);
+        w.input("New workspace", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(workspace.read(cx).workspace_editor.is_none());
+        assert!(matches!(workspace.read(cx).page, Page::ManageWorkspace));
+        workspace.update(cx, |v, cx| {
+            v.edit_workspace(WorkspaceAction::Recovery, w, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click(format!("restore-workspace-{}", Uuid::from_u128(1)), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(workspace.read(cx).workspace_editor.is_none());
+        assert_eq!(
+            workspace.read(cx).navigation.read(cx).current_workspace(),
+            Some(Uuid::from_u128(1))
+        );
+    });
 }

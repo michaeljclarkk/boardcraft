@@ -1360,6 +1360,7 @@ pub(super) struct TextCell {
     focus: FocusHandle,
     presentation: UiPresentation,
     editable: bool,
+    pub(super) approval: Option<bool>,
     blocked: bool,
     editing: bool,
     saving: bool,
@@ -1763,6 +1764,7 @@ impl TextCell {
             focus: cx.focus_handle().tab_stop(true),
             presentation: UiPresentation::default(),
             editable: false,
+            approval: None,
             blocked: false,
             editing: false,
             saving: false,
@@ -3983,6 +3985,7 @@ impl TextCell {
         blocked: bool,
         cx: &mut Context<Self>,
     ) {
+        let editable = editable && self.approval != Some(false);
         if self.presentation == presentation && self.editable == editable && self.blocked == blocked
         {
             return;
@@ -13283,7 +13286,11 @@ impl Render for TextCell {
                 .child(
                     Checkbox::new(key(format!("cell-checkbox-{}-{}", self.item, self.column)))
                         .checked(checked)
-                        .accessibility_label(format!("{} for {}", self.title, self.name))
+                        .accessibility_label(if self.approval.is_some() {
+                            format!("Approve {}", self.name)
+                        } else {
+                            format!("{} for {}", self.title, self.name)
+                        })
                         .disabled(!self.editable || self.blocked || !self.loaded)
                         .when(self.presentation.is_touch(), |checkbox| {
                             checkbox
@@ -23310,6 +23317,34 @@ mod tests {
             assert!(w.try_find(input(item)).is_none());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn approval_is_admin_only_even_after_rename(cx: &mut TestAppContext) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let (column, item) = ids();
+        let checkbox = format!("cell-checkbox-{item}-{column}");
+        for (admin, legacy, disabled) in [(false, true, true), (true, true, false), (false, false, false)] {
+            cx.update_window(window, |_, w, cx| {
+                table.update(cx, |table, cx| {
+                    let mut read = checkbox_snapshot();
+                    read.can_manage = admin;
+                    read.columns[1].legacy_field = legacy.then(|| "approved".into());
+                    read.columns[1].title = if legacy { "Decision" } else { "Approved" }.into();
+                    table.accept_columns(read, w, cx);
+                    table.configure_text_cells(cx);
+                });
+            }).unwrap();
+            cx.run_until_parked();
+            cx.update_window(window, |_, w, cx| {
+                w.render_frame(cx);
+                assert_eq!(w.find(checkbox.clone()).disabled() == Some(true), disabled);
+                if disabled {
+                    w.click(checkbox.clone(), cx);
+                    assert_eq!(w.find(checkbox.clone()).checked(), Some(false));
+                }
+            }).unwrap();
+        }
     }
 
     #[gpui_kit::test]

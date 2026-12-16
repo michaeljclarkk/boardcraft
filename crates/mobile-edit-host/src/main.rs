@@ -90,6 +90,9 @@ impl DotEnv {
 
 fn serve(args: &[String]) -> Result<(), String> {
     let env = DotEnv::load();
+    if let Some(key) = env.setting("BOARDCRAFT_API_KEY_PROTECTION") {
+        boardcraft_mobile_edit_host::configure_protection(&key)?;
+    }
     let mut database = None;
     let mut bind = DEFAULT_BIND
         .parse::<SocketAddrV4>()

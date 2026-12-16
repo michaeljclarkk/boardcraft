@@ -3589,7 +3589,8 @@ pub(super) fn check() {
     let cookie = parts.next().unwrap();
     let flags = parts.collect::<Vec<_>>();
     assert!(
-        flags.len() == 3
+        flags.len() == 4
+            && flags.contains(&"Max-Age=34560000")
             && flags.contains(&"HttpOnly")
             && flags.contains(&"SameSite=Strict")
             && flags.contains(&"Path=/web/api")
@@ -3627,7 +3628,7 @@ pub(super) fn check() {
     }
     assert_eq!(local("GET", api, &pair, "").status, 200);
     // Cookies share the loopback host, not its port. Even both halves from this
-    // origin must not select a session in another web host's independent table.
+    // origin must not select a session in a different origin.
     let peer = Host::start_web_api(&f.schema.config, board).unwrap();
     denied(send(
         peer.port,

@@ -1,5 +1,9 @@
 //! Single-board host for a disposable database. No database configuration crosses HTTP.
 mod access;
+mod api_keys;
+mod mcp;
+mod v2;
+pub use api_keys::configure_protection;
 mod activity;
 pub(crate) mod automation_routes;
 mod board_organization;
@@ -387,6 +391,7 @@ impl Host {
                 };
                 let mut response = match result {
                     Ok((body, hint)) => {
+                        let accepted = path=="/mcp" && body.is_empty();
                         let mut response = Response::from_data(body).with_header(
                             Header::from_bytes(
                                 "Content-Type",
@@ -400,6 +405,7 @@ impl Host {
                             )
                             .unwrap(),
                         );
+                        if accepted { response=response.with_status_code(202); }
                         if selection::export_board(req.method(), &path).is_some() {
                             response.add_header(Header::from_bytes("Content-Disposition",
                                 "attachment; filename=Reference-selected-items.csv; filename*=UTF-8''Reference-selected-items.csv")
@@ -473,6 +479,7 @@ impl Host {
                     }
                 }
                 .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap());
+                if matches!(path.as_str(),"/v2"|"/v2/file"){response.add_header(Header::from_bytes("API-Version","2024-01").unwrap());}
                 if let Some(header) = cookie {
                     response.add_header(header);
                 }
@@ -619,17 +626,23 @@ fn dispatch(
         .to_owned();
     // GraphQL classifies its selected operation after decoding its POST body.
     // Binary uploads and session changes use the same serialized write lane.
-    let _mutation = if path != "/graphql" && req.method() != &Method::Get {
+    let _mutation = if !matches!(path.as_str(),"/graphql"|"/mcp"|"/v2"|"/v2/file") && req.method() != &Method::Get {
         Some(hub.mutations.lock().map_err(|_| ApiError::Status(503))?)
     } else {
         None
     };
     match path.as_str() {
+        "/mcp" | "/v2" | "/v2/file" if session_actor.is_none() && mode != Mode::Scoped => {
+            let actor=api_keys::authenticate(req,Err(401));
+            if path=="/mcp"{mcp::route(config,db,req,scoped_board,mode,actor,hub)}
+            else{v2::route(config,req,scoped_board,mode,actor,hub)}
+        }
         "/graphql" => {
             let actor = match &session_actor {
                 Some(actor) => Ok(actor.clone()),
                 None => access::bearer(req).map(access::Actor::Session),
             };
+            let actor = if session_actor.is_none() { api_keys::authenticate(req, actor) } else {actor};
             graphql::route(config, req, scoped_board, mode, actor, hub)
         }
         "/session/forgot-password" => teams::forgot(db,req).map_err(ApiError::from),
@@ -673,6 +686,12 @@ fn dispatch(
                 Some(actor) => Ok(actor.clone()),
                 None => access::bearer(req).map(access::Actor::Session),
             };
+            let actor=if session_actor.is_none(){api_keys::authenticate(req,actor)}else{actor};
+            if let Ok(key @ access::Actor::PersonalKey(_))=&actor {
+                let mut tx=db.transaction().map_err(|_|503u16)?;
+                api_keys::admit(&mut tx,key)?;
+                tx.commit().map_err(|_|503u16)?;
+            }
             files::route(db, req, &path, actor, hub)
         }
         _ if mode != Mode::Scoped && board_organization::is_route(req.method(), &path) => {

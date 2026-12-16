@@ -321,6 +321,8 @@ enum Screen {
     SignIn,
     Loading,
     Retry,
+    #[cfg(windows)]
+    RetryStorage,
     Workspace,
 }
 pub(super) struct Connected {
@@ -329,9 +331,9 @@ pub(super) struct Connected {
     screen: Screen,
     sign_in: Entity<SignIn>,
     client: Option<EditClient>,
+    stored_session: Option<String>,
     workspace: Option<Entity<Workspace>>,
     events: Vec<Subscription>,
-    message: String,
     feed: Option<Arc<AtomicBool>>,
     request: Option<Task<()>>,
 }
@@ -402,48 +404,113 @@ impl Connected {
             screen: Screen::SignIn,
             sign_in,
             client: None,
+            stored_session: None,
             workspace: None,
             events,
-            message: String::new(),
             feed: None,
             request: None,
         };
         #[cfg(windows)]
         match configured_session(address) {
             Ok(Some(client)) => view.resolve(client, w, cx),
-            Ok(None) => (),
+            Ok(None) => view.restore(w, cx),
             Err(()) => view.sign_in.update(cx, |sign_in, cx| {
                 sign_in.set_message("Session configuration ignored. Sign in to continue.", cx)
             }),
         }
         view
     }
+    #[cfg(windows)]
+    fn credential_target(address: ServerAddress) -> String {
+        format!("boardcraft:session:{}", address.origin())
+    }
+
+    #[cfg(windows)]
+    fn restore(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.screen = Screen::Loading;
+        let read = cx.read_credentials(&Self::credential_target(self.address));
+        self.request = Some(cx.spawn_in(w, async move |owner, cx| {
+            let stored = read.await;
+            _ = owner.update_in(cx, |view, w, cx| {
+                match stored {
+                    Ok(Some((marker, token))) => {
+                        view.stored_session = Some(marker);
+                        let client = std::str::from_utf8(&token)
+                            .ok()
+                            .and_then(|token| EditClient::with_bearer_at(view.address, token).ok());
+                        if let Some(client) = client {
+                            view.resolve(client, w, cx);
+                        } else {
+                            view.signed_out(w, cx);
+                        }
+                    }
+                    Ok(None) => {
+                        view.screen = Screen::SignIn;
+                        view.sign_in.update(cx, |form, cx| form.reset("", w, cx));
+                    }
+                    Err(_) => view.screen = Screen::RetryStorage,
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn submit(&mut self, credentials: Credentials, w: &mut Window, cx: &mut Context<Self>) {
         let address = self.address;
-        self.message.clear();
         let work = cx.background_executor().spawn(async move {
-            EditClient::sign_in_at_with_storage(address, credentials, |_| Ok::<(), EditError>(()))
+            let mut issued = String::new();
+            let client = EditClient::sign_in_at_with_storage(address, credentials, |token| {
+                issued.push_str(token);
+                Ok::<(), EditError>(())
+            });
+            client.map(|client| (client, issued))
         });
         self.request = Some(cx.spawn_in(w, async move |view, cx| {
-            let result = work.await;
+            let result = match work.await {
+                #[cfg(windows)]
+                Ok((client, token)) => {
+                    // The marker lets a second window recognize a newer sign-in
+                    // without putting the bearer or login in the credential name.
+                    let marker = Uuid::new_v4().to_string();
+                    let write = view.update_in(cx, |_, _, cx| {
+                        cx.write_credentials(
+                            &Self::credential_target(address),
+                            &marker,
+                            token.as_bytes(),
+                        )
+                    });
+                    let saved = match write {
+                        Ok(task) => task.await.is_ok(),
+                        Err(_) => false,
+                    };
+                    if saved {
+                        Ok((client, Some(marker)))
+                    } else {
+                        let _ = cx
+                            .background_executor()
+                            .spawn(async move { client.logout() })
+                            .await;
+                        Err(SignInFailure::Storage)
+                    }
+                }
+                #[cfg(not(windows))]
+                Ok((client, _)) => Ok((client, None)),
+                Err(EditError::SessionRejected) => Err(SignInFailure::Rejected),
+                Err(_) => Err(SignInFailure::Unavailable),
+            };
             let _ = view.update_in(cx, |view, w, cx| {
-                view.sign_in
-                    .update(cx, |sign_in, cx| sign_in.clear_password(w, cx));
                 match result {
-                    Ok(client) => view.resolve(client, w, cx),
-                    Err(error) => {
+                    Ok((client, marker)) => {
+                        view.stored_session = marker;
+                        view.sign_in
+                            .update(cx, |form, cx| form.clear_password(w, cx));
+                        view.resolve(client, w, cx);
+                    }
+                    Err(failure) => {
                         view.screen = Screen::SignIn;
-                        view.sign_in.update(cx, |sign_in, cx| {
-                            sign_in.fail(
-                                if error == EditError::SessionRejected {
-                                    SignInFailure::Rejected
-                                } else {
-                                    SignInFailure::Unavailable
-                                },
-                                w,
-                                cx,
-                            )
-                        });
+                        view.sign_in
+                            .update(cx, |form, cx| form.fail(failure, w, cx));
                     }
                 }
                 cx.notify();
@@ -464,7 +531,6 @@ impl Connected {
                 Err(EditError::SessionRejected) => view.signed_out(w, cx),
                 Err(_) => {
                     view.screen = Screen::Retry;
-                    view.message = "Could not load session. Try again.".into();
                     cx.notify();
                 }
             });
@@ -533,15 +599,17 @@ impl Connected {
                     WorkspaceEvent::LogOut => view.logout(w, cx),
                     WorkspaceEvent::TeamsChanged(_)
                     | WorkspaceEvent::UsersChanged(_)
+                    | WorkspaceEvent::ApiKeysChanged(_)
+                    | WorkspaceEvent::PermissionsChanged(_)
                     | WorkspaceEvent::SessionsChanged(_) => {}
                     WorkspaceEvent::SessionRejected => view.signed_out(w, cx),
                     WorkspaceEvent::BoardChanged(destination) => view.destination = *destination,
                     WorkspaceEvent::LinkedItemChanged { destination, .. } => {
                         view.destination = Some(*destination);
                     }
-                    WorkspaceEvent::MyWorkOpened | WorkspaceEvent::ChatsOpened(_) => {
-                        view.destination = None
-                    }
+                    WorkspaceEvent::MyWorkOpened
+                    | WorkspaceEvent::ChatsOpened(_)
+                    | WorkspaceEvent::WorkspaceOpened(_) => view.destination = None,
                     WorkspaceEvent::OpenWindow(address) => {
                         if let Some(id) = address
                             .rsplit('/')
@@ -549,7 +617,13 @@ impl Connected {
                             .and_then(|s| Uuid::parse_str(s).ok())
                         {
                             let address = view.address;
-                            open_with_client(address, id, view.client.clone(), cx);
+                            open_with_client(
+                                address,
+                                id,
+                                view.client.clone(),
+                                view.stored_session.clone(),
+                                cx,
+                            );
                         }
                     }
                 }
@@ -564,7 +638,6 @@ impl Connected {
         self.client = Some(client.clone());
         self.workspace = Some(workspace);
         self.screen = Screen::Workspace;
-        self.message.clear();
         self.start_feed(client, w, cx);
         cx.notify();
     }
@@ -575,8 +648,43 @@ impl Connected {
         self.workspace = None;
         self.client = None;
         self.events.truncate(1);
-        self.screen = Screen::SignIn;
-        self.message.clear();
+        #[cfg(windows)]
+        if let Some(marker) = self.stored_session.take() {
+            let target = Self::credential_target(self.address);
+            let read = cx.read_credentials(&target);
+            self.screen = Screen::Loading;
+            self.request = Some(cx.spawn_in(w, async move |owner, cx| {
+                let cleared = match read.await {
+                    Ok(Some((current, _))) if current == marker => {
+                        match owner.update_in(cx, |_, _, cx| cx.delete_credentials(&target)) {
+                            Ok(delete) => delete.await.is_ok(),
+                            Err(_) => false,
+                        }
+                    }
+                    Ok(_) => true,
+                    Err(_) => false,
+                };
+                _ = owner.update_in(cx, |view, w, cx| {
+                    view.screen = Screen::SignIn;
+                    view.sign_in.update(cx, |form, cx| {
+                        if !cleared {
+                            form.set_message(
+                                "Session ended. Could not remove the stored sign-in.",
+                                cx,
+                            );
+                        }
+                        form.focus_first(w, cx);
+                    });
+                    cx.notify();
+                });
+            }));
+        } else {
+            self.screen = Screen::SignIn;
+        }
+        #[cfg(not(windows))]
+        {
+            self.screen = Screen::SignIn;
+        }
         self.sign_in.update(cx, |sign_in, cx| {
             sign_in.reset("Session expired. Sign in again.", w, cx)
         });
@@ -684,12 +792,19 @@ impl Connected {
         .detach();
     }
 }
-fn open_with_client(address: ServerAddress, board: Uuid, client: Option<EditClient>, cx: &mut App) {
+fn open_with_client(
+    address: ServerAddress,
+    board: Uuid,
+    client: Option<EditClient>,
+    marker: Option<String>,
+    cx: &mut App,
+) {
     gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
         w.set_window_title("Boardcraft");
         cx.new(|cx| {
             let mut view = Connected::new(address, Some(BoardDestination::board(board)), w, cx);
             if let Some(client) = client {
+                view.stored_session = marker;
                 view.resolve(client, w, cx);
             }
             view
@@ -712,19 +827,27 @@ impl Render for Connected {
         if matches!(self.screen, Screen::SignIn) {
             return self.sign_in.clone().into_any_element();
         }
-        let form =
-            if matches!(self.screen, Screen::Retry) {
-                LoginForm::new(Button::new("continue").label("Retry loading").on_click(
-                    cx.listener(|view, _, w, cx| {
-                        if let Some(client) = view.client.clone() {
-                            view.resolve(client, w, cx);
-                        }
-                    }),
-                ))
-                .message(self.message.clone())
-            } else {
-                LoginForm::new(Button::new("continue")).loading(true)
-            };
-        div().size_full().p_4().child(form).into_any_element()
+        #[cfg(windows)]
+        if matches!(self.screen, Screen::RetryStorage) {
+            return LoginForm::status(
+                Button::new("continue").on_click(cx.listener(|view, _, w, cx| view.restore(w, cx))),
+                "Retry storage",
+                "Could not access the stored session.",
+            )
+            .into_any_element();
+        }
+        if matches!(self.screen, Screen::Retry) {
+            LoginForm::retry(
+                Button::new("continue").on_click(cx.listener(|view, _, w, cx| {
+                    if let Some(client) = view.client.clone() {
+                        view.resolve(client, w, cx);
+                    }
+                })),
+                "",
+            )
+        } else {
+            LoginForm::loading()
+        }
+        .into_any_element()
     }
 }

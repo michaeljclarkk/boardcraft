@@ -102,7 +102,7 @@ impl ItemScreen {
                             *current = cell.clone();
                         }
                         screen.extraction = None;
-                        cx.emit(ItemScreenEvent::ExtractionSaved { board, cell });
+                        cx.emit(ItemScreenEvent::CellSaved { board, cell });
                         screen.reload(w, cx);
                     }
                     Err(error) => {

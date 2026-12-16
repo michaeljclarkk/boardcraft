@@ -467,6 +467,7 @@ pub(super) fn route(
                 }
                 _ => to_value(input.value)?,
             };
+            let value = authorize_value(&mut tx, board, column, item, account.role, value)?;
             let saved = store::save_cell(&mut tx, board, column, item, input.revision, value)
                 .map_err(error)?;
             let cell = finish_cell_save(&mut tx, board, column, item, account.id, saved)?;
@@ -503,7 +504,7 @@ pub(super) fn route(
     Ok((body, None))
 }
 
-fn finish_cell_save(
+pub(super) fn finish_cell_save(
     tx: &mut postgres::Transaction<'_>,
     board: BoardId,
     column: Uuid,
@@ -644,10 +645,13 @@ pub(super) fn read_table(
     can_manage: bool,
     preview_item: Option<ItemId>,
 ) -> Result<ColumnTable, ApiError> {
-    let mut read = store::read_columns(tx, board).map_err(error)?;
+    let mut read = match preview_item {
+        Some(item) => store::read_column_window(tx, board, &[item.as_uuid()]),
+        None => store::read_columns(tx, board),
+    }
+    .map_err(error)?;
     if let Some(item) = preview_item {
         read.hidden_columns.clear();
-        read.cells.retain(|cell| cell.item_id == item.as_uuid());
         for cell in &mut read.cells {
             let connection: fn(store::ConnectionCell) -> store::CellValue = match cell.value {
                 store::CellValue::ConnectBoards(_) => store::CellValue::ConnectBoards,
@@ -1372,7 +1376,69 @@ fn from_kind(kind: store::ColumnKind) -> ColumnKind {
         store::ColumnKind::Tags => ColumnKind::Tags,
     }
 }
-fn to_value(value: CellValue) -> Result<store::CellValue, ApiError> {
+/// Approval is an Admin-only legacy property, independent of the displayed title.
+pub(super) fn authorize_value(
+    tx: &mut postgres::Transaction<'_>,
+    board: BoardId,
+    column: Uuid,
+    item: ItemId,
+    role: boardcraft_account::Role,
+    value: store::CellValue,
+) -> Result<store::CellValue, ApiError> {
+    if let store::CellValue::People(Some(people)) = &value {
+        // The board store checks team membership identities and duplicates.
+        // Lock newly assigned local accounts through commit. Retained people
+        // can stay on this cell after losing eligibility or being removed.
+        if people.people().len() > 10_000 {
+            return Err(ApiError::PeopleVoters);
+        }
+        let ids = people
+            .people()
+            .iter()
+            .filter(|id| !id.starts_with("team:"))
+            .map(|id| Uuid::parse_str(id).map_err(|_| ApiError::PeopleVoters))
+            .collect::<Result<Vec<_>, _>>()?;
+        if !ids.is_empty() {
+            let allowed = tx.query(
+                "SELECT id FROM accounts WHERE id=ANY($1) AND active AND role IN ('owner','member')
+                 ORDER BY id FOR SHARE",
+                &[&ids],
+            ).map_err(|_| ApiError::Status(503))?;
+            if allowed.len() != ids.len() {
+                let mut eligible = allowed
+                    .into_iter()
+                    .map(|row| row.get::<_, Uuid>(0))
+                    .collect::<std::collections::HashSet<_>>();
+                if let Some(row) = tx.query_opt(
+                    "SELECT people FROM item_cells WHERE board_id=$1 AND column_id=$2 AND item_id=$3 FOR UPDATE",
+                    &[&board.as_uuid(), &column, &item.as_uuid()],
+                ).map_err(|_| ApiError::Status(503))? {
+                    let prior = row.get::<_, Option<Vec<String>>>(0).unwrap_or_default();
+                    eligible.extend(prior.iter().filter_map(|s| Uuid::parse_str(s).ok()));
+                }
+                if ids.iter().any(|id| !eligible.contains(id)) {
+                    return Err(ApiError::PeopleVoters);
+                }
+            }
+        }
+    }
+    let store::CellValue::Checkbox(checked) = value else {
+        return Ok(value);
+    };
+    let approval = tx.query_opt(
+        "SELECT 1 FROM board_columns WHERE board_id=$1 AND id=$2 AND legacy_field='approved' AND state=0 FOR SHARE",
+        &[&board.as_uuid(), &column],
+    ).map_err(|_| ApiError::Status(503))?.is_some();
+    if !approval {
+        return Ok(value);
+    }
+    if role != boardcraft_account::Role::Owner {
+        return Err(ApiError::Status(403));
+    }
+    Ok(store::CellValue::Checkbox(Some(checked.unwrap_or(false))))
+}
+
+pub(super) fn to_value(value: CellValue) -> Result<store::CellValue, ApiError> {
     Ok(match value {
         CellValue::ConnectBoards(value) => store::CellValue::ConnectBoards(
             store::ConnectionCell::new(

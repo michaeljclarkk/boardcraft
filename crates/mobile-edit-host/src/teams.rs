@@ -9,11 +9,11 @@ use uuid::Uuid;
 
 const CONFLICT: &str = "CONFLICT: This team changed elsewhere. Reload before trying again.";
 const DENIED: &str = "ACCESS: Only a team owner or the development Owner can manage this team.";
-const MISSING: &str = "This team is unavailable or deleted. Reload the teams directory.";
+pub(super) const MISSING: &str = "This team is unavailable or deleted. Reload the teams directory.";
 const ADMIN: &str = "ACCESS: Only administrators can manage users.";
 const INVALID: &str = "Choose a canonical local person, not an imported user or team.";
-type Result<T> = std::result::Result<T, Failure>;
-enum Failure {
+pub(super) type Result<T> = std::result::Result<T, Failure>;
+pub(super) enum Failure {
     Message(&'static str),
     Database,
 }
@@ -42,6 +42,29 @@ pub(super) fn forgot(db: &mut Client, req: &mut dyn WireRequest) -> ApiResult {
     }
     Ok((b"true".to_vec(), None))
 }
+// Only the typed Team API requests these projections. Ordinary directory
+// clients keep their existing payloads and page size.
+#[derive(serde::Deserialize)]
+struct TeamQuery {
+    take: i32,
+    user: Option<Uuid>,
+}
+#[derive(serde::Deserialize)]
+struct Request {
+    #[serde(flatten)]
+    request: DirectoryRequest,
+    team_query: Option<TeamQuery>,
+}
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct TeamMetadata {
+    pub deleted_at: Option<String>,
+    pub joined_at: std::collections::HashMap<Uuid, String>,
+    pub resolved_at: std::collections::HashMap<Uuid, String>,
+    pub resolved_by: std::collections::HashMap<Uuid, Uuid>,
+    pub workspace_ids: std::collections::HashMap<Uuid, Uuid>,
+    pub request_status: Option<String>,
+}
+
 pub(super) fn directory(
     db: &mut Client,
     req: &mut dyn WireRequest,
@@ -50,7 +73,26 @@ pub(super) fn directory(
     if req.method() != &Method::Post {
         return Err(405);
     }
-    let request: DirectoryRequest = crate::read_json_limit(req, 512 * 1024)?;
+    let Request {
+        request,
+        team_query,
+    } = crate::read_json_limit(req, 512 * 1024)?;
+    if !matches!(actor, access::Actor::Session(_))
+        && (request.query.permissions
+            || request.query.users
+            || request.query.inspect.is_some()
+            || matches!(
+                &request.action,
+                Some(
+                    DirectoryAction::ApiKey { .. }
+                        | DirectoryAction::SaveUser { .. }
+                        | DirectoryAction::DeleteUser { .. }
+                        | DirectoryAction::EndSessions { .. }
+                )
+            ))
+    {
+        return Err(403);
+    }
     let mut tx = db.transaction().map_err(|_| 503u16)?;
     if request.action.is_some() {
         tx.execute(
@@ -60,7 +102,14 @@ pub(super) fn directory(
         .map_err(|_| 503u16)?;
     }
     let account = actor.resolve(&mut tx)?;
-    let page = match process(&mut tx, &account, request) {
+    let mut metadata = TeamMetadata::default();
+    let page = match process(
+        &mut tx,
+        &account,
+        request,
+        team_query.as_ref(),
+        &mut metadata,
+    ) {
         Ok(page) => {
             tx.commit().map_err(|_| 503u16)?;
             page
@@ -73,25 +122,68 @@ pub(super) fn directory(
         },
         Err(Failure::Database) => return Err(503),
     };
+    if team_query.is_some() {
+        if page.error.is_some() {
+            metadata = TeamMetadata::default();
+        }
+        return Ok((
+            serde_json::to_vec(&(&page, &metadata)).map_err(|_| 500u16)?,
+            None,
+        ));
+    }
     Ok((serde_json::to_vec(&page).map_err(|_| 500u16)?, None))
 }
 fn process(
     tx: &mut Transaction<'_>,
     actor: &Account,
     request: DirectoryRequest,
+    team_query: Option<&TeamQuery>,
+    metadata: &mut TeamMetadata,
 ) -> Result<DirectoryPage> {
     if actor.role == Role::Guest {
         return Err("ACCESS: Guest accounts can open their invited shareable boards.".into());
     }
     let mut q = request.query;
     let mut ended_sessions = None;
+    let mut deletion_receipt = false;
     let admin = actor.role == Role::Owner;
+    let base = || DirectoryPage {
+        current: actor.id,
+        role: actor.role.as_str().into(),
+        ..Default::default()
+    };
+    if q.permissions {
+        if !admin {
+            return Err(ADMIN.into());
+        }
+        return Ok(base());
+    }
     if (q.users || q.inspect.is_some() || q.deleted) && !admin {
         return Err(ADMIN.into());
     }
     if let Some(action) = request.action {
         use DirectoryAction::*;
         match action {
+            ApiKey {
+                operation,
+                revision,
+            } => {
+                return Ok(DirectoryPage {
+                    key: Some(crate::api_keys::manage(tx, actor.id, operation, revision)?),
+                    ..base()
+                });
+            }
+            WorkspaceAccess { id, change } => {
+                let mut page = base();
+                workspace(tx, actor, id, change, &mut page)?;
+                let Some(info) = &page.sharing else {
+                    return Ok(page);
+                };
+                let manager = admin || actor.id == info.creator;
+                let people=tx.query("SELECT a.id,a.username,a.email,a.role,coalesce(p.title,'') FROM accounts a LEFT JOIN personal_profiles p ON p.account_id=a.id WHERE a.active AND a.role!='guest' AND ($1 OR a.id=$2 OR a.id=ANY($3)) ORDER BY lower(a.username),a.id",&[&manager,&info.creator,&info.members])?.into_iter().map(|row| TeamPerson{id:row.get(0),name:row.get(1),email:row.get(2),role:row.get(3),title:row.get(4),avatar:None,owner:row.get::<_,Uuid>(0)==info.creator}).collect();
+                page.people = people;
+                return Ok(page);
+            }
             SaveUser {
                 id,
                 revision,
@@ -213,7 +305,12 @@ fn process(
             } => {
                 let lifecycle = matches!(change, TeamChange::Delete | TeamChange::Restore);
                 change_team(tx, actor, id, revision, change)?;
-                q.team = if lifecycle { None } else { Some(id) };
+                deletion_receipt = lifecycle && team_query.is_some();
+                q.team = if lifecycle && !deletion_receipt {
+                    None
+                } else {
+                    Some(id)
+                };
             }
             RequestJoin { team, request } => join(tx, actor, team, request, None)?,
             ResolveJoin {
@@ -233,7 +330,15 @@ fn process(
     if q.users {
         user_page(tx, &q, &mut page)?;
     } else {
-        team_page(tx, actor, &q, &mut page)?;
+        team_page(
+            tx,
+            actor,
+            &q,
+            &mut page,
+            team_query,
+            deletion_receipt,
+            metadata,
+        )?;
     }
     Ok(page)
 }
@@ -363,7 +468,7 @@ fn change_team(
         Add(user) => {
             person(tx, user)?;
             let count = tx.execute("INSERT INTO team_members(team_id,account_id) VALUES($1,$2) ON CONFLICT DO NOTHING", &[&id, &user])?;
-            tx.execute("UPDATE team_requests SET state='approved',resolved_by=$3 WHERE team_id=$1 AND account_id=$2 AND state='pending'", &[&id, &user, &actor.id])?;
+            tx.execute("UPDATE team_requests SET state='approved',resolved_by=$3,resolved_at=now() WHERE team_id=$1 AND account_id=$2 AND state='pending'", &[&id, &user, &actor.id])?;
             count
         }
         Remove(user) | Promote(user) | Demote(user) => {
@@ -387,10 +492,10 @@ fn change_team(
         }
         Claim => tx.execute("UPDATE team_members SET is_owner=false WHERE team_id=$1 AND account_id<>$2 AND is_owner", &[&id, &actor.id])?,
         Delete => {
-            tx.execute("UPDATE team_requests SET state='cancelled',cancelled_by_deletion=true WHERE team_id=$1 AND state='pending'", &[&id])?;
-            tx.execute("UPDATE teams SET deleted=true WHERE id=$1", &[&id])?
+            tx.execute("UPDATE team_requests SET state='cancelled',cancelled_by_deletion=true,resolved_at=now(),resolved_by=$2 WHERE team_id=$1 AND state='pending'", &[&id,&actor.id])?;
+            tx.execute("UPDATE teams SET deleted=true,deleted_at=now() WHERE id=$1", &[&id])?
         }
-        Restore => tx.execute("UPDATE teams SET deleted=false WHERE id=$1 AND deleted", &[&id])?,
+        Restore => tx.execute("UPDATE teams SET deleted=false,deleted_at=NULL WHERE id=$1 AND deleted", &[&id])?,
         Subscribe { board, subscribed } => {
             if !subscribed {
                 tx.execute("DELETE FROM team_boards WHERE team_id=$1 AND board_id=$2", &[&id, &board])?
@@ -467,7 +572,7 @@ fn join(
             tx.execute("INSERT INTO team_members(team_id,account_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", &[&team, &user])?;
         }
         tx.execute(
-            "UPDATE team_requests SET state=$2,resolved_by=$3 WHERE id=$1",
+            "UPDATE team_requests SET state=$2,resolved_by=$3,resolved_at=now() WHERE id=$1",
             &[&request, &state, &actor.id],
         )?;
     } else {
@@ -532,7 +637,7 @@ fn user_page(tx: &mut Transaction<'_>, q: &DirectoryQuery, page: &mut DirectoryP
             page.access
                 .push(format!("Workspace · {}", row.get::<_, &str>(0)));
         }
-        for b in visible_boards(tx, id)? {
+        for b in visible_boards(tx, id, None)? {
             page.access
                 .push(format!("{} / {} · {permission}", b.workspace, b.name))
         }
@@ -542,11 +647,18 @@ fn user_page(tx: &mut Transaction<'_>, q: &DirectoryQuery, page: &mut DirectoryP
     }
     Ok(())
 }
-fn visible_boards(tx: &mut Transaction<'_>, id: Uuid) -> Result<Vec<TeamBoard>> {
+fn visible_boards(
+    tx: &mut Transaction<'_>,
+    id: Uuid,
+    mut metadata: Option<&mut TeamMetadata>,
+) -> Result<Vec<TeamBoard>> {
     Ok(tx
-        .query(&format!("SELECT b.board_id,b.name,w.name FROM board_policies b JOIN workspaces w ON w.id=b.workspace_id WHERE {} AND {} ORDER BY b.name,b.board_id", access::workspace_visible(""), access::board_visible("")), &[&id])?
+        .query(&format!("SELECT b.board_id,b.name,w.name,w.id FROM board_policies b JOIN workspaces w ON w.id=b.workspace_id WHERE {} AND {} ORDER BY b.name,b.board_id", access::workspace_visible(""), access::board_visible("")), &[&id])?
         .into_iter()
-        .map(|r| TeamBoard { id: r.get(0), name: r.get(1), workspace: r.get(2) })
+        .map(|r| {
+            if let Some(meta)=metadata.as_deref_mut() { meta.workspace_ids.insert(r.get(0),r.get(3)); }
+            TeamBoard { id: r.get(0), name: r.get(1), workspace: r.get(2) }
+        })
         .collect())
 }
 fn summary(r: Row) -> TeamSummary {
@@ -566,7 +678,20 @@ fn team_page(
     actor: &Account,
     q: &DirectoryQuery,
     page: &mut DirectoryPage,
+    team_query: Option<&TeamQuery>,
+    deletion_receipt: bool,
+    metadata: &mut TeamMetadata,
 ) -> Result<()> {
+    let take = team_query.map_or(50, |q| q.take);
+    if !(1..=100).contains(&take) {
+        return Err("Choose a page of 1–100 teams within the first 10,000 results.".into());
+    }
+    let target = team_query
+        .and_then(|q| q.user)
+        .or_else(|| q.mine.then_some(actor.id));
+    if let Some(user) = target {
+        person(tx, user)?;
+    }
     if q.offset > 10000
         || q.search.encode_utf16().count() > 160
         || q.search.chars().any(char::is_control)
@@ -576,53 +701,73 @@ fn team_page(
     let base = "FROM teams t LEFT JOIN team_members m ON t.id=m.team_id AND m.account_id=$1";
     let fields = "t.id,t.name,t.avatar,t.revision,t.deleted,(SELECT count(*) FROM team_members x WHERE x.team_id=t.id),m.account_id IS NOT NULL,coalesce(m.is_owner,false)";
     let filter = format!(
-        "{base} WHERE t.deleted=$2 AND (NOT $3 OR m.account_id IS NOT NULL) AND strpos(lower(t.name),lower($4))>0"
+        "{base} WHERE t.deleted=$2 AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM team_members mt WHERE mt.team_id=t.id AND mt.account_id=$3)) AND strpos(lower(t.name),lower($4))>0"
     );
     let text = q.search.trim();
     page.total = tx
         .query_one(
             &format!("SELECT count(*) {filter}"),
-            &[&actor.id, &q.deleted, &q.mine, &text],
+            &[&actor.id, &q.deleted, &target, &text],
         )?
         .get::<_, i64>(0) as usize;
     page.teams = tx
         .query(
-            &format!("SELECT {fields} {filter} ORDER BY t.name,t.id LIMIT 50 OFFSET $5"),
-            &[&actor.id, &q.deleted, &q.mine, &text, &(q.offset as i64)],
+            &format!("SELECT {fields} {filter} ORDER BY t.name,t.id LIMIT $6 OFFSET $5"),
+            &[
+                &actor.id,
+                &q.deleted,
+                &target,
+                &text,
+                &(q.offset as i64),
+                &i64::from(take),
+            ],
         )?
         .into_iter()
         .map(summary)
         .collect();
     let mut members = Vec::new();
     for row in tx.query(
-        "SELECT a.id,a.username,a.email,a.role,coalesce(p.title,''),p.avatar_data_url,m.is_owner FROM accounts a LEFT JOIN personal_profiles p ON p.account_id=a.id LEFT JOIN team_members m ON m.account_id=a.id AND m.team_id=$1 WHERE a.active ORDER BY lower(a.username),a.id",
+        "SELECT a.id,a.username,a.email,a.role,coalesce(p.title,''),p.avatar_data_url,m.is_owner,to_char(m.joined_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM accounts a LEFT JOIN personal_profiles p ON p.account_id=a.id LEFT JOIN team_members m ON m.account_id=a.id AND m.team_id=$1 WHERE a.active ORDER BY lower(a.username),a.id",
         &[&q.team],
     )? {
         let owner: Option<bool> = row.get(6);
         let p = TeamPerson { id: row.get(0), name: row.get(1), email: row.get(2), role: row.get(3), title: row.get(4), avatar: row.get(5), owner: owner.unwrap_or(false) };
         if owner.is_some() {
+            if let Some(date) = row.get::<_, Option<String>>(7) {
+                metadata.joined_at.insert(p.id,date);
+            }
             members.push(p.clone())
         }
         page.people.push(p);
     }
     if let Some(id) = q.team {
-        let team = summary(
-            tx.query_opt(
-                &format!("SELECT {fields} {base} WHERE t.id=$2 AND (NOT t.deleted OR $3)"),
-                &[&actor.id, &id, &q.deleted],
+        let row = tx.query_opt(
+                &format!("SELECT {fields},to_char(t.deleted_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') {base} WHERE t.id=$2 AND (NOT t.deleted OR $3)"),
+                &[&actor.id, &id, &(q.deleted || deletion_receipt)],
             )?
-            .ok_or(MISSING)?,
-        );
+            .ok_or(MISSING)?;
+        metadata.deleted_at = row.get(8);
+        let team = summary(row);
         let manager = !actor.role.is_read_only() && (team.owner || actor.role == Role::Owner);
         let requests = tx
             .query(
-                "SELECT r.id,r.account_id,a.username,r.state,r.created::text,r.cancelled_by_deletion FROM team_requests r JOIN accounts a ON a.id=r.account_id WHERE r.team_id=$1 AND ($2 OR r.account_id=$3) ORDER BY (r.state='pending') DESC,r.created DESC,r.id DESC LIMIT 100",
+                "SELECT r.id,r.account_id,a.username,r.state,r.created::text,r.cancelled_by_deletion,
+                 to_char(r.resolved_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),r.resolved_by,
+                 to_char(r.created AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+                 FROM team_requests r JOIN accounts a ON a.id=r.account_id WHERE r.team_id=$1 AND ($2 OR r.account_id=$3) ORDER BY (r.state='pending') DESC,r.created DESC,r.id DESC LIMIT 100",
                 &[&id, &manager, &actor.id],
             )?
             .into_iter()
-            .map(|r| JoinRequest { id: r.get(0), user: r.get(1), name: r.get(2), state: r.get(3), created: r.get(4), cancelled_by_deletion: r.get(5) })
+            .map(|r| {
+                if let Some(date) = r.get::<_,Option<String>>(6) {metadata.resolved_at.insert(r.get(0),date);}
+                if let Some(user) = r.get::<_,Option<Uuid>>(7) {metadata.resolved_by.insert(r.get(0),user);}
+                JoinRequest { id: r.get(0), user: r.get(1), name: r.get(2), state: r.get(3), created: if team_query.is_some(){r.get(8)}else{r.get(4)}, cancelled_by_deletion: r.get(5) }
+            })
             .collect();
-        page.boards = visible_boards(tx, actor.id)?;
+        if team_query.is_some() {
+            metadata.request_status=tx.query_opt("SELECT state FROM team_requests WHERE team_id=$1 AND account_id=$2 ORDER BY (state='pending') DESC,created DESC,id DESC LIMIT 1",&[&id,&actor.id])?.map(|row|row.get(0));
+        }
+        page.boards = visible_boards(tx, actor.id, team_query.map(|_| metadata))?;
         let ids: Vec<Uuid> = tx
             .query("SELECT board_id FROM team_boards WHERE team_id=$1", &[&id])?
             .into_iter()
@@ -641,5 +786,177 @@ fn team_page(
             boards,
         });
     }
+    Ok(())
+}
+
+fn workspace_entry(row: Row) -> WorkspaceEntry {
+    WorkspaceEntry {
+        id: row.get("id"),
+        name: row.get("name"),
+        revision: row.get("access_revision"),
+        active: row.get("active"),
+        archived: row.get("archived"),
+        open: row.get("is_open"),
+    }
+}
+
+fn workspace_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty() || name.contains('\0') || name.encode_utf16().count() > 160 {
+        return Err("Use a name of 1–160 characters.".into());
+    }
+    Ok(name)
+}
+
+fn workspace(
+    tx: &mut Transaction<'_>,
+    actor: &Account,
+    id: Uuid,
+    change: WorkspaceChange,
+    page: &mut DirectoryPage,
+) -> Result<()> {
+    use WorkspaceChange::*;
+    const CONFLICT: &str = "This workspace changed elsewhere. Reload before trying again.";
+    if !matches!(change, Read | Member { .. } | SetOpen { .. }) && actor.role != Role::Owner {
+        return Err("ACCESS: Only administrators can manage workspaces.".into());
+    }
+    if id.is_nil() && !matches!(change, Recovery) {
+        return Err("Choose a valid workspace.".into());
+    }
+    let position = match &change {
+        Save { position, .. } => Some(*position),
+        _ => None,
+    };
+    match &change {
+        Create { name }
+        | Save {
+            name, revision: 0, ..
+        } => {
+            let name = workspace_name(name)?;
+            // Retrying the same creator's request must not overwrite a later edit or restore.
+            tx.execute(
+                "INSERT INTO workspaces(id,creator_id,name,position,active,is_open,access_revision)
+                 VALUES($1,$2,$3,$4,true,true,1) ON CONFLICT(id) DO NOTHING",
+                &[&id, &actor.id, &name, &position.unwrap_or(0)],
+            )?;
+            let row = tx.query_opt(
+                "SELECT id,name,access_revision,active,is_open,archived FROM workspaces WHERE id=$1 AND creator_id=$2",
+                &[&id,&actor.id],
+            )?.ok_or(CONFLICT)?;
+            page.workspaces.push(workspace_entry(row));
+            return Ok(());
+        }
+        Rename { name, revision } | Save { name, revision, .. } => {
+            let name = workspace_name(name)?;
+            let row = tx.query_opt(
+                "UPDATE workspaces SET name=$3,position=COALESCE($4,position),access_revision=access_revision+1
+                 WHERE id=$1 AND access_revision=$2 AND (active OR $4::integer IS NOT NULL)
+                 RETURNING id,name,access_revision,active,is_open,archived",
+                &[&id,revision,&name,&position],
+            )?.ok_or(CONFLICT)?;
+            page.workspaces.push(workspace_entry(row));
+            return Ok(());
+        }
+        Archive { revision } | Delete { revision } | Restore { revision } => {
+            let active = matches!(change, Restore { .. });
+            let archived = matches!(change, Archive { .. });
+            let row = tx
+                .query_opt(
+                    "UPDATE workspaces SET active=$3,archived=$4,access_revision=access_revision+1
+                 WHERE id=$1 AND access_revision=$2
+                 RETURNING id,name,access_revision,active,is_open,archived",
+                    &[&id, revision, &active, &archived],
+                )?
+                .ok_or(CONFLICT)?;
+            page.workspaces.push(workspace_entry(row));
+            return Ok(());
+        }
+        Read | Member { .. } | SetOpen { .. } => {}
+        Recovery => {
+            page.workspaces = tx
+                .query(
+                    "SELECT id,name,access_revision,active,is_open,archived FROM workspaces
+                 WHERE NOT active ORDER BY position,lower(name),id",
+                    &[],
+                )?
+                .into_iter()
+                .map(workspace_entry)
+                .collect();
+            return Ok(());
+        }
+    }
+    let sql = format!(
+        "SELECT w.creator_id,w.is_open,w.access_revision,w.name FROM workspaces w WHERE w.id=$2 AND {} FOR UPDATE",
+        access::workspace_visible("")
+    );
+    let row = tx
+        .query_opt(&sql, &[&actor.id, &id])?
+        .ok_or("Workspace unavailable. Reload your workspaces.")?;
+    let creator = row.get::<_, Uuid>(0);
+    let mut open = row.get(1);
+    let mut revision = row.get::<_, i32>(2);
+    let changed = match change {
+        WorkspaceChange::Read => false,
+        WorkspaceChange::SetOpen {
+            open: value,
+            revision: expected,
+        } => {
+            if actor.role != Role::Owner {
+                return Err("Only administrators can change the workspace type.".into());
+            }
+            if revision != expected {
+                return Err(CONFLICT.into());
+            }
+            open = value;
+            true
+        }
+        WorkspaceChange::Member { account, joined } => {
+            if actor.id != account && actor.id != creator && actor.role != Role::Owner {
+                return Err(
+                    "Only administrators and the workspace owner can manage other members.".into(),
+                );
+            }
+            if account == creator {
+                return Err("The workspace creator remains its owner.".into());
+            }
+            if joined {
+                if person(tx, account)? == "guest" {
+                    return Err("Invite guests to an individual shareable board.".into());
+                }
+                tx.execute("INSERT INTO workspace_members(workspace_id,account_id) VALUES($1,$2) ON CONFLICT DO NOTHING",&[&id,&account])?!=0
+            } else {
+                tx.execute(
+                    "DELETE FROM workspace_members WHERE workspace_id=$1 AND account_id=$2",
+                    &[&id, &account],
+                )? != 0
+            }
+        }
+        _ => unreachable!("Workspace administration returns before membership handling"),
+    };
+    if changed {
+        revision=tx.query_one("UPDATE workspaces SET is_open=$2,access_revision=access_revision+1 WHERE id=$1 RETURNING access_revision",&[&id,&open])?.get(0);
+    }
+    let members = tx
+        .query(
+            "SELECT account_id FROM workspace_members WHERE workspace_id=$1 ORDER BY account_id",
+            &[&id],
+        )?
+        .into_iter()
+        .map(|r| r.get(0))
+        .collect();
+    page.workspaces.push(WorkspaceEntry {
+        id,
+        name: row.get(3),
+        revision,
+        active: true,
+        archived: false,
+        open,
+    });
+    page.sharing = Some(WorkspaceSharing {
+        creator,
+        open,
+        revision,
+        members,
+    });
     Ok(())
 }

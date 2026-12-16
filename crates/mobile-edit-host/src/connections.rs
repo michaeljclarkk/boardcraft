@@ -169,6 +169,7 @@ pub(super) fn route(
             let mut preview = ConnectionPreview::new(board.as_uuid(), item.as_uuid(),
                 row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), columns, status_labels, people);
             preview.can_edit = can_edit;
+            preview.can_approve = can_edit && account.role == boardcraft_account::Role::Owner;
             // Only resolve principals present on this authorized item, including retained
             // assignments to teams no longer offered by the picker.
             let team_ids: Vec<Uuid> = preview.columns.cells.iter()

@@ -165,7 +165,6 @@ pub(super) struct Shell {
     sign_in: Entity<SignIn>,
     workspace: Option<Entity<Workspace>>,
     directory_return: Option<String>,
-    message: &'static str,
     logging_out: bool,
     request: Option<Task<()>>,
     feed: Option<Task<()>>,
@@ -217,9 +216,12 @@ impl Shell {
                         }
                         view.update(cx, |view, cx| match address {
                             BrowserAddress::MyWork => view.open_my_work(w, cx),
+                            BrowserAddress::Workspace(id) => view.manage_workspace(id, w, cx),
                             BrowserAddress::Teams(id) => view.open_teams(id, w, cx),
                             BrowserAddress::Users => view.open_users(w, cx),
                             BrowserAddress::Sessions => view.open_sessions(w, cx),
+                            BrowserAddress::Permissions => view.open_permissions(w, cx),
+                            BrowserAddress::ApiKeys => view.open_api_keys(w, cx),
                             BrowserAddress::Chats(id) => view.open_workspace_chats(id, w, cx),
                             BrowserAddress::Board(board) => {
                                 view.navigate_history(Some(board), w, cx)
@@ -250,7 +252,6 @@ impl Shell {
             sign_in,
             workspace: None,
             directory_return: None,
-            message: "",
             logging_out: false,
             request: None,
             feed: None,
@@ -269,7 +270,6 @@ impl Shell {
         self.feed = None;
         self.events.truncate(1);
         self.logging_out = false;
-        self.message = "";
         self.screen = Screen::SignIn;
         self.sign_in
             .update(cx, |sign_in, cx| sign_in.reset("", w, cx));
@@ -278,6 +278,11 @@ impl Shell {
     fn check(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.logging_out = false;
         self.screen = Screen::Checking;
+        // A session change can belong to another account. Never leave the
+        // previous workspace visible while verifying it or waiting for retry.
+        self.workspace = None;
+        self.directory_return = None;
+        self.binding = None;
         self.feed = None;
         self.events.truncate(1);
         let executor = cx.background_executor().clone();
@@ -316,7 +321,6 @@ impl Shell {
     }
 
     fn submit(&mut self, credentials: Credentials, w: &mut Window, cx: &mut Context<Self>) {
-        self.message = "";
         let executor = cx.background_executor().clone();
         self.request = Some(cx.spawn_in(w, async move |view, cx| {
             let result = session::sign_in(&credentials, &executor).await;
@@ -337,10 +341,12 @@ impl Shell {
                 }),
             };
             let _ = view.update_in(cx, |view, w, cx| {
-                view.sign_in
-                    .update(cx, |sign_in, cx| sign_in.clear_password(w, cx));
                 match result {
-                    Ok(_) => view.check(w, cx),
+                    Ok(_) => {
+                        view.sign_in
+                            .update(cx, |sign_in, cx| sign_in.clear_password(w, cx));
+                        view.check(w, cx);
+                    }
                     Err(failure) => {
                         view.screen = Screen::SignIn;
                         view.sign_in
@@ -389,7 +395,10 @@ impl Shell {
             BrowserAddress::Home
             | BrowserAddress::Users
             | BrowserAddress::Sessions
+            | BrowserAddress::Permissions
+            | BrowserAddress::ApiKeys
             | BrowserAddress::MyWork
+            | BrowserAddress::Workspace(_)
             | BrowserAddress::Chats(_)
             | BrowserAddress::Teams(_) => None,
         };
@@ -460,8 +469,11 @@ impl Shell {
                         }
                     }
                     WorkspaceEvent::MyWorkOpened => push_address(MY_WORK_WEB_PATH),
+                    WorkspaceEvent::WorkspaceOpened(id) => push_address(&format!("/web/workspaces/{id}/home")),
                     WorkspaceEvent::TeamsChanged(Some(_)) | WorkspaceEvent::UsersChanged(true)
-                    | WorkspaceEvent::SessionsChanged(true) => {
+                    | WorkspaceEvent::SessionsChanged(true)
+                    | WorkspaceEvent::PermissionsChanged(true)
+                    | WorkspaceEvent::ApiKeysChanged(true) => {
                         if !browser_address().is_directory() {
                             shell.directory_return = web_sys::window().map(|window| current_address(&window));
                         }
@@ -469,11 +481,15 @@ impl Shell {
                             WorkspaceEvent::TeamsChanged(Some(Some(id))) => push_address(&format!("/web/teams/{id}")),
                             WorkspaceEvent::TeamsChanged(Some(None)) => push_address("/web/teams"),
                             WorkspaceEvent::SessionsChanged(true) => push_address(SESSIONS_PATH),
+                            WorkspaceEvent::PermissionsChanged(true) => push_address(PERMISSIONS_PATH),
+                            WorkspaceEvent::ApiKeysChanged(true) => push_address(API_KEYS_PATH),
                             _ => push_address(USERS_PATH),
                         }
                     }
                     WorkspaceEvent::TeamsChanged(None) | WorkspaceEvent::UsersChanged(false)
-                    | WorkspaceEvent::SessionsChanged(false) => {
+                    | WorkspaceEvent::SessionsChanged(false)
+                    | WorkspaceEvent::PermissionsChanged(false)
+                    | WorkspaceEvent::ApiKeysChanged(false) => {
                         if browser_address().is_directory() {
                             push_address(shell.directory_return.as_deref().unwrap_or("/web/"));
                         }
@@ -504,6 +520,15 @@ impl Shell {
                 }
             }));
         match address {
+            BrowserAddress::Workspace(id) => {
+                workspace.update(cx, |view, cx| view.manage_workspace(id, w, cx));
+            }
+            BrowserAddress::Permissions => {
+                workspace.update(cx, |view, cx| view.open_permissions(w, cx));
+            }
+            BrowserAddress::ApiKeys => {
+                workspace.update(cx, |view, cx| view.open_api_keys(w, cx));
+            }
             BrowserAddress::Sessions => {
                 workspace.update(cx, |view, cx| view.open_sessions(w, cx));
             }
@@ -585,7 +610,10 @@ impl Shell {
         }
         let executor = cx.background_executor().clone();
         self.request = Some(cx.spawn_in(w, async move |shell, cx| {
-            let acknowledged = session::logout(&binding, &executor).await.is_ok();
+            let acknowledged = matches!(
+                session::logout(&binding, &executor).await,
+                Ok(()) | Err(EditError::SessionRejected)
+            );
             let forgotten = acknowledged && binding::forget(&binding).await.is_ok();
             let _ = shell.update_in(cx, |shell, w, cx| {
                 shell.logging_out = false;
@@ -610,11 +638,16 @@ impl Shell {
 const UNAVAILABLE_ITEM_TAB: &str = "This item tab is unavailable. Open the item to continue.";
 const USERS_PATH: &str = "/web/admin/directory/users";
 const SESSIONS_PATH: &str = "/web/admin/security/sessions";
+const PERMISSIONS_PATH: &str = "/web/admin/permissions/overview";
+const API_KEYS_PATH: &str = "/web/settings/api-keys";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BrowserAddress {
     Users,
     Sessions,
+    Permissions,
+    ApiKeys,
+    Workspace(Uuid),
     Teams(Option<Uuid>),
     Home,
     Board(BoardDestination),
@@ -626,7 +659,10 @@ enum BrowserAddress {
 
 impl BrowserAddress {
     fn is_directory(self) -> bool {
-        matches!(self, Self::Teams(_) | Self::Users | Self::Sessions)
+        matches!(
+            self,
+            Self::Teams(_) | Self::Users | Self::Sessions | Self::Permissions | Self::ApiKeys
+        )
     }
 }
 
@@ -641,6 +677,18 @@ fn browser_address() -> BrowserAddress {
 }
 
 fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
+    if let Some(id) = path
+        .strip_prefix("/web/workspaces/")
+        .and_then(|s| address_uuid(s.strip_suffix("/home").unwrap_or(s)))
+    {
+        return BrowserAddress::Workspace(id);
+    }
+    if path == PERMISSIONS_PATH {
+        return BrowserAddress::Permissions;
+    }
+    if path == API_KEYS_PATH {
+        return BrowserAddress::ApiKeys;
+    }
     if path == SESSIONS_PATH {
         return BrowserAddress::Sessions;
     }
@@ -855,17 +903,21 @@ impl Render for Shell {
         if matches!(self.screen, Screen::SignIn) {
             return self.sign_in.clone().into_any_element();
         }
-        let form = if matches!(self.screen, Screen::Checking) {
-            LoginForm::new(Button::new("continue")).loading(true)
-        } else {
-            LoginForm::new(
-                Button::new("continue")
-                    .label("Retry")
-                    .on_click(cx.listener(|shell, _, w, cx| shell.check(w, cx))),
+        if matches!(self.screen, Screen::Checking) {
+            return LoginForm::loading().into_any_element();
+        }
+        let action =
+            Button::new("continue").on_click(cx.listener(|shell, _, w, cx| shell.check(w, cx)));
+        if matches!(self.screen, Screen::StorageUnavailable) {
+            LoginForm::status(
+                action,
+                "Retry storage",
+                "Could not access the stored session.",
             )
-            .message(self.message)
-        };
-        div().size_full().p_4().child(form).into_any_element()
+        } else {
+            LoginForm::retry(action, "")
+        }
+        .into_any_element()
     }
 }
 impl Drop for Shell {

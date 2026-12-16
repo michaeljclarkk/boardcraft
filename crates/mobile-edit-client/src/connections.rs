@@ -149,6 +149,8 @@ pub struct ConnectionPreview {
     pub group_color: String,
     #[serde(default)]
     pub can_edit: bool,
+    #[serde(default)]
+    pub can_approve: bool,
     pub columns: ColumnTable,
     pub status_labels: Vec<StatusLabels>,
     pub people: Vec<DirectoryUser>,
@@ -181,6 +183,7 @@ impl ConnectionPreview {
             group_name,
             group_color,
             can_edit: false,
+            can_approve: false,
             columns,
             status_labels,
             people,
@@ -203,6 +206,7 @@ impl ConnectionPreview {
             || self.item_id != item
             || self.group_id.is_empty()
             || !valid_color(&self.group_color)
+            || (self.can_approve && !self.can_edit)
             || self.columns.can_manage
             || !self.columns.hidden_columns.is_empty()
             || self

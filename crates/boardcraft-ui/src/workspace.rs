@@ -11,7 +11,7 @@ use crate::{
     home::{self, HomeAction, HomeContent},
     item::{ItemScreen, ItemScreenEvent},
     my_work::{MyWork, MyWorkEvent},
-    navigation::{Navigation, NavigationEvent},
+    navigation::{Navigation, NavigationEvent, WorkspaceAction},
     quick_search::{QuickSearch, QuickSearchEvent},
     session::{self, Session},
     settings::{
@@ -55,6 +55,9 @@ mod board_organization;
 mod chats;
 pub(crate) mod desktop;
 pub(crate) mod directory;
+mod api_keys;
+mod sharing;
+mod workspace_editor;
 mod item_import;
 mod mobile_browse;
 mod new_board;
@@ -340,6 +343,9 @@ pub enum WorkspaceEvent {
     TeamsChanged(Option<Option<Uuid>>),
     UsersChanged(bool),
     SessionsChanged(bool),
+    PermissionsChanged(bool),
+    ApiKeysChanged(bool),
+    WorkspaceOpened(Uuid),
     BoardChanged(Option<BoardDestination>),
     LinkedItemChanged {
         destination: BoardDestination,
@@ -453,6 +459,9 @@ pub struct Workspace {
     safe_bottom: gpui_kit::Pixels,
     keyboard_occlusion: gpui_kit::Pixels,
     directory: Option<Entity<directory::Directory>>,
+    api_keys: Option<Entity<api_keys::Keys>>,
+    sharing: Option<Entity<sharing::Sharing>>,
+    workspace_editor: Option<Entity<workspace_editor::Editor>>,
     settings: Settings,
     settings_email: Entity<InputState>,
     settings_title: Entity<InputState>,
@@ -487,6 +496,7 @@ impl Workspace {
     ) -> Self {
         let navigation = cx.new(|cx| Navigation::new(window, cx));
         let events = cx.subscribe_in(&navigation, window, |view, _, event, w, cx| match event {
+            NavigationEvent::Workspace(action) => view.edit_workspace(*action,w,cx),
             NavigationEvent::Open(board) => {
                 view.navigate((*board).map(BoardDestination::board), w, cx)
             }
@@ -675,6 +685,9 @@ impl Workspace {
             safe_bottom: px(0.),
             keyboard_occlusion: px(0.),
             directory: None,
+            api_keys: None,
+            sharing: None,
+            workspace_editor: None,
             settings: Settings::default(),
             settings_email: settings_email_input,
             settings_title: settings_title_input,
@@ -1167,10 +1180,10 @@ impl Workspace {
                         }
                     }
                 }
-                ItemScreenEvent::ExtractionSaved { board, cell } => {
+                ItemScreenEvent::CellSaved { board, cell } => {
                     if let Some(table) = &view.table {
                         table.update(cx, |table, cx| {
-                            table.accept_item_extraction(*board, cell.clone(), window, cx)
+                            table.accept_item_cell(*board, cell.clone(), window, cx)
                         });
                     }
                 }
@@ -2375,6 +2388,8 @@ impl Workspace {
             SettingsEvent::Team(id) => self.open_teams(Some(*id), window, cx),
             SettingsEvent::RetryTeams => self.load_my_teams(cx),
             SettingsEvent::Teams => self.open_teams(None, window, cx),
+            SettingsEvent::ApiKeys => self.open_api_keys(window, cx),
+            SettingsEvent::LogOut => cx.emit(WorkspaceEvent::LogOut),
             SettingsEvent::Administration => self.open_users(window, cx),
             SettingsEvent::OpenProfile => {
                 if self.desktop.settings_open || self.settings.profile.is_some() {
@@ -2802,6 +2817,18 @@ impl Workspace {
     }
 
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(keys) = self.api_keys.clone() {
+            keys.update(cx, |keys,cx| keys.back(cx));
+            return true;
+        }
+        if let Some(editor)=self.workspace_editor.clone(){
+            editor.update(cx,|s,cx|s.dismiss(cx));
+            return true;
+        }
+        if let Some(sharing) = self.sharing.clone() {
+            sharing.update(cx, |s,cx| s.back(cx));
+            return true;
+        }
         if let Some(directory) = self.directory.clone() {
             directory.update(cx, |d, cx| d.back(window, cx));
             return true;
@@ -4084,6 +4111,9 @@ impl Render for Workspace {
                     .clone()
                     .map(|directory| gpui_kit::deferred(directory).with_priority(5)),
             )
+            .children(self.api_keys.clone().map(|v|gpui_kit::deferred(v).with_priority(5)))
+            .children(self.workspace_editor.clone().map(|v|gpui_kit::deferred(v).with_priority(6)))
+            .children(self.sharing.clone().map(|v|gpui_kit::deferred(v).with_priority(5)))
             .children(tab_bar)
             .children(native_catalogue)
             .children(

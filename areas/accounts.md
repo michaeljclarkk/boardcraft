@@ -2,8 +2,8 @@
 id: accounts
 name: Accounts and access
 order: 2
-percent: 35
-code: crates/account/src, crates/mobile-edit-host/src/access.rs, crates/boardcraft-ui/src/login.rs, crates/desktop/src/connected.rs, crates/web/src/shell.rs, android/src/login.rs
+percent: 80
+code: crates/account/src, crates/board/src/store, crates/board/src/views/forms.rs, crates/board/migrations, crates/mobile-edit-client/src, crates/mobile-edit-host/src, crates/mobile-edit-host/migrations, crates/boardcraft-ui/src, crates/desktop/src/connected.rs, crates/web/src/shell.rs, android/src
 ---
 # Accounts and access
 
@@ -14,9 +14,19 @@ Sign-in, sessions, roles, workspace and board visibility, and permissions. A boa
 - [x] Sign in with identifier and password
 - [x] Resolve and revoke a session
 - [x] List visible boards for the signed-in account
-- [ ] Account management, roles and teams
-- [ ] Workspace permissions and sharing
+- [x] Account management, roles and teams (see [Teams and users](teams.md))
+- [x] Compare role permissions as Admin
+- [x] Verify persistent sign-in, explicit logout, administrator revocation and password recovery
+- [x] Generate, reveal, copy, regenerate and revoke a personal key
+- [x] Use the current role across GraphQL, MCP and the Monday compatibility endpoints
+- [x] Workspace permissions and sharing
+- [x] Create, rename, soft-delete and restore workspaces
+- [x] Enforce the legacy Approved checkbox separately from ordinary columns
 
 ## Notes
 
-Viewer and Member paths exist. Account administration and teams are not ported.
+The Teams and users work already delivered account lifecycle, roles, team membership, effective access, reset requests and session management. Reuse the same directory and current account checks.
+
+## Owner-defined scope, 2026-12-16
+
+Include Windows Credential Manager, browser session restoration after a server restart, Android Keystore, workspace membership, board visibility, enforcement and recovery. A personal key is shared across GraphQL, MCP and the Monday compatibility layer. Include workspace creation and deletion with recovery, and the legacy Approved field on the original board and the local boardcraft test board. The Owner deferred Admin history and excluded LiteDB, Aircall and Sidekick OAuth. Unchanged Tuesday MCP clients and the remaining GraphQL product operations are required for completion. Preserve the signed-in Tuesday account and use the reference source for signed-out screens.

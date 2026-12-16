@@ -179,7 +179,7 @@ pub(crate) enum ItemScreenEvent {
     PaneResized,
     OpenSearch,
     LocationChanged(ItemPanelFocus),
-    ExtractionSaved {
+    CellSaved {
         board: Uuid,
         cell: boardcraft_mobile_edit_client::TypedCell,
     },
@@ -580,6 +580,8 @@ pub struct ItemScreen {
     extraction: Option<extraction::Field>,
     extraction_save: Option<Task<()>>,
     extraction_confirmation: bool,
+    approval_save: Option<Task<()>>,
+    approval_error: Option<String>,
     generation: u64,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -712,6 +714,8 @@ impl ItemScreen {
             extraction: None,
             extraction_save: None,
             extraction_confirmation: false,
+            approval_save: None,
+            approval_error: None,
             generation: 0,
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
@@ -2184,6 +2188,43 @@ impl ItemScreen {
         row
     }
 
+    fn save_approval(&mut self, column: Uuid, checked: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(preview) = &self.preview else { return };
+        if self.approval_save.is_some() || !preview.can_edit || !preview.can_approve
+            || !preview.columns.columns.iter().any(|c| c.id == column && c.legacy_field.as_deref() == Some("approved"))
+        {
+            return;
+        }
+        let Some(cell) = preview.columns.cells.iter().find(|c| c.column_id == column) else { return };
+        let edit = boardcraft_mobile_edit_client::CellEdit {
+            revision: cell.revision,
+            value: CellValue::Checkbox(Some(checked)),
+        };
+        self.approval_error = None;
+        let (binding, board, item, executor) = (self.session.clone(), self.board, self.item, cx.background_executor().clone());
+        self.approval_save = Some(cx.spawn_in(w, async move |screen, cx| {
+            let saved = crate::session::save_cell(&binding, board, column, item, &edit, &executor).await;
+            _ = screen.update_in(cx, |screen, w, cx| {
+                screen.approval_save = None;
+                match saved {
+                    Ok(cell) => {
+                        if let Some(preview) = &mut screen.preview
+                            && let Some(current) = preview.columns.cells.iter_mut().find(|c| c.column_id == column)
+                            && cell.revision >= current.revision
+                        {
+                            *current = cell.clone();
+                        }
+                        cx.emit(ItemScreenEvent::CellSaved { board, cell });
+                    }
+                    Err(error) => screen.approval_error = Some(crate::home::reason(&error).into()),
+                }
+                screen.reload(w, cx);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn columns_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(preview) = &self.preview else {
             return div().into_any_element();
@@ -2226,7 +2267,20 @@ impl ItemScreen {
             let writable_extraction =
                 !self.desktop && preview.can_edit && column.kind == ColumnKind::ExtractInfo;
             let value =
-                if let Some(field) = self
+                if column.legacy_field.as_deref() == Some("approved") && column.kind == ColumnKind::Checkbox {
+                    let current = preview.columns.cells.iter().find(|c| c.column_id == column_id);
+                    let checked = current.is_some_and(|c| matches!(c.value, CellValue::Checkbox(Some(true))));
+                    div().flex().flex_col().child(
+                        gpui_kit::component::checkbox::Checkbox::new("item-approval")
+                            .checked(checked)
+                            .accessibility_label(format!("Approve {}", preview.item_name))
+                            .min_h(px(44.))
+                            .disabled(!preview.can_edit || !preview.can_approve || current.is_none() || self.approval_save.is_some())
+                            .on_change(cx.listener(move |screen, checked, w, cx| {
+                                screen.save_approval(column_id, *checked, w, cx)
+                            }))
+                    ).children(self.approval_error.as_ref().map(|error| div().id("approval-error").role(Role::Alert).text_color(cx.theme().danger).child(error.clone()))).into_any_element()
+                } else if let Some(field) = self
                     .extraction
                     .as_ref()
                     .filter(|field| field.column == column_id)
@@ -7684,7 +7738,7 @@ mod tests {
                     ItemScreenEvent::PaneResized => "resize",
                     ItemScreenEvent::OpenSearch => "search",
                     ItemScreenEvent::LocationChanged(_) => return,
-                    ItemScreenEvent::ExtractionSaved { .. } => "extraction-saved",
+                    ItemScreenEvent::CellSaved { .. } => "extraction-saved",
                     ItemScreenEvent::Close | ItemScreenEvent::ClosePane => "close",
                 };
                 observed.borrow_mut().push(label);

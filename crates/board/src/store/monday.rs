@@ -1012,6 +1012,10 @@ fn save_status_labels(
             crate::columns::Error::Store(error) => ItemImportError::Database(error),
             _ => rejected("A source status label could not be recreated."),
         })?;
+        tx.execute(
+            "UPDATE status_labels SET monday_source_index=$3 WHERE column_id=$1 AND key=$2",
+            &[&column, &accepted_key, &key],
+        )?;
         by_text.insert(name.to_owned(), accepted_key);
     }
     Ok(by_text)
@@ -1275,8 +1279,8 @@ pub fn apply_snapshot(
         let title = text(group, "title");
         let colour = text(group, "color");
         tx.execute(
-            "INSERT INTO board_groups(board_id,id,name,position,active,colour,deleted)
-             VALUES($1,$2,$3,$4,true,$5,false)",
+            "INSERT INTO board_groups(board_id,id,name,position,active,colour,deleted,monday_source_key)
+             VALUES($1,$2,$3,$4,true,$5,false,$6)",
             &[
                 &board.as_uuid(),
                 &id,
@@ -1291,6 +1295,7 @@ pub fn apply_snapshot(
                 } else {
                     "#579bfc".into()
                 }),
+                &source,
             ],
         )?;
         groups.push((source, id));
@@ -1321,8 +1326,8 @@ pub fn apply_snapshot(
         // The import owns a brand-new board, so it writes the definition
         // directly. Cell values still go through the typed `save_cell` rules.
         tx.execute(
-            "INSERT INTO board_columns(board_id,id,title,kind,position,width,is_imported_connection)
-             VALUES($1,$2,$3,$4,$5,180,$6)",
+            "INSERT INTO board_columns(board_id,id,title,kind,position,width,is_imported_connection,monday_source_key)
+             VALUES($1,$2,$3,$4,$5,180,$6,$7)",
             &[
                 &board.as_uuid(),
                 &id,
@@ -1330,6 +1335,7 @@ pub fn apply_snapshot(
                 &column_kind(kind).as_str(),
                 &position,
                 &(kind==Kind::Connect),
+                &source_id,
             ],
         )?;
         let status_keys = if kind == Kind::Status {

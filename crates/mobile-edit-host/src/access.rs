@@ -57,6 +57,11 @@ pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
          END $$",
     )?;
     tx.batch_execute(include_str!("../migrations/0017_team_boards.sql"))?;
+    tx.batch_execute(include_str!("../migrations/0018_account_access.sql"))?;
+    tx.batch_execute(include_str!("../migrations/0019_v2.sql"))?;
+    tx.batch_execute(include_str!("../migrations/0020_legacy_approval.sql"))?;
+    tx.batch_execute(include_str!("../migrations/0021_workspace_archive.sql"))?;
+    tx.batch_execute(include_str!("../migrations/0022_team_dates.sql"))?;
     tx.commit()
 }
 
@@ -78,6 +83,7 @@ pub(super) fn bearer(req: &dyn crate::wire::WireRequest) -> Result<Token, u16> {
 #[derive(Clone)]
 pub(super) enum Actor {
     Session(Token),
+    PersonalKey(Vec<u8>),
     ReviewOwner,
 }
 
@@ -87,6 +93,7 @@ impl Actor {
             Self::Session(token) => {
                 boardcraft_account::resolve_on(tx, token).map_err(account_status)
             }
+            Self::PersonalKey(digest) => crate::api_keys::resolve(tx,digest),
             Self::ReviewOwner => {
                 tx.query_opt(
                     "SELECT 1 FROM accounts WHERE id=$1 AND active AND role='owner' FOR SHARE",
@@ -113,8 +120,11 @@ pub(super) fn account_status(e: Error) -> u16 {
 // The target operation locks each row supplying access through commit. Listing
 // needs only a statement snapshot and never acquires a durable grant.
 pub(super) fn workspace_visible(lock: &str) -> String {
+    format!("w.active AND {}", workspace_allowed(lock))
+}
+pub(super) fn workspace_allowed(lock: &str) -> String {
     format!(
-        "w.active AND CASE WHEN EXISTS (SELECT 1 FROM accounts guest WHERE guest.id=$1 AND guest.role='guest')
+        "CASE WHEN EXISTS (SELECT 1 FROM accounts adm WHERE adm.id=$1 AND adm.role='owner' AND adm.active) THEN true WHEN EXISTS (SELECT 1 FROM accounts guest WHERE guest.id=$1 AND guest.role='guest')
         THEN EXISTS (SELECT 1 FROM board_policies invited JOIN board_subscribers invitation ON invitation.board_id=invited.board_id
             WHERE invited.workspace_id=w.id AND invited.active AND invited.kind='shareable' AND invitation.account_id=$1 {lock})
         ELSE (w.is_open OR w.creator_id=$1 OR EXISTS (
@@ -123,8 +133,11 @@ pub(super) fn workspace_visible(lock: &str) -> String {
 }
 
 pub(super) fn board_visible(lock: &str) -> String {
+    format!("b.active AND {}", board_allowed(lock))
+}
+pub(super) fn board_allowed(lock: &str) -> String {
     format!(
-        "b.active AND CASE WHEN EXISTS (SELECT 1 FROM accounts guest WHERE guest.id=$1 AND guest.role='guest')
+        "CASE WHEN EXISTS (SELECT 1 FROM accounts adm WHERE adm.id=$1 AND adm.role='owner' AND adm.active) THEN true WHEN EXISTS (SELECT 1 FROM accounts guest WHERE guest.id=$1 AND guest.role='guest')
         THEN b.kind='shareable' AND EXISTS (SELECT 1 FROM board_subscribers WHERE board_id=b.board_id AND account_id=$1 {lock})
         ELSE (b.kind='main' OR b.creator_id=$1 OR EXISTS (
         SELECT 1 FROM board_subscribers WHERE board_id=b.board_id AND account_id=$1 {lock})) END"

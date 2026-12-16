@@ -260,8 +260,11 @@ impl BoardView {
                     WorkspaceEvent::BoardChanged(_)
                     | WorkspaceEvent::LinkedItemChanged { .. }
                     | WorkspaceEvent::MyWorkOpened
+                    | WorkspaceEvent::WorkspaceOpened(_)
                     | WorkspaceEvent::TeamsChanged(_)
                     | WorkspaceEvent::UsersChanged(_)
+                    | WorkspaceEvent::ApiKeysChanged(_)
+                    | WorkspaceEvent::PermissionsChanged(_)
                     | WorkspaceEvent::SessionsChanged(_)
                     | WorkspaceEvent::ChatsOpened(_)
                     | WorkspaceEvent::OpenWindow(_) => {}
@@ -298,6 +301,7 @@ impl BoardView {
     }
 
     fn clear_workspace(&mut self) {
+        self.logging_out = false;
         self.client = None;
         self.workspace = None;
         self.workspace_events = None;
@@ -330,19 +334,22 @@ impl BoardView {
         let work = cx
             .background_executor()
             .spawn(async move { client.logout() });
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             let result = work.await;
-            _ = view.update(cx, |view, cx| {
+            _ = view.update_in(cx, |view, window, cx| {
+                if !view.logging_out || view.workspace.is_none() {
+                    return;
+                }
                 view.logging_out = false;
                 if result.is_ok()
-                    || (development && matches!(result, Err(EditError::SessionRejected)))
+                    || matches!(result, Err(EditError::SessionRejected))
                 {
                     if development {
                         view.clear_workspace();
                         view.login = Some(identifier);
                         view.message = "Development session ended.";
                     } else {
-                        view.forget_session(connection, identifier, cx);
+                        view.forget_session(connection, identifier, window, cx);
                     }
                 } else if let Some(workspace) = &view.workspace {
                     workspace.update(cx, |workspace, cx| {
@@ -371,11 +378,7 @@ impl Render for BoardView {
             ..Default::default()
         });
         if let Some(login) = &self.login {
-            return login.form(
-                div().flex().flex_col().size_full().p_4().gap_3(),
-                self.message,
-                cx,
-            );
+            return login.form(self.message, cx);
         }
         div().size_full().children(self.workspace.clone())
     }

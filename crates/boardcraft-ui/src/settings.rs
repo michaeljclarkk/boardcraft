@@ -248,6 +248,8 @@ pub(crate) enum SettingsEvent {
     RetryTeams,
     Teams,
     Administration,
+    ApiKeys,
+    LogOut,
     OpenProfile,
     OpenAccount,
     OpenLanguage,
@@ -450,7 +452,7 @@ impl SettingsContent {
                                 FontWeight::SEMIBOLD,
                             ))
                             .child(
-                                self.desktop_button("desktop-profile-close", SettingsEvent::Back)
+                                self.settings_button("desktop-profile-close", SettingsEvent::Back)
                                     .accessibility_label("Close profile")
                                     .icon(IconName::Close)
                                     .ghost()
@@ -498,7 +500,7 @@ impl SettingsContent {
             )
     }
 
-    fn desktop_button(&self, id: &'static str, event: SettingsEvent) -> Button {
+    fn settings_button(&self, id: &'static str, event: SettingsEvent) -> Button {
         let run = self.on_event.clone();
         Button::new(id)
             .accessibility_id(id)
@@ -579,7 +581,7 @@ impl SettingsContent {
                     .into_iter()
                     .map(|(section, event, id, label, icon)| {
                         let selected = self.settings.section == section;
-                        self.desktop_button(id, event)
+                        self.settings_button(id, event)
                             .accessibility_label(label)
                             .ghost()
                             .toggled(selected)
@@ -639,7 +641,7 @@ impl SettingsContent {
                     .child(self.settings.profile_message.clone())
                     .when(!loading, |status| {
                         status.child(
-                            self.desktop_button(
+                            self.settings_button(
                                 "desktop-profile-retry",
                                 SettingsEvent::RetryProfile,
                             )
@@ -784,7 +786,7 @@ impl SettingsContent {
             card = card.child(self.settings.teams_message.clone());
             if !self.settings.teams_message.starts_with("Loading") {
                 card = card.child(
-                    self.desktop_button("profile-retry-teams", SettingsEvent::RetryTeams)
+                    self.settings_button("profile-retry-teams", SettingsEvent::RetryTeams)
                         .label("Retry my teams"),
                 );
             }
@@ -807,7 +809,7 @@ impl SettingsContent {
             );
         }
         card.child(
-            self.desktop_button("profile-teams", SettingsEvent::Teams)
+            self.settings_button("profile-teams", SettingsEvent::Teams)
                 .ghost()
                 .label("Explore teams"),
         )
@@ -851,7 +853,7 @@ impl SettingsContent {
         let Some(accepted) = &settings.accepted else {
             return body.when(!settings.notifications_loading, |body| {
                 body.child(
-                    self.desktop_button(
+                    self.settings_button(
                         "desktop-notification-settings-retry",
                         SettingsEvent::RetryNotifications,
                     )
@@ -928,7 +930,7 @@ impl SettingsContent {
         let advanced = desktop_settings_card(theme)
             .gap_4()
             .child(
-                self.desktop_button(
+                self.settings_button(
                     "desktop-notification-advanced",
                     SettingsEvent::ToggleAdvanced,
                 )
@@ -964,7 +966,7 @@ impl SettingsContent {
                         ),
                 )
                 .child(
-                    self.desktop_button(
+                    self.settings_button(
                         "desktop-notification-reload",
                         SettingsEvent::ReloadNotifications,
                     )
@@ -989,7 +991,7 @@ impl SettingsContent {
             .when(narrow, |footer| footer.px_4().py_2())
             .when(!narrow, |footer| footer.px_6().py_3())
             .child(
-                self.desktop_button(
+                self.settings_button(
                     "desktop-notification-save",
                     SettingsEvent::SaveNotifications,
                 )
@@ -1111,7 +1113,11 @@ impl SettingsContent {
             .child(identity)
             .child(connection_card(p, &self.server))
             .child(settings_card(self, cx))
-            .child(support_card(p, self.on_event.clone()));
+            .child(support_card(p, self.on_event.clone()))
+            .child(
+                self.settings_button("mobile-logout", SettingsEvent::LogOut)
+                    .label("Log out"),
+            );
         div()
             .id("mobile-app-settings-scroll")
             .flex()
@@ -2115,6 +2121,13 @@ fn settings_card(content: &SettingsContent, _cx: &mut App) -> impl IntoElement {
             SettingsEvent::OpenAccount,
         ),
         (
+            "mobile-api-keys",
+            "API keys",
+            None,
+            IconName::Key,
+            SettingsEvent::ApiKeys,
+        ),
+        (
             "mobile-app-teams",
             "Teams",
             None,
@@ -2136,6 +2149,11 @@ fn settings_card(content: &SettingsContent, _cx: &mut App) -> impl IntoElement {
             SettingsEvent::OpenLanguage,
         ),
     ] {
+        if matches!(event, SettingsEvent::ApiKeys | SettingsEvent::Teams)
+            && settings.profile.as_ref().is_some_and(|p| p.role == "guest")
+        {
+            continue;
+        }
         card = card.child(row(content, id, title, detail, glyph, event));
     }
     if settings

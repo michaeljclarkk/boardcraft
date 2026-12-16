@@ -64,6 +64,7 @@ impl SelectItem for AssetFilter {
 struct WorkspaceManagement {
     id: Uuid,
     details: Option<Result<WorkspaceDetails, EditError>>,
+    access: Option<sharing::Access>,
     request: Option<Task<()>>,
 }
 
@@ -499,15 +500,31 @@ impl Workspace {
                             .child(label("Account"))
                             .child(profile)
                             .child(
-                                row("desktop-api-keys", "API keys", IconName::Key).disabled(true),
+                                row("desktop-api-keys", "API keys", IconName::Key)
+                                    .disabled(
+                                        self.settings
+                                            .profile
+                                            .as_ref()
+                                            .is_some_and(|p| p.role == "guest"),
+                                    )
+                                    .on_click(cx.listener(|v, _, w, cx| v.open_api_keys(w, cx))),
                             )
                             .child(row("desktop-trash", "Trash", IconName::Trash).disabled(true))
                             .child(
                                 row("desktop-archive", "Archive", IconName::Archive).disabled(true),
                             )
-                            .child(row("desktop-teams", "Teams", IconName::Users).on_click(
-                                cx.listener(|view, _, w, cx| view.open_teams(None, w, cx)),
-                            ))
+                            .child(
+                                row("desktop-teams", "Teams", IconName::Users)
+                                    .disabled(
+                                        self.settings
+                                            .profile
+                                            .as_ref()
+                                            .is_some_and(|p| p.role == "guest"),
+                                    )
+                                    .on_click(
+                                        cx.listener(|view, _, w, cx| view.open_teams(None, w, cx)),
+                                    ),
+                            )
                             .when(
                                 self.settings
                                     .profile
@@ -673,9 +690,10 @@ impl Workspace {
         }
         let id = management.id;
         let details = self.services.workspace_details(id);
+        let access = self.services.directory(sharing::read(id));
         let boards = self.services.list_boards();
         management.request = Some(cx.spawn(async move |view, cx| {
-            let (details, boards) = futures::join!(details, boards);
+            let (details, boards, access) = futures::join!(details, boards, access);
             _ = view.update(cx, |view, cx| {
                 let Some(management) = view
                     .desktop
@@ -689,13 +707,21 @@ impl Workspace {
                 if !matches!(view.page, Page::ManageWorkspace) {
                     return;
                 }
-                let details = details.and_then(|details| {
-                    view.boards = boards?;
-                    Ok(details)
-                });
-                if matches!(details, Err(EditError::SessionRejected)) {
+                // Leaving a closed workspace can deny details while the refreshed board list succeeds.
+                if matches!(details, Err(EditError::SessionRejected))
+                    || matches!(boards, Err(EditError::SessionRejected))
+                    || matches!(access, Err(EditError::SessionRejected))
+                {
                     cx.emit(WorkspaceEvent::SessionRejected);
+                    return;
                 }
+                let details = boards.and_then(|boards| {
+                    view.boards = boards;
+                    view.navigation.update(cx, |navigation, cx| {
+                        navigation.refresh_workspace_boards(&view.boards, cx);
+                    });
+                    details
+                });
                 if view.desktop.tab == WorkspaceTab::Collaborators
                     && details
                         .as_ref()
@@ -705,6 +731,7 @@ impl Workspace {
                 {
                     view.desktop.tab = WorkspaceTab::Content;
                 }
+                management.access = details.is_ok().then(|| access.ok()).flatten();
                 management.details = Some(details);
                 cx.notify();
             });
@@ -712,12 +739,17 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn manage_workspace(
+    pub fn manage_workspace(
         &mut self,
         workspace: Uuid,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(self.page, Page::Loading) && self.destination.is_none() {
+            self.generation += 1;
+            self.requests.clear();
+            self.pending = false;
+        }
         if self.is_busy(cx) {
             return;
         }
@@ -730,6 +762,7 @@ impl Workspace {
             self.desktop.management = Some(WorkspaceManagement {
                 id: workspace,
                 details: None,
+                access: None,
                 request: None,
             });
             self.desktop.tab = WorkspaceTab::Content;
@@ -743,6 +776,7 @@ impl Workspace {
             self.desktop.scroll.set_offset(Default::default());
         }
         self.page = Page::ManageWorkspace;
+        cx.emit(WorkspaceEvent::WorkspaceOpened(workspace));
         self.message.clear();
         self.share = false;
         self.load_workspace_catalogue(cx);
@@ -832,10 +866,17 @@ impl Workspace {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Workspaces"),
                     )
-                    .child(
-                        Button::new("directory-add-workspace")
-                            .label("Add workspace")
-                            .disabled(true),
+                    .when(
+                        self.home.as_ref().is_some_and(|home| home.can_create_board),
+                        |r| {
+                            r.child(
+                                Button::new("directory-add-workspace")
+                                    .label("Add workspace")
+                                    .on_click(cx.listener(|v, _, w, cx| {
+                                        v.edit_workspace(WorkspaceAction::Create, w, cx)
+                                    })),
+                            )
+                        },
                     ),
             )
             .child(
@@ -954,7 +995,13 @@ impl Workspace {
                                             .child(title.to_owned()),
                                     ),
                             )
-                            .child(self.workspace_actions()),
+                            .when_some(management.filter(|_| loaded.is_some()), |hero, page| {
+                                hero.child(self.workspace_actions(
+                                    page.id,
+                                    page.access.as_ref(),
+                                    cx,
+                                ))
+                            }),
                     )
                     .child(div().mt_3().mb_4().child(tabs))
                     .children(self.workspace_status(cx))
@@ -1001,48 +1048,6 @@ impl Workspace {
             ),
             None => None,
         }
-    }
-
-    fn workspace_actions(&self) -> impl IntoElement {
-        div()
-            .flex()
-            .ml_auto()
-            .items_center()
-            .gap_2()
-            .child(
-                Button::new("workspace-share")
-                    .outline()
-                    .label("Share")
-                    .disabled(true),
-            )
-            .child(
-                Button::new("workspace-invite")
-                    .ghost()
-                    .icon(IconName::UserRound)
-                    .accessibility_label("Invite to this workspace")
-                    .disabled(true),
-            )
-            .child(
-                Button::new("workspace-join")
-                    .primary()
-                    .label("Join workspace")
-                    .disabled(true),
-            )
-            .child(
-                Button::new("workspace-actions")
-                    .ghost()
-                    .icon(IconName::Ellipsis)
-                    .accessibility_label("Manage workspace actions")
-                    .dropdown_menu(|menu, window, cx| {
-                        menu.item(PopupMenuItem::new("Rename workspace").disabled(true))
-                            .submenu("Change type", window, cx, |menu, _, _| {
-                                menu.item(PopupMenuItem::new("Open workspace").disabled(true))
-                                    .item(PopupMenuItem::new("Closed workspace").disabled(true))
-                            })
-                            .item(PopupMenuItem::new("Leave workspace").disabled(true))
-                            .item(PopupMenuItem::new("Delete workspace").disabled(true))
-                    }),
-            )
     }
 
     fn workspace_assets(

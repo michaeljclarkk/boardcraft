@@ -224,6 +224,15 @@ fn workspace_details_apply_current_visibility_and_favorites_to_native_and_browse
     let expected = WorkspaceDetails {
         assets: vec![
             WorkspaceAsset {
+                board_id: private,
+                creator: Some("outsider".into()),
+                created_at: Some("2025-01-03T02:30:12.500000Z".into()),
+                modified_at: Some("2025-02-06T01:10:00.000000Z".into()),
+                folder: Some("Design".into()),
+                is_template: true,
+                favorite: false,
+            },
+            WorkspaceAsset {
                 board_id: template,
                 creator: Some("zeta".into()),
                 created_at: Some("2025-01-03T02:30:12.500000Z".into()),
@@ -261,7 +270,17 @@ fn workspace_details_apply_current_visibility_and_favorites_to_native_and_browse
     assert!(native.workspace_details(closed).unwrap().assets.is_empty());
     assert_eq!(native.workspace_details(inactive), Err(EditError::Missing));
     let outsider = sign_in("outsider");
-    assert_eq!(outsider.workspace_details(closed), Err(EditError::Missing));
+    assert!(
+        outsider
+            .workspace_details(closed)
+            .unwrap()
+            .assets
+            .is_empty()
+    );
+    assert_eq!(
+        sign_in("observer").workspace_details(closed),
+        Err(EditError::Missing)
+    );
     assert_eq!(
         outsider.workspace_details(Uuid::new_v4()),
         Err(EditError::Missing)
@@ -305,6 +324,7 @@ fn workspace_details_apply_current_visibility_and_favorites_to_native_and_browse
             .map(|(details, _)| details)
     };
     let mut expected_viewer = expected;
+    expected_viewer.assets.remove(0);
     expected_viewer.assets[0].favorite = false;
     expected_viewer.assets[1].favorite = true;
     assert_eq!(web_read().unwrap(), expected_viewer);
@@ -545,9 +565,14 @@ fn send(port: u16, method: &str, path: &str, fields: &[(&str, &str)], body: &str
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
+    let content_type = if fields.iter().any(|(k, _)| *k == "Content-Type") {
+        ""
+    } else {
+        "Content-Type: application/json\r\n"
+    };
     write!(
         stream,
-        "{method} {path} HTTP/1.0\r\nHost: {authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        "{method} {path} HTTP/1.0\r\nHost: {authority}\r\n{content_type}Content-Length: {}\r\n",
         body.len()
     )
     .unwrap();
@@ -787,6 +812,41 @@ fn one_server_accepts_browser_and_native_logins_for_the_same_board() {
             .is_empty()
     );
     assert_eq!(member_client.personal_profile().unwrap().title, None);
+    let port = host.port;
+    drop(host);
+    let restarted = Host::start_application(
+        &schema.config,
+        board_id,
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
+        dist.path(),
+    )
+    .unwrap();
+    assert_eq!(
+        send(restarted.port, "GET", "/web/api/session", &web_fields, "").status,
+        200
+    );
+    assert_eq!(
+        send(
+            port,
+            "GET",
+            "/web/api/session",
+            &[
+                ("Cookie", &cookie),
+                ("Boardcraft-Web", &Uuid::new_v4().to_string())
+            ],
+            ""
+        )
+        .status,
+        401
+    );
+    assert_eq!(
+        send(port, "POST", "/web/api/session/logout", &web_fields, "").status,
+        200
+    );
+    assert_eq!(
+        send(port, "GET", "/web/api/session", &web_fields, "").status,
+        401
+    );
 }
 
 #[test]
@@ -1348,4 +1408,514 @@ fn team_assignment_and_mentions_use_current_members_without_granting_access() {
         .is_err()
     );
     tx.rollback().unwrap();
+}
+
+#[test]
+fn workspace_lifecycle_retains_boards_and_checks_access() {
+    use boardcraft_mobile_edit_client::teams::{
+        DirectoryAction, DirectoryRequest, WorkspaceChange::*,
+    };
+    let schema = fixture::Schema::new();
+    Host::migrate(&schema.config).unwrap();
+    let mut db = schema.config.connect(postgres::NoTls).unwrap();
+    fixture::seed_account_on(&mut db, "admin", "password", Role::Owner);
+    fixture::seed_account_on(&mut db, "member", "password", Role::Member);
+    let existing = BoardId::new(Uuid::new_v4()).unwrap();
+    store::create_board(&mut db, &Board::new(existing)).unwrap();
+    let host = Host::start_with_navigation(&schema.config, existing).unwrap();
+    let login = |name| {
+        let token = boardcraft_account::sign_in(&schema.config, name, "password").unwrap();
+        EditClient::with_bearer(host.port, token.encoded()).unwrap()
+    };
+    let admin = login("admin");
+    let member = login("member");
+    let workspace = Uuid::new_v4();
+    let send = |client: &EditClient, change| {
+        let id = if matches!(change, Recovery) {
+            Uuid::nil()
+        } else {
+            workspace
+        };
+        client
+            .directory(DirectoryRequest {
+                query: Default::default(),
+                action: Some(DirectoryAction::WorkspaceAccess { id, change }),
+            })
+            .unwrap()
+    };
+    let create = Create {
+        name: "  Planning  ".into(),
+    };
+    assert!(send(&member, create.clone()).error.is_some());
+    assert!(
+        send(
+            &admin,
+            Create {
+                name: "🧭".repeat(81)
+            }
+        )
+        .error
+        .is_some()
+    );
+    let receipt = send(&admin, create.clone()).workspaces;
+    assert_eq!(receipt[0].name, "Planning");
+    assert_eq!(receipt[0].id, workspace);
+    assert!(receipt[0].active && receipt[0].open);
+    assert_eq!(send(&admin, create.clone()).workspaces, receipt);
+    assert_eq!(send(&member, Read).workspaces, receipt);
+    let rename = Rename {
+        name: "Delivery".into(),
+        revision: receipt[0].revision,
+    };
+    assert!(send(&member, rename.clone()).error.is_some());
+    let renamed = send(&admin, rename.clone()).workspaces;
+    assert_eq!(renamed[0].name, "Delivery");
+    assert!(send(&admin, rename).error.is_some());
+    let board = admin
+        .create_board(&CreateBoard {
+            id: Uuid::new_v4(),
+            workspace_id: workspace,
+            name: "Retained board".into(),
+        })
+        .unwrap();
+    assert_eq!(member.list_boards().unwrap(), vec![board.clone()]);
+    // Approval is restricted by the legacy identifier, never by its editable label.
+    use boardcraft_mobile_edit_client::{CellEdit, CellValue};
+    let approval = Uuid::new_v4();
+    let ordinary = Uuid::new_v4();
+    let item = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,legacy_field,position,width)
+         VALUES($1,$2,'Decision','checkbox','approved',1,58),($1,$3,'Approved','checkbox',NULL,2,120)",
+        &[&board.id,&approval,&ordinary],
+    ).unwrap();
+    db.execute(
+        "INSERT INTO board_items(id,board_id,group_id,title,position)
+         SELECT $1,$2,id,'Decision',0 FROM board_groups WHERE board_id=$2 LIMIT 1",
+        &[&item, &board.id],
+    )
+    .unwrap();
+    let approved = admin.connection_preview(board.id, item).unwrap();
+    assert!(approved.can_approve && !approved.columns.can_manage);
+    let limited = member.connection_preview(board.id, item).unwrap();
+    assert!(limited.can_edit && !limited.can_approve);
+    let change = |revision| CellEdit {
+        revision,
+        value: CellValue::Checkbox(Some(true)),
+    };
+    assert_eq!(
+        member.save_cell(board.id, approval, item, &change(1)),
+        Err(EditError::PermissionDenied)
+    );
+    member
+        .save_cell(board.id, ordinary, item, &change(1))
+        .unwrap();
+    let accepted = admin
+        .save_cell(board.id, approval, item, &change(2))
+        .unwrap();
+    assert_eq!(accepted.value, CellValue::Checkbox(Some(true)));
+    assert_eq!(
+        admin.save_cell(board.id, approval, item, &change(2)).unwrap(),
+        accepted
+    );
+    // Like Tuesday, a scalar patch may use an older observed revision.
+    // An invented future baseline must be rejected.
+    let stale = CellEdit { revision: 2, value: CellValue::Checkbox(Some(false)) };
+    let cleared = admin.save_cell(board.id, approval, item, &stale).unwrap();
+    assert_eq!(cleared.value, CellValue::Checkbox(Some(false)));
+    assert_eq!(
+        admin.save_cell(board.id, approval, item, &change(cleared.revision + 1)),
+        Err(EditError::Conflict)
+    );
+    assert_eq!(
+        member
+            .read_columns(board.id)
+            .unwrap()
+            .cells
+            .iter()
+            .find(|c| c.column_id == approval)
+            .unwrap()
+            .value,
+        cleared.value
+    );
+    let delete = Delete {
+        revision: renamed[0].revision,
+    };
+    assert!(send(&member, delete.clone()).error.is_some());
+    let deleted = send(&admin, delete).workspaces;
+    assert!(!deleted[0].active);
+    assert_eq!(send(&admin, create).workspaces, deleted);
+    for client in [&admin, &member] {
+        assert!(client.list_boards().unwrap().is_empty());
+        assert!(send(client, Read).error.is_some());
+        assert!(matches!(
+            client.read_main_table_structure(board.id),
+            Err(EditError::PermissionDenied)
+        ));
+    }
+    assert!(send(&member, Recovery).error.is_some());
+    assert_eq!(send(&admin, Recovery).workspaces, deleted);
+    assert!(
+        send(
+            &admin,
+            Restore {
+                revision: renamed[0].revision
+            }
+        )
+        .error
+        .is_some()
+    );
+    let restore = Restore {
+        revision: deleted[0].revision,
+    };
+    assert!(send(&member, restore.clone()).error.is_some());
+    let restored = send(&admin, restore).workspaces;
+    assert!(restored[0].active && restored[0].open);
+    assert_eq!(restored[0].name, "Delivery");
+    assert!(send(&admin, Recovery).workspaces.is_empty());
+    assert_eq!(member.list_boards().unwrap(), vec![board.clone()]);
+    member.read_main_table_structure(board.id).unwrap();
+}
+
+#[test]
+fn accounts_sharing_permissions_and_personal_key_lifecycle() {
+    use KeyOperation::*;
+    use WorkspaceChange::{Member, SetOpen};
+    use base64::Engine;
+    use boardcraft_mobile_edit_client::teams::*;
+    boardcraft_mobile_edit_host::configure_protection(
+        &base64::engine::general_purpose::STANDARD.encode([27; 32]),
+    )
+    .unwrap();
+    let schema = fixture::Schema::new();
+    Host::migrate(&schema.config).unwrap();
+    let mut db = schema.config.connect(postgres::NoTls).unwrap();
+    let owner = fixture::seed_account_on(&mut db, "owner", "password", Role::Owner);
+    let member = fixture::seed_account_on(&mut db, "member", "password", Role::Member);
+    let viewer = fixture::seed_account_on(&mut db, "viewer", "password", Role::Viewer);
+    let guest = fixture::seed_account_on(&mut db, "guest", "password", Role::Guest);
+    let workspace = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO workspaces VALUES($1,$2,'Access',0,true,false,0)",
+        &[&workspace, &member],
+    )
+    .unwrap();
+    let board = BoardId::new(Uuid::new_v4()).unwrap();
+    store::create_board(&mut db, &Board::new(board)).unwrap();
+    db.execute("INSERT INTO board_policies(board_id,workspace_id,name,position,kind,creator_id,active) VALUES($1,$2,'Test',0,'private',$3,true)",&[&board.as_uuid(),&workspace,&member]).unwrap();
+    let host = Host::start_with_navigation(&schema.config, board).unwrap();
+    let login = |name| {
+        let token = boardcraft_account::sign_in(&schema.config, name, "password").unwrap();
+        EditClient::with_bearer(host.port, token.encoded()).unwrap()
+    };
+    let a = login("owner");
+    let m = login("member");
+    let v = login("viewer");
+    let g = login("guest");
+    let query = |client: &EditClient, action: Option<DirectoryAction>| {
+        client
+            .directory(DirectoryRequest {
+                query: DirectoryQuery {
+                    permissions: action.is_none(),
+                    ..Default::default()
+                },
+                action,
+            })
+            .unwrap()
+    };
+    assert!(query(&a, None).error.is_none());
+    assert!(query(&v, None).error.is_some());
+    assert_eq!(a.list_boards().unwrap().len(), 1);
+    assert!(v.list_boards().unwrap().is_empty());
+    let share = |client: &EditClient, change| {
+        query(
+            client,
+            Some(DirectoryAction::WorkspaceAccess {
+                id: workspace,
+                change,
+            }),
+        )
+    };
+    assert!(
+        share(
+            &m,
+            SetOpen {
+                open: true,
+                revision: 0
+            }
+        )
+        .error
+        .is_some()
+    );
+    assert!(
+        share(
+            &a,
+            Member {
+                account: guest,
+                joined: true
+            }
+        )
+        .error
+        .is_some()
+    );
+    assert!(
+        share(
+            &a,
+            Member {
+                account: member,
+                joined: false
+            }
+        )
+        .error
+        .is_some()
+    );
+    assert!(
+        share(
+            &m,
+            Member {
+                account: viewer,
+                joined: true
+            }
+        )
+        .sharing
+        .unwrap()
+        .members
+        .contains(&viewer)
+    );
+    assert!(
+        share(
+            &a,
+            SetOpen {
+                open: true,
+                revision: 0
+            }
+        )
+        .error
+        .is_some()
+    );
+    assert!(v.list_boards().unwrap().is_empty());
+    db.execute(
+        "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2),($1,$3)",
+        &[&board.as_uuid(), &viewer, &guest],
+    )
+    .unwrap();
+    assert_eq!(v.list_boards().unwrap().len(), 1);
+    assert!(g.list_boards().unwrap().is_empty());
+    db.execute(
+        "UPDATE board_policies SET kind='shareable' WHERE board_id=$1",
+        &[&board.as_uuid()],
+    )
+    .unwrap();
+    assert_eq!(g.list_boards().unwrap().len(), 1);
+    assert!(
+        share(
+            &v,
+            Member {
+                account: viewer,
+                joined: false
+            }
+        )
+        .error
+        .is_none()
+    );
+    assert!(v.list_boards().unwrap().is_empty());
+    assert!(
+        share(
+            &a,
+            SetOpen {
+                open: true,
+                revision: 2
+            }
+        )
+        .sharing
+        .unwrap()
+        .open
+    );
+    assert_eq!(v.list_boards().unwrap().len(), 1);
+    let keys = |client: &EditClient, operation, revision| {
+        query(
+            client,
+            Some(DirectoryAction::ApiKey {
+                operation,
+                revision,
+            }),
+        )
+    };
+    assert!(keys(&g, Create, 0).error.is_some());
+    let key = keys(&v, Create, 0).key.unwrap().secret.unwrap();
+    assert!(keys(&m, Reveal, 1).error.is_some());
+    assert!(keys(&v, Status, 0).key.unwrap().secret.is_none());
+    assert!(keys(&v, Reveal, 1).key.unwrap().secret.as_ref() == Some(&key));
+    let use_key = |value: &str| {
+        send(
+            host.port,
+            "POST",
+            "/graphql",
+            &[("Authorization", &format!("Bearer {value}"))],
+            r#"{"query":"{ navigation { boards { id } } }"}"#,
+        )
+    };
+    let reply = use_key(&key);
+    assert_eq!(reply.status, 200);
+    assert!(reply.body.contains(&board.as_uuid().to_string()));
+    assert!(keys(&v, Status, 0).key.unwrap().used.is_some());
+    assert!(keys(&v, Regenerate, 0).error.is_some());
+    let call = |key: &str, path: &str, body: Value| {
+        send(
+            host.port,
+            "POST",
+            path,
+            &[("Authorization", &format!("Bearer {key}"))],
+            &body.to_string(),
+        )
+    };
+    let rpc = |name: &str, arguments: Value| json!({"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":name,"arguments":arguments}});
+    let context = rpc("get_user_context", json!({}));
+    let monday = json!({"query":"{ boards { id name } }"});
+    let v2 = |token: &str, query: &str, variables: Value| {
+        let response = call(token, "/v2", json!({"query":query,"variables":variables}));
+        serde_json::from_str::<Value>(&response.body).unwrap()
+    };
+    let catalog = v2(&key, "{ boards { id name groups { id } } }", json!({}));
+    let bid = &catalog["data"]["boards"][0]["id"];
+    assert!(bid.as_str().is_some(), "{catalog}");
+    let create = "mutation($b:ID!){create_item(board_id:$b,item_name:\"First\"){id name}}";
+    let vars = json!({"b":bid});
+    assert!(v2(&key, create, vars.clone())["errors"].is_array());
+    let member_key = keys(&m, Create, 0).key.unwrap().secret.unwrap();
+    let created = v2(&member_key, create, vars.clone());
+    let item = &created["data"]["create_item"]["id"];
+    assert!(item.as_str().is_some(), "{created}");
+    let vars = json!({"b":bid,"i":item});
+    let single = v2(
+        &member_key,
+        "mutation($b:ID!,$i:ID!){change_simple_column_value(board_id:$b,item_id:$i,column_id:\"name\",value:\"Second\"){name}}",
+        vars.clone(),
+    );
+    assert_eq!(
+        single["data"]["change_simple_column_value"]["name"], "Second",
+        "{single}"
+    );
+    let multiple = v2(
+        &member_key,
+        r#"mutation($b:ID!,$i:ID!){change_multiple_column_values(board_id:$b,item_id:$i,column_values:"{\"name\":\"Third\"}"){name}}"#,
+        vars.clone(),
+    );
+    assert_eq!(
+        multiple["data"]["change_multiple_column_values"]["name"], "Third",
+        "{multiple}"
+    );
+    let post = v2(
+        &member_key,
+        "mutation($i:ID!){create_update(item_id:$i,body:\"Access test\"){id}}",
+        vars.clone(),
+    );
+    let post_id = post["data"]["create_update"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{post}"));
+    let upload = format!(
+        "--x\r\nContent-Disposition: form-data; name=\"query\"\r\n\r\nmutation($file: File!) {{ add_file_to_update(update_id:\"{post_id}\",file:$file){{id name}} }}\r\n--x\r\nContent-Disposition: form-data; name=\"map\"\r\n\r\n{{\"0\":\"variables.file\"}}\r\n--x\r\nContent-Disposition: form-data; name=\"0\"; filename=\"access.txt\"\r\n\r\npermission check\r\n--x--\r\n"
+    );
+    let uploaded = send(
+        host.port,
+        "POST",
+        "/v2/file",
+        &[
+            ("Authorization", &format!("Bearer {member_key}")),
+            ("Content-Type", "multipart/form-data; boundary=x"),
+        ],
+        &upload,
+    );
+    assert!(
+        uploaded.body.contains("access.txt"),
+        "{} {}",
+        uploaded.status,
+        uploaded.body
+    );
+    let delete = "mutation($i:ID!){delete_item(item_id:$i){id}}";
+    assert!(v2(&member_key, delete, vars.clone())["errors"].is_array());
+    let admin_key = keys(&a, Create, 0).key.unwrap().secret.unwrap();
+    let named = |token: &str, name: &str, args: Value| {
+        let response = call(token, "/mcp", rpc(name, args));
+        let body: Value = serde_json::from_str(&response.body).unwrap();
+        assert_eq!(body["result"]["isError"], false, "{name} {body}");
+        body["result"]["structuredContent"]["data"].clone()
+    };
+    let bid = board.as_uuid();
+    let text = Uuid::new_v4();
+    db.execute("INSERT INTO board_columns(board_id,id,title,kind,position) VALUES($1,$2,'Notes','text',9)", &[&bid,&text]).unwrap();
+    let info = named(&member_key,"get_board_info",json!({"boardId":bid}));
+    let group = &info["board"]["groups"][0]["id"];
+    assert!(group.is_string());
+    let note = Uuid::new_v4();
+    let save = json!({"input":{"boardId":bid,"id":note,"name":"Tuesday shape","expectedRevision":0,"groupId":group,"approved":false,"assigned":[]}});
+    let created = named(&member_key,"save_item",save);
+    assert_eq!(created["saveItem"]["name"],"Tuesday shape");
+    let changed = named(&member_key,"save_cell",json!({"input":{"boardId":bid,"itemId":note,"columnId":text,"text":"before","expectedRevision":created["saveItem"]["revision"]}}));
+    assert!(changed["saveCell"]["cells"].as_array().unwrap().iter().any(|c| c["text"]=="before"));
+    let post = Uuid::new_v4();
+    let posted = named(&member_key,"save_post",json!({"input":{"id":post,"itemId":note,"html":"<p>Test</p>","expectedRevision":changed["saveCell"]["revision"]}}));
+    assert_eq!(posted["savePost"]["id"],json!(post));
+    let detail = named(&member_key,"get_item",json!({"id":note}));
+    assert_eq!(detail["item"]["posts"][0]["id"],json!(post));
+    let page = named(&member_key,"get_board_items_page",json!({"boardId":bid}));
+    let batch = named(&admin_key,"change_items",json!({"input":{"boardId":bid,"operationId":Uuid::new_v4(),"expectedBoardRevision":page["board"]["board"]["revision"],"items":[{"id":note,"expectedRevision":detail["item"]["item"]["revision"]}],"action":"DUPLICATE","destinationGroupId":group}}));
+    assert!(!batch["changeItems"]["itemIds"].as_array().unwrap().is_empty());
+    let found = named(&member_key,"search",json!({"input":{"query":"Tuesday shape","types":["ITEM"]}}));
+    assert!(found["globalSearch"]["totalCount"].as_u64().unwrap()>0);
+    let details = named(&key,"get_type_details",json!({"typeName":"SaveCellInput"}));
+    assert_eq!(details["jsonSchema"]["properties"]["columnId"]["type"],"string");
+    let deleted = v2(&admin_key, delete, vars);
+    assert_eq!(&deleted["data"]["delete_item"]["id"], item, "{deleted}");
+    keys(&a, Revoke, 1);
+    keys(&m, Revoke, 1);
+    for message in [
+        context.clone(),
+        rpc("get_board_info", json!({"boardId":board.as_uuid()})),
+        rpc("get_board_items_page", json!({"boardId":board.as_uuid()})),
+        rpc("get_type_details", json!({"typeName":"Query"})),
+        rpc("get_graphql_schema", json!({"search":"board"})),
+    ] {
+        let result = call(&key, "/mcp", message);
+        let body: Value = serde_json::from_str(&result.body).unwrap();
+        assert_eq!(body["result"]["isError"], false, "{body}");
+    }
+    let wrong = call(
+        &key,
+        "/mcp",
+        rpc(
+            "all_api_read",
+            json!({"query":"mutation { markAllNotificationsRead }"}),
+        ),
+    );
+    assert!(wrong.body.contains("INVALID_ARGUMENTS") && wrong.body.contains("isError"));
+    let manage = call(
+        &key,
+        "/graphql",
+        json!({"query":"mutation($input:String!){ accountDirectory(input:$input) }","variables":{"input":serde_json::to_string(&DirectoryRequest{query:Default::default(),action:Some(DirectoryAction::ApiKey{operation:Reveal,revision:1})}).unwrap()}}),
+    );
+    assert!(manage.body.contains("errors") && !manage.body.contains(&key));
+    db.execute("UPDATE accounts SET role='guest' WHERE id=$1", &[&viewer])
+        .unwrap();
+    let denied = call(
+        &key,
+        "/graphql",
+        json!({"query":"query { ...hidden } fragment hidden on Query { alias: myWork { __typename } }"}),
+    );
+    assert_eq!(denied.status, 403);
+    assert!(call(&key, "/mcp", context.clone()).body.contains("guest"));
+    db.execute("UPDATE accounts SET role='viewer' WHERE id=$1", &[&viewer])
+        .unwrap();
+    let next = keys(&v, Regenerate, 1).key.unwrap().secret.unwrap();
+    assert_eq!(call(&key, "/mcp", context.clone()).status, 401);
+    assert_eq!(call(&key, "/v2", monday.clone()).status, 401);
+    assert_eq!(use_key(&key).status, 401);
+    assert_eq!(use_key(&next).status, 200);
+    assert!(keys(&v, Revoke, 2).key.unwrap().prefix.is_none());
+    assert_eq!(use_key(&next).status, 401);
+    assert_eq!(call(&next, "/mcp", context).status, 401);
+    assert_eq!(call(&next, "/v2", monday).status, 401);
+    assert!(keys(&v, Reveal, 3).error.is_some());
+    assert!(keys(&a, Status, 0).key.unwrap().prefix.is_none());
+    assert_ne!(owner, member);
 }

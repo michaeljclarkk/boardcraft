@@ -1,4 +1,5 @@
 //! Teams and administration share the same retained directory on every presentation.
+mod permissions;
 use super::*;
 use DirectoryAction as Action;
 use TeamChange as Change;
@@ -48,6 +49,7 @@ impl Workspace {
         .detach();
     }
     pub fn dismiss_directory(&mut self, cx: &mut Context<Self>) {
+        self.api_keys = None;
         self.directory = None;
         cx.notify();
     }
@@ -56,6 +58,19 @@ impl Workspace {
         self.show_directory(
             DirectoryQuery {
                 team,
+                ..Default::default()
+            },
+            false,
+            window,
+            cx,
+        );
+    }
+    pub fn open_permissions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(WorkspaceEvent::PermissionsChanged(true));
+        self.show_directory(
+            DirectoryQuery {
+                users: true,
+                permissions: true,
                 ..Default::default()
             },
             false,
@@ -94,6 +109,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.api_keys = None;
         self.desktop.account_open = false;
         let owner = cx.weak_entity();
 
@@ -130,6 +146,7 @@ pub(super) struct Directory {
     services: Rc<dyn WorkspaceTransport>,
     mobile: bool,
     sessions: bool,
+    permissions: Option<permissions::Guide>,
     expanded: &'static str,
     sidebar_open: bool,
     focus: FocusHandle,
@@ -277,7 +294,14 @@ impl Directory {
             services,
             mobile,
             sessions,
-            expanded: if sessions { "Security" } else { "Directory" },
+            permissions: query.permissions.then(|| permissions::Guide::new(w, cx)),
+            expanded: if query.permissions {
+                "Permissions"
+            } else if sessions {
+                "Security"
+            } else {
+                "Directory"
+            },
             sidebar_open: false,
             focus,
             query,
@@ -543,12 +567,15 @@ impl Directory {
         } else {
             let parent = self.parent.take();
             let sessions = self.sessions;
+            let permissions = self.query.permissions;
             let teams = !self.query.users;
             let owner = self.owner.clone();
             cx.defer_in(w, move |_, w, cx| {
                 _ = owner.update(cx, |v, cx| {
                     if parent.is_none() {
-                        if sessions {
+                        if permissions {
+                            cx.emit(WorkspaceEvent::PermissionsChanged(false));
+                        } else if sessions {
                             cx.emit(WorkspaceEvent::SessionsChanged(false));
                         } else if teams {
                             cx.emit(WorkspaceEvent::TeamsChanged(None));
@@ -905,6 +932,12 @@ impl Directory {
         if p.role != "owner" {
             return body;
         }
+        if let Some(permissions) = &self.permissions {
+            if self.loading || !self.error.is_empty() {
+                return body;
+            }
+            return permissions.render(cx);
+        }
         if self.sessions {
             return self.session_list(cx);
         }
@@ -1084,7 +1117,9 @@ impl Directory {
         if self.query.users {
             self.editor = Some(Editor::Share(format!(
                 "{prefix}/admin/{}",
-                if self.sessions {
+                if self.query.permissions {
+                    "permissions/overview"
+                } else if self.sessions {
                     "security/sessions"
                 } else {
                     "directory/users"
@@ -1985,7 +2020,7 @@ impl Directory {
                 let copy = link.clone();
                 submit = None;
                 body = body
-                    .child(heading(if self.sessions{"Share sessions link"}else if self.query.users{"Share users link"}else if link.ends_with("/teams") {
+                    .child(heading(if self.query.permissions{"Share role permissions link"}else if self.sessions{"Share sessions link"}else if self.query.users{"Share users link"}else if link.ends_with("/teams") {
                         "Share teams"
                     } else {
                         "Share team"
@@ -2170,8 +2205,11 @@ impl Directory {
             if expanded {
                 for &item in items {
                     let sessions = item == "Sessions";
-                    let available = sessions || item == "Users";
-                    let current = available && sessions == self.sessions;
+                    let permissions = item == "Role permissions";
+                    let available = permissions || sessions || item == "Users";
+                    let current = available
+                        && sessions == self.sessions
+                        && permissions == self.query.permissions;
                     nav = nav.child(
                         div().pl_6().child(
                             button(cx, format!("admin-page-{item}"), item, move |d, w, cx| {
@@ -2180,7 +2218,9 @@ impl Directory {
                                     let owner = d.owner.clone();
                                     cx.defer_in(w, move |_, w, cx| {
                                         _ = owner.update(cx, |v, cx| {
-                                            if sessions {
+                                            if permissions {
+                                                v.open_permissions(w, cx)
+                                            } else if sessions {
                                                 v.open_sessions(w, cx)
                                             } else {
                                                 v.open_users(w, cx)
@@ -2218,7 +2258,9 @@ impl Render for Directory {
             let workspace = owner.read(cx);
             (workspace.safe_top, workspace.safe_bottom)
         });
-        let title = if self.sessions {
+        let title = if self.query.permissions {
+            "Role permissions"
+        } else if self.sessions {
             "Sessions"
         } else if users {
             "Users"
@@ -2273,7 +2315,9 @@ impl Render for Directory {
                             .when(!narrow, |c| c.flex_1())
                             .when(users, |c| {
                                 c.child(div().text_color(cx.theme().muted_foreground).child(
-                                    if self.sessions {
+                                    if self.query.permissions {
+                                        "Administration / Permissions"
+                                    } else if self.sessions {
                                         "Administration / Security"
                                     } else {
                                         "Administration / Directory"
@@ -2287,7 +2331,7 @@ impl Render for Directory {
                         )
                             }),
                     )
-                    .when(users && !self.sessions && self.page.role == "owner", |r| {
+                    .when(admin && !self.sessions && !self.query.permissions, |r| {
                         r.child(
                             button(cx, "manage-teams", "Manage teams", |d, w, cx| {
                                 let owner = d.owner.clone();
@@ -2319,7 +2363,9 @@ impl Render for Directory {
                     }),
             );
         if self.loading {
-            panel = panel.child(if self.sessions {
+            panel = panel.child(if self.query.permissions {
+                "Loading role permissions…"
+            } else if self.sessions {
                 "Loading sessions…"
             } else if users {
                 "Loading users…"
@@ -2332,7 +2378,7 @@ impl Render for Directory {
                 panel = panel.child(row().px_4().child(self.error.clone()).child(button(
                     cx,
                     "directory-retry",
-                    if self.sessions {
+                    if self.sessions || self.query.permissions {
                         "Retry"
                     } else if users {
                         "Reload users"

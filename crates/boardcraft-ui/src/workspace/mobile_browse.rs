@@ -86,6 +86,7 @@ pub(super) struct MobileBrowse {
     draft: ListDraft,
     parent: Option<ListDraft>,
     catalogue: Catalogue,
+    access: Option<sharing::Access>,
 }
 
 impl Workspace {
@@ -116,6 +117,7 @@ impl Workspace {
             draft,
             parent: None,
             catalogue: Catalogue::Loading,
+            access: None,
         });
         self.show_mobile_browse(window, cx);
         if show_search {
@@ -194,7 +196,11 @@ impl Workspace {
         let Some(browse) = &mut self.mobile_browse else {
             return;
         };
-        let needs_boards = matches!(browse.section, Section::Workspace { .. });
+        let workspace = match browse.section {
+            Section::Workspace { id, .. } => Some(id),
+            _ => None,
+        };
+        browse.access = None;
         browse.catalogue = Catalogue::Loading;
         self.generation += 1;
         let generation = self.generation;
@@ -204,12 +210,19 @@ impl Workspace {
         self.requests.push(cx.spawn(async move |view, cx| {
             let result = async {
                 let home = services.home(&appearance).await?;
-                let boards = if needs_boards {
-                    services.list_boards().await?
+                let (boards, access) = if let Some(id) = workspace {
+                    let (boards, access) = futures::join!(
+                        services.list_boards(),
+                        services.directory(sharing::read(id))
+                    );
+                    if matches!(access, Err(EditError::SessionRejected)) {
+                        return Err(EditError::SessionRejected);
+                    }
+                    (boards?, access.ok())
                 } else {
-                    Vec::new()
+                    (Vec::new(), None)
                 };
-                Ok::<_, EditError>((home, boards))
+                Ok::<_, EditError>((home, boards, access))
             }
             .await;
             _ = view.update(cx, |view, cx| {
@@ -220,7 +233,8 @@ impl Workspace {
                     return;
                 };
                 browse.catalogue = match result {
-                    Ok((home, boards)) => {
+                    Ok((home, boards, access)) => {
+                        browse.access = access;
                         if let Section::Workspace { id, name } = &mut browse.section
                             && let Some(workspace) =
                                 home.workspaces.iter().find(|workspace| workspace.id == *id)
@@ -362,11 +376,22 @@ impl Workspace {
                                 })),
                         ),
                 )
+                .when_some(browse.access.as_ref(), |s, page| {
+                    if let Section::Workspace { id, .. } = browse.section {
+                        s.child(self.workspace_actions(id, Some(page), cx))
+                    } else { s }
+                })
                 .children(match (&browse.section, &browse.catalogue) {
+                    (Section::Workspaces,Catalogue::Ready{home,..}) if home.can_create_board => Some(
+                        div().flex().flex_wrap().gap_2().px_4().py_2()
+                            .child(Button::new("mobile-add-workspace").outline().label("Add workspace").on_click(cx.listener(|v,_,w,cx|v.edit_workspace(WorkspaceAction::Create,w,cx))))
+                            .child(Button::new("mobile-restore-workspace").outline().label("View archived & deleted workspaces").on_click(cx.listener(|v,_,w,cx|v.edit_workspace(WorkspaceAction::Recovery,w,cx))))
+                    ),
                     (Section::Workspace { id, .. }, Catalogue::Ready { home, .. })
                         if home.can_create_board && home.workspaces.iter().any(|w| w.id == *id) =>
                     {
                         let owner = cx.weak_entity();
+                        let create=owner.clone();
                         Some(
                             div()
                                 .flex()
@@ -374,7 +399,9 @@ impl Workspace {
                                 .justify_between()
                                 .px_4()
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Content"))
-                                .child(add_content_menu(Some(*id), false, move |id, w, cx| {
+                                .child(add_content_menu(Some(*id), false, true, move |w,cx|{
+                                    _=create.update(cx,|v,cx|v.edit_workspace(WorkspaceAction::Create,w,cx));
+                                },move |id, w, cx| {
                                     let _ = owner.update(cx, |view, cx| {
                                         if matches!(
                                             view.mobile_browse.as_ref().map(|browse| &browse.section),
@@ -597,4 +624,37 @@ fn browse_row(
                 })),
         )
         .child(Icon::new(IconName::ChevronRight).text_color(palette.secondary))
+}
+
+impl Workspace {
+    pub(super) fn after_mobile_workspace_change(
+        &mut self,
+        entry: boardcraft_mobile_edit_client::teams::WorkspaceEntry,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let origin = self
+            .mobile_browse
+            .as_ref()
+            .map_or(Origin::Home, |b| b.origin);
+        let next = if entry.active {
+            Some((entry.id, entry.name))
+        } else {
+            self.mobile_browse
+                .as_ref()
+                .and_then(|b| match &b.catalogue {
+                    Catalogue::Ready { home, .. } => home
+                        .workspaces
+                        .iter()
+                        .find(|item| item.id != entry.id && item.is_active())
+                        .map(|item| (item.id, item.name.clone())),
+                    _ => None,
+                })
+        };
+        if let Some((id, name)) = next {
+            self.open_mobile_workspace(id, Some(name), origin, w, cx);
+        } else {
+            self.open_mobile_browse(Section::Workspaces, origin, false, w, cx);
+        }
+    }
 }
