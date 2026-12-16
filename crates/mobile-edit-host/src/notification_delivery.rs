@@ -2,8 +2,10 @@
 //! intents into recipient-scoped inbox rows. The receipt and the visible row
 //! commit together; a failed attempt keeps the reference's bounded backoff.
 //!
-//! This build has no mail sender, so an email request records the reference's
-//! `not_configured` outcome and never blocks in-app delivery.
+//! Commit the submission receipt before handing a message to the relay. A
+//! disconnect after DATA is ambiguous and must never trigger a duplicate.
+mod relay;
+pub(super) use relay::Relay;
 
 use boardcraft_board::{
     BoardId,
@@ -15,12 +17,17 @@ const MAXIMUM_BATCH: usize = 50;
 const FAILURE_TEXT: &str = "Local inbox delivery failed. Accepted item data is preserved. Automatic retries are bounded; the Owner can retry failed work.";
 
 pub fn deliver_due(db: &mut Client) -> Result<usize, postgres::Error> {
-    // A submission interrupted by a process stop becomes unconfirmed instead of
-    // staying Submitting forever. There is no sender yet, but the receipt rule
-    // is the same one the reference applies before its delivery sweep.
+    deliver_with(db, Relay::configured().as_ref())
+}
+
+fn deliver_with(db: &mut Client, relay: Option<&Relay>) -> Result<usize, postgres::Error> {
+    let inbound = crate::conversations::mail::Addresses::configured()
+        .ok()
+        .flatten();
     db.execute(
-        "UPDATE notification_deliveries SET email_status='unconfirmed'
-         WHERE email_status='submitting' AND created_at < now() - interval '10 minutes'",
+        "WITH interrupted AS (UPDATE notification_deliveries SET email_status='unconfirmed'
+         WHERE email_status='submitting' AND delivered_at < now() - interval '10 minutes' RETURNING id)
+         UPDATE inbox_notifications SET email_status='unconfirmed' WHERE delivery_id IN (SELECT id FROM interrupted)",
         &[],
     )?;
     let mut delivered = 0;
@@ -30,9 +37,35 @@ pub fn deliver_due(db: &mut Client) -> Result<usize, postgres::Error> {
             tx.commit()?;
             break;
         };
-        match deliver_one(&mut tx, &delivery) {
+        let mut recipient = None;
+        match deliver_one(&mut tx, &delivery, relay.is_some(), &mut recipient) {
             Ok(()) => {
+                let reply_to =
+                    inbound
+                        .as_ref()
+                        .filter(|_| recipient.is_some())
+                        .and_then(|(_, addresses)| {
+                            let (board, _, _) =
+                                crate::conversations::mail::destination(&mut tx, delivery.item_id)
+                                    .ok()?;
+                            (board.as_uuid() == delivery.board_id)
+                                .then(|| addresses.address(delivery.item_id))
+                        });
                 tx.commit()?;
+                if let (Some(address), Some(relay)) = (recipient, relay) {
+                    let status = if relay
+                        .submit(&address, &delivery, reply_to.as_deref())
+                        .is_ok()
+                    {
+                        "submitted"
+                    } else {
+                        "unconfirmed"
+                    };
+                    db.execute("WITH sent AS (UPDATE notification_deliveries SET email_status=$2
+                        WHERE id=$1 AND email_status='submitting' RETURNING id)
+                        UPDATE inbox_notifications SET email_status=$2 WHERE delivery_id IN (SELECT id FROM sent)",
+                        &[&delivery.id,&status])?;
+                }
                 delivered += 1;
             }
             Err(error) => {
@@ -49,7 +82,12 @@ pub fn deliver_due(db: &mut Client) -> Result<usize, postgres::Error> {
     Ok(delivered)
 }
 
-fn deliver_one(tx: &mut Transaction<'_>, delivery: &Delivery) -> Result<(), postgres::Error> {
+fn deliver_one(
+    tx: &mut Transaction<'_>,
+    delivery: &Delivery,
+    configured: bool,
+    recipient: &mut Option<String>,
+) -> Result<(), postgres::Error> {
     let Some(preferences) = tx.query_opt(
         "SELECT COALESCE(p.email_enabled,false), COALESCE(p.push_enabled,true),
                 COALESCE(p.mentions,true), COALESCE(p.assignments,true),
@@ -59,6 +97,7 @@ fn deliver_one(tx: &mut Transaction<'_>, delivery: &Delivery) -> Result<(), post
                     AND s.working_status->>'kind'<>'IN_OFFICE'
                     AND (s.working_status->>'start_date' IS NULL OR (now() AT TIME ZONE s.time_zone)::date
                     BETWEEN (s.working_status->>'start_date')::date AND (s.working_status->>'end_date')::date),false)
+                ,coalesce(p.email,a.email)
          FROM accounts a
          LEFT JOIN personal_profiles s ON s.account_id=a.id
          LEFT JOIN account_notification_preferences p ON p.account_id=a.id
@@ -98,14 +137,28 @@ fn deliver_one(tx: &mut Transaction<'_>, delivery: &Delivery) -> Result<(), post
         return finish(tx, delivery, DeliveryState::Suppressed, "not_requested");
     }
 
-    let channels:serde_json::Value=serde_json::from_str(preferences.get(7)).unwrap_or_default();
-    let quiet:bool=preferences.get(8);
-    let kind=match delivery.kind.as_str(){"creation"=>"automation",kind=>kind};
-    let flag=|suffix:&str|channels[format!("{kind}_{suffix}")].as_bool().unwrap_or(kind!="owned_item_update");
-    let in_app=kind=="mention" || flag("in_app");
-    let email=email_enabled && !quiet && kind!="reaction" && flag("email");
-    let push=in_app && push_enabled && !quiet;
-    let email_status = if email {
+    let channels: serde_json::Value = serde_json::from_str(preferences.get(7)).unwrap_or_default();
+    let quiet: bool = preferences.get(8);
+    let kind = match delivery.kind.as_str() {
+        "creation" => "automation",
+        kind => kind,
+    };
+    let flag = |suffix: &str| {
+        channels[format!("{kind}_{suffix}")]
+            .as_bool()
+            .unwrap_or(kind != "owned_item_update")
+    };
+    let in_app = kind == "mention" || flag("in_app");
+    let email = email_enabled && !quiet && kind != "reaction" && flag("email");
+    let push = in_app && push_enabled && !quiet;
+    let email_status = if email && configured {
+        *recipient = crate::settings::email(preferences.get(9)).ok().flatten();
+        if recipient.is_some() {
+            "submitting"
+        } else {
+            "no_address"
+        }
+    } else if email {
         "not_configured"
     } else {
         "not_requested"
@@ -359,6 +412,169 @@ mod tests {
             .unwrap()
             .get::<_, String>(0),
             "delivered"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a temporary test CA and loopback server certificate"]
+    fn local_starttls_delivery_records_one_submission() {
+        use rustls::{
+            ServerConfig, ServerConnection, StreamOwned,
+            pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+        };
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::Arc,
+            time::Duration,
+        };
+        let dir = std::path::PathBuf::from(std::env::var_os("BOARDCRAFT_TEST_SMTP_CERTS").unwrap());
+        let tls = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_file(dir.join("server.pem")).unwrap()],
+                PrivateKeyDer::from_pem_file(dir.join("server.key")).unwrap(),
+            )
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay =
+            relay::local_test_relay(listener.local_addr().unwrap().port(), &dir.join("ca.pem"));
+        let fixture = Fixture::new();
+        let mut db = fixture.client();
+        let (bind, addresses) = crate::conversations::mail::Addresses::configured()
+            .unwrap()
+            .unwrap();
+        assert!(bind.ip().is_loopback());
+        let mut hub = crate::realtime::Hub::new();
+        let _receiver = crate::conversations::mail::Listener::start(&fixture.config, &mut hub)
+            .unwrap()
+            .unwrap();
+        let address = addresses.address(fixture.item);
+        assert!(
+            crate::conversations::mail::destination(&mut db.transaction().unwrap(), fixture.item)
+                .is_err()
+        );
+        db.execute(
+            "UPDATE workspaces SET is_open=true WHERE id=$1",
+            &[&fixture.workspace],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE board_policies SET kind='main' WHERE board_id=$1",
+            &[&fixture.board],
+        )
+        .unwrap();
+        db.execute("INSERT INTO account_notification_preferences(account_id,automations,email_enabled)
+            VALUES($1,true,true) ON CONFLICT(account_id) DO UPDATE SET automations=true,email_enabled=true",&[&fixture.owner]).unwrap();
+        let id = enqueue(&mut db, &fixture, fixture.owner, "delivery:local-smtp");
+        let server = std::thread::spawn(move || {
+            let (socket, peer) = listener.accept().unwrap();
+            assert!(peer.ip().is_loopback());
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut conn = BufReader::new(socket);
+            fn line(r: &mut impl BufRead) -> String {
+                let mut s = String::new();
+                assert!(r.read_line(&mut s).unwrap() > 0);
+                s
+            }
+            conn.get_mut().write_all(b"220 local\r\n").unwrap();
+            assert!(line(&mut conn).starts_with("EHLO "));
+            conn.get_mut()
+                .write_all(b"250-local\r\n250 STARTTLS\r\n")
+                .unwrap();
+            assert_eq!(line(&mut conn), "STARTTLS\r\n");
+            conn.get_mut().write_all(b"220 ready\r\n").unwrap();
+            let mut conn = BufReader::new(StreamOwned::new(
+                ServerConnection::new(Arc::new(tls)).unwrap(),
+                conn.into_inner(),
+            ));
+            for (command, reply) in [
+                ("EHLO ", "250 AUTH PLAIN"),
+                ("AUTH PLAIN ", "235 ok"),
+                ("MAIL FROM:<updates@example.test>", "250 ok"),
+                ("RCPT TO:<owner@example.test>", "250 ok"),
+                ("DATA", "354 ready"),
+            ] {
+                assert!(line(&mut conn).starts_with(command));
+                write!(conn.get_mut(), "{reply}\r\n").unwrap();
+                conn.get_mut().flush().unwrap();
+            }
+            let mut data = String::new();
+            loop {
+                let s = line(&mut conn);
+                if s == ".\r\n" {
+                    break;
+                }
+                data.push_str(&s);
+            }
+            let mail = mail_parser::MessageParser::default()
+                .parse(data.as_bytes())
+                .unwrap();
+            assert_eq!(mail.subject(), Some("Automation notification"));
+            let reply_to = mail.header_raw("Reply-To").unwrap().trim().to_owned();
+            assert_eq!(mail.body_text(0).unwrap().trim(), "Ink was renamed");
+            conn.get_mut().write_all(b"250 accepted\r\n").unwrap();
+            conn.get_mut().flush().unwrap();
+            reply_to
+        });
+        assert_eq!(deliver_with(&mut db, Some(&relay)).unwrap(), 1);
+        let row=db.query_one("SELECT d.email_status,i.email_status FROM notification_deliveries d JOIN inbox_notifications i ON i.delivery_id=d.id WHERE d.id=$1",&[&id]).unwrap();
+        assert_eq!(row.get::<_, String>(0), "submitted");
+        assert_eq!(row.get::<_, String>(1), "submitted");
+        let reply_to = server.join().unwrap();
+        assert!(reply_to == address);
+        assert_eq!(deliver_with(&mut db, Some(&relay)).unwrap(), 0);
+        let reply = |id: &str, status: &str| {
+            let socket = std::net::TcpStream::connect(bind).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut io = BufReader::new(socket);
+            let mut line = String::new();
+            io.read_line(&mut line).unwrap();
+            assert!(line.starts_with("220"));
+            for (command, code) in [
+                ("EHLO localhost".to_string(), "250"),
+                ("MAIL FROM:<owner@example.test>".into(), "250"),
+                (format!("RCPT TO:<{reply_to}>"), "250"),
+                ("DATA".into(), "354"),
+                (
+                    format!(
+                        "From: owner@example.test\r\nMessage-ID: <{id}@example.test>\r\nSubject: Reply\r\n\r\nAccepted on loopback\r\n."
+                    ),
+                    status,
+                ),
+                ("QUIT".into(), "221"),
+            ] {
+                write!(io.get_mut(), "{command}\r\n").unwrap();
+                loop {
+                    line.clear();
+                    io.read_line(&mut line).unwrap();
+                    assert!(line.starts_with(code), "{line}");
+                    if line.as_bytes()[3] != b'-' {
+                        break;
+                    }
+                }
+            }
+        };
+        reply("reply-1", "250");
+        reply("reply-1", "250");
+        db.execute(
+            "UPDATE board_policies SET kind='private' WHERE board_id=$1",
+            &[&fixture.board],
+        )
+        .unwrap();
+        reply("reply-2", "550");
+        assert_eq!(
+            db.query_one(
+                "SELECT count(*) FROM item_updates WHERE item_id=$1 AND source_id='inbound-email'",
+                &[&fixture.item]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+            1
         );
     }
 

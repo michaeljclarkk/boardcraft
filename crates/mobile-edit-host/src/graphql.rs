@@ -46,6 +46,8 @@ mod graphql_teams;
 mod notices;
 #[path="graphql_personal.rs"]
 mod personal;
+#[path="graphql_pal_settings.rs"]
+mod pal_settings;
 #[path="graphql_relationships.rs"]
 mod relationships;
 #[path="graphql_sync.rs"]
@@ -579,7 +581,10 @@ impl GraphqlContext {
         }
         let account=self.actor.resolve(&mut tx).map_err(|s|status_error(s.into()))?;
         let username=tx.query_one("SELECT username FROM accounts WHERE id=$1",&[&account.id]).map_err(|_|internal())?.get(0);
-        let me=GqlDevelopmentPerson{id:account.id.to_string(),name:username,role:account.role.as_str().into(),can_assign:!account.role.is_read_only(),can_mention:account.role!=boardcraft_account::Role::Guest,can_edit_board:!account.role.is_read_only(),profile_label:None,avatar_data_url:None};
+        let role = if matches!(self.actor, access::Actor::PersonalKey(_)) {
+            format!("{:?}", account.role)
+        } else { account.role.as_str().into() };
+        let me=GqlDevelopmentPerson{id:account.id.to_string(),name:username,role,can_assign:!account.role.is_read_only(),can_mention:account.role!=boardcraft_account::Role::Guest,can_edit_board:!account.role.is_read_only(),profile_label:None,avatar_data_url:None};
         let workspaces=tx.query(&format!("SELECT w.id,w.name,w.position,w.access_revision,NOT w.is_open,w.creator_id,ARRAY(SELECT account_id::text FROM workspace_members m WHERE m.workspace_id=w.id ORDER BY account_id) FROM workspaces w WHERE {} ORDER BY w.position,w.name,w.id LIMIT 2000",access::workspace_visible("")),&[&account.id]).map_err(|_|internal())?.into_iter().map(|r|GqlWorkspaceRecord{
             id:r.get(0),name:r.get(1),position:r.get(2),revision:r.get(3),state:GqlResourceState::Active,is_closed:r.get(4),created_by:r.get::<_,Uuid>(5).to_string(),member_ids:if account.role==boardcraft_account::Role::Guest{vec![]}else{r.get(6)},folders:vec![]
         }).collect();
@@ -687,10 +692,91 @@ fn schema() -> Schema {
     RootNode::new(Query, Mutation, EmptySubscription::new())
 }
 
+#[derive(juniper::GraphQLObject)]
+struct CsvPreviewRow {
+    row: i32,
+    values: Vec<String>,
+    group: Option<String>,
+    parent_row: Option<i32>,
+}
+
+#[derive(juniper::GraphQLObject)]
+struct CsvPreviewColumn {
+    index: i32,
+    name: String,
+    suggested_kind: String,
+    examples: Vec<String>,
+    distinct_values: Vec<String>,
+}
+
+#[derive(juniper::GraphQLObject)]
+struct CsvImportPreview {
+    id: Uuid,
+    file_name: String,
+    sheets: Vec<String>,
+    sheet: Option<String>,
+    delimiter: String,
+    total_rows: i32,
+    column_count: i32,
+    headers: Vec<String>,
+    rows: Vec<CsvPreviewRow>,
+    suggested_monday_layout: bool,
+    excluded_rows: i32,
+    warnings: Vec<String>,
+    columns: Vec<CsvPreviewColumn>,
+}
+
+impl GraphqlContext {
+    fn csv_board(&self, id: Uuid) -> FieldResult<Uuid> {
+        if self.mode == Mode::Scoped { return Err(status_error(404u16.into())); }
+        let mut db = self.db.lock().map_err(|_| internal())?;
+        db.query_opt("SELECT board_id FROM board_item_imports WHERE owner_id=$1 AND id=$2 AND format=0",
+            &[&self.account.id, &id]).map_err(|_| internal())?
+            .and_then(|row| row.get(0)).ok_or_else(|| status_error(404u16.into()))
+    }
+}
+
 struct Query;
 
 #[graphql_object(context = GraphqlContext)]
 impl Query {
+    fn sidekick_settings(context: &GraphqlContext, refresh_models: Option<bool>) -> FieldResult<pal_settings::SidekickSettings> {
+        pal_settings::settings(context, pal_settings::Edit::Read(refresh_models.unwrap_or(false)))
+    }
+    fn import_preview(
+        context: &GraphqlContext,
+        id: Uuid,
+        #[graphql(default = "auto".to_owned())] delimiter: String,
+        sheet: Option<String>,
+        #[graphql(default = 1)] header_row: i32,
+        #[graphql(default = false)] monday_layout: bool,
+    ) -> FieldResult<CsvImportPreview> {
+        if sheet.is_some_and(|s| !s.is_empty()) { return Err(bad_input()); }
+        let board = BoardId::new(context.csv_board(id)?).ok_or_else(bad_input)?;
+        let header = header_row.try_into().map_err(|_| bad_input())?;
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let p = item_import::with_owner(&mut db, board, &context.actor, |tx, actor| {
+            store::item_import::preview_delimited(tx, board, actor, id, header, &delimiter, monday_layout)
+                .map_err(item_import::import_error)
+        }).map_err(status_error)?;
+        Ok(CsvImportPreview {
+            id, file_name: p.file_name, sheets: vec![], sheet: None, delimiter: p.delimiter.to_string(),
+            total_rows: p.total_rows as i32, column_count: p.columns.len() as i32,
+            headers: p.columns.iter().map(|c| c.0.clone()).collect(),
+            rows: p.rows.into_iter().map(|(row, values, group, parent)| CsvPreviewRow {
+                row: row as i32, values, group, parent_row: parent.map(|v| v as i32)
+            }).collect(),
+            suggested_monday_layout: p.suggested_monday_layout,
+            excluded_rows: p.excluded_rows as i32, warnings: p.warnings,
+            columns: p.columns.into_iter().enumerate().map(|(index, (name, kind, distinct_values))| CsvPreviewColumn {
+                index: index as i32, name, suggested_kind: kind.to_owned(),
+                examples: distinct_values.iter().take(5).cloned().collect(), distinct_values
+            }).collect(),
+        })
+    }
+    fn api_key(context: &GraphqlContext) -> FieldResult<accounts::ApiKeyStatus> {
+        accounts::personal_key(context, boardcraft_mobile_edit_client::teams::KeyOperation::Status, 0).map(|s| s.key)
+    }
     fn snapshot_import_preview(context:&GraphqlContext,id:Uuid)->FieldResult<item_import::SnapshotImportSummary>{
         context.import_owner()?;
         let mut db=context.db.lock().map_err(|_|internal())?;
@@ -1821,7 +1907,7 @@ impl Query {
     fn imported_relationship_summary(context:&GraphqlContext,board_id:Uuid)->FieldResult<relationships::ImportedRelationshipSummary>{
         context.read_items(board_id,|tx|relationships::summary(tx,board_id))
     }
-    fn imported_item_relationships(context:&GraphqlContext,item_id:Uuid,offset:i32,limit:i32)->FieldResult<relationships::ImportedRelationshipPage>{
+    fn imported_item_relationships(context:&GraphqlContext,item_id:Uuid,#[graphql(default = 0)] offset:i32,#[graphql(default = 50)] limit:i32)->FieldResult<relationships::ImportedRelationshipPage>{
         relationships::page(context,item_id,offset,limit)
     }
     fn monday_import_set(context:&GraphqlContext,id:Uuid)->FieldResult<item_import::MondayImportSetRecord>{
@@ -2071,12 +2157,20 @@ fn read_recovery_dialog(
 }
 
 #[derive(juniper::GraphQLInputObject)]
+struct SaveBoardInput {
+    id: Uuid,
+    workspace_id: Uuid,
+    expected_revision: i32,
+    name: String,
+    position: Option<i32>,
+}
+
+#[derive(juniper::GraphQLInputObject)]
 struct SaveWorkspaceInput {
     id: Uuid,
     expected_revision: i32,
     name: String,
-    #[graphql(default = 0)]
-    position: i32,
+    position: Option<i32>,
 }
 
 fn change_workspace(
@@ -2112,6 +2206,29 @@ struct Mutation;
 
 #[graphql_object(context = GraphqlContext)]
 impl Mutation {
+    fn save_personal_sidekick(context: &GraphqlContext, input: pal_settings::SavePersonalSidekickInput) -> FieldResult<pal_settings::SidekickSettings> {
+        pal_settings::settings(context, pal_settings::Edit::Personal(input))
+    }
+    fn save_sidekick_provider(context: &GraphqlContext, provider: pal_settings::SidekickProvider, model: String,
+        expected_revision: pal_settings::Long, api_key: Option<String>) -> FieldResult<pal_settings::SidekickSettings> {
+        pal_settings::settings(context, pal_settings::Edit::Provider(provider, expected_revision.0, Some(model), api_key))
+    }
+    fn remove_sidekick_provider(context: &GraphqlContext, provider: pal_settings::SidekickProvider,
+        expected_revision: pal_settings::Long) -> FieldResult<pal_settings::SidekickSettings> {
+        pal_settings::settings(context, pal_settings::Edit::Provider(provider, expected_revision.0, None, None))
+    }
+    fn create_api_key(context: &GraphqlContext, expected_revision: i32) -> FieldResult<accounts::ApiKeySecret> {
+        accounts::personal_key(context, boardcraft_mobile_edit_client::teams::KeyOperation::Create, expected_revision)
+    }
+    fn reveal_api_key(context: &GraphqlContext, expected_revision: i32) -> FieldResult<accounts::ApiKeySecret> {
+        accounts::personal_key(context, boardcraft_mobile_edit_client::teams::KeyOperation::Reveal, expected_revision)
+    }
+    fn regenerate_api_key(context: &GraphqlContext, expected_revision: i32) -> FieldResult<accounts::ApiKeySecret> {
+        accounts::personal_key(context, boardcraft_mobile_edit_client::teams::KeyOperation::Regenerate, expected_revision)
+    }
+    fn revoke_api_key(context: &GraphqlContext, expected_revision: i32) -> FieldResult<accounts::ApiKeyStatus> {
+        accounts::personal_key(context, boardcraft_mobile_edit_client::teams::KeyOperation::Revoke, expected_revision).map(|s| s.key)
+    }
     fn add_board_owner(context:&GraphqlContext,current_owner_id:Option<String>,recipient_id:String,selection:Vec<accounts::BoardOwnershipSelectionInput>)->FieldResult<accounts::BoardOwnershipResult>{
         accounts::ownership(context,current_owner_id,recipient_id,None,Some(selection)).map(|r|r.1)
     }
@@ -2143,7 +2260,7 @@ impl Mutation {
     }
     fn save_workspace(context: &GraphqlContext, input: SaveWorkspaceInput) -> FieldResult<GqlWorkspaceRecord> {
         change_workspace(context, input.id, boardcraft_mobile_edit_client::teams::WorkspaceChange::Save {
-            name: input.name, revision: input.expected_revision, position: input.position,
+            name: input.name, revision: input.expected_revision, position: input.position.unwrap_or_default(),
         })
     }
     fn change_workspace_state(context: &GraphqlContext, id: Uuid, expected_revision: i32, state: GqlResourceState) -> FieldResult<GqlWorkspaceRecord> {
@@ -2260,6 +2377,21 @@ impl Mutation {
             Ok(chat_message(tx.query_one(&sql,&[&message_id,&workspace_id]).map_err(|_|internal())?,account))
         })
     }
+    fn save_board(context: &GraphqlContext, input: SaveBoardInput) -> FieldResult<GqlBoardRecord> {
+        let mut body = serde_json::json!({
+            "workspace_id": input.workspace_id, "name": input.name, "position": input.position.unwrap_or_default()
+        });
+        if input.expected_revision == 0 {
+            body["id"] = serde_json::json!(input.id);
+            let path = format!("/navigation/workspaces/{}/boards", input.workspace_id);
+            context.call(Method::Post, path, Some(&body))?;
+            payload(context.call(Method::Get, format!("/navigation/boards/{}/record", input.id), None)?)
+        } else {
+            body["revision"] = serde_json::json!(input.expected_revision);
+            payload(context.call(Method::Put, format!("/navigation/boards/{}/name", input.id), Some(&body))?)
+        }
+    }
+
     fn create_board(
         context: &GraphqlContext,
         input: GqlCreateBoard,
@@ -2663,12 +2795,25 @@ impl Mutation {
 
     fn validate_item_import(
         context: &GraphqlContext,
-        input: GqlValidateItemImport,
+        mut input: GqlValidateItemImport,
     ) -> FieldResult<GqlItemImportRecord> {
+        let board_id = input.board_id.or(input.configuration.board_id).ok_or_else(bad_input)?;
+        if input.configuration.board_id.is_some_and(|id| id != board_id)
+            || input.configuration.sheet.as_ref().is_some_and(|s| !s.is_empty()) {
+            return Err(bad_input());
+        }
+        let delimiter = input.configuration.delimiter.take();
+        input.configuration.apply_defaults();
         let config = serde_json::to_value(input.configuration)
             .and_then(serde_json::from_value)
             .map_err(|_| bad_input())?;
-        context.item_import(input.board_id, |tx, board, actor| {
+        context.item_import(board_id, |tx, board, actor| {
+            if let Some(separator) = delimiter {
+                tx.execute("UPDATE board_item_imports SET csv_delimiter=$1 WHERE id=$2 AND owner_id=$3
+                    AND board_id=$4 AND revision=$5 AND format=0 AND receipt IS NULL",
+                    &[&separator, &input.id, &actor, &board_id, &i64::from(input.revision)])
+                    .map_err(|_|ApiError::Status(503))?;
+            }
             store::item_import::validate(
                 tx,
                 board,
@@ -2683,10 +2828,11 @@ impl Mutation {
 
     fn import_spreadsheet_items(
         context: &GraphqlContext,
-        board_id: Uuid,
+        board_id: Option<Uuid>,
         id: Uuid,
         revision: i32,
     ) -> FieldResult<GqlItemImportRecord> {
+        let board_id = match board_id { Some(id) => id, None => context.csv_board(id)? };
         let _: GqlItemImportRecord = context.item_import(board_id, |tx, board, actor| {
             store::item_import::queue(tx, board, actor, id, i64::from(revision))
                 .map_err(item_import::import_error)
@@ -3888,6 +4034,42 @@ pub(crate) fn route(
     }
     let schema = schema();
     let request = read_request(req, &schema).map_err(ApiError::Status)?;
+    if req.url().ends_with("/api/imports/graphql") && (mode == Mode::Scoped ||
+        !root_fields_allowed(&request, &schema, |name| matches!(name,
+            "__typename" | "latestAccountBoardConfiguration" | "accountBoardSyncSource" |
+            "mondayRelatedBoards" | "mondayImportSet" | "importedItemRelationships" |
+            "importedRelationshipSummary" | "mondayImportConfiguration" | "mondayApiUsage" |
+            "csvImport" | "csvImports" | "snapshotImportPreview" | "boardImportSource" |
+            "importPreview" | "validateItemImport" | "importSpreadsheetItems" |
+            "reconstructImportedConfiguration" | "rebuildImportedView" | "beginMondayImportSet" |
+            "retryMondayImportSetConnections" | "pauseMondayImport" | "pauseMondayImportSet" |
+            "resumeMondayImportSet" | "resolveImportedBoardRelationships" | "resolveImportedColumnRelationships" |
+            "syncAccountBoardConfiguration" | "beginAccountBoardSync" | "beginAccountBoardDeltaSync" |
+            "beginMondayImport" | "recoverMondayImport" | "validateSnapshotImport" |
+            "startCsvImport" | "cancelCsvImport" | "retryCsvImport"
+        ))) { return Err(ApiError::Status(403)); }
+    execute(config, scoped_board, mode, actor, hub, request, schema)
+}
+
+pub(super) fn compatible_request(
+    config: &Config, board: BoardId, mode: Mode, actor: access::Actor, hub: &realtime::Hub,
+    request: GraphQLRequest<DefaultScalarValue>,
+) -> ApiResult<ApiError> {
+    execute(config, board, mode, Ok(actor), hub, request, schema())
+}
+
+pub(super) fn monday_fields(request: &GraphQLRequest<DefaultScalarValue>) -> bool {
+    root_fields_allowed(request, &schema(), |name| matches!(name,
+        "boards" | "users" | "items" | "next_items_page" | "create_item" | "change_simple_column_value" |
+        "change_multiple_column_values" | "delete_item" | "create_update" | "add_file_to_update" |
+        "__schema" | "__type" | "__typename"
+    ))
+}
+
+fn execute(
+    config: &Config, scoped_board: BoardId, mode: Mode, actor: Result<access::Actor, u16>,
+    hub: &realtime::Hub, request: GraphQLRequest<DefaultScalarValue>, schema: Schema,
+) -> ApiResult<ApiError> {
     // GraphQL uses POST for both reads and writes. Inspect the selected operation,
     // so page queries can overlap while mutations retain serialized execution.
     let _mutation = if is_mutation_request(&request, &schema) {
@@ -4275,7 +4457,7 @@ fn lock_chat(tx: &mut Transaction<'_>, account: &Account, workspace: Uuid) -> Fi
 
 // Authorize the selected root fields, including aliases and named/inline fragments.
 // Nested fields use the selected resource's existing authorization.
-fn guest_request(request:&GraphQLRequest<DefaultScalarValue>,schema:&Schema)->bool {
+fn root_fields_allowed(request:&GraphQLRequest<DefaultScalarValue>,schema:&Schema,allowed:impl Fn(&str)->bool)->bool {
     use juniper::{Definition,Selection};
     let Ok(doc)=juniper::parser::parse_document_source(&request.query,&schema.schema) else{return false};
     let mut pending=Vec::new();
@@ -4297,19 +4479,24 @@ fn guest_request(request:&GraphQLRequest<DefaultScalarValue>,schema:&Schema)->bo
                     }
                 }
             }
-            Selection::Field(f)=>if !matches!(f.item.name.item,
+            Selection::Field(f)=>if !allowed(f.item.name.item){return false},
+        }
+    }
+    true
+}
+
+fn guest_request(request:&GraphQLRequest<DefaultScalarValue>,schema:&Schema)->bool {
+    root_fields_allowed(request,schema,|name|matches!(name,
                 // accountDirectory returns an explicit Guest denial for every action.
                 "__typename"|"accountDirectory"|"apiVersion"|"navigation"|"workspaceDetails"|"home"|"personalProfile"|"theme"|
+                "currentUser"|"accountProfile"|"groupItems"|"selectedItems"|"subitems"|
                 "board"|"boardRecord"|"mainTableWindow"|"mainTableItem"|"groupSelection"|"rangeSelection"|
                 "savedViews"|"selectView"|"notificationUnreadCount"|"viewCatalog"|"chartReport"|"mapReport"|"visualReport"|"viewFacets"|"columns"|"statusTable"|"statusLabels"|
                 "itemConversation"|"conversationReplies"|"linkedUpdate"|"itemFiles"|"scheduledPosts"|"boardFileColumn"|
                 "boardActivity"|"itemActivity"|"capturedItemActivity"|"connectionCell"|"connectionPreview"|"postSeen"|"notificationInbox"|
                 "searchHome"|"globalSearch"|"searchSuggestions"|"quickSearch"|"searchWorkspaceChoices"|
                 "recordQuickSearchVisit"|"recordBoardVisit"|"setBoardFavorite"|"markNotificationsSeen"|"selectBoardView"
-            ){return false},
-        }
-    }
-    true
+    ))
 }
 
 pub(super) fn matches_operation(query:&str,name:Option<&str>,write:bool)->bool{

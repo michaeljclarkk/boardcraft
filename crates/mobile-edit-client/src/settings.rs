@@ -10,6 +10,100 @@ pub const PROFILE_TITLE_LIMIT: usize = 160;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PalSettings {
+    pub providers: Vec<PalProvider>,
+    pub models: Vec<PalModel>,
+    pub recent_models: Vec<PalSelection>,
+    pub personal: PalPersonal,
+    pub available_tools: Vec<PalTool>,
+    pub allow_sidekick_to_sidekick_mentions: bool,
+    pub allow_users_to_mention_other_sidekicks: bool,
+    pub connection_notice: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PalPersonal {
+    pub id: String,
+    pub owner_id: String,
+    pub name: String,
+    pub personality: String,
+    pub default_personality: String,
+    pub provider: String,
+    pub model: String,
+    pub reasoning: Option<String>,
+    pub tools: Vec<String>,
+    pub revision: i32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PalProvider {
+    pub provider: String,
+    pub model: String,
+    pub has_key: bool,
+    pub revision: i32,
+    pub updated_at: Option<String>,
+    pub models_error: Option<String>,
+    pub models_checked_at: Option<String>,
+    #[serde(rename = "usesOAuth")]
+    pub uses_oauth: bool,
+    pub account_label: Option<String>,
+    pub connection_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PalModel {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+    pub capabilities: String,
+    pub reasoning_levels: Vec<String>,
+    pub default_reasoning: Option<String>,
+    pub supports_images: bool,
+    pub context_window: Option<i32>,
+    pub provider_default_reasoning: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PalSelection {
+    pub provider: String,
+    pub model: String,
+    pub reasoning: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PalTool {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
+// The key is write-only. Keep edits out of debug output and persisted settings.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum PalEdit {
+    Read {
+        refresh_models: bool,
+    },
+    Personal(PalPersonal),
+    Provider {
+        provider: String,
+        model: String,
+        api_key: Option<String>,
+        expected_revision: i32,
+    },
+    Remove {
+        provider: String,
+        expected_revision: i32,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PersonalSettings {
     pub id: String,
     pub name: String,
@@ -17,6 +111,8 @@ pub struct PersonalSettings {
     pub revision: i32,
     pub effective_working_status: String,
     pub time_zones: Vec<String>,
+    #[serde(default)]
+    pub time_zone_offsets: Vec<i32>,
     pub current_year: i32,
     pub email_status: String,
     pub profile: UserProfile,

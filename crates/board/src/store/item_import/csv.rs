@@ -9,12 +9,18 @@ const QUOTING: &str =
     "Malformed CSV quoting. Check the quoted fields near the reported row and save as UTF-8 CSV.";
 
 pub(super) struct Table {
+    pub delimiter: char,
+    pub suggested_monday_layout: bool,
+    pub excluded_rows: usize,
+    pub warnings: Vec<String>,
     pub headers: Vec<String>,
     pub rows: Vec<Row>,
     pub header_row: u32,
 }
 
 pub(super) struct Row {
+    pub group: Option<String>,
+    pub parent: Option<u32>,
     pub number: u32,
     pub values: Vec<String>,
 }
@@ -171,10 +177,33 @@ pub(super) fn parse(
     file_name: &str,
     header_row: u32,
 ) -> Result<Table, ItemImportError> {
-    parse_delimited(bytes,file_name,header_row,None)
+    parse_delimited(bytes, file_name, header_row, None)
 }
 
-pub(super) fn parse_delimited(bytes:&[u8],file_name:&str,header_row:u32,requested:Option<&str>)->Result<Table,ItemImportError>{
+pub(super) fn parse_delimited(
+    bytes: &[u8],
+    file_name: &str,
+    header_row: u32,
+    requested: Option<&str>,
+) -> Result<Table, ItemImportError> {
+    parse_table(
+        bytes,
+        file_name,
+        header_row,
+        requested,
+        false,
+        super::MAX_ROWS,
+    )
+}
+
+pub(super) fn parse_table(
+    bytes: &[u8],
+    file_name: &str,
+    header_row: u32,
+    requested: Option<&str>,
+    grouped: bool,
+    limit: usize,
+) -> Result<Table, ItemImportError> {
     let input = std::str::from_utf8(bytes)
         .map_err(|_| rejected("Unsupported text encoding. Save the file as UTF-8 CSV and retry."))?
         .trim_start_matches('\u{feff}');
@@ -189,15 +218,23 @@ pub(super) fn parse_delimited(bytes:&[u8],file_name:&str,header_row:u32,requeste
             .rsplit_once('.')
             .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("tsv")),
     );
-    let separator=match requested.unwrap_or_default(){
-        ""|"auto"|"Auto"=>separator,
-        ","|"comma"=>',',
-        ";"|"semicolon"=>';',
-        "\t"|"tab"=>'\t',
-        "|"|"pipe"=>'|',
-        _=>return Err(rejected("Choose a supported delimiter.")),
+    let separator = match requested.unwrap_or_default() {
+        "" | "auto" | "Auto" => separator,
+        "," | "comma" => ',',
+        ";" | "semicolon" => ';',
+        "\t" | "tab" => '\t',
+        "|" | "pipe" => '|',
+        _ => return Err(rejected("Choose a supported delimiter.")),
     };
-    let rows = read_rows(input, separator)?;
+    let mut rows = read_rows(input, separator)?;
+    let source_rows = rows.len();
+    let suggested_monday_layout = rows.iter().take(20).any(|r| parent_header(r));
+    let mut links = std::collections::HashMap::new();
+    let header_row = if grouped {
+        group_rows(&mut rows, &mut links)?
+    } else {
+        header_row
+    };
     let header_index = header_row as usize;
     if header_index > rows.len() {
         return Err(rejected(
@@ -214,6 +251,7 @@ pub(super) fn parse_delimited(bytes:&[u8],file_name:&str,header_row:u32,requeste
         return Err(rejected("The selected sheet contains no columns."));
     }
     let mut used = HashSet::new();
+    let mut warnings = Vec::new();
     let headers = (0..width)
         .map(|index| {
             let source = if header_index == 0 {
@@ -224,12 +262,24 @@ pub(super) fn parse_delimited(bytes:&[u8],file_name:&str,header_row:u32,requeste
                     .map_or("", |name| name.trim())
             };
             let base = if source.is_empty() {
+                if header_index != 0 {
+                    warnings.push(format!(
+                        "Column {} has no header; give it a destination name in mapping.",
+                        index + 1
+                    ));
+                }
                 format!("Column {}", index + 1)
             } else {
                 source.to_owned()
             };
             let mut name = base.clone();
-            let mut suffix = 2;
+            let mut suffix = index + 1;
+            if used.contains(&name.to_lowercase()) {
+                warnings.push(format!(
+                    "Duplicate header in column {}; columns are mapped by position.",
+                    index + 1
+                ));
+            }
             while !used.insert(name.to_lowercase()) {
                 name = format!("{base} ({suffix})");
                 suffix += 1;
@@ -244,25 +294,199 @@ pub(super) fn parse_delimited(bytes:&[u8],file_name:&str,header_row:u32,requeste
         .filter(|(_, row)| row.iter().any(|value| !value.is_empty()))
         .map(|(index, mut values)| {
             values.resize(width, String::new());
+            let (group, parent) = links.remove(&index).unzip();
             Row {
+                group,
+                parent: parent.flatten(),
                 number: index as u32 + 1,
                 values,
             }
         })
         .collect();
-    if rows.is_empty() {
+    if rows.is_empty() && limit == super::MAX_ROWS {
         return Err(rejected(
             "Import failed – your file has column headers but no data rows to import.",
         ));
     }
-    if rows.len() > super::MAX_ROWS {
+    if rows.len() > limit {
+        if limit == 25_000 {
+            return Err(rejected("An import can contain at most 25,000 data rows."));
+        }
         return Err(rejected(
             "Add up to 1,000 items per import. Split larger files before importing.",
         ));
     }
+    if grouped {
+        let excluded = source_rows - rows.len();
+        let children = rows.iter().filter(|r| r.parent.is_some()).count();
+        warnings.push(format!("Grouped export layout: {excluded} title/header/aggregate/empty rows excluded; {children} subitems will be linked to their parents. Subitem fields are preserved in separate columns."));
+        warnings.push("People names are not accounts. Map each source value to local identities or preserve that column as text.".into());
+    } else if header_index > 1 {
+        warnings.push(format!(
+            "The first {} rows precede the selected header and will be excluded.",
+            header_index - 1
+        ));
+    }
     Ok(Table {
+        delimiter: separator,
+        suggested_monday_layout,
+        excluded_rows: source_rows - rows.len(),
+        warnings,
         headers,
         rows,
         header_row,
     })
+}
+
+fn parent_header(r: &[String]) -> bool {
+    matches!(r, [a,b,..] if a=="Name" && b=="Subitems")
+        && r.iter().any(|v| v == "Item ID (auto generated)")
+}
+
+fn aggregate(row: &[String]) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let count = |s: &str| {
+        s.split_once('/')
+            .is_some_and(|(a, b)| digits(a) && digits(b))
+    };
+    let date = |s: &str| {
+        let valid = crate::store::columns::valid_date;
+        if valid(s) {
+            return true;
+        }
+        if !s.is_ascii() || s.len() != 26 {
+            return false;
+        }
+        let part = |a, b, max| digits(&s[a..b]) && s[a..b].parse::<u32>().is_ok_and(|v| v <= max);
+        &s[2..3] == "/"
+            && &s[5..6] == "/"
+            && &s[10..11] == " "
+            && &s[13..14] == ":"
+            && &s[16..17] == ":"
+            && &s[19..20] == " "
+            && matches!(&s[20..21], "+" | "-")
+            && &s[23..24] == ":"
+            && valid(&format!("{}-{}-{}", &s[6..10], &s[..2], &s[3..5]))
+            && part(11, 13, 23)
+            && part(14, 16, 59)
+            && part(17, 19, 59)
+            && part(21, 23, 14)
+            && part(24, 26, 59)
+    };
+    row.iter().any(|s| count(s))
+        && row.iter().all(|s| {
+            s.is_empty()
+                || s == "null"
+                || count(s)
+                || date(s)
+                || s.split_once(" to ")
+                    .is_some_and(|(a, b)| date(a) && date(b))
+        })
+}
+
+fn group_rows(
+    rows: &mut [Vec<String>],
+    links: &mut std::collections::HashMap<usize, (String, Option<u32>)>,
+) -> Result<u32, ItemImportError> {
+    let first = rows.iter().position(|r|parent_header(r)).ok_or_else(||rejected(
+        "This sheet has no recognised grouped export header. Use the ordinary table layout and choose its header row."))?;
+    let mut group = if first == 0 {
+        "Items".into()
+    } else {
+        rows[first - 1].first().cloned().unwrap_or_default()
+    };
+    let parent = rows[first].clone();
+    let mut headers = parent.clone();
+    let trim = |r: &[String]| r.iter().rposition(|v| !v.is_empty()).map_or(0, |i| i + 1);
+    let mut columns = std::collections::HashMap::new();
+    let mut fields = None;
+    let mut parent_row = None;
+    let indices: Vec<_> = (first + 1..rows.len())
+        .filter(|&i| rows[i].iter().any(|s| !s.is_empty()))
+        .collect();
+    let title = |r: &[String]| trim(r) == 1;
+    for (pos, &i) in indices.iter().enumerate() {
+        let number = i + 1;
+        let mut values = std::mem::take(&mut rows[i]);
+        let next = indices.get(pos + 1).map(|&j| &rows[j]);
+        if parent_header(&values) {
+            if values[..trim(&values)] != parent[..trim(&parent)] {
+                return Err(rejected(format!(
+                    "The repeated parent header at row {number} differs from the first header. Correct the source headers or use the ordinary table layout to preserve every field."
+                )));
+            }
+            fields = None;
+        } else if matches!(values.as_slice(),[a,b,..] if a=="Subitems" && b=="Name") {
+            let mut occurrences = std::collections::HashMap::new();
+            let mut mapping = Vec::new();
+            for (index, field) in values[..trim(&values)].iter().enumerate().skip(2) {
+                let name = if field.trim().is_empty() {
+                    format!("Column {}", index + 1)
+                } else {
+                    field.clone()
+                };
+                let n = occurrences.entry(name.clone()).or_insert(0usize);
+                *n += 1;
+                mapping.push(*columns.entry((name.clone(), *n)).or_insert_with(|| {
+                    headers.push(format!("Subitem: {name}"));
+                    headers.len() - 1
+                }));
+                if headers.len() > MAX_COLUMNS {
+                    return Err(rejected(
+                        "Parent and subitem fields together exceed the 100-column import limit.",
+                    ));
+                }
+            }
+            fields = Some(mapping);
+        } else if title(&values) && next.is_some_and(|r| parent_header(r)) {
+            group = values[0].clone();
+            fields = None;
+            parent_row = None;
+        } else if values[0].is_empty() && values.get(1).is_none_or(String::is_empty) {
+            let boundary = next.is_none()
+                || (next.is_some_and(|r| title(r))
+                    && indices
+                        .get(pos + 2)
+                        .is_some_and(|&j| parent_header(&rows[j])));
+            if !boundary || !aggregate(&values) {
+                return Err(rejected(format!(
+                    "Row {number} has no item name and is not a recognised group summary. Correct the source or use the ordinary table layout to preserve this row."
+                )));
+            }
+            fields = None;
+        } else if values[0].is_empty()
+            && let Some(mapping) = &fields
+        {
+            if parent_row.is_none() {
+                return Err(rejected(format!(
+                    "Subitem at row {number} has no preceding parent item."
+                )));
+            }
+            if trim(&values) > mapping.len() + 2 {
+                return Err(rejected(format!(
+                    "Subitem row {number} contains values beyond its declared header."
+                )));
+            }
+            let mut child = vec![String::new(); headers.len()];
+            child[0] = std::mem::take(&mut values[1]);
+            for (&target, value) in mapping.iter().zip(values.into_iter().skip(2)) {
+                child[target] = value;
+            }
+            rows[i] = child;
+            links.insert(i, (group.clone(), parent_row));
+        } else {
+            if trim(&values) > parent.len() {
+                return Err(rejected(format!(
+                    "Item row {number} contains values beyond its declared parent header."
+                )));
+            }
+            fields = None;
+            parent_row = Some(number as u32);
+            values.truncate(parent.len());
+            rows[i] = values;
+            links.insert(i, (group.clone(), None));
+        }
+    }
+    rows[first] = headers;
+    Ok(first as u32 + 1)
 }

@@ -3,6 +3,82 @@ use boardcraft_mobile_edit_client::teams::{
     DirectoryAction, DirectoryPage, DirectoryQuery, DirectoryRequest, ManagedUser,
 };
 use juniper::{GraphQLEnum, GraphQLInputObject, GraphQLObject};
+use boardcraft_mobile_edit_client::teams::KeyOperation;
+
+#[derive(GraphQLObject)]
+pub(super) struct ApiKeyStatus {
+    id: Option<juniper::ID>,
+    revision: i32,
+    exists: bool,
+    prefix: Option<String>,
+    created_at: Option<String>,
+    last_used_at: Option<String>,
+    role: String,
+    user_id: String,
+}
+
+#[derive(GraphQLObject)]
+pub(super) struct ApiKeySecret {
+    token: String,
+    pub(super) key: ApiKeyStatus,
+}
+
+pub(super) fn personal_key(
+    c: &GraphqlContext,
+    operation: KeyOperation,
+    revision: i32,
+) -> FieldResult<ApiKeySecret> {
+    use crate::teams::Failure;
+    use boardcraft_account::Role;
+    if !matches!(c.actor, access::Actor::Session(_)) || c.mode == Mode::Scoped {
+        return Err(FieldError::new("Log in to manage personal API keys.", graphql_value!({"code":"ACCESS"})));
+    }
+    if !(0..i32::MAX).contains(&revision) {
+        return Err(FieldError::new("Use a valid API key revision.", graphql_value!({"code":"VALIDATION"})));
+    }
+    let mut db = c.db.lock().map_err(|_| internal())?;
+    let mut tx = db.transaction().map_err(|_| internal())?;
+    tx.execute("SELECT pg_advisory_xact_lock(hashtext('boardcraft.directory'))", &[])
+        .map_err(|_| internal())?;
+    let account = c.actor.resolve(&mut tx).map_err(|s| status_error(s.into()))?;
+    let role = match account.role {
+        Role::Owner => "Owner",
+        Role::Member => "Member",
+        Role::Viewer => "Viewer",
+        Role::Guest => return Err(status_error(403u16.into())),
+    };
+    let status = crate::api_keys::manage(&mut tx, account.id, operation, revision)
+        .map_err(|failure| match failure {
+            Failure::Database => internal(),
+            Failure::Message(message) => {
+                let code = if message.contains("changed elsewhere") || message.contains("already exists") { "CONFLICT" }
+                    else if message.starts_with("Create a personal API key") { "NOT_FOUND" }
+                    else if message.contains("storage") { "KEY_UNAVAILABLE" }
+                    else { "VALIDATION" };
+                FieldError::new(message, graphql_value!({"code":code}))
+            }
+        })?;
+    let row = tx.query_opt(
+        r#"SELECT id::text,
+           to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+           to_char(last_used_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+           FROM personal_api_keys WHERE account_id=$1"#, &[&account.id]
+    ).map_err(|_| internal())?;
+    tx.commit().map_err(|_| internal())?;
+    Ok(ApiKeySecret {
+        token: status.secret.unwrap_or_default(),
+        key: ApiKeyStatus {
+            id: row.as_ref().filter(|_| status.prefix.is_some()).map(|r| juniper::ID::new(r.get::<_, String>(0))),
+            revision: status.revision,
+            exists: status.prefix.is_some(),
+            prefix: status.prefix,
+            created_at: row.as_ref().and_then(|r| r.get(1)),
+            last_used_at: row.as_ref().and_then(|r| r.get(2)),
+            role: role.into(),
+            user_id: account.id.to_string(),
+        },
+    })
+}
 
 #[derive(Copy, Clone, GraphQLEnum)]
 pub(super) enum AccountRole {

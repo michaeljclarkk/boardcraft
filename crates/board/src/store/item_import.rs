@@ -252,11 +252,38 @@ pub fn read(
     Ok(result)
 }
 
-pub fn preview_delimited(tx:&mut Transaction<'_>,board:BoardId,actor:Uuid,id:Uuid,header:u32,delimiter:&str)->Result<ItemImportRecord,ItemImportError>{
-    let row=read_row(tx,board,actor,id,false)?;
-    let mut result=record(&row)?;
-    result.preview=Some(csv::parse_delimited(row.get(8),&result.file_name,header,Some(delimiter))?.preview());
-    Ok(result)
+pub struct CsvPreview {
+    pub file_name: String,
+    pub delimiter: char,
+    pub rows: Vec<(u32, Vec<String>, Option<String>, Option<u32>)>,
+    pub columns: Vec<(String, &'static str, Vec<String>)>,
+    pub total_rows: usize,
+    pub excluded_rows: usize,
+    pub suggested_monday_layout: bool,
+    pub warnings: Vec<String>,
+}
+
+pub fn preview_delimited(tx: &mut Transaction<'_>, board: BoardId, actor: Uuid, id: Uuid,
+    header: u32, delimiter: &str, grouped: bool) -> Result<CsvPreview, ItemImportError> {
+    let row = read_row(tx, board, actor, id, false)?;
+    let file_name = row.get::<_, String>(1);
+    let table = csv::parse_table(row.get(8), &file_name, header, Some(delimiter), grouped, 25_000)?;
+    let columns = table.headers.into_iter().enumerate().map(|(i, name)| {
+        let mut seen = std::collections::HashSet::new();
+        let values = table.rows.iter().map(|r| &r.values[i])
+            .filter(|v| !v.is_empty() && seen.insert(*v)).take(100).cloned().collect::<Vec<_>>();
+        let kind = if values.is_empty() { "TEXT" }
+            else if values.iter().all(|v| super::columns::valid_date(v)) { "DATE" }
+            else if values.iter().all(|v| matches!(v.as_str(), "true" | "false")) { "CHECKBOX" }
+            else { "TEXT" };
+        (name, kind, values)
+    }).collect();
+    Ok(CsvPreview {
+        file_name, columns, delimiter: table.delimiter, total_rows: table.rows.len(),
+        rows: table.rows.into_iter().take(20).map(|r| (r.number, r.values, r.group, r.parent)).collect(),
+        excluded_rows: table.excluded_rows, suggested_monday_layout: table.suggested_monday_layout,
+        warnings: table.warnings,
+    })
 }
 
 pub fn recent(

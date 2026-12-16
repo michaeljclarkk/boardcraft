@@ -4,7 +4,7 @@
 //! Only destinations that work are rows: Profile, Account settings, Notification
 //! Settings, Language and Theme. Privacy, Terms and Join Beta keep the
 //! reference's unavailable labels and open its "Not configured" notice; nothing
-//! invents a URL. My Pal, Trash and Archive are not rows because their
+//! invents a URL. Trash and Archive are not rows because their
 //! servers do not exist in this port.
 
 use crate::home::{Palette, initials};
@@ -49,6 +49,7 @@ pub(crate) enum SettingsSection {
     Sessions,
     Account,
     Language,
+    Pal,
     Notifications,
     Password,
     StatusDefaults,
@@ -127,6 +128,7 @@ impl NotificationDraft {
 pub(crate) struct Settings {
     pub section: SettingsSection,
     pub personal: Personal,
+    pub pal: Option<Entity<crate::workspace::pal::Pal>>,
     pub profile: Option<PersonalProfile>,
     pub profile_loading: bool,
     pub profile_message: String,
@@ -155,6 +157,7 @@ impl Default for Settings {
         Self {
             section: SettingsSection::Main,
             personal: Personal::default(),
+            pal: None,
             profile: None,
             profile_loading: false,
             profile_message: String::new(),
@@ -269,6 +272,7 @@ pub(crate) enum SettingsEvent {
     Personal(PersonalEvent),
     OpenAccount,
     OpenLanguage,
+    OpenPal,
     OpenNotifications,
     OpenPassword,
     OpenStatusDefaults,
@@ -389,6 +393,7 @@ impl RenderOnce for SettingsContent {
                 scroll_page(self.scroll.clone(), session_history()).into_any_element()
             }
             SettingsSection::Account => self.account().into_any_element(),
+            SettingsSection::Pal => scroll_page(self.scroll.clone(), div().p_4().children(self.settings.pal.clone())).into_any_element(),
             SettingsSection::Language => {
                 scroll_page(self.scroll.clone(), self.regional(cx.theme()).p_4()).into_any_element()
             }
@@ -416,6 +421,7 @@ impl SettingsContent {
         let content = match section {
             SettingsSection::Notifications => self.desktop_notifications(&theme).into_any_element(),
             SettingsSection::Language => self.regional(&theme).into_any_element(),
+            SettingsSection::Pal => div().children(self.settings.pal.clone()).into_any_element(),
             SettingsSection::Schedule => self.schedule().into_any_element(),
             SettingsSection::WorkingStatus => self.working(width).into_any_element(),
             SettingsSection::Sessions => session_history().into_any_element(),
@@ -593,6 +599,13 @@ impl SettingsContent {
                 IconName::Globe,
             ),
             (
+                SettingsSection::Pal,
+                SettingsEvent::OpenPal,
+                "desktop-profile-pal",
+                "My Pal",
+                IconName::Sparkles,
+            ),
+            (
                 SettingsSection::Password,
                 SettingsEvent::OpenPassword,
                 "desktop-profile-password",
@@ -679,7 +692,10 @@ impl SettingsContent {
                     }),
             )
             .when(self.settings.personal.user.is_some(), |nav| {
-                nav.when(
+                nav.when(!narrow, |nav| nav.child(div().flex_1().min_h_4())
+                    .child(div().border_t_1().border_color(theme.border).pt_3().px_2()
+                        .text_xs().text_color(theme.muted_foreground).child("Boardcraft developer tools")))
+                .when(
                     self.settings
                         .profile
                         .as_ref()
@@ -687,7 +703,8 @@ impl SettingsContent {
                     |nav| {
                         nav.child(
                             self.settings_button("profile-api-keys", SettingsEvent::ApiKeys)
-                                .label("API keys")
+                                .accessibility_label("API keys")
+                                .child(div().flex_1().text_xs().text_color(theme.info).child("API keys"))
                                 .ghost(),
                         )
                     },
@@ -697,7 +714,8 @@ impl SettingsContent {
                         "profile-copy-link",
                         SettingsEvent::Personal(PersonalEvent::CopyLink),
                     )
-                    .label("Copy profile link")
+                    .accessibility_label("Copy profile link")
+                    .child(div().flex_1().text_xs().text_color(theme.info).child("Copy profile link"))
                     .ghost(),
                 )
                 .when(!self.settings.personal.link.is_empty(), |d| {
@@ -809,7 +827,7 @@ impl SettingsContent {
             .flex_col()
             .min_w_0()
             .gap(px(10.))
-            .when(wide, |d| d.w(px(170.)).flex_shrink_0());
+            .when(wide, |d| d.w(px(280.)).flex_shrink_0());
         for pair in [
             [
                 (Field::Email, IconName::Mail),
@@ -1966,6 +1984,7 @@ fn header(
         SettingsSection::Profile => "Profile",
         SettingsSection::Account => "Account settings",
         SettingsSection::Language => "Language & region",
+        SettingsSection::Pal => "My Pal",
         SettingsSection::Schedule => "Schedule",
         SettingsSection::WorkingStatus => "Working status",
         SettingsSection::Sessions => "Session history",
@@ -1976,7 +1995,8 @@ fn header(
     div()
         .flex()
         .items_center()
-        .h(px(48.))
+        .flex_shrink_0()
+        .h(top_inset + px(48.))
         .px(px(8.))
         .pt(top_inset)
         .child(
@@ -2143,6 +2163,7 @@ fn settings_card(content: &SettingsContent, _cx: &mut App) -> impl IntoElement {
             IconName::Languages,
             SettingsEvent::OpenLanguage,
         ),
+        ("mobile-app-pal", "My Pal", None, IconName::Sparkles, SettingsEvent::OpenPal),
     ] {
         if matches!(event, SettingsEvent::ApiKeys | SettingsEvent::Teams)
             && settings.profile.as_ref().is_some_and(|p| p.role == "guest")
@@ -2703,6 +2724,7 @@ mod tests {
                 "desktop-profile-working",
                 "desktop-profile-notifications",
                 "desktop-profile-language",
+                "desktop-profile-pal",
                 "desktop-profile-password",
                 "desktop-profile-sessions",
                 "desktop-profile-status-defaults",
@@ -2724,6 +2746,7 @@ mod tests {
                 "desktop-profile-working",
                 "desktop-profile-notifications",
                 "desktop-profile-language",
+                "desktop-profile-pal",
                 "desktop-profile-password",
                 "desktop-profile-sessions",
                 "desktop-profile-status-defaults",

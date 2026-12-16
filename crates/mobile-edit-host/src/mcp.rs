@@ -204,7 +204,7 @@ pub(super) fn route(
     if req.method() != &Method::Post {
         return Err(405u16.into());
     }
-    let call: Value = crate::read_json_limit(req, 1024 * 1024)?;
+    let call: Value = crate::read_json_limit(req, 256 * 1024)?;
     let id = &call["id"];
     let reply = |v: Value| Ok((v.to_string().into_bytes(), None));
     let error = |code: i32, message: &str| {

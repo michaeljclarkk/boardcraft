@@ -11525,6 +11525,50 @@ fn monday_capture_lease_pause_and_snapshot_publication_are_durable() {
 }
 
 #[test]
+#[ignore = "requires a completed local Monday capture; rolls back all replay writes"]
+fn monday_saved_capture_replays_without_duplicate_items_or_posts() {
+    let mut db = reconnect(&test_config(), "public");
+    let source: Uuid = std::env::var("BOARDCRAFT_REPLAY_IMPORT").unwrap().parse().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let original = tx.query_one("SELECT owner_id, board_id, source_archive_path, content_hash
+        FROM board_item_imports WHERE id=$1 AND format=1 AND state=5 AND sync_board_id IS NULL",
+        &[&source]).unwrap();
+    let owner: Uuid = original.get(0);
+    let board: Uuid = original.get(1);
+    let path = std::path::Path::new(original.get::<_, &str>(2));
+    assert!(store::monday::sha256_file(path).unwrap() == original.get::<_, String>(3));
+    let mut archive = store::monday::SnapshotArchive::open(path).unwrap();
+    let counts = |tx: &mut postgres::Transaction<'_>| {
+        tx.query_one("SELECT (SELECT count(*) FROM board_items WHERE board_id=$1),
+            (SELECT count(*) FROM item_updates WHERE board_id=$1),
+            (SELECT count(*) FROM column_files WHERE board_id=$1)", &[&board]).unwrap()
+    };
+    let before = counts(&mut tx);
+    for delta in [false, true] {
+        let id = Uuid::new_v4();
+        tx.execute("INSERT INTO board_item_imports(id,owner_id,file_name,content,state,format,workspace_id,
+            board_name,source_board_id,source_board_url,sync_board_id,delta_since)
+            SELECT $2,owner_id,file_name,''::bytea,0,1,workspace_id,board_name,source_board_id,
+            source_board_url,board_id,CASE WHEN $3 THEN created_at END FROM board_item_imports WHERE id=$1",
+            &[&source,&id,&delta]).unwrap();
+        if delta {
+            archive.manifest["items"].as_array_mut().unwrap().truncate(10);
+            archive.manifest["captureMode"] = serde_json::json!("delta");
+        }
+        let receipt = store::monday::apply_snapshot(&mut tx, id, owner, &archive).unwrap();
+        assert_eq!(receipt.board_id, board);
+        assert_eq!(receipt.items, 0);
+        assert_eq!((receipt.refreshed + receipt.preserved) as usize, archive.manifest["items"].as_array().unwrap().len());
+        let after = counts(&mut tx);
+        for i in 0..3 {
+            assert_eq!(before.get::<_,i64>(i), after.get::<_,i64>(i));
+        }
+        eprintln!("delta={delta}, refreshed={}, preserved={}", receipt.refreshed, receipt.preserved);
+    }
+    tx.rollback().unwrap();
+}
+
+#[test]
 fn monday_import_set_resolution_waits_for_every_member_and_records_attention() {
     use boardcraft_board::store::monday;
 

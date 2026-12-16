@@ -1,5 +1,22 @@
 # Current gaps
 
+## Product operations outside Accounts and access, 2026-12-17
+
+The Owner assigned the following Tuesday GraphQL resolver gaps to their product areas. The account work covers the underlying permissions. Existing routes for similar actions do not imply support for every Tuesday operation signature.
+
+| Area | Remaining Tuesday operations |
+| --- | --- |
+| Boards and columns | Navigation destination, item detail, multi-board moves, column combinations and product status changes |
+| Views | Save a view and create an item in a view |
+| Files and conversations | Board documents, post editing and tasks, reaction catalogue, reaction types, marking posts seen and file deletion |
+| History | Board activity export, board last viewed and board activity updates |
+| Search | Export global search and record search and workspace visits |
+| Notifications | Catch Up, thread detail and read state |
+| Automation and jobs | Resolve an automation rule and retry cleanup |
+| Import and export | Workbook decoding, new-board file import and its `validateCsvImport` operation |
+
+Pal execution, chat tools, undo and thread responses are deferred. OAuth, LiteDB, Aircall and Admin history are excluded from Accounts and access.
+
 **Files and conversations, 2026-12-16 — 100% under the [Owner-defined scope](../areas/files.md#owner-defined-100-target-2026-12-16).** Android reopened Review by native intent and pasted link. The generic HTTP page in Android Chrome 113 was blank in the earlier check. The integrated browser previously had a Ctrl+C and CJK glyph issue, with Copy selection preserving Unicode. Public SMTP exposure and DNS publication remain operational steps. PDF printing and precise positioning, LiteDB previews, additional codecs and AI assistant integration are excluded. [Verification details](workflows.md#2026-12-16--rich-authoring-and-incoming-mail).
 
 **Files and conversations, 2026-12-15 — 90%.** The owner verified Ctrl+C in Windows and the browser. Check rendered Markdown, partial and cross-cell selection, inline previews and conversation interactions on Android, reaction replacement, live chat delivery and delete permissions. Bounded threads, row badges, scheduled updates, configured inbound email and native database and media variants remain open. [Current observations](workflows.md#2026-12-15--files-updates-and-workspace-chats).

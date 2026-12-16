@@ -32,6 +32,14 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-17 — Accounts and access, 85% to 100% of agreed scope
+
+Built-in UI session `/root/ui` and cross-platform session `/root/cross_platform` worked concurrently on personal settings and then My Pal. The live signed-in reference showed the profile footer, schedule, disabled empty Add PTO action, working status, regional preferences, notification categories and Sidekick provider controls. The owner included personal Pal configuration and deferred AI execution. Thirteen focused shared UI checks and nine server workflows passed. The local TLS relay accepted one submission. The saved private board replay retained two local edits on full sync and one on the ten-row delta, with no duplicate posts or attachments. No live Monday transfer was repeated.
+
+Compared the shared screens on Windows, Chrome and Tuesday_Test_Pixel_16G on emulator-5556 with all three running against the persistent server. Android saved PTO, working status and an owned-item preference. A regional save exposed duplicate GraphQL enum names. After the fix the retained Android draft saved on Retry and both desktop clients displayed 12 Hours. Fixed missing status and profile icons in the three bundles. Chrome restored the original settings and removed the test PTO. Verified the results on Windows and in local records. Background push stays with Notifications.
+
+Four additional focused profile and presentation checks passed. All nine focused loopback access checks passed serially after correcting the selected-board group expectation and avoiding concurrent migration failures. Local inbound mail created one update for two copies and rejected a reply after access changed. Verified the unchanged authenticated protocol requests from Tuesday's API-key and container checks with 13 tools. A broader Monday name filter also selected the unrelated calendar test `week_requires_monday_and_preserves_date_history_atomically`. It expects maximum migration 36 against 88 and remains unchanged.
+
 ### 2026-12-17 — Import and export checkpoint
 
 The application server test passed with local full and incremental sync, preserving a local edit and replaying a recovery request. Two PostgreSQL Monday checks passed for snapshot publication, connection restoration, stale changes and import set resolution. The approved live board was not fetched again. Still open are replaying its saved capture, completing CSV preview and validation through GraphQL, and end-to-end compatibility checks. Workbook decoding and new-board file imports stay in Import and export.

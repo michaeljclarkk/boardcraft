@@ -44,6 +44,7 @@ impl Personal {
 
     fn close_dates(&mut self, w: &mut Window, cx: &mut Context<Workspace>) {
         self.date_dialog = false;
+        self.status_submitted = false;
         self.start = None;
         self.end = None;
         self.start_picker = None;
@@ -80,6 +81,39 @@ fn calendar(
     })
 }
 impl Workspace {
+    pub(super) fn dismiss_personal_editors(&mut self) {
+        self.settings.pal = None;
+        let p = &mut self.settings.personal;
+        p.finish_editing();
+        p.zone_search = None;
+        p.zone_term.clear();
+        p.active_zone = 0;
+        p.manual_link = None;
+        p.link.clear();
+        p.muted = false;
+        p.reviewed_field = None;
+        p.message.clear();
+        p.previous_focus = None;
+        if p.date_dialog {
+            if !p.status_submitted
+                && matches!(
+                    (&p.retained.status, &p.user),
+                    (Some(Edit::WorkingStatus { working_status, expected_revision }), Some(user))
+                    if working_status == &user.working_status && *expected_revision == user.revision
+                )
+            {
+                p.retained.status = None;
+            }
+            p.date_dialog = false;
+            p.status_submitted = false;
+            p.start = None;
+            p.end = None;
+            p.start_picker = None;
+            p.end_picker = None;
+            p.dialog_focus = None;
+        }
+    }
+
     pub fn open_personal_settings(
         &mut self,
         section: &str,
@@ -88,6 +122,7 @@ impl Workspace {
     ) {
         let section = match section {
             "language-region" => SettingsSection::Language,
+            "sidekick" => SettingsSection::Pal,
             "schedule" => SettingsSection::Schedule,
             "working-status" => SettingsSection::WorkingStatus,
             "password" => SettingsSection::Password,
@@ -345,6 +380,16 @@ impl Workspace {
     }
     fn personal_request(&mut self, edit: Option<Edit>, cx: &mut Context<Self>) {
         let field = self.settings.personal.reviewing.take();
+        let rebase = std::mem::take(&mut self.settings.personal.rebase_time_off);
+        // A lost response can mean the original request already committed.
+        // Keep the same dates, id and revision together until that is resolved.
+        match &edit {
+            Some(Edit::AddTimeOff { .. }) => {
+                self.settings.personal.retained.time_off_submitted = true
+            }
+            Some(Edit::WorkingStatus { .. }) => self.settings.personal.status_submitted = true,
+            _ => (),
+        }
         self.settings.saving = true;
         self.settings.personal.message.clear();
         self.persist_personal(cx);
@@ -362,9 +407,6 @@ impl Workspace {
                             cx.notify();
                             return;
                         }
-                        if field.is_none() {
-                            p.reviewed = edit.is_none();
-                        }
                         if let Some(Edit::AddTimeOff { start_date, .. }) = &edit
                             && let Some(year) = start_date
                                 .get(..4)
@@ -377,6 +419,14 @@ impl Workspace {
                                 if let Some(field) = field {
                                     p.reviewed_field = Some((field, user.revision));
                                     p.field_errors.remove(&field);
+                                } else if rebase
+                                    && let Some(Edit::AddTimeOff {
+                                        expected_revision, ..
+                                    }) = &mut p.retained.pending
+                                {
+                                    *expected_revision = user.revision;
+                                    p.time_off_conflict = false;
+                                    p.retained.time_off_submitted = false;
                                 } else if p.retained.pending.is_some() {
                                     p.message = "Latest settings loaded. Review your dates.".into();
                                 }
@@ -393,6 +443,8 @@ impl Workspace {
                                     p.retained.status = None;
                                 } else {
                                     p.retained.pending = None;
+                                    p.retained.time_off_submitted = false;
+                                    p.time_off_conflict = false;
                                 }
                                 p.close_dates(w, cx);
                                 p.message = "Saved".into();
@@ -401,6 +453,14 @@ impl Workspace {
                         view.accept_personal(user, false, w, cx);
                     }
                     Err(error) => {
+                        if matches!(edit, Some(Edit::AddTimeOff { .. })) {
+                            p.time_off_conflict = matches!(error, EditError::Conflict);
+                            p.retained.time_off_submitted =
+                                !matches!(error, EditError::InvalidDraft);
+                        }
+                        if matches!(edit, Some(Edit::WorkingStatus { .. })) {
+                            p.status_submitted = !matches!(error, EditError::InvalidDraft);
+                        }
                         let message = format!("Your edits are kept. {}", settings_reason(&error));
                         if let Some(field) = field {
                             p.field_errors.insert(field, message);
@@ -410,6 +470,7 @@ impl Workspace {
                         if matches!(error, EditError::SessionRejected) {
                             cx.emit(WorkspaceEvent::SessionRejected);
                         }
+                        view.persist_personal(cx);
                     }
                 }
                 cx.notify();
@@ -455,6 +516,13 @@ impl Workspace {
             let earliest = minimum.clone();
             cx.subscribe_in(&input, w, move |view, input, event, w, cx| {
                 let p = &mut view.settings.personal;
+                if if status {
+                    p.status_submitted
+                } else {
+                    p.retained.time_off_submitted
+                } {
+                    return;
+                }
                 if (if first { &p.start } else { &p.end }).as_ref() != Some(&input) {
                     return;
                 }
@@ -484,6 +552,13 @@ impl Workspace {
             let earliest = minimum.clone();
             cx.subscribe_in(&picker, w, move |view, picker, event, w, cx| {
                 let p = &mut view.settings.personal;
+                if if status {
+                    p.status_submitted
+                } else {
+                    p.retained.time_off_submitted
+                } {
+                    return;
+                }
                 if (if first {
                     &p.start_picker
                 } else {
@@ -694,15 +769,25 @@ impl Workspace {
                 p.zone_term.clear();
                 self.personal_field(field, value, cx);
             }
-            Event::ZoneIndex(index) => p.active_zone = index,
+            Event::ZoneIndex(index) => {
+                p.active_zone = index;
+                p.zone_scroll.scroll_to_item(index);
+            }
             Event::Zones => {
                 p.active_zone = 0;
+                p.zone_scroll.set_offset(Default::default());
                 p.zone_term.clear();
                 if p.zone_search.take().is_none() {
                     let input = cx.new(|cx| InputState::new(w, cx).placeholder("Search timezones"));
                     cx.subscribe(&input, |view, input, e, cx| {
-                        if matches!(e, InputEvent::Change) {
+                        if matches!(e, InputEvent::Change)
+                            && view.settings.personal.zone_search.as_ref() == Some(&input)
+                        {
                             view.settings.personal.active_zone = 0;
+                            view.settings
+                                .personal
+                                .zone_scroll
+                                .set_offset(Default::default());
                             view.settings.personal.zone_term = input.read(cx).value().to_string();
                             cx.notify();
                         }
@@ -742,6 +827,7 @@ impl Workspace {
             Event::Year(delta) => p.year = (p.year + delta).clamp(1900, 2100),
             Event::Dates if matches!(p.retained.status, Some(Edit::WorkingStatus { .. })) => {
                 p.date_dialog = true;
+                p.status_submitted = false;
                 self.personal_dates(w, cx, true);
             }
             Event::TimeOff
@@ -758,7 +844,9 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                p.reviewed = false;
+                if !status_section {
+                    p.time_off_conflict = false;
+                }
                 p.message.clear();
                 let dates = matches!(event, Event::TimeOff | Event::Dates);
                 let edit = match event {
@@ -816,7 +904,13 @@ impl Workspace {
                 }
             }
             Event::SubmitDates | Event::Retry => {
-                if matches!(event, Event::SubmitDates) {
+                if matches!(event, Event::SubmitDates)
+                    && !(if status_section {
+                        p.status_submitted
+                    } else {
+                        p.retained.time_off_submitted
+                    })
+                {
                     // Enter or a pointer submission can arrive before the
                     // window's queued input-change event.
                     if let (Some(start), Some(end)) = (&p.start, &p.end) {
@@ -839,7 +933,10 @@ impl Workspace {
                         } => Some((start_date.as_str(), end_date.as_str())),
                         Edit::WorkingStatus {
                             working_status: s, ..
-                        } if p.date_dialog || s.start_date.is_some() || s.end_date.is_some() => {
+                        } if (p.date_dialog && matches!(event, Event::SubmitDates))
+                            || s.start_date.is_some()
+                            || s.end_date.is_some() =>
+                        {
                             Some((
                                 s.start_date.as_deref().unwrap_or_default(),
                                 s.end_date.as_deref().unwrap_or_default(),
@@ -869,20 +966,17 @@ impl Workspace {
                     p.retained.status = None;
                 } else {
                     p.retained.pending = None;
+                    p.retained.time_off_submitted = false;
+                    p.time_off_conflict = false;
                 }
                 p.close_dates(w, cx);
                 p.message.clear();
                 self.personal_request(None, cx);
             }
             Event::Rebase => {
-                if let Some(Edit::AddTimeOff {
-                    expected_revision: r,
-                    ..
-                }) = &mut p.retained.pending
-                {
-                    *r = expected_revision;
-                    p.message.clear();
-                    p.reviewed = false;
+                if p.time_off_conflict {
+                    p.rebase_time_off = true;
+                    self.personal_request(None, cx);
                 }
             }
             Event::Channels(channels) => {

@@ -50,6 +50,12 @@ impl Workspace {
         .detach();
     }
     pub fn dismiss_directory(&mut self, cx: &mut Context<Self>) {
+        if self.desktop.settings_open {
+            self.desktop.settings_open = false;
+            self.settings.profile_title.dismiss();
+            self.dismiss_personal_editors();
+            self.settings.section = SettingsSection::Main;
+        }
         self.api_keys = None;
         self.directory = None;
         cx.notify();

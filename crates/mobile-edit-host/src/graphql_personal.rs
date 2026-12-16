@@ -69,6 +69,7 @@ struct UserSchedule {
 #[derive(GraphQLObject)]
 pub(super) struct TuesdayUser {
     time_zones: Vec<String>,
+    time_zone_offsets: Vec<i32>,
     current_year: i32,
     email_status: String,
     id: String,
@@ -194,9 +195,15 @@ fn load(tx: &mut Transaction<'_>, id: Uuid) -> FieldResult<TuesdayUser> {
         (Some(a), Some(b)) if a.as_str() <= today && today <= b.as_str() => working_status.kind,
         _ => UserWorkingStatusKind::InOffice,
     };
-    let time_zones=tx.query("SELECT DISTINCT name FROM pg_timezone_names WHERE (name LIKE '%/%' OR name='UTC') AND name NOT LIKE 'posix/%' AND name NOT LIKE 'right/%' ORDER BY name",&[]).map_err(|_|internal())?.into_iter().map(|v|v.get(0)).collect();
+    let (time_zones, time_zone_offsets) = tx.query(
+        "SELECT DISTINCT name, (extract(epoch FROM utc_offset)/60)::int
+         FROM pg_timezone_names WHERE (name LIKE '%/%' OR name='UTC')
+         AND name NOT LIKE 'posix/%' AND name NOT LIKE 'right/%' ORDER BY name", &[]
+    ).map_err(|_|internal())?.into_iter()
+        .map(|v| (v.get::<_,String>(0), v.get::<_,i32>(1))).unzip();
     Ok(TuesdayUser {
         time_zones,
+        time_zone_offsets,
         current_year: today[..4].parse().map_err(|_| internal())?,
         email_status: notices::email_settings().status,
         id: id.to_string(),
@@ -377,6 +384,13 @@ pub(super) fn personal(c: &GraphqlContext, edit: Option<Edit>) -> FieldResult<Tu
                     UserWeekStart::Sunday => "sunday",
                 };
                 tx.execute("UPDATE personal_profiles SET time_zone=$2,date_format=$3,time_format=$4,week_start=$5,revision=revision+1,updated_at=now() WHERE account_id=$1",&[&id,&zone,&date,&time,&week]).map_err(|_|internal())?;
+                tx.execute(
+                    "INSERT INTO personal_users(id, revision, date_format, time_format)
+                     VALUES ($1, 1, lower($2), lower($3))
+                     ON CONFLICT (id) DO UPDATE SET revision=personal_users.revision+1,
+                     date_format=excluded.date_format, time_format=excluded.time_format",
+                    &[&id, &date, &time],
+                ).map_err(|_|internal())?;
             }
             Edit::Status(e) => {
                 let mut status: UserWorkingStatus = e.working_status.into();

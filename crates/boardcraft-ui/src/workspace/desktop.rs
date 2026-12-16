@@ -263,6 +263,7 @@ impl Workspace {
         self.desktop.theme_menu_open = false;
         self.desktop.settings_open = true;
         self.settings.section = section;
+        self.sync_pal(window, cx);
         cx.emit(WorkspaceEvent::PersonalSettingsChanged(
             section.path().map(str::to_owned),
         ));
@@ -274,6 +275,7 @@ impl Workspace {
     }
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_personal_editors();
         self.settings.profile_title.dismiss();
         self.settings.section = SettingsSection::Main;
         if self.desktop.settings_open {

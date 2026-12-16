@@ -15,6 +15,26 @@ use std::sync::OnceLock;
 use uuid::Uuid;
 
 static PROTECTION: OnceLock<aead::LessSafeKey> = OnceLock::new();
+
+pub(super) fn protect_provider(account: Uuid, provider: &str, secret: &str) -> Option<Vec<u8>> {
+    let mut nonce = [0; 12];
+    SystemRandom::new().fill(&mut nonce).ok()?;
+    let mut bytes = secret.as_bytes().to_vec();
+    let aad = aead::Aad::from(format!("pal:{account}:{provider}"));
+    PROTECTION.get()?.seal_in_place_append_tag(
+        aead::Nonce::assume_unique_for_key(nonce), aad, &mut bytes
+    ).ok()?;
+    Some([nonce.as_slice(), &bytes].concat())
+}
+
+pub(super) fn open_provider(account: Uuid, provider: &str, bytes: &mut [u8]) -> Option<String> {
+    let (nonce, data) = bytes.split_at_mut_checked(12)?;
+    let aad = aead::Aad::from(format!("pal:{account}:{provider}"));
+    let secret = PROTECTION.get()?.open_in_place(
+        aead::Nonce::try_assume_unique_for_key(nonce).ok()?, aad, data
+    ).ok()?;
+    std::str::from_utf8(secret).ok().map(str::to_owned)
+}
 const STORAGE: &str = "Secure key storage is unavailable. Check the server protection key.";
 pub fn configure_protection(encoded: &str) -> Result<(), String> {
     let bytes = STANDARD.decode(encoded).map_err(|_| STORAGE)?;

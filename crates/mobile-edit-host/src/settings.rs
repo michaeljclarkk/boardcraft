@@ -8,9 +8,6 @@ use boardcraft_mobile_edit_client::{
 use postgres::Transaction;
 use uuid::Uuid;
 
-/// What the payload tells the reader about delivery. It is a preference, not a
-/// channel: no notification producer in this port sends email or push.
-const DELIVERY_STATUS: &str = "Email and mobile delivery are not configured in this build. These preferences are saved for your account.";
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -169,7 +166,7 @@ fn read(tx: &mut Transaction<'_>, account: Uuid) -> Result<NotificationSettings,
         replies: row.get(6),
         reactions: row.get(7),
         automations: row.get(8),
-        delivery_status: DELIVERY_STATUS.into(),
+        delivery_status: crate::notification_delivery::Relay::status(),
     })
 }
 

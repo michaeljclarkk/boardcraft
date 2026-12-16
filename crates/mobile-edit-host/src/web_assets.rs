@@ -155,7 +155,7 @@ fn is_app_route(path: &str) -> bool {
     if path == "/web/admin/security/sessions"
         || path == "/web/admin/permissions/overview"
         || path == "/web/admin/directory/board-ownership"
-        || matches!(path,"/web/settings"|"/web/settings/"|"/web/settings/profile"|"/web/settings/schedule"|"/web/settings/working-status"|"/web/settings/notifications"|"/web/settings/language-region"|"/web/settings/password"|"/web/settings/sessions"|"/web/settings/api-keys")
+        || matches!(path,"/web/settings"|"/web/settings/"|"/web/settings/profile"|"/web/settings/users"|"/web/settings/schedule"|"/web/settings/working-status"|"/web/settings/notifications"|"/web/settings/language-region"|"/web/settings/sidekick"|"/web/settings/password"|"/web/settings/sessions"|"/web/settings/api-keys")
         || path
             .strip_prefix("/web/workspaces/")
             .is_some_and(|s| valid(s.strip_suffix("/home").unwrap_or(s)))

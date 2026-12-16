@@ -9003,9 +9003,10 @@ fn typed_text_and_automation_routes_save_list_toggle_archive_and_record_runs() {
         )
         .unwrap();
     assert_eq!(renamed.revision, 2);
+    assert_eq!(renamed.group_id.as_deref(), Some("main"));
     assert_eq!(
         c.read_main_table_item(f.board, fixture::SECOND).unwrap(),
-        renamed
+        boardcraft_mobile_edit_client::SavedItem { group_id: None, ..renamed.clone() }
     );
     let renamed_entries = c.item_activity(f.board, fixture::SECOND).unwrap();
     assert_eq!(renamed_entries.len(), 2);

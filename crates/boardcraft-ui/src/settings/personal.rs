@@ -52,7 +52,7 @@ impl Field {
             Self::Zone => "Timezone",
             Self::Date => "Date format",
             Self::Time => "Time format",
-            Self::Week => "First day of the week",
+            Self::Week => "First day displayed on your calendars",
         }
     }
     pub fn value(self, user: &PersonalSettings) -> String {
@@ -73,6 +73,25 @@ impl Field {
         }
         .cloned()
         .unwrap_or_default()
+    }
+    fn display(self, user: &PersonalSettings, value: &str) -> String {
+        if self == Self::Zone {
+            let i = user.time_zones.iter().position(|z| z == value);
+            return zone_label(
+                value,
+                i.and_then(|i| user.time_zone_offsets.get(i)).copied(),
+            );
+        }
+        match (self, value) {
+            (Self::Date, "MONTH_FIRST") => "November 14, 2026",
+            (Self::Date, "DAY_FIRST") => "14 November, 2026",
+            (Self::Time, "TWELVE_HOUR") => "12 Hours",
+            (Self::Time, "TWENTY_FOUR_HOUR") => "24 Hours",
+            (Self::Week, "SUNDAY") => "Sunday",
+            (Self::Week, "MONDAY") => "Monday",
+            _ => value,
+        }
+        .to_owned()
     }
     pub fn patch(
         self,
@@ -139,6 +158,8 @@ pub(crate) struct Retained {
     #[serde(default)]
     pub fields: BTreeMap<Field, FieldDraft>,
     pub pending: Option<PersonalEdit>,
+    #[serde(default)]
+    pub time_off_submitted: bool,
     pub status: Option<PersonalEdit>,
     pub channels: Option<PersonalEdit>,
 }
@@ -175,7 +196,8 @@ pub(crate) struct Personal {
     pub zone_search: Option<Entity<InputState>>,
     pub zone_term: String,
     pub active_zone: usize,
-    pub reviewed: bool,
+    pub zone_scroll: gpui_kit::ScrollHandle,
+    pub rebase_time_off: bool,
     pub message: String,
     pub link: String,
     pub manual_link: Option<Entity<InputState>>,
@@ -183,6 +205,8 @@ pub(crate) struct Personal {
     pub permission: String,
     pub dismiss_permission: bool,
     pub date_dialog: bool,
+    pub status_submitted: bool,
+    pub time_off_conflict: bool,
     pub storage_error: bool,
 }
 
@@ -238,6 +262,7 @@ impl SettingsSection {
         Some(match self {
             Self::Profile => "profile",
             Self::Language => "language-region",
+            Self::Pal => "sidekick",
             Self::Schedule => "schedule",
             Self::WorkingStatus => "working-status",
             Self::Notifications => "notifications",
@@ -259,6 +284,16 @@ fn heading(text: impl Into<SharedString>) -> gpui_kit::Div {
         .text_xl()
         .child(text.into())
 }
+fn zone_label(zone: &str, offset: Option<i32>) -> String {
+    let Some(minutes) = offset else {
+        return zone.to_owned();
+    };
+    let sign = if minutes < 0 { '-' } else { '+' };
+    let minutes = minutes.unsigned_abs();
+    let city = zone.rsplit('/').next().unwrap_or(zone).replace('_', " ");
+    format!("(GMT{sign}{:02}:{:02}) {city}", minutes / 60, minutes % 60)
+}
+
 fn date(text: &str, month_first: bool) -> String {
     let parts = text.split('-').collect::<Vec<_>>();
     if let [y, m, d] = parts.as_slice() {
@@ -609,8 +644,14 @@ impl SettingsContent {
                         ));
             } else {
                 body = body
-                    .child(format!("Latest saved: {}", field.value(user)))
-                    .child(format!("Your unsaved value: {}", draft.value));
+                    .child(format!(
+                        "Latest saved: {}",
+                        field.display(user, &field.value(user))
+                    ))
+                    .child(format!(
+                        "Your unsaved value: {}",
+                        field.display(user, &draft.value)
+                    ));
             }
             body.child(
                 line()
@@ -672,7 +713,9 @@ impl SettingsContent {
         let p = &self.settings.personal;
         let mut body = column()
             .max_w(px(690.))
-            .child(heading("Language & region"))
+            .child(heading("Language & region").when(self.desktop_focus.is_some(), |d| {
+                d.text_size(px(32.)).line_height(px(40.))
+            }))
             .child(self.personal_notice());
         let Some(user) = &p.user else { return body };
         let r = &user.regional_preferences;
@@ -681,6 +724,7 @@ impl SettingsContent {
             .child(
                 Button::new("profile-language")
                     .label("English")
+                    .max_w(px(304.))
                     .disabled(true),
             )
             .child(div().text_color(theme.muted_foreground).child(
@@ -690,24 +734,32 @@ impl SettingsContent {
             .child(
                 self.personal_button(
                     "profile-zone",
-                    p.retained
-                        .fields
-                        .get(&Field::Zone)
-                        .map_or_else(|| r.time_zone.clone(), |draft| draft.value.clone()),
+                    Field::Zone.display(
+                        user,
+                        p.retained
+                            .fields
+                            .get(&Field::Zone)
+                            .map_or(&r.time_zone, |draft| &draft.value),
+                    ),
                     PersonalEvent::Zones,
-                ),
+                ).max_w(px(304.)),
             );
         if let Some(search) = &p.zone_search {
             let term = p.zone_term.to_lowercase().replace('_', " ");
-            let zones: Vec<_> = user
+            let mut zones: Vec<_> = user
                 .time_zones
                 .iter()
-                .filter(|z| z.to_lowercase().replace('_', " ").contains(&term))
-                .take(51)
+                .enumerate()
+                .map(|(i, z)| (z, zone_label(z, user.time_zone_offsets.get(i).copied())))
+                .filter(|(z, label)| {
+                    z.to_lowercase().replace('_', " ").contains(&term)
+                        || label.to_lowercase().contains(&term)
+                })
                 .collect();
-            let len = zones.len().min(50);
+            zones.sort_by_key(|(z, _)| (*z != &r.time_zone, z.as_str() != "UTC"));
+            let len = zones.len();
             let active = p.active_zone.min(len.saturating_sub(1));
-            let selected = zones.get(active).copied().cloned();
+            let selected = zones.get(active).map(|(zone, _)| (*zone).clone());
             let run = self.on_event.clone();
             body = body.child(
                 div()
@@ -735,23 +787,18 @@ impl SettingsContent {
             );
             let mut choices = div()
                 .id("profile-zones")
+                .track_scroll(&p.zone_scroll)
                 .overflow_y_scroll()
                 .max_h(px(210.));
-            let mut count = 0;
-            for zone in zones {
-                count += 1;
-                if count > 50 {
-                    choices = choices.child("Showing the first 50 matches. Refine your search.");
-                    break;
-                }
+            for (index, (zone, label)) in zones.into_iter().enumerate() {
                 let run = self.on_event.clone();
                 let zone = zone.clone();
                 choices = choices.child(
                     Button::new(SharedString::from(format!("timezone-{zone}")))
-                        .label(zone.clone())
+                        .label(label)
                         .w_full()
                         .ghost()
-                        .when(count == active + 1, |button| button.bg(theme.list_active))
+                        .when(index == active, |button| button.bg(theme.list_active))
                         .justify_start()
                         .on_click(move |_, w, cx| {
                             if let Some(run) = &run {
@@ -767,7 +814,7 @@ impl SettingsContent {
                         }),
                 );
             }
-            if count == 0 {
+            if len == 0 {
                 choices = choices.child("No matching options.");
             }
             body = body.child(choices);
@@ -871,17 +918,53 @@ impl SettingsContent {
         if !status {
             body = body.child("Select the dates for your personal time off.");
         }
-        if !p.message.is_empty() {
+        let busy = self.settings.saving;
+        let locked = if status {
+            p.status_submitted
+        } else {
+            p.retained.time_off_submitted
+        };
+        let complete = match if status {
+            &p.retained.status
+        } else {
+            &p.retained.pending
+        } {
+            Some(PersonalEdit::WorkingStatus {
+                working_status: s, ..
+            }) => {
+                s.start_date.as_deref().is_some_and(|v| !v.is_empty())
+                    && s.end_date.as_deref().is_some_and(|v| !v.is_empty())
+            }
+            Some(PersonalEdit::AddTimeOff {
+                start_date,
+                end_date,
+                ..
+            }) => !start_date.is_empty() && !end_date.is_empty(),
+            _ => false,
+        };
+        if !p.message.is_empty() || (locked && !busy) {
             body = body.child(div().text_color(theme.danger).child(p.message.clone()));
-            if !status {
+            if status {
+                body = body.child(self.personal_button(
+                    "dates-retry",
+                    "Retry save",
+                    PersonalEvent::Retry,
+                ));
+            } else {
+                body = body.child(if locked {
+                    "The original dates and retry identity are kept. Retry Add, or reload to review the latest schedule."
+                } else {
+                    "Your dates are kept. Correct the entry and retry Add."
+                });
                 body = body.child(
                     line()
+                        .flex_wrap()
                         .child(self.personal_button(
                             "pto-review",
                             "Reload latest",
                             PersonalEvent::Review,
                         ))
-                        .when(p.reviewed, |d| {
+                        .when(p.time_off_conflict, |d| {
                             d.child(self.personal_button(
                                 "pto-rebase",
                                 "Use latest revision and review dates",
@@ -901,31 +984,39 @@ impl SettingsContent {
                         .id(id)
                         .accessibility_id(id)
                         .aria_label(label)
-                        .disabled(self.settings.saving)
+                        .disabled(busy || locked)
                         .large()
                         .w_full()
-                        .suffix(calendar_icon(picker)),
+                        .when(!busy && !locked, |input| {
+                            input.suffix(calendar_icon(picker))
+                        }),
                 );
             }
         }
         let dismiss = event.clone();
-        let busy = self.settings.saving;
         let buttons = line()
+            .flex_wrap()
             .justify_end()
             .child(self.personal_button("dates-cancel", "Cancel", event))
             .when(status, |d| {
-                d.child(self.personal_button(
-                    "dates-clear",
-                    "Clear dates",
-                    PersonalEvent::ClearDates,
-                ))
+                d.child(
+                    self.personal_button("dates-clear", "Clear dates", PersonalEvent::ClearDates)
+                        .disabled(busy || locked),
+                )
             })
             .child(
                 self.personal_button(
                     "dates-apply",
-                    if status { "Apply dates" } else { "Add" },
+                    if status {
+                        "Apply dates"
+                    } else if busy {
+                        "Adding…"
+                    } else {
+                        "Add"
+                    },
                     PersonalEvent::SubmitDates,
                 )
+                .disabled(busy || !complete || (status && locked))
                 .primary(),
             );
         Some(
@@ -1140,7 +1231,7 @@ impl SettingsContent {
                     )),
             );
         }
-        body.child("Boardcraft counts inclusive Monday–Friday dates, without public-holiday deductions. Overlapping entries are counted separately.")
+        body.child("Boardcraft counts inclusive Monday–Friday dates, without public-holiday deductions. Overlapping entries stay separate. Each entry is limited to 366 days. Up to 1,000 entries, including removed identities, are retained. Working hours are Boardcraft's fixed read-only baseline.")
     }
 
     pub(super) fn working(&self, width: Pixels) -> gpui_kit::Div {
@@ -1171,7 +1262,16 @@ impl SettingsContent {
             2 => &[2, 2, 2, 2],
             _ => &[1; 8],
         };
-        let symbols = ["", "⌂", "⊕", "☕", "⊖", "☁", "♡", "⊘"];
+        let symbols = [
+            None,
+            Some(IconName::House),
+            Some(IconName::CirclePlus),
+            Some(IconName::Coffee),
+            Some(IconName::CircleMinus),
+            Some(IconName::Cloud),
+            Some(IconName::Heart),
+            Some(IconName::Ban),
+        ];
         let mut index = 0;
         let mut grid = column()
             .gap(px(if columns == 1 { 16. } else { 24. }))
@@ -1182,19 +1282,15 @@ impl SettingsContent {
                 .min_w_0()
                 .gap(px(if columns == 4 { 32. } else { 16. }));
             for i in 0..columns {
-                let mut cell = div().flex_1().min_w_0();
+                let mut cell = line().flex_1().min_w_0();
                 if i < count {
                     let (kind, label) = STATUSES[index];
-                    let symbol = symbols[index];
+                    let symbol = symbols[index].clone();
                     index += 1;
                     let run = self.on_event.clone();
                     cell = cell.child(
                         Radio::new(kind)
-                            .label(if desktop && !symbol.is_empty() {
-                                format!("{label}  {symbol}")
-                            } else {
-                                label.to_string()
-                            })
+                            .label(label)
                             .checked(kind == status.kind)
                             .disabled(self.settings.saving || pending)
                             .on_click(move |_, w, cx| {
@@ -1209,6 +1305,9 @@ impl SettingsContent {
                                 }
                             }),
                     );
+                    if desktop {
+                        cell = cell.children(symbol);
+                    }
                 }
                 row = row.child(cell);
             }
@@ -1258,7 +1357,7 @@ impl SettingsContent {
         body.child(heading("User Activity Indication Control"))
             .child(Checkbox::new("working-online").label("Disable online indication (you also won't see if others are online)").disabled(true).checked(status.disable_online_indication))
             .child("Unavailable. Boardcraft does not currently have an online-presence service.")
-            .child("Optional dates apply inclusively in your personal time zone. Outside those dates, your status returns to In the office.")
+            .child("Optional dates apply inclusively in your personal time zone. Outside those dates, your effective status is In the office. Opting out suppresses connected mobile alerts and email, not your inbox. It does not enable an unconfigured email or push service. Boardcraft keeps unsaved dates at their original revision until saved or explicitly discarded.")
     }
 
     pub(super) fn matrix(&self) -> gpui_kit::Div {

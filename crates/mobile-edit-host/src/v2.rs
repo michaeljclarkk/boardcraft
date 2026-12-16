@@ -555,7 +555,7 @@ fn normalize_ids(query: &str) -> Result<String, u16> {
 pub(crate) fn route(
     config: &Config,
     req: &mut dyn WireRequest,
-    _scoped: BoardId,
+    scoped: BoardId,
     mode: Mode,
     actor: Result<access::Actor, u16>,
     hub: &realtime::Hub,
@@ -576,6 +576,9 @@ pub(crate) fn route(
         .unwrap_or_default();
     let (mut request, file) = upload::read(req)?;
     request.query = normalize_ids(&request.query)?;
+    if file.is_none() && req.url() == "/v2" && !crate::graphql::monday_fields(&request) {
+        return crate::graphql::compatible_request(config, scoped, mode, actor, hub, request);
+    }
     let schema = RootNode::new(Query, Mutation, EmptySubscription::<Context>::new());
     let _guard = hub.mutations.lock().map_err(|_| 503u16)?;
     let context = Context {

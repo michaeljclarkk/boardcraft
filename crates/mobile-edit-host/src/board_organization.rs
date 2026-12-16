@@ -33,6 +33,8 @@ pub(super) struct BoardRecord {
 struct RenameDraft {
     name: String,
     revision: i64,
+    workspace_id: Option<Uuid>,
+    position: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -164,11 +166,14 @@ pub(super) fn route(
         Action::Rename(board, draft) => {
             owner(&account)?;
             let record = load(&mut tx, &account, board, true, true)?.ok_or(404u16)?;
+            if draft.workspace_id.is_some_and(|id| id != record.workspace_id) {
+                return Err(422);
+            }
             conflict(record.revision, draft.revision)?;
             let name = board_name(&draft.name)?;
             tx.execute(
-                "UPDATE board_policies SET name=$2,modified_at=now() WHERE board_id=$1",
-                &[&board, &name],
+                "UPDATE board_policies SET name=$2,position=COALESCE($3,position),modified_at=now() WHERE board_id=$1",
+                &[&board, &name, &draft.position],
             )
             .map_err(unavailable)?;
             bump(&mut tx, board)?;

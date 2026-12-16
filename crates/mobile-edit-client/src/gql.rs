@@ -18,12 +18,21 @@ use crate::{
     ItemImportError, SavedStatusLabel, StatusLabelRevisions, TimeSessionOutcome, ViewFilters,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Call {
     /// GraphQL field the transport must read from `data`.
     pub field: &'static str,
     pub document: String,
     pub variables: Value,
+}
+
+impl std::fmt::Debug for Call {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Call")
+            .field("field", &self.field)
+            .field("document", &self.document)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Both transports measure the encoded GraphQL body including the attachment.
@@ -359,6 +368,38 @@ fn build(
                     .ok_or(EditError::InvalidDraft)?,
             })),
         ),
+        ("POST", ["navigation", "pal-settings"]) => {
+            let edit = body.and_then(Value::as_object).filter(|edit| edit.len() == 1)
+                .ok_or(EditError::InvalidDraft)?;
+            let (kind, input) = edit.iter().next().ok_or(EditError::InvalidDraft)?;
+            match kind.as_str() {
+                "read" => call(
+                    "sidekickSettings", "query", &[("refreshModels", "Boolean")], &[],
+                    Some(input.clone()),
+                ),
+                "personal" => call(
+                    "savePersonalSidekick", "mutation", &[("input", "SavePersonalSidekickInput!")],
+                    &[], Some(json!({"input": {
+                        "name": input["name"], "personality": input["personality"],
+                        "provider": input["provider"], "model": input["model"],
+                        "reasoning": input["reasoning"], "tools": input["tools"],
+                        "expectedRevision": input["revision"],
+                    }})),
+                ),
+                "provider" => call(
+                    "saveSidekickProvider", "mutation",
+                    &[("provider", "SidekickProvider!"), ("model", "String!"),
+                      ("apiKey", "String"), ("expectedRevision", "Long!")],
+                    &[], Some(input.clone()),
+                ),
+                "remove" => call(
+                    "removeSidekickProvider", "mutation",
+                    &[("provider", "SidekickProvider!"), ("expectedRevision", "Long!")],
+                    &[], Some(input.clone()),
+                ),
+                _ => Err(EditError::InvalidDraft),
+            }
+        }
         ("GET", ["navigation", "personal-settings"]) => call("currentUser", "query", &[], &[], None),
         ("PUT", ["navigation", "personal-settings"]) => {
             let edit = body.and_then(Value::as_object).filter(|v|v.len()==1).ok_or(EditError::InvalidDraft)?;
@@ -1435,6 +1476,13 @@ fn call(
     })
 }
 
+fn pal_field(field: &str) -> bool {
+    matches!(
+        field,
+        "sidekickSettings" | "savePersonalSidekick" | "saveSidekickProvider" | "removeSidekickProvider"
+    )
+}
+
 fn personal_field(field: &str) -> bool {
     matches!(
         field,
@@ -1449,9 +1497,19 @@ fn personal_field(field: &str) -> bool {
 }
 
 fn selection_for(field: &str) -> Option<&'static str> {
+    if pal_field(field) {
+        return Some(concat!(
+            "{connectionNotice allowSidekickToSidekickMentions allowUsersToMentionOtherSidekicks ",
+            "personal{id ownerId name personality defaultPersonality provider model reasoning tools revision} ",
+            "availableTools{id name description} ",
+            "models{provider id name capabilities reasoningLevels defaultReasoning supportsImages contextWindow} ",
+            "recentModels{provider model reasoning} ",
+            "providers{provider model hasKey revision updatedAt modelsError modelsCheckedAt usesOAuth accountLabel connectionError}}"
+        ));
+    }
     if personal_field(field) {
         return Some(concat!(
-            "{id name email revision effectiveWorkingStatus timeZones currentYear emailStatus ",
+            "{id name email revision effectiveWorkingStatus timeZones timeZoneOffsets currentYear emailStatus ",
             "profile{title phone mobilePhone location birthday workAnniversary avatarDataUrl} ",
             "regionalPreferences{language timeZone dateFormat timeFormat weekStart} ",
             "schedule{timeOff{id startDate endDate days removed}} ",
@@ -1926,7 +1984,7 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
     if let Some(errors) = response.get("errors").and_then(Value::as_array)
         && let Some(error) = errors.first()
     {
-        if personal_field(call.field) {
+        if personal_field(call.field) || pal_field(call.field) {
             match error["extensions"]["code"].as_str() {
                 Some("CONFLICT") => return Err(EditError::Conflict),
                 Some("ACCESS") => return Err(EditError::PermissionDenied),
@@ -1940,7 +1998,7 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
         .get("data")
         .and_then(|data| data.get(call.field))
         .ok_or(EditError::Transport)?;
-    if personal_field(call.field) {
+    if personal_field(call.field) || pal_field(call.field) {
         // This contract uses the typed camelCase wire fields directly.
         return T::deserialize(payload)
             .map(|settings| (settings, Meta::default()))
@@ -2445,6 +2503,45 @@ impl Query {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn pal_settings_keep_keys_write_only_and_use_accepted_revisions() {
+        use crate::{PalEdit, PalPersonal, PalSettings};
+        let call = |edit: PalEdit| {
+            let body = serde_json::to_string(&edit).unwrap();
+            super::translate_text("POST", "/navigation/pal-settings", Some(&body)).unwrap()
+        };
+        let read = call(PalEdit::Read { refresh_models: true });
+        assert_eq!(read.field, "sidekickSettings");
+        assert_eq!(read.variables, json!({"refreshModels": true}));
+        let settings = PalSettings::default();
+        let response = json!({"data":{"sidekickSettings": settings}});
+        assert_eq!(decode::<PalSettings>(&read, &response).unwrap().0, settings);
+        let personal = call(PalEdit::Personal(PalPersonal {
+            revision: 7,
+            ..Default::default()
+        }));
+        assert_eq!(personal.field, "savePersonalSidekick");
+        let input = &personal.variables["input"];
+        assert_eq!(input["expectedRevision"], 7);
+        assert!(input.get("ownerId").is_none());
+        assert!(input.get("defaultPersonality").is_none());
+        let save = call(PalEdit::Provider {
+            provider: "OPEN_AI".into(),
+            model: "test".into(),
+            api_key: Some("write-only-test".into()),
+            expected_revision: 4,
+        });
+        assert_eq!(save.field, "saveSidekickProvider");
+        assert!(save.document.contains("$expectedRevision: Long!"));
+        assert!(!format!("{save:?}").contains("write-only-test"));
+        let remove = call(PalEdit::Remove {
+            provider: "OPEN_AI".into(),
+            expected_revision: 5,
+        });
+        assert_eq!(remove.field, "removeSidekickProvider");
+        assert_eq!(remove.variables, json!({"provider":"OPEN_AI","expectedRevision":5}));
+    }
+
+    #[test]
     fn personal_settings_use_typed_revision_checked_graphql_inputs() {
         use crate::{PersonalEdit::*, PersonalSettings};
         let path = "/navigation/personal-settings";
@@ -2455,6 +2552,7 @@ mod tests {
             revision: 7,
             current_year: 2026,
             time_zones: vec!["Australia/Brisbane".into()],
+            time_zone_offsets: vec![600],
             effective_working_status: "IN_OFFICE".into(),
             ..Default::default()
         };

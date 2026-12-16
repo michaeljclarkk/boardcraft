@@ -714,6 +714,36 @@ impl WorkspaceTransport for AuxiliaryServices {
         })
     }
 
+    fn pal_settings(
+        &self,
+        edit: boardcraft_mobile_edit_client::PalEdit,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::PalSettings> {
+        use boardcraft_mobile_edit_client::{PalEdit, PalPersonal, PalProvider, PalSettings};
+        Box::pin(async move {
+            let personal = match edit {
+                PalEdit::Personal(mut value) => {
+                    value.revision += 1;
+                    value
+                }
+                _ => PalPersonal {
+                    name: "Pal".into(),
+                    personality: "Short replies".into(),
+                    default_personality: "Explain your reasoning".into(),
+                    owner_id: "0b3d8b5e-8f5f-4b6c-9c0f-2f1b7a6d4c11".into(),
+                    ..Default::default()
+                },
+            };
+            Ok(PalSettings {
+                personal,
+                providers: vec![PalProvider {
+                    provider: "OPEN_AI".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        })
+    }
+
     fn personal_settings(
         &self,
         edit: Option<boardcraft_mobile_edit_client::PersonalEdit>,
@@ -1349,6 +1379,49 @@ fn home_profile_opens_app_settings_and_its_real_pages(cx: &mut TestAppContext) {
     cx.read(|cx| {
         assert!(matches!(workspace.read(cx).page, Page::Home));
     });
+}
+
+#[gpui_kit::test]
+fn personal_mobile_pal_resets_and_saves_without_retaining_key_inputs(cx: &mut TestAppContext) {
+    let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default())));
+    let (window, visit) = visit_open_sized(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Mobile,
+        None,
+        services,
+        1600.,
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("mobile-home-profile", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("mobile-app-pal", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("pal-name").value(), Some("Pal"));
+        assert_eq!(workspace.read(cx).settings.section.path(), Some("sidekick"));
+        w.click("pal-reset", cx);
+        w.render_frame(cx);
+        w.click("pal-save", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let pal = workspace.read(cx).settings.pal.as_ref().unwrap().clone();
+        pal.update(cx, |pal, cx| {
+            pal.check_saved_and_concealed(w, cx);
+        });
+        w.press("escape", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert!(workspace.read(cx).settings.pal.is_none()));
 }
 
 #[gpui_kit::test]
@@ -6057,10 +6130,12 @@ fn personal_working_status_and_time_off_keep_accepted_revision(cx: &mut TestAppC
             Some("2026-12-25")
         );
         assert!(matches!(&p.retained.pending,Some(boardcraft_mobile_edit_client::PersonalEdit::AddTimeOff{start_date,..}) if start_date=="2026-12-25"));
+        assert_eq!(w.find("dates-apply").disabled(), Some(true));
         w.click("dates-apply", cx);
         w.render_frame(cx);
         let p = &workspace.read(cx).settings.personal;
-        assert!(p.message.contains("valid start and end"));
+        assert!(w.find("personal-date-dialog").visible());
+        assert!(p.message.is_empty());
         assert!(matches!(
             &p.retained.pending,
             Some(boardcraft_mobile_edit_client::PersonalEdit::AddTimeOff {

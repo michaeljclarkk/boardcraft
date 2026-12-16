@@ -2,6 +2,27 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+## 2026-12-17 — Accounts and access
+
+**100% of the agreed area.** The Owner included Chrome notification permission and connected native alerts. Background push belongs to Notifications. The shared Rust settings and draft logic lives in boardcraft-ui. Shell changes supply transport, persistence, navigation and bundled icons.
+
+The Owner included My Pal settings, provider keys and saved permissions. AI execution, chat tools, undo and thread responses remain with Pal. OAuth, LiteDB, Aircall and Admin history are excluded. Account name and administration defaults are GraphQL-only. Keep the owner-only status label shortcut. Verify other product areas' underlying access rules here. Use authenticated Tuesday protocol requests without unsigned development identities, excluding both LiteDB tools.
+
+| Workflow | Observation |
+| --- | --- |
+| Saved transfer | Replayed the saved private capture in a rolled-back transaction. Full sync refreshed 6,067 items and preserved two edits. A ten-item delta refreshed nine and preserved one. Item, post and original file counts stayed stable. No new source transfer. |
+| CSV | The host accepted ordinary and grouped preview, validated existing-board rows with `validateItemImport` and rejected stale validation. Workbook decoding, new-board file imports and the wizard's `validateCsvImport` stay in Import and export. |
+| Local mail | The loopback STARTTLS test recorded a single submission. Category opt-out, lost access, duplicate delivery, retry and backoff passed. The inbound listener accepted two copies of a reply to a signed address and created one update. After the board became private the listener rejected delivery with SMTP 550. No external message was sent. |
+| Authentication and access | Current server tests passed sign-in rejection, correction, session resolution and revocation, browser restart, team and ownership changes, account defaults, private and shareable boards, Guest reads and denied administration. The Owner retained prior visual checks below for unchanged workflows. |
+| Tuesday API and MCP | Authenticated HTTP requests passed initialization, notification, typed discovery and all 13 included tools. Owner created a board. Member created an item and read it via selectedItems. Viewer write and Member structure changes failed. Missing or revoked keys, foreign origin and host, oversized body, invalid variables and hidden key operations were rejected. The same key worked on GraphQL, the import endpoint and /v2. Unsigned development identity and LiteDB were not used. |
+| Monday compatibility | The current application-server check passed numeric IDs, paging, six mutations and multipart upload, with denied Viewer and revoked-key actions. |
+| Pal | Local provider checks passed encryption, replacement, removal, stale revision and isolation by account and provider. Owner and Member had separate settings. Guest and API-key access were rejected. Windows saved Calendar off and Android displayed the same choice. No paid provider call. |
+| My Pal on three clients | Chrome showed Calendar off and saved it back on. Windows and the dedicated Pixel then showed all five tools selected. On Android the model picker showed the saved model and the missing-key explanation. OpenAI, DeepSeek and Anthropic had empty key fields and disabled saves. Back returned to App Settings after scrolling. |
+| Personal settings | Windows, Chrome and Tuesday_Test_Pixel_16G on emulator-5556 displayed the same profile and Android's December 18–21 entry as two working days. The Working from home selection reached both desktop clients. Android saved an in-app notification for updates on owned items. Windows showed the enabled category with email off. |
+| Language and region | Android retained a failed 12-hour preference across a host restart. After separating the GraphQL table and personal enum names, Retry displayed Saved. Windows and Chrome both read 12 Hours. The server check also covered month-first dates, Sunday and the table projection. |
+| Recovery and permissions | Local checks covered lease pause, recovery, import-set relationships and unresolved targets. The Owner retained access to a closed workspace. A removed Viewer lost access to mirror values and metadata. See [deferred product operations](gaps.md#product-operations-outside-accounts-and-access-2026-12-17). |
+| Cross-client restoration | Chrome restored In the office, cleared away suppression, restored the owned-item preference and 24-hour format, and removed the test PTO. Windows confirmed the original status, empty schedule and time format. The stored account confirmed all five Pal permissions and no active PTO. Chrome and Windows rendered the working-status icons. The Pixel rendered the mobile profile and settings icons. |
+
 ## 2026-12-16 — Private Monday transfer
 
 | Workflow | Observation |

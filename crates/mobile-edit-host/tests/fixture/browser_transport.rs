@@ -478,7 +478,7 @@ pub(super) fn groups() {
         assert_eq!((name.status, name.access.as_deref()), (200, Some(hint)));
         assert_eq!(
             serde_json::from_str::<Value>(&name.body).unwrap(),
-            row(59, "Ink")
+            json!({"id":second_ink,"title":"Ink","revision":1,"parent_item_id":null,"update_count":0})
         );
     }
     // An ID on the other board cannot be read through this board's grant.
@@ -516,10 +516,10 @@ pub(super) fn groups() {
     assert!(StoredSession::only(&f, member) == session);
     let native = boardcraft_account::sign_in(&f.schema.config, "reader", &password).unwrap();
     let client = EditClient::with_bearer(host.port, native.encoded()).unwrap();
-    assert_eq!(
-        serde_json::to_value(client.read_selected_board(SELECTED).unwrap()).unwrap(),
-        json!([row(73, "Sketch"), row(61, "Ink"), row(59, "Ink")])
-    );
+    let selected = client.read_selected_board(SELECTED).unwrap();
+    assert_eq!(selected.iter().map(|r| (r.id.as_u128(), r.title.as_str(), r.revision)).collect::<Vec<_>>(),
+        [(73, "Sketch", 1), (61, "Ink", 1), (59, "Ink", 1)]);
+    assert!(selected.iter().all(|r| r.parent_item_id.is_none() && r.update_count == 0));
     active(f.board, "main", false);
     assert!(client.read(f.board).unwrap().is_empty());
     assert_eq!(

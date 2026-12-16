@@ -5738,7 +5738,7 @@ fn dependency_reuses_protected_connections_and_preserves_edges_on_cycle() {
 #[test]
 fn mirror_reads_and_edits_only_authorized_linked_targets() {
     use boardcraft_mobile_edit_client::{
-        CellEdit, CellValue, ColumnKind, ColumnSaveError, CreateColumn, EditClient, EditError,
+        CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, EditError,
         MirrorNumbers, MirrorSettings, MirrorTarget,
     };
 
@@ -6010,10 +6010,16 @@ fn mirror_reads_and_edits_only_authorized_linked_targets() {
         &[&target_board, &owner],
     )
     .unwrap();
-    assert_eq!(client.save_column(f.board, &draft), Err(ColumnSaveError::MirrorInvalid(
-        "Choose a Connect boards column and one accessible Text, Number, Date or Status column of the same type on each selected board.".into()
-    )));
-    let masked = client.read_columns(f.board).unwrap();
+    // Owners retain access independently of the subscription. A Viewer
+    // must lose both target metadata and projected values on removal.
+    client.save_column(f.board, &draft).unwrap();
+    assert!(!result(client.read_columns(f.board).unwrap()).values.is_empty());
+    db.execute(
+        "DELETE FROM board_subscribers WHERE board_id=$1 AND account_id=$2",
+        &[&target_board, &viewer],
+    )
+    .unwrap();
+    let masked = reader.read_columns(f.board).unwrap();
     assert!(
         masked
             .columns
@@ -6021,10 +6027,7 @@ fn mirror_reads_and_edits_only_authorized_linked_targets() {
             .find(|column| column.id == id)
             .unwrap()
             .mirror
-            .as_ref()
-            .unwrap()
-            .targets
-            .is_empty()
+            .is_none()
     );
     assert!(result(masked).values.is_empty());
 }

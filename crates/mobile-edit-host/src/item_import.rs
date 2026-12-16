@@ -251,7 +251,7 @@ struct GqlItemImportPerson {
 #[derive(GraphQLInputObject)]
 #[graphql(name = "ValidateItemImportInput")]
 pub(crate) struct GqlValidateItemImport {
-    pub board_id: Uuid,
+    pub board_id: Option<Uuid>,
     pub id: Uuid,
     pub revision: i32,
     pub configuration: GqlItemImportConfigInput,
@@ -260,13 +260,19 @@ pub(crate) struct GqlValidateItemImport {
 #[derive(Serialize, GraphQLInputObject)]
 #[graphql(name = "ItemImportConfigurationInput")]
 pub(crate) struct GqlItemImportConfigInput {
+    #[serde(skip)]
+    pub board_id: Option<Uuid>,
+    #[serde(skip)]
+    pub delimiter: Option<String>,
+    #[serde(skip)]
+    pub sheet: Option<String>,
     board_revision: i32,
     group_id: Option<String>,
-    header_row: i32,
+    header_row: Option<i32>,
     item_name_index: i32,
     duplicates: GqlItemImportDuplicates,
-    match_column_id: String,
-    columns: Vec<GqlItemImportColumnInput>,
+    match_column_id: Option<String>,
+    columns: Option<Vec<GqlItemImportColumnInput>>,
 }
 
 #[derive(Serialize, GraphQLInputObject)]
@@ -274,10 +280,23 @@ pub(crate) struct GqlItemImportConfigInput {
 struct GqlItemImportColumnInput {
     source_index: i32,
     column_id: Option<Uuid>,
-    create_column: bool,
-    date_format: String,
-    number_format: String,
-    people: Vec<GqlItemImportPersonInput>,
+    create_column: Option<bool>,
+    date_format: Option<String>,
+    number_format: Option<String>,
+    people: Option<Vec<GqlItemImportPersonInput>>,
+}
+
+impl GqlItemImportConfigInput {
+    pub fn apply_defaults(&mut self) {
+        self.header_row.get_or_insert(1);
+        self.match_column_id.get_or_insert_with(|| "$name".into());
+        for column in self.columns.get_or_insert_default() {
+            column.create_column.get_or_insert(false);
+            column.date_format.get_or_insert_with(|| "iso".into());
+            column.number_format.get_or_insert_with(|| "dot".into());
+            column.people.get_or_insert_default();
+        }
+    }
 }
 
 #[derive(Serialize, GraphQLInputObject)]

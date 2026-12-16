@@ -1071,7 +1071,7 @@ pub(crate) struct GqlVisualReport {
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLEnum)]
-#[graphql(name = "UserWeekStart")]
+#[graphql(name = "TableWeekStart")]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum GqlUserWeekStart {
     #[graphql(name = "monday")]
@@ -1091,7 +1091,7 @@ pub(crate) struct GqlDropdownOption {
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLEnum)]
-#[graphql(name = "UserDateFormat")]
+#[graphql(name = "TableDateFormat")]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum GqlUserDateFormat {
     #[graphql(name = "day_first")]
@@ -1101,7 +1101,7 @@ pub(crate) enum GqlUserDateFormat {
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLEnum)]
-#[graphql(name = "UserTimeFormat")]
+#[graphql(name = "TableTimeFormat")]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum GqlUserTimeFormat {
     #[graphql(name = "twelve_hour")]

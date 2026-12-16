@@ -339,7 +339,8 @@ impl Host {
             let sessions = sessions.clone();
             workers.push(thread::spawn(move || {
             while let Ok(mut req) = listener.recv() {
-                let wrong_host = mode == Mode::Web && !sessions.authority_matches(&req);
+                let wrong_host = (mode == Mode::Web || req.url().split('?').next() == Some("/mcp"))
+                    && !sessions.authority_matches(&req);
                 if !wrong_host
                     && let Some(assets) = &web
                     && let Some(response) = assets.response(&req)
@@ -628,7 +629,7 @@ fn dispatch(
         .to_owned();
     // GraphQL classifies its selected operation after decoding its POST body.
     // Binary uploads and session changes use the same serialized write lane.
-    let _mutation = if !matches!(path.as_str(),"/graphql"|"/mcp"|"/v2"|"/v2/file") && req.method() != &Method::Get {
+    let _mutation = if !matches!(path.as_str(),"/graphql"|"/api/imports/graphql"|"/mcp"|"/v2"|"/v2/file") && req.method() != &Method::Get {
         Some(hub.mutations.lock().map_err(|_| ApiError::Status(503))?)
     } else {
         None
@@ -639,7 +640,7 @@ fn dispatch(
             if path=="/mcp"{mcp::route(config,db,req,scoped_board,mode,actor,hub)}
             else{v2::route(config,req,scoped_board,mode,actor,hub)}
         }
-        "/graphql" => {
+        "/graphql" | "/api/imports/graphql" => {
             let actor = match &session_actor {
                 Some(actor) => Ok(actor.clone()),
                 None => access::bearer(req).map(access::Actor::Session),

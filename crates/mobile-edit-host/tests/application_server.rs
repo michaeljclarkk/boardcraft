@@ -560,7 +560,11 @@ fn my_work_pages_and_writes_use_the_current_account_and_accepted_revision() {
 }
 
 fn send(port: u16, method: &str, path: &str, fields: &[(&str, &str)], body: &str) -> Reply {
-    let authority = format!("127.0.0.1:{port}");
+    let authority = if fields.iter().any(|(k, _)| *k == "Host") {
+        String::new()
+    } else {
+        format!("Host: 127.0.0.1:{port}\r\n")
+    };
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -572,7 +576,7 @@ fn send(port: u16, method: &str, path: &str, fields: &[(&str, &str)], body: &str
     };
     write!(
         stream,
-        "{method} {path} HTTP/1.0\r\nHost: {authority}\r\n{content_type}Content-Length: {}\r\n",
+        "{method} {path} HTTP/1.0\r\n{authority}{content_type}Content-Length: {}\r\n",
         body.len()
     )
     .unwrap();
@@ -1777,6 +1781,55 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     };
     let read="{accountProfile{displayName revision} accountUserDefaults{revision landingPage inbox{mentions}} accountPermissions{name rows{label detail admin member viewer guest}} managedAccountDirectory(offset:0){matchingCount} teams(take:1){totalCount}}";
     let initial=graph(&session.encoded(),read);
+    let status = "{apiKey{id revision exists prefix createdAt lastUsedAt role userId}}";
+    let encoded = session.encoded();
+    let guest_token = boardcraft_account::sign_in(&schema.config, "guest", "password").unwrap().encoded().to_owned();
+    let guest_self = graph(&guest_token,"{currentUser{__typename} accountProfile{displayName}}");
+    assert!(guest_self["data"]["accountProfile"]["displayName"].is_string(),"{guest_self}");
+    assert_eq!(call(&guest_token,"/graphql",json!({"query":"{sidekickSettings{personal{name}}}"})).status,403);
+    use boardcraft_mobile_edit_client::PalEdit;
+    let get_pal = || a.pal_settings(PalEdit::Read { refresh_models: false }).unwrap();
+    let initial_pal = get_pal();
+    assert_eq!(initial_pal.providers.len(), 3);
+    assert_eq!(initial_pal.available_tools.len(), 5);
+    assert!(initial_pal.providers.iter().all(|p| !p.has_key));
+    let mut personal = initial_pal.personal;
+    assert_eq!(personal.provider, "OPEN_AI");
+    personal.name = "  Project Pal  ".into();
+    personal.tools = vec!["read_work".into(), "calendar".into()];
+    personal.model = "gpt-5.4-mini".into();
+    personal.reasoning = Some("medium".into());
+    let accepted = a.pal_settings(PalEdit::Personal(personal.clone())).unwrap();
+    assert_eq!(accepted.personal.name, "Project Pal");
+    assert_eq!(get_pal().personal.tools, personal.tools);
+    assert!(a.pal_settings(PalEdit::Personal(personal)).is_err());
+    let mut invalid = accepted.personal;
+    invalid.tools.push("calendar".into());
+    assert!(a.pal_settings(PalEdit::Personal(invalid)).is_err());
+    assert_eq!(m.pal_settings(PalEdit::Read { refresh_models: false }).unwrap().personal.revision, 0);
+    assert_eq!(graph(&key,"{sidekickSettings{personal{name}}}")["errors"][0]["extensions"]["code"], "ACCESS");
+    assert!(a.pal_settings(PalEdit::Provider { provider:"OPEN_AI".into(), model:"gpt-4.1".into(),
+        api_key:Some("short".into()),expected_revision:0 }).is_err());
+    let remove = PalEdit::Remove { provider: "OPEN_AI".into(), expected_revision: 0 };
+    assert_eq!(a.pal_settings(remove.clone()).unwrap().providers[0].revision, 1);
+    assert!(a.pal_settings(remove).is_err());
+    assert_eq!(graph(&encoded, status)["data"]["apiKey"]["exists"], false);
+    assert_eq!(graph(&key, status)["errors"][0]["extensions"]["code"], "ACCESS");
+    let issued = graph(&encoded, "mutation{createApiKey(expectedRevision:0){token key{id revision exists}}}");
+    let token = issued["data"]["createApiKey"]["token"].as_str().unwrap();
+    assert_eq!(graph(&encoded,"mutation{createApiKey(expectedRevision:1){token}}")["errors"][0]["extensions"]["code"],"CONFLICT");
+    assert_eq!(graph(&encoded,"mutation{revealApiKey(expectedRevision:-1){token}}")["errors"][0]["extensions"]["code"],"VALIDATION");
+    assert!(graph(&encoded, "mutation{revealApiKey(expectedRevision:1){token}}")["data"]["revealApiKey"]["token"] == token);
+    assert_eq!(graph(&encoded,"mutation{regenerateApiKey(expectedRevision:0){token}}")["errors"][0]["extensions"]["code"], "CONFLICT");
+    let rotated = graph(&encoded, "mutation{regenerateApiKey(expectedRevision:1){token}}");
+    assert_eq!(use_key(token).status, 401);
+    let current = rotated["data"]["regenerateApiKey"]["token"].as_str().unwrap();
+    assert_eq!(use_key(current).status, 200);
+    assert!(graph(&encoded,status)["data"]["apiKey"]["lastUsedAt"].is_string());
+    assert_eq!(graph(&encoded, "mutation{revokeApiKey(expectedRevision:2){exists}}")["data"]["revokeApiKey"]["exists"], false);
+    assert!(graph(&encoded,status)["data"]["apiKey"]["id"].is_null());
+    assert_eq!(graph(&encoded,"mutation{revealApiKey(expectedRevision:3){token}}")["errors"][0]["extensions"]["code"],"NOT_FOUND");
+    assert_eq!(use_key(current).status, 401);
     assert_eq!(initial["data"]["accountProfile"]["revision"],1,"{initial}");
     assert_eq!(initial["data"]["accountPermissions"][0]["name"],"Boards");
     assert!(graph(&key,read)["errors"].is_array());
@@ -1839,6 +1892,7 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     let selected=format!(r#"{{ selectedItems(boardId:"{0}",ids:["{source_item}"]){{name state}} subitems(boardId:"{0}",parentItemId:"{source_item}",offset:0,includeInactive:false){{hasMore}} groupItems(boardId:"{0}",groupId:"{source_group}",offset:0,includeInactiveItems:false,mine:false,includeChildren:true){{items{{id name}} totalCount}} }}"#,board.as_uuid());
     let selected_result=graph(&member_session.encoded(),&selected);
     assert_eq!(selected_result["data"]["selectedItems"][0]["name"],"First","{selected_result}");
+    assert_eq!(graph(&guest_token,&selected)["data"]["selectedItems"][0]["name"],"First");
     assert_eq!(selected_result["data"]["subitems"]["hasMore"],false,"{selected_result}");
     assert!(selected_result["data"]["groupItems"]["items"].as_array().unwrap().iter().any(|r|r["name"]=="First"),"{selected_result}");
     let denied=selected.replace(&board.as_uuid().to_string(),&Uuid::new_v4().to_string());
@@ -1891,7 +1945,68 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     );
     let delete = "mutation($i:ID!){delete_item(item_id:$i){id}}";
     assert!(v2(&member_key, delete, vars.clone())["errors"].is_array());
-    let admin_key = keys(&a, Create, 0).key.unwrap().secret.unwrap();
+    let admin_key = keys(&a, Create, 3).key.unwrap().secret.unwrap();
+    let probe = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
+    let accept = ("Accept", "application/json, text/event-stream");
+    assert_eq!(send(host.port,"POST","/mcp",&[accept],probe).status,401);
+    let authority = format!("127.0.0.1:{}",host.port);
+    assert_eq!(send(host.port,"POST","/mcp",&[accept,("Host","foreign.example:5080"),
+        ("X-Forwarded-Host",&authority),("Forwarded",&format!("host=\"{authority}\""))],probe).status,403);
+    assert_eq!(send(host.port,"POST","/mcp",&[accept,("Origin","https://foreign.example"),
+        ("Authorization",&format!("Bearer {member_key}"))],probe).status,403);
+    assert_eq!(call(&member_key,"/mcp",json!({"padding":"x".repeat(256*1024)})).status,413);
+    let init = call(&member_key, "/mcp", json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Tuesday acceptance older-initialize client","version":"1"}
+    }}));
+    assert_eq!(serde_json::from_str::<Value>(&init.body).unwrap()["result"]["protocolVersion"],"2025-06-18");
+    assert_eq!(call(&member_key,"/mcp",json!({"jsonrpc":"2.0","method":"notifications/initialized"})).status,202);
+    let list = call(&member_key, "/mcp", json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}));
+    let list: Value = serde_json::from_str(&list.body).unwrap();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(),13);
+    for name in ["get_graphql_schema","get_type_details","all_api_read","all_api_write","get_user_context",
+        "get_board_info","get_board_items_page","get_item","search","save_item","save_cell","save_post","change_items"] {
+        assert!(tools.iter().any(|tool|tool["name"]==name && tool["inputSchema"]["type"]=="object"));
+    }
+    for (name,args) in [
+        ("all_api_read",json!({"query":"mutation{revokeApiKey(expectedRevision:0){exists}}"})),
+        ("all_api_write",json!({"query":"query{navigation{me{id}}}"})),
+        ("all_api_read",json!({"query":"query Hidden{...K} fragment K on Query{hidden:apiKey{exists}}"})),
+        ("all_api_read",json!({"query":"{__typename}","variables":"not-json"}))
+    ] {
+        let result = call(&member_key,"/mcp",rpc(name,args));
+        assert_eq!(serde_json::from_str::<Value>(&result.body).unwrap()["result"]["isError"],true);
+    }
+    let nav = "{navigation{me{id role}}}";
+    assert_eq!(v2(&member_key,nav,json!({}))["data"]["navigation"]["me"]["role"],"Member");
+    assert_eq!(call(&member_key,"/api/imports/graphql",json!({"query":nav})).status,403);
+    let csv = Uuid::new_v4();
+    let mut tx = db.transaction().unwrap();
+    let uploaded = store::item_import::upload(&mut tx,board,owner,csv,"grouped.csv",
+        b"Team\nName;Subitems;Item ID (auto generated)\nParent;;10\nSubitems;Name;Due;Due\n;Child;2026-12-17;false\n;;1/1\n").unwrap();
+    tx.commit().unwrap();
+    let preview = json!({"query":"query($id:UUID!){importPreview(id:$id,mondayLayout:true){totalRows excludedRows delimiter suggestedMondayLayout rows{group row parentRow values} columns{name suggestedKind}}}","variables":{"id":csv}});
+    let imports = |token:&str,request:Value| {
+        let r=call(token,"/api/imports/graphql",request);
+        assert_eq!(r.status,200);
+        serde_json::from_str::<Value>(&r.body).unwrap()
+    };
+    assert!(imports(&member_key,preview.clone())["errors"].is_array());
+    let response = imports(&admin_key,preview);
+    let p=&response["data"]["importPreview"];
+    assert_eq!(p["totalRows"],2,"{response}");
+    assert_eq!(p["excludedRows"],4);
+    assert_eq!(p["rows"][1]["parentRow"],3);
+    assert_eq!(p["rows"][1]["group"],"Team");
+    assert_eq!(p["columns"][3]["suggestedKind"],"DATE");
+    assert_eq!(p["columns"][4]["suggestedKind"],"CHECKBOX");
+    let revision:i64=db.query_one("SELECT revision FROM boards WHERE id=$1",&[&board.as_uuid()]).unwrap().get(0);
+    let validation=json!({"query":"mutation($input:ValidateItemImportInput!){validateItemImport(input:$input){revision state issues{message}}}",
+        "variables":{"input":{"id":csv,"revision":uploaded.revision,"configuration":{"boardId":board.as_uuid(),"boardRevision":revision,
+            "headerRow":2,"delimiter":"semicolon","itemNameIndex":0,"duplicates":"ADD"}}}});
+    let checked=imports(&admin_key,validation.clone());
+    assert_eq!(checked["data"]["validateItemImport"]["revision"],uploaded.revision+1,"{checked}");
+    assert!(imports(&admin_key,validation)["errors"].is_array());
     let named = |token: &str, name: &str, args: Value| {
         let response = call(token, "/mcp", rpc(name, args));
         let body: Value = serde_json::from_str(&response.body).unwrap();
@@ -1900,6 +2015,40 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     };
     let bid = board.as_uuid();
     let actor=named(&member_key,"get_user_context",json!({}));
+    let fixture = Uuid::new_v4();
+    let create_board = json!({
+        "query":"mutation($i:SaveBoardInput!){saveBoard(input:$i){id}}",
+        "variables":json!({"i":{"id":fixture,"workspaceId":workspace,"expectedRevision":0,"name":"MCP acceptance"}}).to_string()
+    });
+    for args in [
+        create_board.clone(),
+        json!({"query":"mutation($i:SaveWorkspaceInput!){saveWorkspace(input:$i){id}}",
+               "variables":json!({"i":{"id":Uuid::new_v4(),"expectedRevision":0,"name":"Rejected structure"}}).to_string()})
+    ] {
+        let denied = call(&member_key,"/mcp",rpc("all_api_write",args));
+        assert_eq!(serde_json::from_str::<Value>(&denied.body).unwrap()["result"]["isError"],true);
+    }
+    let result = named(&admin_key,"all_api_write",create_board);
+    assert_eq!(result["saveBoard"]["id"],json!(fixture));
+    let snapshot = call(&admin_key,"/graphql",json!({
+        "query":"query($id:UUID!){board(boardId:$id,includeItems:false){board{id name revision} groups{id name}}}",
+        "variables":{"id":fixture}
+    }));
+    let snapshot: Value = serde_json::from_str(&snapshot.body).unwrap();
+    assert_eq!(snapshot["data"]["board"]["board"]["name"],"MCP acceptance","{snapshot}");
+    let new_item = Uuid::new_v4();
+    let mut args = json!({"input":{"id":new_item,"boardId":fixture,"groupId":snapshot["data"]["board"]["groups"][0]["id"],
+        "expectedRevision":0,"name":"MCP item","approved":false,"assigned":[]}});
+    named(&member_key,"save_item",args.clone());
+    let read = call(&member_key,"/graphql",json!({
+        "query":"query($board:UUID!,$ids:[UUID!]!){selectedItems(boardId:$board,ids:$ids){id name revision}}",
+        "variables":{"board":fixture,"ids":[new_item]}
+    }));
+    assert_eq!(serde_json::from_str::<Value>(&read.body).unwrap()["data"]["selectedItems"][0]["name"],"MCP item");
+    args["input"]["id"] = json!(Uuid::new_v4());
+    let denied = call(&key,"/mcp",rpc("save_item",args));
+    assert_eq!(serde_json::from_str::<Value>(&denied.body).unwrap()["result"]["isError"],true);
+    assert_eq!(named(&member_key,"all_api_read",json!({"query":nav}))["navigation"]["me"]["role"],"Member");
     assert_eq!(actor["navigation"]["me"]["role"],"Member");
     let text = Uuid::new_v4();
     db.execute("INSERT INTO board_columns(board_id,id,title,kind,position) VALUES($1,$2,'Notes','text',9)", &[&bid,&text]).unwrap();
@@ -1930,7 +2079,7 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     assert_eq!(details["jsonSchema"]["properties"]["columnId"]["type"],"string");
     let deleted = v2(&admin_key, delete, vars);
     assert_eq!(&deleted["data"]["delete_item"]["id"], item, "{deleted}");
-    keys(&a, Revoke, 1);
+    keys(&a, Revoke, 4);
     keys(&m, Revoke, 1);
     for message in [
         context.clone(),
@@ -2004,6 +2153,18 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     assert!(!saved.notification_channels.assignment_in_app);
     let person=m.personal_settings(Some(PersonalEdit::Profile{expected_revision:saved.revision,name:"Local alias".into(),email:None,profile:saved.profile})).unwrap();
     assert_eq!(person.name,"Local alias");
+    let mut regional_preferences = person.regional_preferences;
+    regional_preferences.time_format = "TWELVE_HOUR".into();
+    regional_preferences.date_format = "MONTH_FIRST".into();
+    regional_preferences.week_start = "SUNDAY".into();
+    let regional = m.personal_settings(Some(PersonalEdit::Regional {
+        expected_revision: person.revision,
+        regional_preferences: regional_preferences.clone(),
+    })).unwrap();
+    assert_eq!(regional.regional_preferences, regional_preferences);
+    let projection = db.query_one("SELECT date_format, time_format FROM personal_users WHERE id=$1", &[&member]).unwrap();
+    assert_eq!(projection.get::<_, String>(0), "month_first");
+    assert_eq!(projection.get::<_, String>(1), "twelve_hour");
     assert_eq!(db.query_one("SELECT username FROM accounts WHERE id=$1",&[&member]).unwrap().get::<_,String>(0),"member");
     let failed=Uuid::new_v4();
     db.execute("INSERT INTO notification_deliveries(id,board_id,item_id,recipient_id,kind,title,message,state,automatic_attempts,idempotency_key,error)

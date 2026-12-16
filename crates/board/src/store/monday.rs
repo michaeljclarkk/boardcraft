@@ -1816,8 +1816,18 @@ pub fn apply_snapshot(
              ON CONFLICT (id) DO NOTHING",&[&board.as_uuid(),&data])? as u32;
     }
 
+    // Stable file IDs belong to the original import. Replaying a capture must
+    // not inflate and transmit gigabytes of originals already on the board.
+    let mut existing_files = HashSet::new();
+    if sync.is_some() {
+        for row in tx.query("SELECT id FROM column_files WHERE board_id=$1", &[&board.as_uuid()])? {
+            existing_files.insert(row.get::<_,Uuid>(0));
+        }
+    }
     for (item, post, asset) in post_files {
         let id = text(asset, "id");
+        let file = stable(import, "attachment", &format!("{post}:{id}"));
+        if existing_files.contains(&file) { continue; }
         let Some(content) = archive.original(&id)? else {
             continue;
         };
@@ -1825,7 +1835,6 @@ pub fn apply_snapshot(
             continue;
         }
         let name = text(asset, "name").chars().take(240).collect::<String>();
-        let file = stable(import, "attachment", &format!("{post}:{id}"));
         receipt.files+=tx.execute("INSERT INTO column_files(id,board_id,item_id,post_id,owner_id,name,size,content_type,content,created_at)
             SELECT $1,$2,$3,$4,author_id,$5,$6,$7,$8,created_at FROM item_updates WHERE id=$4 ON CONFLICT(id) DO NOTHING",
             &[&file,&board.as_uuid(),item,&post,&name,&(content.len() as i64),&super::files::content_type(&content),&content])? as u32;
@@ -1839,6 +1848,8 @@ pub fn apply_snapshot(
         let Some(column) = file_column else { continue };
         for asset in array(source, "assets") {
             let id = text(asset, "id");
+            let file = stable(import, "file", &format!("{}:{id}", text(source, "id")));
+            if existing_files.contains(&file) { continue; }
             let Some(content) = archive.original(&id)? else {
                 continue;
             };
@@ -1847,8 +1858,7 @@ pub fn apply_snapshot(
             {
                 continue;
             }
-            let file = stable(import, "file", &format!("{}:{id}", text(source, "id")));
-            tx.execute(
+            receipt.files += tx.execute(
                 "INSERT INTO column_files(id,board_id,item_id,column_id,original_column_id,
                     owner_id,name,content,content_type,size,created_at)
                  VALUES($1,$2,$3,$4,$4,$5,$6,$7,'application/octet-stream',$8,clock_timestamp())
@@ -1863,8 +1873,7 @@ pub fn apply_snapshot(
                     &content,
                     &(content.len() as i64),
                 ],
-            )?;
-            receipt.files += 1;
+            )? as u32;
         }
     }
 

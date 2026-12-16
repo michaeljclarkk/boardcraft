@@ -1637,6 +1637,23 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
                 .ok_or(EditError::Transport)
         })
     }
+    fn pal_settings(
+        &self,
+        edit: boardcraft_mobile_edit_client::PalEdit,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<boardcraft_mobile_edit_client::PalSettings> {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = serde_json::to_string(&edit).map_err(|_| EditError::InvalidDraft)?;
+            session::navigation_request(
+                &s.binding,
+                "POST",
+                "/navigation/pal-settings",
+                Some(body),
+                &s.executor,
+            )
+            .await
+        })
+    }
     fn personal_settings(
         &self,
         edit: Option<boardcraft_mobile_edit_client::PersonalEdit>,

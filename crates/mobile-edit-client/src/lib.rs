@@ -111,6 +111,7 @@ pub use quick_search::{QuickSearchKind, QuickSearchPage, QuickSearchRow, quick_s
 pub use realtime::ChangeFeed;
 pub use realtime::{ChangeDecoder, ChangeEvent, ChangeKind};
 pub use settings::{
+    PalEdit, PalModel, PalPersonal, PalProvider, PalSelection, PalSettings, PalTool,
     NotificationPreferences, NotificationSettings, PROFILE_TITLE_LIMIT, PersonalEdit,
     PersonalProfile, PersonalSettings, SaveNotificationSettings, SaveProfileTitle, ThemeState,
     UserNotificationChannels, UserProfile, UserRegionalPreferences, UserSchedule, UserTimeOff,
@@ -662,6 +663,12 @@ impl EditClient {
             })),
         )?;
         Ok(state)
+    }
+
+    pub fn pal_settings(&self, edit: PalEdit) -> Result<PalSettings, EditError> {
+        let body = serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?;
+        self.gql_as("POST", "/navigation/pal-settings", Some(body))
+            .map(|(settings, _)| settings)
     }
 
     pub fn personal_settings(

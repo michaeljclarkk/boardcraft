@@ -35,7 +35,7 @@ pub(crate) struct Addresses {
     key: hmac::Key,
 }
 impl Addresses {
-    pub(super) fn address(&self, item: Uuid) -> String {
+    pub(crate) fn address(&self, item: Uuid) -> String {
         let payload = item.simple();
         let signed = hmac::sign(
             &self.key,
@@ -66,8 +66,8 @@ impl Drop for Listener {
     }
 }
 
-impl Listener {
-    pub(crate) fn start(db: &Config, hub: &mut Hub) -> Result<Option<Self>, &'static str> {
+impl Addresses {
+    pub(crate) fn configured() -> Result<Option<(SocketAddr, Self)>, &'static str> {
         let Ok(bind) = env::var("BOARDCRAFT_SMTP_BIND") else {
             return Ok(None);
         };
@@ -97,6 +97,14 @@ impl Listener {
         if key.len() < 32 {
             return Err("SMTP signing key must contain at least 32 bytes");
         }
+        Ok(Some((bind, Self { domain, key: hmac::Key::new(hmac::HMAC_SHA256, &key) })))
+    }
+}
+impl Listener {
+    pub(crate) fn start(db: &Config, hub: &mut Hub) -> Result<Option<Self>, &'static str> {
+        let Some((bind, addresses)) = Addresses::configured()? else {
+            return Ok(None);
+        };
         let certificates = CertificateDer::pem_file_iter(
             env::var("BOARDCRAFT_SMTP_CERT").map_err(|_| "missing SMTP certificate")?,
         )
@@ -125,10 +133,7 @@ impl Listener {
                 .local_addr()
                 .map_err(|_| "SMTP listener unavailable")?
         );
-        let addresses = Arc::new(Addresses {
-            domain,
-            key: hmac::Key::new(hmac::HMAC_SHA256, &key),
-        });
+        let addresses = Arc::new(addresses);
         hub.mail = Some(addresses.clone());
         let db = db.clone();
         let hub = hub.clone();
@@ -308,7 +313,7 @@ fn commands<S: Read + Write>(
     Ok(false)
 }
 
-pub(super) fn destination(
+pub(crate) fn destination(
     tx: &mut Transaction<'_>,
     item: Uuid,
 ) -> Result<(BoardId, Uuid, i64), ConversationError> {

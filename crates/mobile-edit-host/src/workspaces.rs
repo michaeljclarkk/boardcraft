@@ -24,8 +24,17 @@ pub(super) fn route(
         }
         (&Method::Post, ["", "navigation", "workspaces", workspace, "boards"]) => {
             let workspace = Uuid::parse_str(workspace).map_err(|_| 404u16)?;
-            let input = read_json(request)?;
-            let board = create_board(db, actor?, workspace, input)?;
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Draft {
+                id: Uuid,
+                workspace_id: Uuid,
+                name: String,
+                #[serde(default)]
+                position: i32,
+            }
+            let Draft { id, workspace_id, name, position } = read_json(request)?;
+            let board = create_board(db, actor?, workspace, CreateBoard { id, workspace_id, name }, position)?;
             return Ok((serde_json::to_vec(&board).map_err(|_| 500u16)?, None));
         }
         _ => return Err(404),
@@ -47,6 +56,7 @@ fn create_board(
     actor: access::Actor,
     workspace: Uuid,
     input: CreateBoard,
+    position: i32,
 ) -> Result<BoardSummary, u16> {
     let mut tx = db.transaction().map_err(unavailable)?;
     let account = actor.resolve(&mut tx)?;
@@ -74,8 +84,8 @@ fn create_board(
         tx.execute(
             "INSERT INTO board_policies
              (board_id,workspace_id,name,position,kind,creator_id,active,created_at,modified_at)
-             VALUES ($1,$2,$3,0,'main',$4,true,now(),now())",
-            &[&input.id, &workspace, &name, &account.id],
+             VALUES ($1,$2,$3,$5,'main',$4,true,now(),now())",
+            &[&input.id, &workspace, &name, &account.id, &position],
         )
         .map_err(unavailable)?;
         access::founding_owner(&mut tx,input.id,account.id).map_err(unavailable)?;

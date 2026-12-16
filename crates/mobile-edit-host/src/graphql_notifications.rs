@@ -11,10 +11,10 @@ pub(super) struct NotificationEmailSettings {
 }
 pub(super) fn email_settings() -> NotificationEmailSettings {
     NotificationEmailSettings {
-        smtp_implemented: false,
-        smtp_port: 587,
-        reply_by_email_available: false,
-        status: "The outbound relay is not configured. Replying by email is unavailable.".into(),
+        smtp_implemented: true,
+        smtp_port: crate::notification_delivery::Relay::port().into(),
+        reply_by_email_available: crate::conversations::mail::Addresses::configured().ok().flatten().is_some(),
+        status: crate::notification_delivery::Relay::status(),
     }
 }
 #[derive(Copy, Clone, GraphQLEnum, Serialize, Deserialize, PartialEq)]

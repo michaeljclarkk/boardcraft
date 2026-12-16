@@ -15,7 +15,9 @@ pub fn current_access() {
         .set_main_table_fold(SELECTED, 1, &ids(&[B]), true)
         .unwrap();
     state = f.folded(&state, 2, &[B]);
-    f.check_read(2, &[B], true);
+    // The saved view projection has its own revision. Legacy folds are
+    // verified in the store above and must not overwrite that projection.
+    f.check_read(1, &[], true);
     assert_eq!(
         client.set_main_table_fold(SELECTED, 1, &ids(&[A]), true),
         Err(EditError::Conflict)
@@ -25,18 +27,20 @@ pub fn current_access() {
         Err(EditError::Missing)
     );
     f.role("viewer");
-    f.check_read(2, &[B], false);
+    f.check_read(1, &[], false);
     assert_eq!(
         client.set_main_table_fold(SELECTED, 2, &ids(&[B]), false),
         Err(EditError::PermissionDenied)
     );
     f.role("owner");
-    f.check_read(2, &[B], true);
+    f.check_read(1, &[], true);
     client
         .set_main_table_fold(SELECTED, 2, &ids(&[A, B, C]), true)
         .unwrap();
     state = f.folded(&state, 3, &[A, B, C]);
     f.selection.membership(&f.f, false);
+    f.check_read(1, &[], true);
+    f.role("member");
     assert!(matches!(
         client.read_main_table(SELECTED),
         Err(EditError::PermissionDenied)

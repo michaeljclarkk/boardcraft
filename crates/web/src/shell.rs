@@ -211,7 +211,7 @@ impl Shell {
                 let _ = weak.update(cx, |shell: &mut Self, cx| {
                     if let Some(view) = &shell.workspace {
                         let address = browser_address();
-                        if !address.is_directory() {
+                        if !address.is_directory() || matches!(address, BrowserAddress::PersonalSettings(_)) {
                             view.update(cx, |view, cx| view.dismiss_directory(cx));
                         }
                         view.update(cx, |view, cx| match address {
@@ -392,7 +392,17 @@ impl Shell {
             session
         };
         let address = browser_address();
-        let destination = match address {
+        let background = if matches!(address, BrowserAddress::PersonalSettings(_)) {
+            settings_parent()
+                .map(|(parent, _)| {
+                    let (path, search) = parent.split_once('?').unwrap_or((&parent, ""));
+                    parse_browser_address(path, search)
+                })
+                .unwrap_or(BrowserAddress::Home)
+        } else {
+            address
+        };
+        let destination = match background {
             BrowserAddress::Board(board)
             | BrowserAddress::LinkedItem(board, _, _)
             | BrowserAddress::Unavailable(board) => Some(board),
@@ -493,7 +503,7 @@ impl Shell {
                             WorkspaceEvent::OwnershipChanged(true) => push_address(OWNERSHIP_PATH),
                             WorkspaceEvent::PersonalSettingsChanged(Some(section)) => {
                                 if !matches!(browser_address(), BrowserAddress::PersonalSettings(current) if current == section.as_str()) {
-                                    push_address(&format!("/web/settings/{section}"));
+                                    push_settings_address(section);
                                 }
                             }
                             WorkspaceEvent::ApiKeysChanged(true) => push_address(API_KEYS_PATH),
@@ -504,10 +514,14 @@ impl Shell {
                     | WorkspaceEvent::SessionsChanged(false)
                     | WorkspaceEvent::PermissionsChanged(false)
                     | WorkspaceEvent::OwnershipChanged(false)
-                    | WorkspaceEvent::PersonalSettingsChanged(None)
                     | WorkspaceEvent::ApiKeysChanged(false) => {
                         if browser_address().is_directory() {
                             push_address(shell.directory_return.as_deref().unwrap_or("/web/"));
+                        }
+                    }
+                    WorkspaceEvent::PersonalSettingsChanged(None) => {
+                        if matches!(browser_address(), BrowserAddress::PersonalSettings(_)) {
+                            close_settings_address();
                         }
                     }
                     WorkspaceEvent::ChatsOpened(id) => match id {
@@ -729,7 +743,7 @@ fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
     if let Some(section) = path.strip_prefix("/web/settings/")
         && let Some(section) = [
             "profile", "schedule", "working-status", "notifications",
-            "language-region", "password", "sessions",
+            "language-region", "sidekick", "password", "sessions",
         ]
         .into_iter()
         .find(|name| *name == section)
@@ -739,7 +753,7 @@ fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
     if path == SESSIONS_PATH {
         return BrowserAddress::Sessions;
     }
-    if path == USERS_PATH {
+    if path == USERS_PATH || path == "/web/settings/users" {
         return BrowserAddress::Users;
     }
     if path == "/web/teams" {
@@ -929,6 +943,59 @@ fn close_update_address(destination: BoardDestination, item: Uuid) {
         }
     }
     replace_address(&item_address(destination, item, ItemPanelFocus::default()));
+}
+
+// A settings visit may contain multiple section changes. Keep its origin with
+// each browser entry so Close can return there even after Back or a reload.
+fn settings_parent() -> Option<(String, i32)> {
+    let window = web_sys::window()?;
+    let history = window.history().ok()?;
+    let state = history_state(&history);
+    let entry = &state["boardcraft"];
+    if entry["path"].as_str()? != current_address(&window) {
+        return None;
+    }
+    let parent = entry["settingsParent"].as_str()?;
+    let depth = i32::try_from(entry["settingsDepth"].as_u64()?).ok()?;
+    if !parent.starts_with("/web/") || depth <= 0 || depth >= history.length().ok()? as i32 {
+        return None;
+    }
+    Some((parent.to_owned(), depth))
+}
+
+fn push_settings_address(section: &str) {
+    let path = format!("/web/settings/{section}");
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(history) = window.history() else {
+        return;
+    };
+    let (parent, depth) = if matches!(browser_address(), BrowserAddress::PersonalSettings(_)) {
+        let Some((parent, depth)) = settings_parent() else {
+            // A direct link has no parent in this tab.
+            return push_address(&path);
+        };
+        (parent, depth + 1)
+    } else {
+        (current_address(&window), 1)
+    };
+    let state = serde_json::json!({"boardcraft": {
+        "path": path, "settingsParent": parent, "settingsDepth": depth,
+    }});
+    if let Ok(state) = web_sys::js_sys::JSON::parse(&state.to_string()) {
+        let _ = history.push_state_with_url(&state, "", Some(&path));
+    }
+}
+
+fn close_settings_address() {
+    if let Some((_, depth)) = settings_parent()
+        && let Some(history) = web_sys::window().and_then(|window| window.history().ok())
+        && history.go_with_delta(-depth).is_ok()
+    {
+        return;
+    }
+    replace_address("/web/");
 }
 
 fn push_address(path: &str) {
