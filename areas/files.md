@@ -14,10 +14,12 @@ Attachments, previews, comments and chat. Files are stored once, previewed safel
 - [x] Upload and attach a file to an item
 - [x] Preview image, text, CSV and PDF
 - [~] Comment and reply on an item: core updates, inline formatting, account mentions and atomic attachments connected; full rich authoring remains
-- [~] Open a workspace chat, search and reopen a shared link. Windows/browser live delivery and Viewer read-only behavior are verified; Android chat remains unverified.
+- [~] Open a workspace chat, search and reopen a shared link. Windows/browser live delivery and Viewer read-only behavior were verified. Docker Android lists, filters and opens Review. Web-to-Android delivery and Android-to-web deletion passed. Android Chrome 113 received the link but showed a blank page on retry.
 - [x] Delete an attachment with its record
 
 ## Notes
+
+2026-12-16 — **94% retained.** Scheduled rich text editing, preview before publication and chat delivery were observed on local Review. Publication effects passed PostgreSQL checks. Windows, web and Android followed an internal PDF link to page 2. Android clipboard previews confirmed selected Markdown and CSV text. The full reaction list has focused coverage. Printing, precise PDF coordinates, richer mentions, email receipt, database and media variants and remaining mobile checks prevent completion. [Evidence and limits](../docs/workflows.md#2026-12-16--scheduled-files-pdf-destinations-and-chat-review).
 
 2026-12-16 — **93% → 94%.** Updates and replies can now be scheduled from the shared rich/desktop, rich-mobile and non-rich composer menus: Tomorrow/Monday 09:00 local presets, custom RFC3339 time, scheduled-mode submit label/status, Change time, Send now instead, draft/format/attachment/time retention on failure, and the accepted 'Your message is scheduled.' notice with a See scheduled updates route. One scheduled attachment is durably staged, preserved through edit/retry, rendered inline and published into the item's real files; lifecycle mutations now consistently bump item revisions, including failures and the legacy schedule path. Five composer tests, six scheduled-view tests, client tests, two PostgreSQL scheduled integration tests and three publisher unit tests pass. Chrome custom-time scheduling, Windows tomorrow-preset scheduling and Pixel non-rich menu scheduling were observed live, with all three rows visible together in Scheduled; temporary rows were removed. Scheduled content editing and live attachment UI verification remain open. [Evidence and limits](../docs/workflows.md#2026-12-16--scheduled-authoring-and-attachments).
 

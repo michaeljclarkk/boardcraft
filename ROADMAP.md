@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-16 — Files and conversations, scheduled files and chat review
+
+Compared Tuesday’s chat directory and conversation with Boardcraft through the integrated browser. Docker Android retained the local account and verified empty and matching workspace searches, incoming web messages, deletion and page 2 of the 30-page PDF. Web previewed a pending attachment, saved the revised post with it intact, reopened it after restart and canceled it. Windows, web and Android followed a named PDF link to page 2. Android system clipboard previews confirmed the selected Markdown and CSV words. Reviewed scheduled editing and publication, connected pre-publication attachment previews, and updated PDF navigation, the reaction catalog and desktop chat layout. Built-in Terra sessions `/root/ui` and `/root/platform` worked concurrently. **94% retained.** [Workflow checks and limits](docs/workflows.md#2026-12-16--scheduled-files-pdf-destinations-and-chat-review).
+
 ### 2026-12-16 — PDF page thumbnails
 
 Files remains **94%**. The shared PDF viewer now fits each page image and number inside its button. The integrated browser showed clipping on the installed Windows, Android and web clients. After rebuilding web and the host, the 30-page preview showed complete thumbnails and selecting the second opened page 2. The focused GPUI check passed. The native guests ran older builds. Concurrent Codex sessions were `/root/files_ui` and `/root/files_platform`. [Verification details](docs/workflows.md#2026-12-16--pdf-page-thumbnails).
