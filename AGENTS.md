@@ -23,6 +23,10 @@ Any deviation from that is the worst thing you can do here — an orchestrator, 
 5. Record what you saw in the [progress log](ROADMAP.md#progress-log) and the [workflow register](docs/workflows.md). The entry names both subagent session IDs when parallel work was used.
 6. Repeat the loop until the Owner's requested scope or completion target is met.
 
+When a workflow is verified and the remaining features raise a scope decision, ask the Owner while the session is active. Say what passed, list the specific remaining choices in plain language and ask which count toward the target. For example, “PDF page links now work on all three clients. Which of precise destination positioning, printing and multi-cell touch selection should count toward 100%?”
+
+Continue agreed work while waiting. A completed batch or a blocker in one workflow is no reason to end the session while other approved work remains. If only a scope decision remains, ask before wrapping up. Record the Owner's exclusions in the area file and workflow register so future sessions use the same completion criteria. Silence does not change scope.
+
 A handoff names **one area** from the [port map](README.md#port-map) — for example “port the automation engine”. That area includes its Rust rules, its UI and its desktop/browser/Android behaviour. Update the area's percentage only after verified work. Use [`areas/HANDOFF.md`](areas/HANDOFF.md) as the template.
 
 The approved areas are exactly the files under `areas/`. Anything outside them — a new area, feature, subsystem, harness or process — is out of scope and is a failure. Ask the owner; do not invent work.
