@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-16 — PDF page thumbnails
+
+Files remains **94%**. The shared PDF viewer now fits each page image and number inside its button. The integrated browser showed clipping on the installed Windows, Android and web clients. After rebuilding web and the host, the 30-page preview showed complete thumbnails and selecting the second opened page 2. The focused GPUI check passed. The native guests ran older builds. Concurrent Codex sessions were `/root/files_ui` and `/root/files_platform`. [Verification details](docs/workflows.md#2026-12-16--pdf-page-thumbnails).
+
 ### 2026-12-16 — Scheduled authoring and attachments
 
 The shared composer now schedules updates/replies through a visible chevron menu with Tomorrow/Monday local-09:00 presets, custom RFC3339 time, scheduled-mode labeling, Change time/Send now instead, draft/format/attachment/time retention on failure, accepted notice and See scheduled updates routing. One scheduled attachment is validated, stored, preserved through edit/retry and published into real item files; lifecycle mutations now bump item revisions once and failures/legacy paths update revisions correctly. Five composer GPUI tests, six scheduled-view tests, two client tests, two PostgreSQL scheduled integration tests and three publisher unit tests pass; workspace all-targets check passes. Live Chrome custom time, Windows tomorrow preset and Pixel plain-composer menu all created pending rows shown together in the shared Scheduled list; temporary rows were removed. The live miss of the clipped text-glyph schedule trigger was fixed with the bundled chevron icon and all clients were rebuilt/reinstalled. Files **93→94%**, UI **56→57%**, Android **47→48%**; overall remains **62%**. Built-in subagents `files-ui` and `files-platform` ran concurrently. Scheduled content editing UI and live attachment UI verification remain open. [Evidence](docs/workflows.md#2026-12-16--scheduled-authoring-and-attachments).

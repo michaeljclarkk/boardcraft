@@ -14,7 +14,7 @@ use gpui_kit::{
     base::{Selectable, TestTextExt},
     canvas,
     component::{
-        Icon,
+        Icon, Sizable,
         button::ButtonVariants,
         input::{Input, InputEvent, InputState},
         slider::{Slider, SliderEvent, SliderState, SliderValue},
@@ -5511,14 +5511,15 @@ impl FilesCell {
                             .flex_col()
                             .items_center()
                             .gap_1()
-                            .w_full()
-                            .when(touch, |thumb| thumb.w(px(80.)));
+                            .w(px(80.))
+                            .flex_shrink_0();
                         thumb = if let Some(image) = &page.thumb {
                             thumb.child(
                                 img(image.clone())
-                                    .object_fit(ObjectFit::Contain)
-                                    .max_w_full()
-                                    .max_h(px(88.)),
+                                    .w(px(80.))
+                                    .h(px(88.))
+                                    .flex_shrink_0()
+                                    .object_fit(ObjectFit::Contain),
                             )
                         } else {
                             thumb.child(
@@ -5529,10 +5530,7 @@ impl FilesCell {
                                     .items_center()
                                     .justify_center()
                                     .border_1()
-                                    .border_color(cx.theme().border)
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!("{}", page_index + 1)),
+                                    .border_color(cx.theme().border),
                             )
                         };
                         thumb = thumb.child(
@@ -5547,6 +5545,9 @@ impl FilesCell {
                         );
                         thumb_buttons.push(
                             Button::new(format!("column-file-pdf-thumb-{page_index}"))
+                                // Custom padding lets the page and caption set the button height.
+                                .with_size(px(8.))
+                                .flex_shrink_0()
                                 .selected(selected)
                                 .toggled(selected)
                                 .accessibility_label(format!(
@@ -8028,6 +8029,8 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         let bytes = Arc::new(PDF_TWO_PAGES.to_vec());
         let render = render_pdf_page(&bytes, 0, 0, "").unwrap();
+        let mut pdf = PdfPreview::new(bytes.clone(), String::new(), render);
+        pdf.insert_thumb(0, render_pdf_thumbnail(&bytes, 0, 0, "").unwrap());
         cx.update_window(window, |_, w, cx| {
             let mut read = snapshot();
             read.cells[0].value = CellValue::Files(1);
@@ -8046,11 +8049,7 @@ mod tests {
                 cell.preview = Some(Preview {
                     original: None,
                     file,
-                    state: PreviewState::Pdf(Arc::new(PdfPreview::new(
-                        bytes.clone(),
-                        String::new(),
-                        render,
-                    ))),
+                    state: PreviewState::Pdf(Arc::new(pdf)),
                 });
                 cell.loading = false;
                 cell.error = None;
@@ -8061,6 +8060,10 @@ mod tests {
             assert!(w.find("column-file-pdf-toolbar").visible());
             assert!(w.find("column-file-preview-pdf-page").visible());
             assert_eq!(w.find("column-file-pdf-page-number").label(), Some("1 / 2"));
+            let loaded = w.find("column-file-pdf-thumb-0").bounds().size;
+            let pending = w.find("column-file-pdf-thumb-1").bounds().size;
+            assert!(loaded.width >= px(80.) && loaded.height > px(88.));
+            assert!(pending.width >= px(80.) && pending.height > px(60.));
             w.click("column-file-pdf-next-page", cx);
         })
         .unwrap();

@@ -2,6 +2,14 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+## 2026-12-16 — PDF page thumbnails
+
+On Review → PDF match verification, the existing Docker Windows, Docker Android and browser builds listed three files and opened `pdf_hyperlink_example.pdf`. Windows and web found three matches for “State” and advanced to the second. Android's Pages strip and both desktop sidebars clipped the thumbnail images.
+
+The shared Files viewer now gives each thumbnail an 80 × 88 px image box with aspect-preserving scaling and a separate page number. The button fits its contents. The focused GPUI test `files_pdf_preview_shows_page_controls_and_navigates` passed with loaded and pending thumbnail bounds. In the integrated browser, the rebuilt client and matching host displayed complete thumbnails for `file-example_PDF_1MB.pdf`. Clicking thumbnail 2 changed the counter to 2 / 30 and displayed the page with the table.
+
+The updated Windows and Android layouts and side-by-side reference comparison remain unverified. The guest installations predate the current conversation features. Android chat and scheduled attachment verification remain open. Files stays at **94%**.
+
 ## 2026-12-16 — Scheduled authoring and attachments
 
 | Check | Result and limits |
@@ -635,7 +643,7 @@ The Owner requested Kanban followed by Calendar, Timeline, Gantt, Charts, Forms 
 | Focused checks | Fifteen shared GPUI checks passed for Kanban pagination, Alt-arrow/read-only writes, failed-entry identity, Add/Escape/remount/storage retry, real native touch horizontal pan/modal blocking, reachable expanded review, toolbar focus, personal previews, retained accepted reports, same-name view identity, mobile chooser footer, item-menu ownership and existing Map draft/stale-report behavior. The final nine Kanban checks passed again after entry/team styling. Client `kanban_operations_keep_view_identity_settings_and_card_revision`, HTTP `kanban_views_keep_real_groups_and_recover_accepted_lane_creation` and existing canonical Map HTTP regression passed. Formatting/whitespace and final Windows/WASM/Android builds passed. |
 | Final artifacts and ownership | Final WASM `boardcraft-web-6d440e3e85023b05_bg.wasm`, 172,216,695 bytes; signed `.private/views-kanban-20261211c.apk`, 161,419,832 bytes, installed in place retaining sign-in. All clients ran concurrently against persistent port 5085. Required icons are bundled in all shells. No new crate, dependency, UI harness, product JavaScript or WebView was added. Concurrent sessions `/root/kanban_ui` and `/root/kanban_platform`, plus owner-authorized `/root/views_rules`, all GPT-6.1 Sol high; no failed subagent calls. Parent integrated, built, tested and inspected. |
 
-Views **20 → 28%** for verified user-visible work. This is not a complete Kanban or Views parity claim. Profile-image avatars are not yet projected to these cards; team/unknown fallbacks are implemented but not exercised live. The new paint-only hovered drop-lane outline is built but its appearance during the held drag was not captured. Touch card dragging, broader pagination/permissions on live clients, full desktop shell geometry and earlier link/OS gaps remain unverified. The broader catalogue still lacks the reference app's full ordered creation list, canonical Main/presets, persisted personal selection/order/defaults and view-management commands. Calendar, Timeline, Gantt, Charts and Forms are next, one screen at a time.
+Views **20 → 28%** for verified user-visible work. This is not a complete Kanban or Views parity claim. Profile-image avatars are not yet projected to these cards; team/unknown fallbacks are implemented but not exercised live. The new paint-only hovered drop-lane outline is built but its appearance during the held drag was not captured. Touch card dragging, broader pagination/permissions on live clients, full desktop shell geometry and earlier link/OS gaps remain unverified. The broader catalogue still lacks the reference app's full ordered creation list, canonical Main/presets, persisted personal selection/order/defaults and view-management commands. Calendar, Timeline, Gantt, Charts and Forms are next.
 
 ## 2026-12-11 — Offline Map on linked demo boards
 

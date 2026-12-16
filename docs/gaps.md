@@ -255,7 +255,7 @@ Content metadata and read-only Collaborators were observed on Windows and in the
 
 ## Workflow parity
 
-- One shared source does not make unfinished operations complete. Continue one shared screen at a time, connect every platform in the same change, and keep all three running together.
+- One shared source does not make unfinished operations complete. Connect every platform in the same change, and keep all three running together.
 - Keep existing session/origin/Keystore and permission behavior in adapters; product drafts, pending guards, errors and recovery belong to the shared screen.
 
 ## Verification
