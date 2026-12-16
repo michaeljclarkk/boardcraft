@@ -13,7 +13,7 @@ External reference addresses and source identifiers in this register are anonymi
 
 ## 2026-12-16 — Accounts and access
 
-**Owner pause at 85% verified.** The following observations cover the local working tree. They do not close the expanded scope.
+**Owner pause at 85% verified.** The following observations cover the implementation checkpointed on 2026-12-17. Windows and web builds completed, the Android package was installed and all 34 focused GPUI checks passed. They do not close the expanded scope.
 
 | Workflow | Observation |
 | --- | --- |

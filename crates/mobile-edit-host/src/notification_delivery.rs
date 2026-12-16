@@ -54,8 +54,13 @@ fn deliver_one(tx: &mut Transaction<'_>, delivery: &Delivery) -> Result<(), post
         "SELECT COALESCE(p.email_enabled,false), COALESCE(p.push_enabled,true),
                 COALESCE(p.mentions,true), COALESCE(p.assignments,true),
                 COALESCE(p.replies,true), COALESCE(p.reactions,true),
-                COALESCE(p.automations,true)
+                COALESCE(p.automations,true), COALESCE(p.channels,'{}')::text,
+                COALESCE((s.working_status->>'disable_notifications_while_away')::boolean
+                    AND s.working_status->>'kind'<>'IN_OFFICE'
+                    AND (s.working_status->>'start_date' IS NULL OR (now() AT TIME ZONE s.time_zone)::date
+                    BETWEEN (s.working_status->>'start_date')::date AND (s.working_status->>'end_date')::date),false)
          FROM accounts a
+         LEFT JOIN personal_profiles s ON s.account_id=a.id
          LEFT JOIN account_notification_preferences p ON p.account_id=a.id
          WHERE a.id=$1 AND a.active",
         &[&delivery.recipient_id],
@@ -93,12 +98,13 @@ fn deliver_one(tx: &mut Transaction<'_>, delivery: &Delivery) -> Result<(), post
         return finish(tx, delivery, DeliveryState::Suppressed, "not_requested");
     }
 
-    // The reference has per-kind in-app/email channels; this build exposes the
-    // category and master switches. Owned-item updates are opt-in there and have
-    // no producer here, and reaction email is fixed off.
-    let in_app = delivery.kind != "owned_item_update";
-    let email = email_enabled && delivery.kind != "reaction";
-    let push = push_enabled;
+    let channels:serde_json::Value=serde_json::from_str(preferences.get(7)).unwrap_or_default();
+    let quiet:bool=preferences.get(8);
+    let kind=match delivery.kind.as_str(){"creation"=>"automation",kind=>kind};
+    let flag=|suffix:&str|channels[format!("{kind}_{suffix}")].as_bool().unwrap_or(kind!="owned_item_update");
+    let in_app=kind=="mention" || flag("in_app");
+    let email=email_enabled && !quiet && kind!="reaction" && flag("email");
+    let push=in_app && push_enabled && !quiet;
     let email_status = if email {
         "not_configured"
     } else {

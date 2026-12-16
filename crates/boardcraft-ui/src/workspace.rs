@@ -51,18 +51,19 @@ use gpui_kit::{
 use std::{future::Future, pin::Pin, rc::Rc};
 use uuid::Uuid;
 
+mod api_keys;
 mod board_organization;
 mod chats;
 pub(crate) mod desktop;
 pub(crate) mod directory;
-mod api_keys;
-mod sharing;
-mod workspace_editor;
 mod item_import;
 mod mobile_browse;
 mod new_board;
+mod personal;
+mod sharing;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
+mod workspace_editor;
 
 pub type WorkspaceFuture<T> = Pin<Box<dyn Future<Output = Result<T, EditError>>>>;
 
@@ -288,6 +289,18 @@ pub trait WorkspaceTransport {
     fn set_theme_preference(&self, _: &str, _: &str, _: &str) -> WorkspaceFuture<ThemeState> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn browser_notification_permission(&self) -> &'static str {
+        "unavailable"
+    }
+    fn request_browser_notification_permission(&self) -> WorkspaceFuture<String> {
+        Box::pin(async { Ok("unavailable".into()) })
+    }
+    fn personal_settings(
+        &self,
+        _: Option<boardcraft_mobile_edit_client::PersonalEdit>,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::PersonalSettings> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn personal_profile(&self) -> WorkspaceFuture<PersonalProfile> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -340,6 +353,7 @@ pub struct ItemPanelFocus {
 
 #[derive(Clone, Debug)]
 pub enum WorkspaceEvent {
+    PersonalSettingsChanged(Option<String>),
     TeamsChanged(Option<Option<Uuid>>),
     UsersChanged(bool),
     SessionsChanged(bool),
@@ -467,6 +481,7 @@ pub struct Workspace {
     settings_email: Entity<InputState>,
     settings_title: Entity<InputState>,
     settings_title_storage: Option<ProfileTitleStorage>,
+    personal_storage: Option<ProfileTitleStorage>,
     settings_generation: u64,
     settings_focus: FocusHandle,
     settings_scroll: gpui_kit::ScrollHandle,
@@ -497,7 +512,7 @@ impl Workspace {
     ) -> Self {
         let navigation = cx.new(|cx| Navigation::new(window, cx));
         let events = cx.subscribe_in(&navigation, window, |view, _, event, w, cx| match event {
-            NavigationEvent::Workspace(action) => view.edit_workspace(*action,w,cx),
+            NavigationEvent::Workspace(action) => view.edit_workspace(*action, w, cx),
             NavigationEvent::Open(board) => {
                 view.navigate((*board).map(BoardDestination::board), w, cx)
             }
@@ -535,6 +550,7 @@ impl Workspace {
                 && view.settings.section == SettingsSection::Notifications
             {
                 view.settings.draft.email = view.settings_email.read(cx).value().to_string();
+                view.retain_channels(cx);
                 cx.notify();
             }
         });
@@ -543,7 +559,7 @@ impl Workspace {
             &settings_title_input,
             window,
             |view, input, event, w, cx| {
-                if view.desktop.settings_open
+                if view.settings_visible()
                     && view.settings.section == SettingsSection::Profile
                     && let Some(event) = profile_title_input_event(&input, event, cx)
                 {
@@ -693,6 +709,7 @@ impl Workspace {
             settings_email: settings_email_input,
             settings_title: settings_title_input,
             settings_title_storage: None,
+            personal_storage: None,
             settings_generation: 0,
             settings_focus: cx.focus_handle(),
             settings_scroll: gpui_kit::ScrollHandle::new(),
@@ -2024,6 +2041,7 @@ impl Workspace {
         if self.settings_visible() {
             self.load_my_teams(cx);
         }
+        self.settings.personal.permission = self.services.browser_notification_permission().into();
         self.settings_generation += 1;
         let generation = self.settings_generation;
         let services = self.services.clone();
@@ -2042,7 +2060,7 @@ impl Workspace {
                 None
             };
             let profile = services.personal_profile().await;
-            let notifications = services.notification_settings().await;
+            let notifications = services.personal_settings(None).await;
             _ = view.update_in(cx, |view, window, cx| {
                 if view.settings_generation != generation {
                     return;
@@ -2074,9 +2092,7 @@ impl Workspace {
                 }
                 match notifications {
                     Ok(accepted) => {
-                        if mobile || !view.settings.notifications_dirty() {
-                            view.accept_notification_settings(accepted, window, cx);
-                        }
+                        view.accept_personal(accepted, false, window, cx);
                     }
                     Err(error) => {
                         if matches!(error, EditError::SessionRejected) {
@@ -2169,13 +2185,13 @@ impl Workspace {
         let Some(accepted) = self.settings.accepted.clone() else {
             return;
         };
-        let edit = self.settings.draft.save(&accepted);
+        let edit = self.channels_edit(&accepted);
         self.settings.saving = true;
         self.settings.notifications_message.clear();
         let generation = self.settings_generation;
         let services = self.services.clone();
         cx.spawn(async move |view, cx| {
-            let result = services.save_notification_settings(edit).await;
+            let result = services.personal_settings(Some(edit)).await;
             _ = view.update_in(cx, |view, window, cx| {
                 if view.settings_generation != generation {
                     return;
@@ -2183,7 +2199,7 @@ impl Workspace {
                 view.settings.saving = false;
                 match result {
                     Ok(accepted) => {
-                        view.accept_notification_settings(accepted, window, cx);
+                        view.accept_personal(accepted,true,window,cx);
                         view.settings.notifications_message = "Preferences saved".into();
                     }
                     Err(error) => {
@@ -2219,7 +2235,7 @@ impl Workspace {
         let generation = self.settings_generation;
         let services = self.services.clone();
         cx.spawn(async move |view, cx| {
-            let result = services.notification_settings().await;
+            let result = services.personal_settings(None).await;
             _ = view.update_in(cx, |view, window, cx| {
                 if view.settings_generation != generation {
                     return;
@@ -2227,10 +2243,8 @@ impl Workspace {
                 view.settings.notifications_loading = false;
                 match result {
                     Ok(accepted) => {
-                        if discard || !view.settings.notifications_dirty() {
-                            view.accept_notification_settings(accepted, window, cx);
-                            view.settings.notifications_message.clear();
-                        }
+                        view.accept_personal(accepted, discard, window, cx);
+                        view.settings.notifications_message.clear();
                     }
                     Err(error) => {
                         if matches!(error, EditError::SessionRejected) {
@@ -2386,6 +2400,12 @@ impl Workspace {
         }
         match event {
             SettingsEvent::Back => self.settings_back(window, cx),
+            SettingsEvent::Personal(command) => self.personal_event(command.clone(), window, cx),
+            SettingsEvent::OpenSchedule => self.settings.section = SettingsSection::Schedule,
+            SettingsEvent::OpenWorkingStatus => {
+                self.settings.section = SettingsSection::WorkingStatus
+            }
+            SettingsEvent::OpenSessions => self.settings.section = SettingsSection::Sessions,
             SettingsEvent::Team(id) => self.open_teams(Some(*id), window, cx),
             SettingsEvent::RetryTeams => self.load_my_teams(cx),
             SettingsEvent::Teams => self.open_teams(None, window, cx),
@@ -2467,10 +2487,32 @@ impl Workspace {
             }
             SettingsEvent::Draft(draft) => {
                 self.settings.draft = draft.clone();
+                self.retain_channels(cx);
                 cx.notify();
             }
             SettingsEvent::SelectTheme(preference) => self.select_theme(preference.clone(), cx),
             SettingsEvent::Unavailable => self.unavailable_destination(window, cx),
+        }
+        if matches!(
+            event,
+            SettingsEvent::OpenProfile
+                | SettingsEvent::OpenSchedule
+                | SettingsEvent::OpenWorkingStatus
+                | SettingsEvent::OpenSessions
+                | SettingsEvent::OpenNotifications
+                | SettingsEvent::OpenLanguage
+                | SettingsEvent::OpenPassword
+        ) {
+            self.settings_scroll.set_offset(Default::default());
+            self.auxiliary_scroll.set_offset(Default::default());
+            self.settings.personal.link.clear();
+            self.settings.personal.manual_link = None;
+            if self.desktop.settings_open {
+                cx.emit(WorkspaceEvent::PersonalSettingsChanged(
+                    self.settings.section.path().map(str::to_owned),
+                ));
+            }
+            cx.notify();
         }
     }
 
@@ -2489,14 +2531,36 @@ impl Workspace {
             return;
         };
         let services = self.services.clone();
+        let saving = matches!(request, ProfileTitleRequest::Save(_));
+        let edit = match request {
+            ProfileTitleRequest::Save(input) => {
+                let Some(user) = self.settings.personal.user.as_ref() else {
+                    self.settings.finish_profile_title_save(Err(
+                        "Reload your profile before saving.".into(),
+                    ));
+                    return;
+                };
+                let mut profile = user.profile.clone();
+                profile.title =
+                    (!input.title.trim().is_empty()).then(|| input.title.trim().to_owned());
+                Some(boardcraft_mobile_edit_client::PersonalEdit::Profile {
+                    name: user.name.clone(),
+                    email: user.email.clone(),
+                    profile,
+                    expected_revision: input.expected_revision as i32,
+                })
+            }
+            ProfileTitleRequest::Review => None,
+        };
+        self.settings.saving = true;
         cx.spawn(async move |view, cx| {
-            let (saving, result) = match request {
-                ProfileTitleRequest::Save(input) => {
-                    (true, services.save_profile_title(input).await)
-                }
-                ProfileTitleRequest::Review => (false, services.personal_profile().await),
-            };
-            _ = view.update(cx, |view, cx| {
+            let result = services.personal_settings(edit).await;
+            _ = view.update_in(cx, |view, w, cx| {
+                view.settings.saving = false;
+                let result = result.and_then(|user| {
+                    view.accept_personal(user, false, w, cx);
+                    view.settings.profile.clone().ok_or(EditError::InvalidDraft)
+                });
                 if matches!(&result, Err(EditError::SessionRejected)) {
                     cx.emit(WorkspaceEvent::SessionRejected);
                 }
@@ -2519,9 +2583,6 @@ impl Workspace {
     }
 
     fn load_profile_title_draft(&mut self, cx: &mut Context<Self>) {
-        if self.presentation.is_touch() {
-            return;
-        }
         let Some(profile) = &self.settings.profile else {
             return;
         };
@@ -2610,6 +2671,27 @@ impl Workspace {
     /// Leaving App Settings. A subpage returns to the main page, Notifications
     /// asks about unsaved edits first, and the main page returns to Home.
     fn settings_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.personal.date_dialog {
+            self.personal_event(
+                crate::settings::personal::PersonalEvent::CloseDates,
+                window,
+                cx,
+            );
+            return;
+        }
+        if self.settings.section == SettingsSection::Schedule
+            && matches!(
+                self.settings.personal.retained.pending,
+                Some(boardcraft_mobile_edit_client::PersonalEdit::AddTimeOff { .. })
+            )
+        {
+            self.personal_event(
+                crate::settings::personal::PersonalEvent::Discard,
+                window,
+                cx,
+            );
+            return;
+        }
         if self.desktop.settings_open {
             if self.settings.saving {
                 return;
@@ -2671,6 +2753,7 @@ impl Workspace {
                                     _ = discard.update(cx, |view, cx| {
                                         if let Some(accepted) = view.settings.accepted.clone() {
                                             view.accept_notification_settings(accepted, window, cx);
+                                            view.discard_channels(cx);
                                         }
                                         view.close_settings(window, cx);
                                     });
@@ -2782,10 +2865,10 @@ impl Workspace {
             if self.settings_visible() || self.settings.profile.is_some() {
                 let services = self.services.clone();
                 cx.spawn(async move |view, cx| {
-                    let profile = services.personal_profile().await;
-                    _ = view.update(cx, |view, cx| match profile {
-                        Ok(profile) => {
-                            view.settings.accept_profile(profile);
+                    let profile = services.personal_settings(None).await;
+                    _ = view.update_in(cx, |view, w, cx| match profile {
+                        Ok(user) => {
+                            view.accept_personal(user, false, w, cx);
                             view.settings.profile_message.clear();
                             cx.notify();
                         }
@@ -2819,15 +2902,15 @@ impl Workspace {
 
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(keys) = self.api_keys.clone() {
-            keys.update(cx, |keys,cx| keys.back(cx));
+            keys.update(cx, |keys, cx| keys.back(cx));
             return true;
         }
-        if let Some(editor)=self.workspace_editor.clone(){
-            editor.update(cx,|s,cx|s.dismiss(cx));
+        if let Some(editor) = self.workspace_editor.clone() {
+            editor.update(cx, |s, cx| s.dismiss(cx));
             return true;
         }
         if let Some(sharing) = self.sharing.clone() {
-            sharing.update(cx, |s,cx| s.back(cx));
+            sharing.update(cx, |s, cx| s.back(cx));
             return true;
         }
         if let Some(directory) = self.directory.clone() {
@@ -3744,8 +3827,8 @@ impl Render for Workspace {
                         self.services.server_label(),
                         self.settings_email.clone(),
                         self.auxiliary_scroll.clone(),
-                        self.session.user_presentation(),
                     )
+                    .profile_title_input(self.settings_title.clone())
                     .on_event(move |event, window, cx| {
                         _ = weak.update(cx, |view, cx| view.settings_event(event, window, cx));
                     }),
@@ -4112,9 +4195,21 @@ impl Render for Workspace {
                     .clone()
                     .map(|directory| gpui_kit::deferred(directory).with_priority(5)),
             )
-            .children(self.api_keys.clone().map(|v|gpui_kit::deferred(v).with_priority(5)))
-            .children(self.workspace_editor.clone().map(|v|gpui_kit::deferred(v).with_priority(6)))
-            .children(self.sharing.clone().map(|v|gpui_kit::deferred(v).with_priority(5)))
+            .children(
+                self.api_keys
+                    .clone()
+                    .map(|v| gpui_kit::deferred(v).with_priority(5)),
+            )
+            .children(
+                self.workspace_editor
+                    .clone()
+                    .map(|v| gpui_kit::deferred(v).with_priority(6)),
+            )
+            .children(
+                self.sharing
+                    .clone()
+                    .map(|v| gpui_kit::deferred(v).with_priority(5)),
+            )
             .children(tab_bar)
             .children(native_catalogue)
             .children(

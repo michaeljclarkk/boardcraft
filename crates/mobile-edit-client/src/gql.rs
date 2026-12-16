@@ -359,6 +359,21 @@ fn build(
                     .ok_or(EditError::InvalidDraft)?,
             })),
         ),
+        ("GET", ["navigation", "personal-settings"]) => call("currentUser", "query", &[], &[], None),
+        ("PUT", ["navigation", "personal-settings"]) => {
+            let edit = body.and_then(Value::as_object).filter(|v|v.len()==1).ok_or(EditError::InvalidDraft)?;
+            let (section,input)=edit.iter().next().ok_or(EditError::InvalidDraft)?;
+            let (field,ty) = match section.as_str() {
+                "profile" => ("saveUserProfile","SaveUserProfileInput!"),
+                "regional" => ("saveUserRegionalPreferences","SaveUserRegionalPreferencesInput!"),
+                "addTimeOff" => ("addUserTimeOff","AddUserTimeOffInput!"),
+                "removeTimeOff" => ("removeUserTimeOff","RemoveUserTimeOffInput!"),
+                "workingStatus" => ("saveUserWorkingStatus","SaveUserWorkingStatusInput!"),
+                "channels" => ("saveUserNotificationChannels","SaveUserNotificationChannelsInput!"),
+                _ => return Err(EditError::InvalidDraft),
+            };
+            call(field,"mutation",&[("input",ty)],&[],Some(json!({"input":input})))
+        }
         ("GET", ["navigation", "profile"]) => call("personalProfile", "query", &[], &[], None),
         ("PUT", ["navigation", "profile", "title"]) => call(
             "saveProfileTitle",
@@ -1420,7 +1435,32 @@ fn call(
     })
 }
 
+fn personal_field(field: &str) -> bool {
+    matches!(
+        field,
+        "currentUser"
+            | "saveUserProfile"
+            | "saveUserRegionalPreferences"
+            | "addUserTimeOff"
+            | "removeUserTimeOff"
+            | "saveUserWorkingStatus"
+            | "saveUserNotificationChannels"
+    )
+}
+
 fn selection_for(field: &str) -> Option<&'static str> {
+    if personal_field(field) {
+        return Some(concat!(
+            "{id name email revision effectiveWorkingStatus timeZones currentYear emailStatus ",
+            "profile{title phone mobilePhone location birthday workAnniversary avatarDataUrl} ",
+            "regionalPreferences{language timeZone dateFormat timeFormat weekStart} ",
+            "schedule{timeOff{id startDate endDate days removed}} ",
+            "workingStatus{kind startDate endDate disableNotificationsWhileAway disableOnlineIndication} ",
+            "notificationPreferences{pushEnabled emailEnabled mentions assignments replies reactions automations} ",
+            "notificationChannels{mentionInApp mentionEmail assignmentInApp assignmentEmail replyInApp replyEmail ",
+            "reactionInApp reactionEmail automationInApp automationEmail ownedItemUpdateInApp ownedItemUpdateEmail}}"
+        ));
+    }
     const ITEM: &str = "{id title revision groupId parentItemId updateCount}";
     const SNAPSHOT: &str = "{board{id workspaceId name position revision state} groups{id boardId revision state collapsed name position color itemCount subitemCount subitemCounts{itemId count}} items{id boardId name groupId revision parentItemId updateCount}}";
     const NAVIGATION: &str = "{me{id name role canAssign canMention canEditBoard profileLabel avatarDataUrl} people{id name role canAssign canMention canEditBoard profileLabel avatarDataUrl} workspaces{id name position revision state isClosed folders memberIds createdBy} boards{id workspaceId name position revision state folder accessType isTemplate favorite subscriberIds} recentWorkspaceIds favoriteBoardIds}";
@@ -1886,12 +1926,26 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
     if let Some(errors) = response.get("errors").and_then(Value::as_array)
         && let Some(error) = errors.first()
     {
+        if personal_field(call.field) {
+            match error["extensions"]["code"].as_str() {
+                Some("CONFLICT") => return Err(EditError::Conflict),
+                Some("ACCESS") => return Err(EditError::PermissionDenied),
+                Some("UNAUTHENTICATED") => return Err(EditError::SessionRejected),
+                _ => {}
+            }
+        }
         return Err(error_for(error));
     }
     let payload = response
         .get("data")
         .and_then(|data| data.get(call.field))
         .ok_or(EditError::Transport)?;
+    if personal_field(call.field) {
+        // This contract uses the typed camelCase wire fields directly.
+        return T::deserialize(payload)
+            .map(|settings| (settings, Meta::default()))
+            .map_err(|_| EditError::Transport);
+    }
     if matches!(
         call.field,
         "globalSearch"
@@ -2390,6 +2444,90 @@ impl Query {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn personal_settings_use_typed_revision_checked_graphql_inputs() {
+        use crate::{PersonalEdit::*, PersonalSettings};
+        let path = "/navigation/personal-settings";
+        let read = translate("GET", path, None).unwrap();
+        assert_eq!(read.field, "currentUser");
+        let accepted = PersonalSettings {
+            name: "Alex".into(),
+            revision: 7,
+            current_year: 2026,
+            time_zones: vec!["Australia/Brisbane".into()],
+            effective_working_status: "IN_OFFICE".into(),
+            ..Default::default()
+        };
+        let response = json!({"data":{"currentUser":accepted}});
+        assert_eq!(
+            decode::<PersonalSettings>(&read, &response).unwrap().0,
+            accepted
+        );
+        let id = Uuid::from_u128(100);
+        let edits = [
+            (
+                "saveUserProfile",
+                Profile {
+                    expected_revision: 7,
+                    name: "Alex".into(),
+                    email: None,
+                    profile: Default::default(),
+                },
+            ),
+            (
+                "saveUserRegionalPreferences",
+                Regional {
+                    expected_revision: 7,
+                    regional_preferences: Default::default(),
+                },
+            ),
+            (
+                "addUserTimeOff",
+                AddTimeOff {
+                    expected_revision: 7,
+                    id,
+                    start_date: "2026-12-16".into(),
+                    end_date: "2026-12-17".into(),
+                },
+            ),
+            (
+                "removeUserTimeOff",
+                RemoveTimeOff {
+                    expected_revision: 7,
+                    id,
+                },
+            ),
+            (
+                "saveUserWorkingStatus",
+                WorkingStatus {
+                    expected_revision: 7,
+                    working_status: Default::default(),
+                },
+            ),
+            (
+                "saveUserNotificationChannels",
+                Channels {
+                    expected_revision: 7,
+                    email: None,
+                    notification_preferences: Default::default(),
+                    notification_channels: Default::default(),
+                },
+            ),
+        ];
+        for (field, edit) in edits {
+            let call = translate("PUT", path, Some(&json!(edit))).unwrap();
+            assert_eq!(call.field, field);
+            assert_eq!(call.variables["input"]["expectedRevision"], 7);
+            assert!(call.document.contains("Input!"));
+            assert!(call.document.contains("ownedItemUpdateInApp"));
+            let stale = json!({"errors":[{"extensions":{"code":"CONFLICT"}}]});
+            assert_eq!(
+                decode::<PersonalSettings>(&call, &stale).unwrap_err(),
+                crate::EditError::Conflict
+            );
+        }
+    }
+
     #[test]
     fn account_directory_retains_action_and_response_names() {
         use crate::teams::{DirectoryAction, DirectoryPage, DirectoryQuery, DirectoryRequest};

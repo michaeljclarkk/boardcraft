@@ -264,6 +264,7 @@ impl BoardView {
                     | WorkspaceEvent::TeamsChanged(_)
                     | WorkspaceEvent::UsersChanged(_)
                     | WorkspaceEvent::ApiKeysChanged(_)
+                    | WorkspaceEvent::PersonalSettingsChanged(_)
                     | WorkspaceEvent::PermissionsChanged(_)
                     | WorkspaceEvent::OwnershipChanged(_)
                     | WorkspaceEvent::SessionsChanged(_)

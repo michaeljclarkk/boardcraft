@@ -253,7 +253,7 @@ impl Workspace {
         self.desktop.settings_open || matches!(self.page, Page::AppSettings)
     }
 
-    fn open_desktop_settings(
+    pub(super) fn open_desktop_settings(
         &mut self,
         section: SettingsSection,
         window: &mut Window,
@@ -263,6 +263,9 @@ impl Workspace {
         self.desktop.theme_menu_open = false;
         self.desktop.settings_open = true;
         self.settings.section = section;
+        cx.emit(WorkspaceEvent::PersonalSettingsChanged(
+            section.path().map(str::to_owned),
+        ));
         self.settings.page = NotificationsPage::Root;
         self.settings_scroll.set_offset(Default::default());
         self.settings_focus.focus(window, cx);
@@ -275,6 +278,7 @@ impl Workspace {
         self.settings.section = SettingsSection::Main;
         if self.desktop.settings_open {
             self.desktop.settings_open = false;
+            cx.emit(WorkspaceEvent::PersonalSettingsChanged(None));
             self.desktop.account_focus.focus(window, cx);
         }
         cx.notify();
@@ -289,7 +293,6 @@ impl Workspace {
             String::new(),
             self.settings_email.clone(),
             self.settings_scroll.clone(),
-            self.session.user_presentation(),
         )
         .desktop(self.settings_focus.clone())
         .profile_title_input(self.settings_title.clone())

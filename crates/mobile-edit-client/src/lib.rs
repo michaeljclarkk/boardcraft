@@ -111,8 +111,10 @@ pub use quick_search::{QuickSearchKind, QuickSearchPage, QuickSearchRow, quick_s
 pub use realtime::ChangeFeed;
 pub use realtime::{ChangeDecoder, ChangeEvent, ChangeKind};
 pub use settings::{
-    NotificationSettings, PROFILE_TITLE_LIMIT, PersonalProfile, SaveNotificationSettings,
-    SaveProfileTitle, ThemeState, profile_title_value,
+    NotificationPreferences, NotificationSettings, PROFILE_TITLE_LIMIT, PersonalEdit,
+    PersonalProfile, PersonalSettings, SaveNotificationSettings, SaveProfileTitle, ThemeState,
+    UserNotificationChannels, UserProfile, UserRegionalPreferences, UserSchedule, UserTimeOff,
+    UserWorkingStatus, profile_title_value,
 };
 pub use status::{
     SaveStatusDefaults, SavedStatusLabel, StatusCell, StatusChoice, StatusDefaultLabel,
@@ -660,6 +662,19 @@ impl EditClient {
             })),
         )?;
         Ok(state)
+    }
+
+    pub fn personal_settings(
+        &self,
+        edit: Option<PersonalEdit>,
+    ) -> Result<PersonalSettings, EditError> {
+        let body = edit
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|_| EditError::InvalidDraft)?;
+        let method = if body.is_some() { "PUT" } else { "GET" };
+        self.gql_as(method, "/navigation/personal-settings", body)
+            .map(|(settings, _)| settings)
     }
 
     /// The reader's own profile.

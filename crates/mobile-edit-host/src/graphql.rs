@@ -42,6 +42,10 @@ use graphql_types::*;
 pub(crate) mod accounts;
 #[path = "graphql_teams.rs"]
 mod graphql_teams;
+#[path = "graphql_notifications.rs"]
+mod notices;
+#[path="graphql_personal.rs"]
+mod personal;
 
 #[derive(Clone, Debug, serde::Deserialize, juniper::GraphQLObject)]
 struct GqlConversationReaction {
@@ -1615,6 +1619,15 @@ impl Query {
         )?)
     }
 
+    fn current_user(context:&GraphqlContext)->FieldResult<personal::TuesdayUser>{personal::personal(context,None)}
+    fn current_notification_user(context:&GraphqlContext)->FieldResult<personal::TuesdayUser>{personal::personal(context,None)}
+    fn notification_deliveries(context:&GraphqlContext,state:Option<notices::NotificationDeliveryState>,item_id:Option<Uuid>,#[graphql(default=false)] failed_only:bool,#[graphql(default=0)] offset:i32)->FieldResult<notices::NotificationDeliveryPage>{
+        notices::read(context,state,item_id,failed_only,offset,None)
+    }
+    fn notification_email_settings(context:&GraphqlContext)->FieldResult<notices::NotificationEmailSettings>{
+        if context.mode==Mode::Scoped{return Err(status_error(403u16.into()))}
+        Ok(notices::email_settings())
+    }
     fn notification_inbox(
         context: &GraphqlContext,
         unread_only: Option<bool>,
@@ -3173,6 +3186,16 @@ impl Mutation {
         )?)
     }
 
+    fn save_user_profile(context:&GraphqlContext,input:personal::SaveUserProfileInput)->FieldResult<personal::TuesdayUser>{personal::personal(context,Some(personal::Edit::Profile(input)))}
+    fn save_user_regional_preferences(context:&GraphqlContext,input:personal::SaveUserRegionalPreferencesInput)->FieldResult<personal::TuesdayUser>{personal::personal(context,Some(personal::Edit::Regional(input)))}
+    fn save_user_working_status(context:&GraphqlContext,input:personal::SaveUserWorkingStatusInput)->FieldResult<personal::TuesdayUser>{personal::personal(context,Some(personal::Edit::Status(input)))}
+    fn add_user_time_off(context:&GraphqlContext,input:personal::AddUserTimeOffInput)->FieldResult<personal::TuesdayUser>{personal::personal(context,Some(personal::Edit::Add(input)))}
+    fn remove_user_time_off(context:&GraphqlContext,input:personal::RemoveUserTimeOffInput)->FieldResult<personal::TuesdayUser>{personal::personal(context,Some(personal::Edit::Remove(input)))}
+    fn save_user_notification_channels(context:&GraphqlContext,input:personal::SaveUserNotificationChannelsInput)->FieldResult<personal::TuesdayUser>{personal::personal(context,Some(personal::Edit::Channels(input)))}
+    fn save_notification_preferences(context:&GraphqlContext,input:personal::SaveNotificationPreferencesInput)->FieldResult<personal::TuesdayUser>{personal::personal(context,Some(personal::Edit::Preferences(input)))}
+    fn retry_notification(context:&GraphqlContext,id:Uuid)->FieldResult<notices::NotificationDelivery>{
+        notices::read(context,None,None,false,0,Some(id))?.deliveries.pop().ok_or_else(||status_error(404u16.into()))
+    }
     fn mark_notification_read(
         context: &GraphqlContext,
         id: Uuid,

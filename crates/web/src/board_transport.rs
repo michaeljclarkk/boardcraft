@@ -1202,6 +1202,26 @@ impl BoardTransport for BrowserSessionTransport {
     }
 }
 
+fn notification_api() -> Option<(web_sys::js_sys::Function, &'static str)> {
+    use web_sys::js_sys::{Function, Reflect};
+    let window = web_sys::window()?;
+    if !window.is_secure_context() {
+        return None;
+    }
+    let api = Reflect::get(window.as_ref(), &"Notification".into())
+        .ok()?
+        .dyn_into::<Function>()
+        .ok()?;
+    let permission = Reflect::get(&api, &"permission".into()).ok()?.as_string()?;
+    let state = match permission.as_str() {
+        "granted" => "granted",
+        "denied" => "denied",
+        "default" => "default",
+        _ => return None,
+    };
+    Some((api, state))
+}
+
 impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     fn list_boards(&self) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<BoardRecord>> {
         let s = self.clone();
@@ -1582,6 +1602,58 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
                 "PUT",
                 "/navigation/theme",
                 Some(body),
+                &s.executor,
+            )
+            .await
+        })
+    }
+    fn browser_notification_permission(&self) -> &'static str {
+        notification_api().map_or("unavailable", |(_, state)| state)
+    }
+    fn request_browser_notification_permission(
+        &self,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<String> {
+        use web_sys::js_sys::{Function, Promise, Reflect};
+        let Some((api, state)) = notification_api() else {
+            return Box::pin(async { Ok("unavailable".into()) });
+        };
+        if state != "default" {
+            return Box::pin(async move { Ok(state.into()) });
+        }
+        // Start the browser prompt during the click while user activation is live.
+        let prompt = Reflect::get(&api, &"requestPermission".into())
+            .and_then(|method| method.dyn_into::<Function>())
+            .and_then(|method| method.call0(&api))
+            .and_then(|value| value.dyn_into::<Promise>())
+            .map(wasm_bindgen_futures::JsFuture::from);
+        Box::pin(async move {
+            let answer = prompt
+                .map_err(|_| EditError::Transport)?
+                .await
+                .map_err(|_| EditError::Transport)?;
+            answer
+                .as_string()
+                .filter(|state| matches!(state.as_str(), "granted" | "denied" | "default"))
+                .ok_or(EditError::Transport)
+        })
+    }
+    fn personal_settings(
+        &self,
+        edit: Option<boardcraft_mobile_edit_client::PersonalEdit>,
+    ) -> boardcraft_ui::workspace::WorkspaceFuture<boardcraft_mobile_edit_client::PersonalSettings> {
+        let s = self.clone();
+        Box::pin(async move {
+            let body = edit
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|_| EditError::InvalidDraft)?;
+            let method = if body.is_some() { "PUT" } else { "GET" };
+            session::navigation_request(
+                &s.binding,
+                method,
+                "/navigation/personal-settings",
+                body,
                 &s.executor,
             )
             .await

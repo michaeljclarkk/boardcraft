@@ -714,46 +714,68 @@ impl WorkspaceTransport for AuxiliaryServices {
         })
     }
 
-    fn notification_settings(
+    fn personal_settings(
         &self,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::NotificationSettings> {
-        Box::pin(async {
-            Ok(boardcraft_mobile_edit_client::NotificationSettings {
-                revision: 0,
-                email: Some("owner@example.test".into()),
-                delivery_status: "Notification delivery is not configured in this build.".into(),
-                ..Default::default()
-            })
-        })
-    }
-
-    fn save_notification_settings(
-        &self,
-        edit: boardcraft_mobile_edit_client::SaveNotificationSettings,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::NotificationSettings> {
+        edit: Option<boardcraft_mobile_edit_client::PersonalEdit>,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::PersonalSettings> {
+        use boardcraft_mobile_edit_client::{PersonalEdit as Edit, PersonalSettings};
         let state = self.state.clone();
         Box::pin(async move {
-            let conflicts = state.conflicts.get();
-            if conflicts > 0 {
-                state.conflicts.set(conflicts - 1);
-                return Err(EditError::Conflict);
+            let mut user = PersonalSettings {
+                id: "0b3d8b5e-8f5f-4b6c-9c0f-2f1b7a6d4c11".into(),
+                name: "The Owner".into(),
+                email: Some("owner@example.test".into()),
+                current_year: 2026,
+                email_status: "Notification delivery is not configured in this build.".into(),
+                ..Default::default()
+            };
+            if let Some(edit) = edit {
+                match edit {
+                    Edit::WorkingStatus {
+                        expected_revision,
+                        working_status,
+                    } => {
+                        user.revision = expected_revision + 1;
+                        user.working_status = working_status;
+                    }
+                    Edit::Channels {
+                        expected_revision,
+                        email,
+                        notification_preferences,
+                        notification_channels,
+                    } => {
+                        let conflicts = state.conflicts.get();
+                        if conflicts > 0 {
+                            state.conflicts.set(conflicts - 1);
+                            return Err(EditError::Conflict);
+                        }
+                        user.revision = expected_revision + 1;
+                        user.email = email;
+                        user.notification_preferences = notification_preferences;
+                        user.notification_channels = notification_channels;
+                    }
+                    Edit::Profile {
+                        expected_revision,
+                        name,
+                        email,
+                        profile,
+                    } => {
+                        if state.conflicts.get() > 0 {
+                            state.conflicts.set(state.conflicts.get() - 1);
+                            return Err(EditError::Conflict);
+                        }
+                        user.revision = expected_revision + 1;
+                        user.name = name;
+                        user.email = email;
+                        user.profile = profile;
+                    }
+                    other => panic!("Unexpected personal edit {other:?}"),
+                }
             }
-            Ok(boardcraft_mobile_edit_client::NotificationSettings {
-                revision: edit.expected_revision + 1,
-                email: edit.email,
-                push_enabled: edit.push_enabled,
-                email_enabled: edit.email_enabled,
-                mentions: edit.mentions,
-                assignments: edit.assignments,
-                replies: edit.replies,
-                reactions: edit.reactions,
-                automations: edit.automations,
-                delivery_status: "Notification delivery is not configured in this build.".into(),
-            })
+            Ok(user)
         })
     }
 }
-
 pub(super) struct Visit {
     pub(super) workspace: Entity<Workspace>,
     rejected: usize,
@@ -1288,6 +1310,12 @@ fn home_profile_opens_app_settings_and_its_real_pages(cx: &mut TestAppContext) {
                 .try_find("mobile-notification-push-enabled")
                 .is_some()
         );
+        window.scroll(
+            "mobile-notification-settings-scroll",
+            ScrollDelta::Pixels(point(px(0.), px(-1_000_000.))),
+            cx,
+        );
+        window.render_frame(cx);
         window.click("mobile-notification-settings-save", cx);
     })
     .unwrap();
@@ -1320,6 +1348,115 @@ fn home_profile_opens_app_settings_and_its_real_pages(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.read(|cx| {
         assert!(matches!(workspace.read(cx).page, Page::Home));
+    });
+}
+
+#[gpui_kit::test]
+fn personal_mobile_profile_commits_the_selected_name_on_enter(cx: &mut TestAppContext) {
+    let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default())));
+    let (window, visit) = visit_open_sized(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Mobile,
+        None,
+        services,
+        1600.,
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("mobile-home-profile", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("mobile-app-view-profile", cx);
+        w.render_frame(cx);
+        w.click("profile-edit-Name", cx);
+        w.render_frame(cx);
+        w.input("New display name", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let settings = &workspace.read(cx).settings;
+        let user = settings.personal.user.as_ref().unwrap();
+        assert_eq!(user.revision, 1);
+        assert_eq!(user.name, "New display name");
+        assert_eq!(user.email.as_deref(), Some("owner@example.test"));
+        assert!(settings.personal.retained.fields.is_empty());
+        assert_eq!(settings.profile.as_ref().unwrap().name, user.name);
+    });
+}
+
+#[gpui_kit::test]
+fn personal_field_conflicts_and_escape_preserve_other_drafts(cx: &mut TestAppContext) {
+    use crate::settings::personal::Field;
+    let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState {
+        conflicts: Cell::new(2),
+        ..Default::default()
+    })));
+    let (window, visit) = visit_open_sized(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        UiPresentation::Mobile,
+        None,
+        services,
+        2000.,
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("mobile-home-profile", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("mobile-app-view-profile", cx);
+    })
+    .unwrap();
+    for (id, value) in [
+        ("profile-edit-Name", "Draft name"),
+        ("profile-edit-Phone", "555 0100"),
+    ] {
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click(id, cx);
+            w.render_frame(cx);
+            w.input(value, cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("profile-edit-Name", cx);
+        w.render_frame(cx);
+        w.input("Cancelled", cx);
+        w.press("escape", cx);
+        w.render_frame(cx);
+        let p = &workspace.read(cx).settings.personal;
+        assert_eq!(p.retained.fields[&Field::Name].value, "Draft name");
+        assert_eq!(p.retained.fields[&Field::Phone].value, "555 0100");
+        w.click("personal-review-Name", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("personal-keep-Name", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let p = &workspace.read(cx).settings.personal;
+        assert_eq!(p.user.as_ref().unwrap().name, "Draft name");
+        assert!(!p.retained.fields.contains_key(&Field::Name));
+        assert_eq!(p.retained.fields[&Field::Phone].revision, 0);
     });
 }
 
@@ -1630,7 +1767,7 @@ fn desktop_profile_retains_the_board_and_conflicted_notification_draft(cx: &mut 
         assert!(window.try_find("mobile-app-settings").is_none());
         window.click("desktop-profile-notifications", cx);
         window.render_frame(cx);
-        window.click("desktop-notification-preference-mentions", cx);
+        window.click("desktop-notification-push-enabled", cx);
         window.render_frame(cx);
         window.click("desktop-notification-save", cx);
     })
@@ -1644,14 +1781,14 @@ fn desktop_profile_retains_the_board_and_conflicted_notification_draft(cx: &mut 
                 .notifications_message
                 .contains("changed elsewhere")
         );
-        assert!(!view.settings.draft.mentions);
+        assert!(!view.settings.draft.push_enabled);
         assert_eq!(view.settings.accepted.as_ref().unwrap().revision, 0);
         window.press("escape", cx);
         window.render_frame(cx);
         window.click("settings-keep-draft", cx);
         window.render_frame(cx);
         assert!(!workspace.read(cx).settings_visible());
-        assert!(!workspace.read(cx).settings.draft.mentions);
+        assert!(!workspace.read(cx).settings.draft.push_enabled);
         window.click("desktop-account", cx);
         window.render_frame(cx);
         window.click("desktop-notification-settings", cx);
@@ -1660,7 +1797,7 @@ fn desktop_profile_retains_the_board_and_conflicted_notification_draft(cx: &mut 
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(!workspace.read(cx).settings.draft.mentions);
+        assert!(!workspace.read(cx).settings.draft.push_enabled);
         window.click("desktop-notification-save", cx);
     })
     .unwrap();
@@ -5864,4 +6001,100 @@ fn ownership_preview_hides_names_and_reports_skips(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn personal_working_status_and_time_off_keep_accepted_revision(cx: &mut TestAppContext) {
+    let (window, visit) = visit_with_services(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        None,
+        Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default()))),
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |view, cx| {
+            view.open_personal_settings("working-status", w, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("WORKING_FROM_HOME", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        let user = workspace.read(cx).settings.personal.user.as_ref().unwrap();
+        assert_eq!(user.revision, 1);
+        assert_eq!(user.working_status.kind, "WORKING_FROM_HOME");
+        w.render_frame(cx);
+        w.click("desktop-profile-schedule", cx);
+        w.render_frame(cx);
+        w.click("personal-add-pto", cx);
+        w.render_frame(cx);
+        assert!(w.find("personal-date-dialog").visible());
+        w.click("personal-start", cx);
+        w.input("2026-12-25", cx);
+    })
+    .unwrap();
+    // Let the input's Change event reach its window subscription before
+    // checking the other control and the retained edit.
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("personal-start").value(),Some("2026-12-25"));
+        let p = &workspace.read(cx).settings.personal;
+        assert_eq!(
+            p.start_picker
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .date()
+                .start()
+                .map(|date|date.to_string()).as_deref(),
+            Some("2026-12-25")
+        );
+        assert!(matches!(&p.retained.pending,Some(boardcraft_mobile_edit_client::PersonalEdit::AddTimeOff{start_date,..}) if start_date=="2026-12-25"));
+        w.click("dates-apply", cx);
+        w.render_frame(cx);
+        let p = &workspace.read(cx).settings.personal;
+        assert!(p.message.contains("valid start and end"));
+        assert!(matches!(
+            &p.retained.pending,
+            Some(boardcraft_mobile_edit_client::PersonalEdit::AddTimeOff {
+                expected_revision: 1,
+                ..
+            })
+        ));
+        assert!(p.user.as_ref().unwrap().schedule.time_off.is_empty());
+        let calendar=p.end_picker.clone().unwrap();
+        calendar.update(cx,|_,cx|{
+            use gpui_kit::component::date_picker::{DatePickerEvent,DateTime};
+            cx.emit(DatePickerEvent::Change(DateTime::Single(Some("2026-12-29T00:00:00".parse().unwrap()))));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("personal-end").value(),Some("2026-12-29"));
+        assert!(matches!(&workspace.read(cx).settings.personal.retained.pending,
+            Some(boardcraft_mobile_edit_client::PersonalEdit::AddTimeOff{end_date,..}) if end_date=="2026-12-29"));
+        w.click("dates-cancel", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(
+            workspace
+                .read(cx)
+                .settings
+                .personal
+                .retained
+                .pending
+                .is_none()
+        )
+    });
 }

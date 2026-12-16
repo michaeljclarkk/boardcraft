@@ -223,6 +223,9 @@ impl Shell {
                             BrowserAddress::Permissions => view.open_permissions(w, cx),
                             BrowserAddress::Ownership => view.open_ownership(w, cx),
                             BrowserAddress::ApiKeys => view.open_api_keys(w, cx),
+                            BrowserAddress::PersonalSettings(section) => {
+                                view.open_personal_settings(section, w, cx)
+                            }
                             BrowserAddress::Chats(id) => view.open_workspace_chats(id, w, cx),
                             BrowserAddress::Board(board) => {
                                 view.navigate_history(Some(board), w, cx)
@@ -399,6 +402,7 @@ impl Shell {
             | BrowserAddress::Permissions
             | BrowserAddress::Ownership
             | BrowserAddress::ApiKeys
+            | BrowserAddress::PersonalSettings(_)
             | BrowserAddress::MyWork
             | BrowserAddress::Workspace(_)
             | BrowserAddress::Chats(_)
@@ -476,6 +480,7 @@ impl Shell {
                     | WorkspaceEvent::SessionsChanged(true)
                     | WorkspaceEvent::PermissionsChanged(true)
                     | WorkspaceEvent::OwnershipChanged(true)
+                    | WorkspaceEvent::PersonalSettingsChanged(Some(_))
                     | WorkspaceEvent::ApiKeysChanged(true) => {
                         if !browser_address().is_directory() {
                             shell.directory_return = web_sys::window().map(|window| current_address(&window));
@@ -486,6 +491,11 @@ impl Shell {
                             WorkspaceEvent::SessionsChanged(true) => push_address(SESSIONS_PATH),
                             WorkspaceEvent::PermissionsChanged(true) => push_address(PERMISSIONS_PATH),
                             WorkspaceEvent::OwnershipChanged(true) => push_address(OWNERSHIP_PATH),
+                            WorkspaceEvent::PersonalSettingsChanged(Some(section)) => {
+                                if !matches!(browser_address(), BrowserAddress::PersonalSettings(current) if current == section.as_str()) {
+                                    push_address(&format!("/web/settings/{section}"));
+                                }
+                            }
                             WorkspaceEvent::ApiKeysChanged(true) => push_address(API_KEYS_PATH),
                             _ => push_address(USERS_PATH),
                         }
@@ -494,6 +504,7 @@ impl Shell {
                     | WorkspaceEvent::SessionsChanged(false)
                     | WorkspaceEvent::PermissionsChanged(false)
                     | WorkspaceEvent::OwnershipChanged(false)
+                    | WorkspaceEvent::PersonalSettingsChanged(None)
                     | WorkspaceEvent::ApiKeysChanged(false) => {
                         if browser_address().is_directory() {
                             push_address(shell.directory_return.as_deref().unwrap_or("/web/"));
@@ -536,6 +547,9 @@ impl Shell {
             }
             BrowserAddress::ApiKeys => {
                 workspace.update(cx, |view, cx| view.open_api_keys(w, cx));
+            }
+            BrowserAddress::PersonalSettings(section) => {
+                workspace.update(cx, |view, cx| view.open_personal_settings(section, w, cx));
             }
             BrowserAddress::Sessions => {
                 workspace.update(cx, |view, cx| view.open_sessions(w, cx));
@@ -657,6 +671,7 @@ enum BrowserAddress {
     Permissions,
     Ownership,
     ApiKeys,
+    PersonalSettings(&'static str),
     Workspace(Uuid),
     Teams(Option<Uuid>),
     Home,
@@ -677,6 +692,7 @@ impl BrowserAddress {
                 | Self::Permissions
                 | Self::Ownership
                 | Self::ApiKeys
+                | Self::PersonalSettings(_)
         )
     }
 }
@@ -706,6 +722,19 @@ fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
     }
     if path == API_KEYS_PATH {
         return BrowserAddress::ApiKeys;
+    }
+    if matches!(path, "/web/settings" | "/web/settings/") {
+        return BrowserAddress::PersonalSettings("profile");
+    }
+    if let Some(section) = path.strip_prefix("/web/settings/")
+        && let Some(section) = [
+            "profile", "schedule", "working-status", "notifications",
+            "language-region", "password", "sessions",
+        ]
+        .into_iter()
+        .find(|name| *name == section)
+    {
+        return BrowserAddress::PersonalSettings(section);
     }
     if path == SESSIONS_PATH {
         return BrowserAddress::Sessions;

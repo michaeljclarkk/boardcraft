@@ -6,11 +6,11 @@
 //! reference's unavailable labels and open its "Not configured" notice; nothing
 //! invents a URL. My Pal, Trash and Archive are not rows because their
 //! servers do not exist in this port.
-use crate::groups::date_caption;
+
 use crate::home::{Palette, initials};
 use boardcraft_mobile_edit_client::{
     NotificationSettings, PersonalProfile, SaveNotificationSettings, StatusDefaultLabel,
-    StatusDefaults, ThemeState, UserPresentation,
+    StatusDefaults, ThemeState,
 };
 use gpui_kit::{
     App, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
@@ -26,10 +26,12 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder,
-    px, relative,
+    px,
 };
 use std::rc::Rc;
 
+pub(crate) mod personal;
+use personal::{Field, Personal, PersonalEvent};
 mod profile_title;
 use profile_title::{ProfileTitle, ProfileTitleFocus};
 pub(crate) use profile_title::{
@@ -42,6 +44,9 @@ pub(crate) enum SettingsSection {
     #[default]
     Main,
     Profile,
+    Schedule,
+    WorkingStatus,
+    Sessions,
     Account,
     Language,
     Notifications,
@@ -121,6 +126,7 @@ impl NotificationDraft {
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
     pub section: SettingsSection,
+    pub personal: Personal,
     pub profile: Option<PersonalProfile>,
     pub profile_loading: bool,
     pub profile_message: String,
@@ -148,6 +154,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             section: SettingsSection::Main,
+            personal: Personal::default(),
             profile: None,
             profile_loading: false,
             profile_message: String::new(),
@@ -186,6 +193,11 @@ impl Settings {
         self.accepted
             .as_ref()
             .is_some_and(|accepted| self.draft.dirty(accepted))
+            || self
+                .personal
+                .user
+                .as_ref()
+                .is_some_and(|u| u.notification_channels != self.personal.channels)
     }
 
     fn notifications_reload_label(&self) -> &'static str {
@@ -251,6 +263,10 @@ pub(crate) enum SettingsEvent {
     ApiKeys,
     LogOut,
     OpenProfile,
+    OpenSchedule,
+    OpenWorkingStatus,
+    OpenSessions,
+    Personal(PersonalEvent),
     OpenAccount,
     OpenLanguage,
     OpenNotifications,
@@ -282,7 +298,7 @@ pub(crate) struct SettingsContent {
     server: String,
     email: Entity<InputState>,
     scroll: ScrollHandle,
-    presentation: UserPresentation,
+
     desktop_focus: Option<FocusHandle>,
     title_input: Option<Entity<InputState>>,
     on_event: Option<SettingsEventFn>,
@@ -296,7 +312,6 @@ impl SettingsContent {
         server: String,
         email: Entity<InputState>,
         scroll: ScrollHandle,
-        presentation: UserPresentation,
     ) -> Self {
         Self {
             settings,
@@ -305,7 +320,7 @@ impl SettingsContent {
             server,
             email,
             scroll,
-            presentation,
+
             desktop_focus: None,
             title_input: None,
             on_event: None,
@@ -350,14 +365,39 @@ impl RenderOnce for SettingsContent {
         }
         page = page.child(match section {
             SettingsSection::Main => self.main(cx).into_any_element(),
-            SettingsSection::Profile => self.profile().into_any_element(),
+            SettingsSection::Profile => {
+                let title_focus = ProfileTitleFocus::for_window(window, cx);
+                scroll_page(
+                    self.scroll.clone(),
+                    div().p_3().child(self.desktop_profile(
+                        cx.theme(),
+                        window.viewport_size().width,
+                        &title_focus,
+                    )),
+                )
+                .into_any_element()
+            }
+            SettingsSection::Schedule => {
+                scroll_page(self.scroll.clone(), self.schedule().p_4()).into_any_element()
+            }
+            SettingsSection::WorkingStatus => scroll_page(
+                self.scroll.clone(),
+                self.working(window.viewport_size().width).p_4(),
+            )
+            .into_any_element(),
+            SettingsSection::Sessions => {
+                scroll_page(self.scroll.clone(), session_history()).into_any_element()
+            }
             SettingsSection::Account => self.account().into_any_element(),
-            SettingsSection::Language => self.language().into_any_element(),
+            SettingsSection::Language => {
+                scroll_page(self.scroll.clone(), self.regional(cx.theme()).p_4()).into_any_element()
+            }
             SettingsSection::Notifications => self.notifications(cx).into_any_element(),
             SettingsSection::Password => self.account().into_any_element(),
             SettingsSection::StatusDefaults => self.status_defaults_page(cx).into_any_element(),
         });
-        page.into_any_element()
+        page.children(self.dates_overlay(cx.theme()))
+            .into_any_element()
     }
 }
 
@@ -375,7 +415,10 @@ impl SettingsContent {
         let narrow = width <= px(700.);
         let content = match section {
             SettingsSection::Notifications => self.desktop_notifications(&theme).into_any_element(),
-            SettingsSection::Language => desktop_language(&theme).into_any_element(),
+            SettingsSection::Language => self.regional(&theme).into_any_element(),
+            SettingsSection::Schedule => self.schedule().into_any_element(),
+            SettingsSection::WorkingStatus => self.working(width).into_any_element(),
+            SettingsSection::Sessions => session_history().into_any_element(),
             SettingsSection::Password => desktop_password().into_any_element(),
             SettingsSection::StatusDefaults => self.status_defaults_page(cx).into_any_element(),
             _ => self
@@ -498,6 +541,7 @@ impl SettingsContent {
                     )
                     .focus_trap("desktop-profile-focus-trap", focus),
             )
+            .children(self.dates_overlay(&theme))
     }
 
     fn settings_button(&self, id: &'static str, event: SettingsEvent) -> Button {
@@ -521,6 +565,20 @@ impl SettingsContent {
                 IconName::UserRound,
             ),
             (
+                SettingsSection::Schedule,
+                SettingsEvent::OpenSchedule,
+                "desktop-profile-schedule",
+                "Schedule",
+                IconName::Calendar,
+            ),
+            (
+                SettingsSection::WorkingStatus,
+                SettingsEvent::OpenWorkingStatus,
+                "desktop-profile-working",
+                "Working status",
+                IconName::UserRound,
+            ),
+            (
                 SettingsSection::Notifications,
                 SettingsEvent::OpenNotifications,
                 "desktop-profile-notifications",
@@ -540,6 +598,13 @@ impl SettingsContent {
                 "desktop-profile-password",
                 "Password",
                 IconName::Lock,
+            ),
+            (
+                SettingsSection::Sessions,
+                SettingsEvent::OpenSessions,
+                "desktop-profile-sessions",
+                "Session history",
+                IconName::ListFilter,
             ),
         ];
         if self
@@ -613,6 +678,39 @@ impl SettingsContent {
                             })
                     }),
             )
+            .when(self.settings.personal.user.is_some(), |nav| {
+                nav.when(
+                    self.settings
+                        .profile
+                        .as_ref()
+                        .is_some_and(|p| matches!(p.role.as_str(), "owner" | "member" | "viewer")),
+                    |nav| {
+                        nav.child(
+                            self.settings_button("profile-api-keys", SettingsEvent::ApiKeys)
+                                .label("API keys")
+                                .ghost(),
+                        )
+                    },
+                )
+                .child(
+                    self.settings_button(
+                        "profile-copy-link",
+                        SettingsEvent::Personal(PersonalEvent::CopyLink),
+                    )
+                    .label("Copy profile link")
+                    .ghost(),
+                )
+                .when(!self.settings.personal.link.is_empty(), |d| {
+                    d.child(div().text_xs().child(self.settings.personal.link.clone()))
+                        .when_some(self.settings.personal.manual_link.as_ref(), |d, input| {
+                            d.child(
+                                Input::new(input)
+                                    .aria_label("Profile settings link")
+                                    .readonly(true),
+                            )
+                        })
+                })
+            })
     }
 
     fn desktop_profile(
@@ -654,134 +752,140 @@ impl SettingsContent {
             return body;
         };
 
-        let compact = width <= px(1100.);
+        let wide = self.desktop_focus.is_some() && width > px(1100.);
         let narrow = width <= px(700.);
-        let (avatar_column, avatar_width, avatar_height, avatar_text) = if narrow {
-            (72., 64., 76., 28.)
-        } else if compact {
-            (120., 100., 120., 36.)
+        let avatar_width = if wide {
+            140.
+        } else if narrow {
+            64.
         } else {
-            (180., 140., 160., 48.)
+            100.
         };
-        let name = profile.name.as_str();
+        let role = match profile.role.as_str() {
+            "owner" => "Owner",
+            "member" => "Member",
+            "viewer" => "Viewer",
+            "guest" => "Guest",
+            "admin" => "Admin",
+            _ => profile.role.as_str(),
+        };
         let identity = div()
             .flex()
             .min_w_0()
             .gap_4()
+            .when(wide, |d| d.flex_1())
+            .when(narrow, |d| d.flex_col())
             .child(
-                div()
-                    .w(px(avatar_column))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_center()
-                    .pt(px(if narrow { 4. } else { 24. }))
-                    .child(
-                        div()
-                            .w(px(avatar_width))
-                            .h(px(avatar_height))
-                            .rounded_full()
-                            .bg(theme.list_active)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(avatar_text))
-                            .child(initials(name)),
-                    ),
+                self.picture(avatar_width)
+                    .when(wide, |d| {
+                        d.w(px(180.)).flex_shrink_0().items_center().pt_6()
+                    })
+                    .when(!wide && !narrow, |d| d.min_w(px(120.))),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .items_start()
+                    .gap_1()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        desktop_profile_value(theme, Some(name))
-                            .text_size(px(if narrow { 24. } else { 32. }))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(px(if narrow { 32. } else { 40. })),
-                    )
+                    .child(self.editable_field(Field::Name, IconName::UserRound))
                     .child(self.desktop_profile_title(theme, profile, title_focus))
                     .child(
                         div()
-                            .mt_3()
-                            .ml_1p5()
+                            .ml(px(6.))
+                            .mt_2()
                             .px_2()
-                            .py_0p5()
+                            .py(px(2.))
+                            .line_height(px(20.))
                             .rounded_sm()
                             .bg(theme.list_active)
-                            .child(profile_text(Some(&profile.role)).to_owned()),
+                            .child(role.to_owned()),
                     ),
             );
-        let contacts = [
-            (IconName::Mail, "Email", profile.email.as_deref()),
-            (IconName::Smartphone, "Phone", profile.phone.as_deref()),
-            (
-                IconName::Smartphone,
-                "Mobile phone",
-                profile.mobile_phone.as_deref(),
-            ),
-            (IconName::MapPin, "Location", profile.location.as_deref()),
-        ];
-        let mut contact_panel = div().flex().flex_col().min_w_0().gap_2p5();
-        if compact && !narrow {
-            contact_panel = contact_panel.children(contacts.chunks(2).map(|fields| {
+        let mut contacts = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(px(10.))
+            .when(wide, |d| d.w(px(170.)).flex_shrink_0());
+        for pair in [
+            [
+                (Field::Email, IconName::Mail),
+                (Field::Phone, IconName::Smartphone),
+            ],
+            [
+                (Field::Mobile, IconName::Smartphone),
+                (Field::Location, IconName::MapPin),
+            ],
+        ] {
+            let two_columns = !wide && !narrow;
+            contacts = contacts.child(
                 div()
                     .flex()
-                    .gap_2p5()
-                    .children(fields.iter().map(|&(icon, label, value)| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(desktop_profile_field(theme, icon, label, value))
-                    }))
-            }));
-        } else {
-            contact_panel = contact_panel.children(
-                contacts
-                    .map(|(icon, label, value)| desktop_profile_field(theme, icon, label, value)),
+                    .gap(px(10.))
+                    .when(!two_columns, |d| d.flex_col())
+                    .children(pair.into_iter().map(|(field, icon)| {
+                        self.editable_field(field, icon)
+                            .when(two_columns, |d| d.flex_1())
+                    })),
             );
         }
-        let format = self.presentation.date_format;
-        let dates = [
-            (IconName::Cake, "Birthday", profile.birthday.as_deref()),
-            (
-                IconName::Calendar,
-                "Work anniversary",
-                profile.work_anniversary.as_deref(),
-            ),
-        ];
-
-        body.child(
+        let secondary_card = || {
             desktop_settings_card(theme)
-                .min_h(px(296.))
-                .gap_4()
-                .when(narrow, |card| card.p_4())
-                .when(!compact, |card| card.flex_row())
-                .child(identity.flex_1().child(self.my_teams()))
-                .child(contact_panel.when(!compact, |panel| panel.w(px(150.)).flex_shrink_0())),
+                .gap(px(10.))
+                .when(wide, |d| d.flex_1().min_h(px(436.)))
+                .when(!wide && !narrow, |d| d.min_h(px(220.)))
+        };
+        let personal = &self.settings.personal;
+        body.when(
+            personal.storage_error || !personal.message.is_empty() || personal.user.is_none(),
+            |d| d.child(self.personal_notice()),
         )
         .child(
             desktop_settings_card(theme)
-                .gap_2p5()
-                .min_h(px(if compact { 220. } else { 436. }))
-                .when(narrow, |card| card.p_4())
-                .when(!compact, |card| card.w(relative(0.52)))
-                .children(dates.map(|(icon, label, value)| {
-                    let value = value.map(|value| date_caption(value, true, format));
-                    desktop_profile_field(theme, icon, label, value.as_deref())
-                })),
+                .id("profile-overview")
+                .test_support()
+                .gap_4()
+                .when(wide, |d| d.flex_row().min_h(px(296.)))
+                .child(identity)
+                .child(contacts),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_6()
+                .min_w_0()
+                .when(!wide, |d| d.flex_col())
+                .child(
+                    secondary_card()
+                        .id("profile-dates-card")
+                        .test_support()
+                        .child(self.editable_field(Field::Birthday, IconName::Cake))
+                        .child(self.editable_field(Field::Anniversary, IconName::Calendar)),
+                )
+                .child(
+                    secondary_card()
+                        .id("profile-teams-card")
+                        .test_support()
+                        .child(self.my_teams()),
+                ),
         )
     }
-
     fn my_teams(&self) -> impl IntoElement {
         let mut card = div()
             .flex()
             .flex_col()
             .items_start()
-            .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("My teams"));
+            .gap_4()
+            .min_w_0()
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(18.))
+                    .child("My teams"),
+            );
         if !self.settings.teams_message.is_empty() {
             card = card.child(self.settings.teams_message.clone());
             if !self.settings.teams_message.starts_with("Loading") {
@@ -791,30 +895,47 @@ impl SettingsContent {
                 );
             }
         } else if self.settings.my_teams.is_empty() {
-            card = card.child("You haven’t joined a team yet.");
-        }
-        for (id, name, avatar) in &self.settings.my_teams {
-            let id = *id;
-            let run = self.on_event.clone();
             card = card.child(
-                Button::new(SharedString::from(format!("profile-team-{id}")))
-                    .ghost()
-                    .child(crate::workspace::directory::avatar(avatar.as_deref(), 28.))
-                    .label(name.clone())
-                    .on_click(move |_, w, cx| {
-                        if let Some(run) = &run {
-                            run(&SettingsEvent::Team(id), w, cx);
-                        }
-                    }),
+                div()
+                    .text_color(self.palette.secondary)
+                    .child("You haven’t joined a team yet."),
+            );
+        } else {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .min_w_0()
+                    .w_full()
+                    .children(self.settings.my_teams.iter().map(|(id, name, avatar)| {
+                        let id = *id;
+                        let run = self.on_event.clone();
+                        Button::new(SharedString::from(format!("profile-team-{id}")))
+                            .ghost()
+                            .rounded_full()
+                            .bg(self.palette.selected)
+                            .max_w_full()
+                            .gap_2()
+                            .px_2()
+                            .accessibility_label(name.clone())
+                            .child(crate::workspace::directory::avatar(avatar.as_deref(), 24.))
+                            .child(div().truncate().min_w_0().child(name.clone()))
+                            .on_click(move |_, w, cx| {
+                                if let Some(run) = &run {
+                                    run(&SettingsEvent::Team(id), w, cx);
+                                }
+                            })
+                    })),
             );
         }
         card.child(
             self.settings_button("profile-teams", SettingsEvent::Teams)
                 .ghost()
+                .text_color(self.palette.link)
                 .label("Explore teams"),
         )
     }
-
     fn desktop_notifications(&self, theme: &Theme) -> impl IntoElement {
         let settings = &self.settings;
         let mut body = div().flex().flex_col().gap_6().max_w(px(1180.)).child(
@@ -836,6 +957,28 @@ impl SettingsContent {
                         .child("Manage your notification preferences"),
                 ),
         );
+        if cfg!(target_arch = "wasm32") && !settings.personal.dismiss_permission {
+            let permission = settings.personal.permission.as_str();
+            body=body.child(desktop_settings_card(theme).gap_2().child(
+                div().flex().items_center().flex_wrap().gap_3()
+                    .child(div().flex().flex_col().flex_1().min_w(px(200.)).gap_1()
+                        .child(div().flex().items_center().gap_2().font_weight(FontWeight::SEMIBOLD).child(IconName::Monitor).child("Desktop notifications"))
+                        .child(div().text_color(theme.muted_foreground).child("Receive notifications directly on this computer")))
+                    .child(self.settings_button("permission-dismiss",SettingsEvent::Personal(PersonalEvent::DismissPermission)).ghost().label("Dismiss"))
+                    .child(self.settings_button("permission-request",SettingsEvent::Personal(PersonalEvent::Permission)).primary()
+                        .label(match permission{
+                            "granted"=>"Browser permission granted",
+                            "denied"=>"Blocked in browser settings",
+                            "unavailable"=>"Browser permission unavailable",
+                            "requesting"=>"Requesting permission…",
+                            _=>"Enable desktop notifications"
+                        }).disabled(permission!="default"))
+            ).child(div().text_xs().text_color(theme.muted_foreground).child(if permission=="unavailable"{
+                "This browser needs notification support and a secure context (HTTPS or localhost)."
+            }else{
+                "Permission only. Browser alert delivery and closed-app push are not configured. Connected native alerts use the switch below."
+            })));
+        }
         if !settings.notifications_message.is_empty() || settings.notifications_loading {
             body = body.child(
                 div()
@@ -975,7 +1118,10 @@ impl SettingsContent {
                     .self_start(),
                 )
             });
-        body.child(delivery).child(categories).child(advanced)
+        body.child(delivery)
+            .child(self.matrix())
+            .child(categories)
+            .child(advanced)
     }
 
     fn desktop_notification_footer(&self, theme: &Theme, narrow: bool) -> impl IntoElement {
@@ -995,7 +1141,7 @@ impl SettingsContent {
                     "desktop-notification-save",
                     SettingsEvent::SaveNotifications,
                 )
-                .label("SAVE")
+                .label("Save notification preferences")
                 .primary()
                 .disabled(disabled),
             )
@@ -1054,17 +1200,21 @@ impl SettingsContent {
             .gap(px(6.))
             .pt(px(12.))
             .child(
-                div()
-                    .size(px(64.))
-                    .flex_shrink_0()
-                    .rounded(px(32.))
-                    .bg(p.selected)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(30.))
-                    .text_color(p.foreground)
-                    .child(profile_initials),
+                if let Some(avatar) = profile.and_then(|p| p.avatar_data_url.as_deref()) {
+                    crate::workspace::directory::avatar(Some(avatar), 64.)
+                } else {
+                    div()
+                        .size(px(64.))
+                        .flex_shrink_0()
+                        .rounded(px(32.))
+                        .bg(p.selected)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(30.))
+                        .text_color(p.foreground)
+                        .child(profile_initials)
+                },
             )
             .child(
                 div()
@@ -1296,72 +1446,6 @@ impl SettingsContent {
         )
     }
 
-    fn profile(&self) -> impl IntoElement {
-        let p = self.palette;
-        let mut fields = div().flex().flex_col().gap(px(12.));
-        match &self.settings.profile {
-            Some(profile) => {
-                fields = fields.child(self.my_teams());
-                let format = self.presentation.date_format;
-                for (label, value) in [
-                    ("Name", Some(profile.name.as_str())),
-                    ("Title", profile.title.as_deref()),
-                    ("Email", profile.email.as_deref()),
-                    ("Phone", profile.phone.as_deref()),
-                    ("Mobile phone", profile.mobile_phone.as_deref()),
-                    ("Location", profile.location.as_deref()),
-                ] {
-                    fields = fields.child(profile_field(p, label, value));
-                }
-                fields = fields.child(profile_field(
-                    p,
-                    "Birthday",
-                    profile
-                        .birthday
-                        .as_deref()
-                        .map(|value| date_caption(value, true, format))
-                        .as_deref(),
-                ));
-                fields = fields.child(profile_field(
-                    p,
-                    "Work anniversary",
-                    profile
-                        .work_anniversary
-                        .as_deref()
-                        .map(|value| date_caption(value, true, format))
-                        .as_deref(),
-                ));
-            }
-            None => {
-                fields = fields.child(
-                    div()
-                        .text_size(px(15.))
-                        .text_color(p.secondary)
-                        .child(self.settings.profile_message.clone()),
-                );
-            }
-        }
-        scroll_page(
-            self.scroll.clone(),
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .px(px(24.))
-                .pt(px(8.))
-                .pb(px(32.))
-                .child(fields)
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(p.secondary)
-                        .child(
-                            "Account profile fields are shared with the web app. This native page displays them without changing mobile settings.",
-                        ),
-                ),
-        )
-    }
-
     fn account(&self) -> impl IntoElement {
         let p = self.palette;
         scroll_page(
@@ -1386,40 +1470,6 @@ impl SettingsContent {
                         .text_color(p.secondary)
                         .child(
                             "Ask your administrator to reset your password, or request a reset from the login screen. Your profile email is separate from your login email.",
-                        ),
-                ),
-        )
-    }
-
-    fn language(&self) -> impl IntoElement {
-        let p = self.palette;
-        scroll_page(
-            self.scroll.clone(),
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(16.))
-                .p(px(24.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(20.))
-                                .text_color(p.foreground)
-                                .child("English"),
-                        )
-                        .child(disabled_radio(p)),
-                )
-                .child(div().h(px(1.)).bg(p.outline))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .text_color(p.secondary)
-                        .child(
-                            "English is the only installed reference app translation. Other source languages are not presented as working choices.",
                         ),
                 ),
         )
@@ -1516,6 +1566,7 @@ impl SettingsContent {
         }
         let mut scroll = div()
             .id("mobile-notification-settings-scroll")
+            .test_support()
             .flex()
             .flex_col()
             .flex_1()
@@ -1524,13 +1575,13 @@ impl SettingsContent {
             .track_scroll(&self.scroll)
             .px(px(16.))
             .pb(px(100.))
-            .child(body);
+            .child(body.flex_shrink_0());
         if self.settings.accepted.is_some() {
             // SAVE sits below the fields in the reference, not inside them.
             let run = self.on_event.clone();
             let saving = self.settings.saving;
             scroll = scroll.child(
-                div().pt(px(16.)).child(
+                div().flex_shrink_0().pt(px(16.)).child(
                     Button::new("mobile-notification-settings-save")
                         .label("SAVE")
                         .primary()
@@ -1632,6 +1683,7 @@ impl SettingsContent {
                     }),
             )
             .child(divider(p))
+            .child(self.matrix().py_3())
             .child({
                 let run = self.on_event.clone();
                 let advanced = settings.advanced;
@@ -1849,90 +1901,16 @@ fn desktop_settings_card(theme: &Theme) -> gpui_kit::Div {
         .border_color(theme.border)
 }
 
-fn profile_text(value: Option<&str>) -> &str {
-    value
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or("Not set")
-}
-
-fn desktop_profile_value(theme: &Theme, value: Option<&str>) -> gpui_kit::Div {
-    let value = value.filter(|value| !value.trim().is_empty());
-    div()
-        .w_full()
-        .min_w_0()
-        .truncate()
-        .px_1p5()
-        .py_0p5()
-        .line_height(px(24.))
-        .when(value.is_none(), |value| {
-            value.text_color(theme.muted_foreground)
-        })
-        .child(profile_text(value).to_owned())
-}
-
-fn desktop_profile_field(
-    theme: &Theme,
-    icon: IconName,
-    label: &'static str,
-    value: Option<&str>,
-) -> gpui_kit::Div {
+fn session_history() -> impl IntoElement {
     div()
         .flex()
         .flex_col()
-        .min_w_0()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .font_weight(FontWeight::SEMIBOLD)
-                .line_height(px(24.))
-                .child(div().text_size(px(16.)).child(icon))
-                .child(label),
-        )
-        .child(div().pl(px(18.)).child(desktop_profile_value(theme, value)))
+        .p_3()
+        .gap_3()
+        .child("Session history")
+        .child("Your login stays active until you log out or clear site data.")
+        .child("Use Log out in the user menu or App Settings to end this session.")
 }
-
-fn desktop_language(theme: &Theme) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .max_w(px(760.))
-        .gap_1()
-        .child(desktop_heading(
-            "desktop-language-title",
-            "Language & region",
-            32.,
-            40.,
-            FontWeight::SEMIBOLD,
-        ))
-        .child(div().text_base().mb_1().child("Language"))
-        .child(
-            div()
-                .id("desktop-profile-english")
-                .test_support()
-                .w(px(304.))
-                .max_w_full()
-                .min_h_10()
-                .flex()
-                .items_center()
-                .px_4()
-                .border_1()
-                .border_color(theme.border)
-                .rounded_sm()
-                .child("English"),
-        )
-        .child(
-            div()
-                .mt_0p5()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(
-                    "Only English is available. Full interface localization is not implemented.",
-                ),
-        )
-}
-
 fn desktop_password() -> impl IntoElement {
     div()
         .flex()
@@ -1987,7 +1965,10 @@ fn header(
     let title = match section {
         SettingsSection::Profile => "Profile",
         SettingsSection::Account => "Account settings",
-        SettingsSection::Language => "Choose Language",
+        SettingsSection::Language => "Language & region",
+        SettingsSection::Schedule => "Schedule",
+        SettingsSection::WorkingStatus => "Working status",
+        SettingsSection::Sessions => "Session history",
         SettingsSection::StatusDefaults => "Default status labels",
         _ => "",
     };
@@ -2133,6 +2114,20 @@ fn settings_card(content: &SettingsContent, _cx: &mut App) -> impl IntoElement {
             None,
             IconName::Users,
             SettingsEvent::Teams,
+        ),
+        (
+            "mobile-app-schedule",
+            "Schedule",
+            None,
+            IconName::Calendar,
+            SettingsEvent::OpenSchedule,
+        ),
+        (
+            "mobile-app-working",
+            "Working status",
+            None,
+            IconName::UserRound,
+            SettingsEvent::OpenWorkingStatus,
         ),
         (
             "mobile-app-notifications",
@@ -2458,27 +2453,6 @@ fn support_card(p: Palette, run: Option<SettingsEventFn>) -> impl IntoElement {
         )
 }
 
-fn profile_field(p: Palette, label: &'static str, value: Option<&str>) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .py(px(12.))
-        .child(
-            div()
-                .text_size(px(14.))
-                .text_color(p.secondary)
-                .child(label),
-        )
-        .child(
-            div()
-                .text_size(px(18.))
-                .text_color(p.foreground)
-                .child(profile_text(value).to_owned()),
-        )
-        .child(div().h(px(1.)).bg(p.outline).mt(px(6.)))
-}
-
 fn scroll_page(scroll: ScrollHandle, content: impl IntoElement) -> impl IntoElement {
     div()
         .id("mobile-app-settings-page-scroll")
@@ -2493,21 +2467,6 @@ fn scroll_page(scroll: ScrollHandle, content: impl IntoElement) -> impl IntoElem
 
 fn divider(p: Palette) -> impl IntoElement {
     div().h(px(1.)).bg(p.outline)
-}
-
-fn disabled_radio(p: Palette) -> impl IntoElement {
-    div()
-        .id("mobile-app-english")
-        .test_support()
-        .size(px(22.))
-        .rounded(px(11.))
-        .border_1()
-        .border_color(p.outline)
-        .flex()
-        .items_center()
-        .justify_center()
-        .opacity(0.5)
-        .child(div().size(px(12.)).rounded(px(6.)).bg(p.accent))
 }
 
 fn toggle_row(
@@ -2647,7 +2606,6 @@ mod tests {
                         String::new(),
                         self.email.clone(),
                         ScrollHandle::new(),
-                        UserPresentation::default(),
                     )
                     .desktop(self.focus.clone())
                     .profile_title_input(self.title.clone())
@@ -2725,6 +2683,15 @@ mod tests {
         let (window, modal) = profile_modal(319., None, cx);
 
         cx.update_window(window, |_, window, cx| {
+            modal.update(cx, |modal, cx| {
+                modal.settings.personal.user =
+                    Some(Rc::new(boardcraft_mobile_edit_client::PersonalSettings {
+                        name: "Test Reader".into(),
+                        revision: 3,
+                        ..Default::default()
+                    }));
+                cx.notify();
+            });
             window.render_frame(cx);
             let nav = window.find("desktop-profile-navigation").bounds();
             let content = window.find("desktop-profile-content").bounds();
@@ -2732,9 +2699,12 @@ mod tests {
             assert!(content.size.width > px(240.));
             for id in [
                 "desktop-profile-personal-info",
+                "desktop-profile-schedule",
+                "desktop-profile-working",
                 "desktop-profile-notifications",
                 "desktop-profile-language",
                 "desktop-profile-password",
+                "desktop-profile-sessions",
                 "desktop-profile-status-defaults",
             ] {
                 let button = window.find(id).bounds();
@@ -2746,18 +2716,24 @@ mod tests {
             window.press("tab", cx);
             assert_eq!(window.find("desktop-profile-close").focused(), Some(true));
             window.press("shift-tab", cx);
-            assert_eq!(
-                window.find("desktop-profile-edit-title").focused(),
-                Some(true)
-            );
+            assert_eq!(window.find("profile-teams").focused(), Some(true));
+            for id in [
+                "desktop-profile-close",
+                "desktop-profile-personal-info",
+                "desktop-profile-schedule",
+                "desktop-profile-working",
+                "desktop-profile-notifications",
+                "desktop-profile-language",
+                "desktop-profile-password",
+                "desktop-profile-sessions",
+                "desktop-profile-status-defaults",
+            ] {
+                window.press("tab", cx);
+                assert_eq!(window.find(id).focused(), Some(true), "tab to {id}");
+            }
             window.press("shift-tab", cx);
             assert_eq!(
-                window.find("desktop-profile-status-defaults").focused(),
-                Some(true)
-            );
-            window.press("shift-tab", cx);
-            assert_eq!(
-                window.find("desktop-profile-password").focused(),
+                window.find("desktop-profile-sessions").focused(),
                 Some(true)
             );
             window.press("enter", cx);
@@ -2769,7 +2745,7 @@ mod tests {
             assert_eq!(
                 modal.read(cx).events.borrow().as_slice(),
                 &[
-                    SettingsEvent::OpenPassword,
+                    SettingsEvent::OpenSessions,
                     SettingsEvent::OpenNotifications,
                     SettingsEvent::Back,
                     SettingsEvent::Back,

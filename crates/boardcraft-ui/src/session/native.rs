@@ -604,6 +604,7 @@ impl NativeSessionTransport {
             (suffix, 2)
         } else if let Some(actor) = key
             .strip_prefix("profile-title:")
+            .or_else(|| key.strip_prefix("personal:"))
             .or_else(|| key.strip_prefix("teams:"))
         {
             let id = Uuid::parse_str(actor).map_err(|_| EditError::InvalidDraft)?;
@@ -1574,6 +1575,12 @@ impl WorkspaceTransport for NativeSessionTransport {
         let preference = preference.to_owned();
         let appearance = appearance.to_owned();
         self.request(move |client| client.set_theme_preference(&surface, &preference, &appearance))
+    }
+    fn personal_settings(
+        &self,
+        edit: Option<boardcraft_mobile_edit_client::PersonalEdit>,
+    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::PersonalSettings> {
+        self.request(move |client| client.personal_settings(edit))
     }
     fn personal_profile(&self) -> WorkspaceFuture<PersonalProfile> {
         self.request(|client| client.personal_profile())

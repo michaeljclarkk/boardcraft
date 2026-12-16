@@ -8,6 +8,195 @@ use crate::{EditError, ThemePalette};
 
 pub const PROFILE_TITLE_LIMIT: usize = 160;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalSettings {
+    pub id: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub revision: i32,
+    pub effective_working_status: String,
+    pub time_zones: Vec<String>,
+    pub current_year: i32,
+    pub email_status: String,
+    pub profile: UserProfile,
+    pub regional_preferences: UserRegionalPreferences,
+    pub schedule: UserSchedule,
+    pub working_status: UserWorkingStatus,
+    pub notification_preferences: NotificationPreferences,
+    pub notification_channels: UserNotificationChannels,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserProfile {
+    pub title: Option<String>,
+    pub phone: Option<String>,
+    pub mobile_phone: Option<String>,
+    pub location: Option<String>,
+    pub birthday: Option<String>,
+    pub work_anniversary: Option<String>,
+    pub avatar_data_url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserRegionalPreferences {
+    pub time_zone: String,
+    pub date_format: String,
+    pub time_format: String,
+    pub week_start: String,
+    pub language: String,
+}
+
+impl Default for UserRegionalPreferences {
+    fn default() -> Self {
+        Self {
+            time_zone: "Australia/Brisbane".into(),
+            date_format: "DAY_FIRST".into(),
+            time_format: "TWENTY_FOUR_HOUR".into(),
+            week_start: "MONDAY".into(),
+            language: "ENGLISH".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserSchedule {
+    pub time_off: Vec<UserTimeOff>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserTimeOff {
+    pub id: uuid::Uuid,
+    pub start_date: String,
+    pub end_date: String,
+    pub days: i32,
+    pub removed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserWorkingStatus {
+    pub kind: String,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub disable_notifications_while_away: bool,
+    pub disable_online_indication: bool,
+}
+
+impl Default for UserWorkingStatus {
+    fn default() -> Self {
+        Self {
+            kind: "IN_OFFICE".into(),
+            start_date: None,
+            end_date: None,
+            disable_notifications_while_away: false,
+            disable_online_indication: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationPreferences {
+    pub push_enabled: bool,
+    pub email_enabled: bool,
+    pub mentions: bool,
+    pub assignments: bool,
+    pub replies: bool,
+    pub reactions: bool,
+    pub automations: bool,
+}
+
+impl Default for NotificationPreferences {
+    fn default() -> Self {
+        Self {
+            push_enabled: true,
+            email_enabled: false,
+            mentions: true,
+            assignments: true,
+            replies: true,
+            reactions: true,
+            automations: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserNotificationChannels {
+    pub mention_in_app: bool,
+    pub mention_email: bool,
+    pub assignment_in_app: bool,
+    pub assignment_email: bool,
+    pub reply_in_app: bool,
+    pub reply_email: bool,
+    pub reaction_in_app: bool,
+    pub reaction_email: bool,
+    pub automation_in_app: bool,
+    pub automation_email: bool,
+    pub owned_item_update_in_app: bool,
+    pub owned_item_update_email: bool,
+}
+
+impl Default for UserNotificationChannels {
+    fn default() -> Self {
+        Self {
+            mention_in_app: true,
+            mention_email: true,
+            assignment_in_app: true,
+            assignment_email: true,
+            reply_in_app: true,
+            reply_email: true,
+            reaction_in_app: true,
+            reaction_email: false,
+            automation_in_app: true,
+            automation_email: true,
+            owned_item_update_in_app: false,
+            owned_item_update_email: false,
+        }
+    }
+}
+
+/// Each edit submits only the accepted revision and fields of its section.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum PersonalEdit {
+    Profile {
+        expected_revision: i32,
+        name: String,
+        email: Option<String>,
+        profile: UserProfile,
+    },
+    Regional {
+        expected_revision: i32,
+        regional_preferences: UserRegionalPreferences,
+    },
+    AddTimeOff {
+        expected_revision: i32,
+        id: uuid::Uuid,
+        start_date: String,
+        end_date: String,
+    },
+    RemoveTimeOff {
+        expected_revision: i32,
+        id: uuid::Uuid,
+    },
+    WorkingStatus {
+        expected_revision: i32,
+        working_status: UserWorkingStatus,
+    },
+    Channels {
+        expected_revision: i32,
+        email: Option<String>,
+        notification_preferences: NotificationPreferences,
+        notification_channels: UserNotificationChannels,
+    },
+}
+
 /// Validate a title as entered and turn a blank title into an unset value.
 pub fn profile_title_value(value: &str) -> Result<Option<String>, EditError> {
     let title = value.trim();

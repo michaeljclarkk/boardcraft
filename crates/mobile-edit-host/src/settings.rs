@@ -175,7 +175,7 @@ fn read(tx: &mut Transaction<'_>, account: Uuid) -> Result<NotificationSettings,
 
 /// Trim and validate the notification address. Empty is "not set"; a value has
 /// to be one bare address, not a display name or a list.
-fn email(value: Option<String>) -> Result<Option<String>, u16> {
+pub(super) fn email(value: Option<String>) -> Result<Option<String>, u16> {
     let Some(value) = value else {
         return Ok(None);
     };

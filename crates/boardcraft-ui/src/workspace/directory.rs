@@ -1746,7 +1746,7 @@ pub(crate) fn avatar(value: Option<&str>, size: f32) -> Div {
         .size_full(),
     )
 }
-fn picture(bytes: &[u8]) -> Result<String, String> {
+pub(super) fn picture(bytes: &[u8]) -> Result<String, String> {
     const ERR: &str = "This picture could not be decoded. Choose another image.";
     if bytes.is_empty() || bytes.len() > 5 * 1024 * 1024 {
         return Err("Choose a picture no larger than 5 MiB.".into());
