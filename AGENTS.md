@@ -16,15 +16,14 @@ Any deviation from that is the worst thing you can do here — an orchestrator, 
 
 ## The loop
 
-1. Take one screen or action from [the next task](docs/roadmap.md#next-task). The whole product is in scope over time; this session is one screen.
+1. Use the Owner's requested scope and completion target. If no scope is specified, follow [the roadmap](docs/roadmap.md#next-task). Related screens and workflows can be implemented and verified together.
 2. Open the internal tool on the same fixture, same window size.
 3. Write the Rust needed to make boardcraft match it — translate the C#/TSX behaviour, not a subset.
 4. Run the app. Look at it. Fix the differences.
-5. Record what you saw in the [progress log](ROADMAP.md#progress-log) and the [workflow register](docs/workflows.md), then stop. The entry names both subagent session IDs when parallel work was used.
+5. Record what you saw in the [progress log](ROADMAP.md#progress-log) and the [workflow register](docs/workflows.md). The entry names both subagent session IDs when parallel work was used.
+6. Repeat the loop until the Owner's requested scope or completion target is met.
 
-One screen per session unless The Owner explicitly requests a broader correction, such as consolidating existing UI across the app. Then the owner decides what is next.
-
-A handoff names **one area** from the [port map](README.md#port-map) — for example “port the automation engine”. That area includes its Rust rules, its UI and its desktop/browser/Android behaviour. Work one screen at a time inside it, and update the area's percentage only after verified work. Use [`areas/HANDOFF.md`](areas/HANDOFF.md) as the template.
+A handoff names **one area** from the [port map](README.md#port-map) — for example “port the automation engine”. That area includes its Rust rules, its UI and its desktop/browser/Android behaviour. Update the area's percentage only after verified work. Use [`areas/HANDOFF.md`](areas/HANDOFF.md) as the template.
 
 The approved areas are exactly the files under `areas/`. Anything outside them — a new area, feature, subsystem, harness or process — is out of scope and is a failure. Ask the owner; do not invent work.
 
@@ -34,8 +33,8 @@ UI and cross-platform work should run **concurrently as subagents** wherever the
 
 Once the area's Rust operation and shared UI contract are stable, use the current harness's built-in subagents concurrently:
 
-1. **UI** — “Implement the one shared `<screen>` in `boardcraft-ui`, including the mobile screen or mobile conditions the reference shows; stay inside the area's code homes; do not commit, add crates or write docs.”
-2. **Cross-platform** — “Connect that same shared `<screen>` to Windows, browser and Android using transport/OS adapters; do not create another screen or duplicate its state/rendering; do not commit, add crates or write docs.”
+1. **UI** — “Implement the requested screens and interactions in `boardcraft-ui`, including the mobile screen or mobile conditions the reference shows; stay inside the area's code homes; do not commit, add crates or write docs.”
+2. **Cross-platform** — “Connect the same shared UI to Windows, browser and Android using transport/OS adapters; do not create another screen or duplicate its state/rendering; do not commit, add crates or write docs.”
 
 Work the contract and integration while they run. Review their changes, run the app and verify the result. If the contract changes, stop both and restart them from the new contract. Record both session IDs in the progress-log entry; if a call failed, say so there. Do not silently skip the parallel step.
 
@@ -46,7 +45,7 @@ Rules for subagents:
 - They do not build harnesses, drivers or their own tooling.
 - At most two subagents per area: UI and cross-platform. No swarms, queues or dispatchers.
 - Use the harness's built-in subagents (OpenCode or Codex). Do not build a script or loop to run them. If a named tool is unavailable, record that and use the available built-in equivalent.
-- Agree on one shared screen API and file ownership before editing. The cross-platform agent consumes that implementation; it does not recreate it.
+- Agree on shared UI contracts and file ownership before editing. The cross-platform agent consumes that implementation; it does not recreate it.
 
 ## 1:1
 
@@ -62,12 +61,12 @@ Do not build, restore or keep any of these, even "temporarily":
 
 - a browser/GUI driver, CDP, OCR, accessibility mirror, DOM mirror or UI harness;
 - an orchestrator, queue, packet, runner, handoff or second agent dispatcher;
-- auth, sessions, accounts, deployment or server infrastructure the ported screen does not use;
-- a new crate, dependency, abstraction, layer or document the screen cannot be built without;
-- a refactor, test suite, tooling detour or "cleanup" that is not the current screen. Deleting your own build output is not a detour and is required (see [Verification](#verification));
+- auth, sessions, accounts, deployment or server infrastructure the requested workflows do not use;
+- a new crate, dependency, abstraction, layer or document the requested workflows cannot be built without;
+- a refactor, test suite, tooling detour or "cleanup" unrelated to the requested scope. Deleting your own build output is not a detour and is required (see [Verification](#verification));
 - a Dockerfile, Compose file or packaging pipeline before the owner asks. The target is documented in [docs/deployment.md](docs/deployment.md).
 
-If you are unsure whether something is part of the port: **it isn't.** Do not add it. Ask the owner and continue on the screen.
+If you are unsure whether something is part of the port: **it isn't.** Do not add it. Ask the owner and continue with the approved work.
 
 ## Authority
 
@@ -77,10 +76,10 @@ If you are unsure whether something is part of the port: **it isn't.** Do not ad
 
 ## Commit and push
 
-You may commit and push to `main` without asking, one screen at a time, when all of these are true:
+You may commit and push to `main` without asking when all of these are true:
 
 - the staged files are port code for one area: `crates/**`, `android/**`, `areas/<id>.md`, `docs/workflows.md`, `docs/gaps.md`, `docs/roadmap.md`, `ROADMAP.md`, or the generated `README.md` / `docs/port-status.svg`;
-- the message names the area and screen: `port(<area>): <screen>`;
+- the message summarizes the changes in the area using `port(<area>): <summary>`;
 - the focused checks pass and you ran the app.
 
 Never commit tooling, CI, hooks, `AGENTS.md`, policy docs, a new crate or dependency, or an unrelated refactor. Those are owner changes and the pre-commit guard rejects them.
@@ -122,9 +121,9 @@ Crates live in `crates/`, lowest layer first:
 
 ## Memory
 
-- [docs/roadmap.md](docs/roadmap.md) — the one next task.
+- [docs/roadmap.md](docs/roadmap.md) — the current port priorities.
 - [docs/gaps.md](docs/gaps.md) — what is missing or unverified.
 - [ROADMAP.md](ROADMAP.md#progress-log) — dated history.
 - [docs/workflows.md](docs/workflows.md) — parity rows, including UI gaps.
 
-After a slice, write one dated progress entry and update the row. No handoffs, packets or chat-only memory.
+Record dated progress and update the affected workflow rows. No handoffs, packets or chat-only memory.
