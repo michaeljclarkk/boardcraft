@@ -190,10 +190,10 @@ impl BoardTransport for BrowserSessionTransport {
             .unwrap_or_default()
     }
 
-    fn monday_account_progress(&self, cancel: bool) -> ItemImportFuture<String> {
+    fn monday_account_progress(&self, cancel: bool, paused: Option<bool>) -> ItemImportFuture<String> {
         let s = self.clone();
         Box::pin(async move {
-            session::monday_account_progress(&s.binding, cancel, &s.executor).await
+            session::monday_account_progress(&s.binding, cancel, paused, &s.executor).await
         })
     }
     fn import_monday_account(
@@ -243,11 +243,13 @@ impl BoardTransport for BrowserSessionTransport {
         id: Uuid,
         revision: i64,
         config: ItemImportConfig,
+        new_board_name: Option<String>,
     ) -> ItemImportFuture<ItemImportRecord> {
         let s = self.clone();
         Box::pin(async move {
-            session::validate_item_import(&s.binding, board, id, revision, &config, &s.executor)
-                .await
+            session::validate_item_import(
+                &s.binding, board, id, revision, &config, new_board_name.as_deref(), &s.executor,
+            ).await
         })
     }
     fn apply_item_import(

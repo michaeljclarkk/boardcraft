@@ -135,7 +135,7 @@ fn build(
         ("POST", ["navigation", "monday-account", "progress"]) => call(
             "mondayAccountProgress",
             "mutation",
-            &[("cancel", "Boolean!")],
+            &[("cancel", "Boolean!"), ("paused", "Boolean")],
             &[],
             body.cloned(),
         ),
@@ -166,9 +166,10 @@ fn build(
         ("POST", ["navigation", "item-imports", board, id, "validate"]) => call(
             "validateItemImport",
             "mutation",
-            &[("input", "ValidateItemImportInput!")],
+            &[("input", "ValidateItemImportInput!"), ("newBoardName", "String")],
             &[],
             Some(json!({
+                "newBoardName": query.get("new_board_name"),
                 "input": {
                     "boardId": board,
                     "id": id,
@@ -1452,6 +1453,20 @@ pub fn item_import_path(board: Uuid, id: Uuid, header_row: u32, sheet: Option<&s
     path
 }
 
+pub fn item_import_validation_path(
+    board: Uuid,
+    id: Uuid,
+    revision: i64,
+    new_board_name: Option<&str>,
+) -> String {
+    let mut path = format!("/navigation/item-imports/{board}/{id}/validate?revision={revision}");
+    if let Some(name) = new_board_name {
+        path.push_str("&new_board_name=");
+        path.push_str(&crate::encode_query(name));
+    }
+    path
+}
+
 fn item_import_configuration(body: Option<&Value>) -> Result<Value, EditError> {
     let configuration: ItemImportConfig =
         serde_json::from_value(body.cloned().ok_or(EditError::InvalidDraft)?)
@@ -2590,6 +2605,12 @@ mod tests {
         assert!(super::item_import_configuration(Some(&draft)).unwrap()["sheet"].is_null());
         draft["sheet"] = json!(sheet);
         assert_eq!(super::item_import_configuration(Some(&draft)).unwrap()["sheet"], sheet);
+        for name in [None, Some("QA & review + café")] {
+            let path = super::item_import_validation_path(uuid::Uuid::nil(), uuid::Uuid::nil(), 1, name);
+            let call = super::translate("POST", &path, Some(&draft)).unwrap();
+            assert_eq!(call.variables["newBoardName"], json!(name));
+            assert_eq!(call.variables["input"]["configuration"]["sheet"], sheet);
+        }
     }
 
     #[test]
@@ -2608,8 +2629,10 @@ mod tests {
         let poll = super::translate(
             "POST",
             "/navigation/monday-account/progress",
-            Some(&json!({"cancel": false})),
+            Some(&json!({"cancel": false, "paused": null})),
         ).unwrap();
+        assert!(poll.document.contains("paused:$paused"));
+        assert!(poll.variables["paused"].is_null());
         assert_eq!(poll.search_timeout(), None);
         for status in ["", "Reading 2 of 6"] {
             let result = json!({"data": {"mondayAccountProgress": status}});

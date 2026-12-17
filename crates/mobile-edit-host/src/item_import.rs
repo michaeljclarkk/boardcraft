@@ -392,7 +392,7 @@ impl AccountProgress {
         }
         db.execute(
             "INSERT INTO account_import_progress(owner_id,stage) VALUES($1,'Reading ZIP')
-            ON CONFLICT(owner_id) DO UPDATE SET stage=EXCLUDED.stage,cancelled=false",
+            ON CONFLICT(owner_id) DO UPDATE SET stage=EXCLUDED.stage,cancelled=false,paused=false",
             &[&owner],
         )
         .map_err(|_| 503u16)?;
@@ -412,12 +412,22 @@ impl AccountProgress {
             return true;
         }
         self.last = Some(std::time::Instant::now());
-        self.db
-            .execute(
-                "UPDATE account_import_progress SET stage=$2 WHERE owner_id=$1 AND NOT cancelled",
-                &[&self.owner, &format!("{label} · {done} of {total}")],
-            )
-            .is_ok_and(|n| n == 1)
+        let stage = format!("{label} · {done} of {total}");
+        let mut state = self.db.query_opt(
+            "UPDATE account_import_progress SET stage=$2 WHERE owner_id=$1 AND NOT cancelled RETURNING paused",
+            &[&self.owner, &stage],
+        );
+        loop {
+            match state {
+                Ok(Some(row)) if !row.get::<_,bool>(0) => return true,
+                Ok(Some(_)) => std::thread::sleep(std::time::Duration::from_millis(400)),
+                _ => return false,
+            }
+            state = self.db.query_opt(
+                "SELECT paused FROM account_import_progress WHERE owner_id=$1 AND NOT cancelled",
+                &[&self.owner],
+            );
+        }
     }
 }
 

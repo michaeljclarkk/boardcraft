@@ -728,8 +728,8 @@ impl BoardTransport for NativeSessionTransport {
     fn web_origin(&self) -> String {
         self.client.origin()
     }
-    fn monday_account_progress(&self, cancel: bool) -> ItemImportFuture<String> {
-        self.request(move |client| client.monday_account_progress(cancel))
+    fn monday_account_progress(&self, cancel: bool, paused: Option<bool>) -> ItemImportFuture<String> {
+        self.request(move |client| client.monday_account_progress(cancel, paused))
     }
     fn import_monday_account(
         &self,
@@ -766,9 +766,12 @@ impl BoardTransport for NativeSessionTransport {
         id: Uuid,
         expected_revision: i64,
         config: ItemImportConfig,
+        new_board_name: Option<String>,
     ) -> ItemImportFuture<ItemImportRecord> {
         self.request(move |client| {
-            client.validate_item_import(board, id, expected_revision, &config)
+            client.validate_item_import_target(
+                board, id, expected_revision, &config, new_board_name.as_deref(),
+            )
         })
     }
     fn apply_item_import(

@@ -2,7 +2,7 @@
 id: import
 name: Import and export
 order: 14
-percent: 95
+percent: 100
 code: crates/board/src/store/item_import, crates/board/src/store/monday, crates/boardcraft-ui/src/workspace/item_import.rs, crates/mobile-edit-host/src/item_import.rs, crates/mobile-edit-client/src/item_import.rs
 ---
 # Import and export
@@ -14,7 +14,8 @@ Spreadsheet and archive import, mapping, progress, cancellation, retry and publi
 - [x] Import a board from CSV without duplicates
 - [x] Map columns and resolve links
 - [x] Cancel and retry an offline account import
-- [ ] Create a new board directly from a spreadsheet
+- [x] Pause and resume a running account import
+- [x] Create a new board directly from a spreadsheet
 - [x] Export and re-import the same board
 - [x] Keep history separate from editable current state
 
@@ -23,6 +24,8 @@ Spreadsheet and archive import, mapping, progress, cancellation, retry and publi
 2026-12-17 — The owner counts offline Monday account ZIPs, user consolidation, team membership, account administration and login setup, relationships, attachments, separate history, CSV and Excel round trips, mapping, duplicate handling, progress, cancellation and recovery. The Monday account export ZIP is the sole Monday source. Existing boards can be skipped with their local edits intact or the entire run can stop for review. The owner's ZIP published 96 boards in a separate database. Windows, WASM and Android opened imported data after restart. A repeat skipped all 96 boards.
 
 The owner confirmed that a server inbox is sufficient. Direct device upload of account ZIPs is excluded. The original archive is retained separately from current board values. Report empty and unlinked files and keep them in that ZIP. Match roster members by normalized email, and leave ambiguous names unassigned. New directory identities start inactive.
+
+The owner also requires Pause and Resume for running account imports and direct creation of a board from a spreadsheet. Pause holds the current import at a progress checkpoint. Cancel rolls back the transaction. A server restart requires retry. For a spreadsheet, choose New private board in this workspace on the mapping screen, enter a name and select the source for Item. The remaining columns default to new text columns and can be skipped.
 
 An existing-board CSV/TSV item import exists in `crates/board/src/store/item_import` with upload, preview, mapping validation, Add/Skip/Update duplicate handling and an atomic receipt. 2026-12-04 added durable processing: Ready → Queued → Running → Completed/Failed, a two-minute claim lease with expired-lease recovery, progress/receipt fields, the `run-board-imports` recurring job and an after-commit nudge from the GraphQL apply. A stale board fails the import with its review message and can be re-reviewed and queued again. Live imports completed two and then two more rows on a scratch board; the second was queued while the server was stopped and completed by the recurring worker after restart.
 

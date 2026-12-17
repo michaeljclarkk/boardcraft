@@ -44,6 +44,8 @@ enum Step {
 #[derive(Serialize, Deserialize)]
 struct ImportDraft {
     id: Uuid,
+    #[serde(default)]
+    new_board_name: Option<String>,
     step: Step,
     configuration: Option<ItemImportConfig>,
 }
@@ -96,6 +98,10 @@ struct ItemImport {
     account_poll: Option<gpui_kit::Task<()>>,
     account_progress: String,
     cancelling_account: bool,
+    account_paused: bool,
+    changing_pause: bool,
+    new_board: bool,
+    board_name: Entity<InputState>,
     skip_existing: bool,
     account_result: Option<String>,
     header_row: Entity<InputState>,
@@ -258,6 +264,13 @@ impl ItemImport {
         let header_row = cx.new(|cx| InputState::new(w, cx).default_value("1"));
         let account_zip = cx.new(|cx| InputState::new(w, cx).placeholder("export.zip"));
         let account_domain = cx.new(|cx| InputState::new(w, cx).placeholder("your-team"));
+        let board_name = cx.new(|cx| InputState::new(w, cx).placeholder("Board name"));
+        cx.subscribe_in(&board_name, w, |view, _, event, w, cx| {
+            if view.new_board && matches!(event, InputEvent::Change) {
+                view.retain(w, cx);
+            }
+        })
+        .detach();
         for input in [&account_zip, &account_domain] {
             cx.subscribe(input, |view, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -289,6 +302,10 @@ impl ItemImport {
             account_poll: None,
             account_progress: String::new(),
             cancelling_account: false,
+            account_paused: false,
+            changing_pause: false,
+            new_board: false,
+            board_name,
             skip_existing: false,
             account_result: None,
             header_row,
@@ -494,6 +511,19 @@ impl ItemImport {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let name = draft
+            .as_ref()
+            .and_then(|draft| draft.new_board_name.clone());
+        self.new_board = name.is_some();
+        let name = name.unwrap_or_else(|| {
+            record
+                .file_name
+                .rsplit_once('.')
+                .map_or(record.file_name.as_str(), |(base, _)| base)
+                .to_owned()
+        });
+        self.board_name
+            .update(cx, |input, cx| input.set_value(name, w, cx));
         if record.receipt.is_some() {
             let recovered_submission = draft.is_some_and(|draft| draft.configuration.is_some());
             self.accept_result(record, recovered_submission, w, cx);
@@ -620,13 +650,21 @@ impl ItemImport {
     fn initial_mapping(&self, preview: &ItemImportPreview) -> ItemImportConfig {
         let mut used = HashSet::new();
         ItemImportConfig {
-            board_revision: self.board.revision,
+            board_revision: if self.new_board {
+                0
+            } else {
+                self.board.revision
+            },
             group_id: None,
             header_row: preview.header_row,
             sheet: preview.sheet.clone(),
             item_name_index: NO_ITEM_COLUMN,
             duplicates: ItemImportDuplicates::Add,
-            match_column_id: String::new(),
+            match_column_id: if self.new_board {
+                "$name".into()
+            } else {
+                String::new()
+            },
             columns: preview
                 .headers
                 .iter()
@@ -638,7 +676,8 @@ impl ItemImport {
                         .columns
                         .iter()
                         .find(|column| {
-                            column.title.trim().to_lowercase() == normalized
+                            !self.new_board
+                                && column.title.trim().to_lowercase() == normalized
                                 && !used.contains(&column.id)
                         })
                         .map(|column| column.id);
@@ -648,7 +687,7 @@ impl ItemImport {
                     ItemImportColumn {
                         source_index: index as u32,
                         column_id,
-                        create_column: false,
+                        create_column: self.new_board,
                         date_format: "iso".into(),
                         number_format: "dot".into(),
                         people: Vec::new(),
@@ -740,6 +779,7 @@ impl ItemImport {
         self.error = None;
         self.layout_open = false;
         self.layout_sheet = None;
+        self.new_board = false;
         self.paste_open = false;
         self.paste
             .update(cx, |input, cx| input.set_value("", w, cx));
@@ -756,11 +796,26 @@ impl ItemImport {
         {
             return;
         }
-        if let Some(revision) = self.owner.upgrade().and_then(|owner| {
-            let table = owner.read(cx).table.as_ref()?.read(cx);
-            let (read, _) = table.item_import_source()?;
-            Some(read.revision())
-        }) {
+        let new_board_name = self
+            .new_board
+            .then(|| self.board_name.read(cx).value().trim().to_owned());
+        if self.new_board
+            && !self
+                .owner
+                .upgrade()
+                .is_some_and(|owner| owner.read(cx).is_owner())
+        {
+            self.error = Some("Only account owners can import into a new board.".into());
+            cx.notify();
+            return;
+        }
+        if !self.new_board
+            && let Some(revision) = self.owner.upgrade().and_then(|owner| {
+                let table = owner.read(cx).table.as_ref()?.read(cx);
+                let (read, _) = table.item_import_source()?;
+                Some(read.revision())
+            })
+        {
             config.board_revision = revision;
         }
         let (binding, board, id) = (self.binding.clone(), self.board.id, record.id);
@@ -774,7 +829,7 @@ impl ItemImport {
                     return Ok(current);
                 }
                 let reviewed = binding
-                    .validate_item_import(board, id, current.revision, config)
+                    .validate_item_import(board, id, current.revision, config, new_board_name)
                     .await?;
                 if reviewed.state != ItemImportState::Ready {
                     return Ok(reviewed);
@@ -825,7 +880,11 @@ impl ItemImport {
         self.upload = None;
         self.change_step(Step::Matches);
         self.retain(w, cx);
-        if refresh_board {
+        if self.new_board {
+            let _ = self
+                .owner
+                .update(cx, |owner, cx| owner.load_home(false, cx));
+        } else if refresh_board {
             let _ = self.owner.update(cx, |owner, cx| {
                 if owner.displayed_board() != Some(self.board.id) {
                     return;
@@ -843,6 +902,9 @@ impl ItemImport {
         self.wanted = self.record.as_ref().and_then(|record| {
             serde_json::to_string(&ImportDraft {
                 id: record.id,
+                new_board_name: self
+                    .new_board
+                    .then(|| self.board_name.read(cx).value().to_string()),
                 step: self.step,
                 configuration: if record.receipt.is_some() {
                     None
@@ -1034,7 +1096,7 @@ impl ItemImport {
         }
         let file = self.account_zip.read(cx).value().trim().to_owned();
         let domain = self.account_domain.read(cx).value().trim().to_owned();
-        self.watch_account(false, w, cx);
+        self.watch_account(false, None, w, cx);
         self.request(
             "Importing Monday account export",
             self.binding
@@ -1050,26 +1112,46 @@ impl ItemImport {
         );
     }
 
-    fn watch_account(&mut self, cancel: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if cancel && (self.account_poll.is_none() || self.cancelling_account) {
+    fn watch_account(
+        &mut self,
+        cancel: bool,
+        paused: Option<bool>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if (cancel || paused.is_some()) && (self.account_poll.is_none() || self.cancelling_account)
+        {
             return;
         }
+        if !cancel && paused.is_none() {
+            self.account_paused = false;
+        }
+        self.changing_pause = paused.is_some();
         self.cancelling_account = cancel;
         self.account_progress.clear();
         let binding = self.binding.clone();
         self.account_poll = Some(cx.spawn_in(w, async move |view, cx| {
             let mut send_cancel = cancel;
+            let mut pause = paused;
             loop {
-                if !send_cancel {
+                if !send_cancel && pause.is_none() {
                     cx.background_executor()
                         .timer(std::time::Duration::from_secs(2))
                         .await;
                 }
-                let result = binding.monday_account_progress(send_cancel).await;
+                let result = binding.monday_account_progress(send_cancel, pause).await;
                 if view
                     .update_in(cx, |view, _, cx| {
+                        view.changing_pause = false;
                         match result {
-                            Ok(message) if !message.is_empty() => view.account_progress = message,
+                            Ok(message) if !message.is_empty() => {
+                                view.account_paused = message.starts_with("Paused");
+                                view.account_progress = message;
+                            }
+                            _ if pause.is_some() => {
+                                view.account_progress =
+                                    "Could not change import progress. Try again.".into();
+                            }
                             _ if send_cancel => {
                                 view.cancelling_account = false;
                                 view.account_progress =
@@ -1087,6 +1169,7 @@ impl ItemImport {
                     break;
                 }
                 send_cancel = false;
+                pause = None;
             }
         }));
         cx.notify();
@@ -1169,16 +1252,35 @@ impl ItemImport {
                         )
                     })
                     .child(
-                        Button::new("account-import-cancel")
-                            .outline()
-                            .label(if self.cancelling_account {
-                                "Cancelling…"
-                            } else {
-                                "Cancel import"
-                            })
-                            .disabled(self.cancelling_account)
-                            .on_click(
-                                cx.listener(|view, _, w, cx| view.watch_account(true, w, cx)),
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                Button::new("account-import-pause")
+                                    .outline()
+                                    .label(if self.account_paused {
+                                        "Resume import"
+                                    } else {
+                                        "Pause import"
+                                    })
+                                    .disabled(self.changing_pause || self.cancelling_account)
+                                    .on_click(cx.listener(|view, _, w, cx| {
+                                        view.watch_account(false, Some(!view.account_paused), w, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("account-import-cancel")
+                                    .outline()
+                                    .label(if self.cancelling_account {
+                                        "Cancelling…"
+                                    } else {
+                                        "Cancel import"
+                                    })
+                                    .disabled(self.cancelling_account)
+                                    .on_click(cx.listener(|view, _, w, cx| {
+                                        view.watch_account(true, None, w, cx)
+                                    })),
                             ),
                     )
             })
@@ -1536,8 +1638,15 @@ impl ItemImport {
                 .collect(),
             false,
             |view, index, w, cx| {
+                let new_board = view.new_board;
                 view.change_configuration(
                     |draft| {
+                        if new_board
+                            && let Some(previous) =
+                                draft.columns.get_mut(draft.item_name_index as usize)
+                        {
+                            previous.create_column = true;
+                        }
                         draft.item_name_index = index;
                         if let Some(map) = draft
                             .columns
@@ -1558,10 +1667,37 @@ impl ItemImport {
         let border = cx.theme().border;
         let record = self.record.as_ref();
         let issues = record.into_iter().flat_map(|record| record.issues.iter());
+        let account_owner = self
+            .owner
+            .upgrade()
+            .is_some_and(|owner| owner.read(cx).is_owner());
         div().id("item-import-map").test_support().flex().flex_col().gap_4()
             .child(section_title("Map your imported file columns to your board"))
+            .when(account_owner, |section| section.child(div().flex().flex_wrap().gap_3()
+                .children([("import-existing-board", "This board", false), ("import-new-board", "New private board in this workspace", true)].into_iter()
+                    .map(|(id, label, new_board)| Radio::new(id).label(label)
+                        .checked(self.new_board == new_board)
+                        .disabled(self.is_busy())
+                        .on_click(cx.listener(move |view, _, w, cx| {
+                            if view.new_board == new_board { return; }
+                            view.new_board = new_board;
+                            if let Some(preview) = &view.preview {
+                                let mut config = view.initial_mapping(preview);
+                                config.item_name_index = view.configuration.as_ref().map_or(NO_ITEM_COLUMN, |draft| draft.item_name_index);
+                                if let Some(item) = config.columns.get_mut(config.item_name_index as usize) {
+                                    item.create_column = false;
+                                    item.column_id = None;
+                                }
+                                view.configuration = Some(config);
+                                view.error = None;
+                                view.retain(w, cx);
+                            }
+                        }))))))
             .child(div().flex().gap_3().when(self.touch, |row| row.flex_col())
-                .child(labeled("Add items to", group)).child(labeled("Unmapped columns", default)))
+                .when(!self.new_board, |row| row.child(labeled("Add items to", group)))
+                .when(self.new_board, |row| row.child(labeled("Board name", Input::new(&self.board_name)
+                    .id("item-import-board-name").aria_label("Board name").disabled(self.is_busy()))))
+                .child(labeled("Unmapped columns", default)))
             .child(div().border_1().border_color(border).rounded(cx.theme().radius)
                 .child(mapping_row(record.map_or("", |r| r.file_name.as_str()).to_owned(), "Board columns")
                     .bg(cx.theme().muted))
@@ -1601,9 +1737,10 @@ impl ItemImport {
                     .columns
                     .iter()
                     .filter(|column| {
-                        !draft.columns.iter().any(|other| {
-                            other.source_index != index && other.column_id == Some(column.id)
-                        })
+                        !self.new_board
+                            && !draft.columns.iter().any(|other| {
+                                other.source_index != index && other.column_id == Some(column.id)
+                            })
                     })
                     .map(|column| ((Some(column.id), false), column.title.clone())),
             )
@@ -2052,6 +2189,8 @@ impl ItemImport {
                     .label("Continue")
                     .disabled(
                         self.is_busy()
+                            || (self.new_board
+                                && self.board_name.read(cx).value().trim().is_empty())
                             || self
                                 .configuration
                                 .as_ref()
@@ -2092,6 +2231,12 @@ impl Render for ItemImport {
                 .gap_3()
                 .py_16()
                 .child(section_title("Import complete"))
+                .when(self.new_board, |section| {
+                    section.child(format!(
+                        "Created private board “{}” in this workspace.",
+                        self.board_name.read(cx).value().trim()
+                    ))
+                })
                 .child(
                     div()
                         .id("item-import-receipt")
@@ -2112,6 +2257,17 @@ impl Render for ItemImport {
                 (Step::Map, Some(draft), Some(preview)) => {
                     self.map_view(draft, preview, cx).into_any_element()
                 }
+                (Step::Matches, Some(_), Some(preview)) if self.new_board => div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(section_title("Create a private board"))
+                    .child(format!(
+                        "Add {} rows to “{}” in this workspace.",
+                        preview.total_rows,
+                        self.board_name.read(cx).value().trim()
+                    ))
+                    .into_any_element(),
                 (Step::Matches, Some(draft), Some(preview)) => {
                     self.matches_view(draft, preview, cx).into_any_element()
                 }

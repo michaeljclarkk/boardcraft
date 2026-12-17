@@ -4,6 +4,8 @@ CREATE TABLE IF NOT EXISTS account_import_progress (
     cancelled boolean NOT NULL DEFAULT false
 );
 
+ALTER TABLE account_import_progress ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false;
+
 CREATE TABLE IF NOT EXISTS account_import_posts (
     update_id uuid PRIMARY KEY REFERENCES item_updates(id) ON DELETE CASCADE,
     author_name text NOT NULL,

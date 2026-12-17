@@ -87,7 +87,7 @@ The Owner included My Pal settings, provider keys and saved permissions. AI exec
 
 | Workflow | Observation |
 | --- | --- |
-| CSV and Excel | The host decoded workbooks, accepted ordinary and grouped preview, validated existing-board rows with `validateItemImport` and rejected stale validation. Direct new-board file imports and the wizard's `validateCsvImport` remain open. |
+| CSV and Excel | The host decoded workbooks, accepted ordinary and grouped preview, validated both existing and new board destinations with `validateItemImport` and rejected stale validation. Tuesday's separate `validateCsvImport` operation name is not exposed. |
 | Local mail | The loopback STARTTLS test recorded a single submission. Category opt-out, lost access, duplicate delivery, retry and backoff passed. The inbound listener accepted two copies of a reply to a signed address and created one update. After the board became private the listener rejected delivery with SMTP 550. No external message was sent. |
 | Authentication and access | Current server tests passed sign-in rejection, correction, session resolution and revocation, browser restart, team and ownership changes, account defaults, private and shareable boards, Guest reads and denied administration. The Owner retained prior visual checks below for unchanged workflows. |
 | Tuesday API and MCP | Authenticated HTTP requests passed initialization, notification, typed discovery and all 13 included tools. Owner created a board. Member created an item and read it via selectedItems. Viewer write and Member structure changes failed. Missing or revoked keys, foreign origin and host, oversized body, invalid variables and hidden key operations were rejected. The same key worked on GraphQL, the import endpoint and /v2. Unsigned development identity and LiteDB were not used. |
@@ -107,7 +107,7 @@ The Owner included My Pal settings, provider keys and saved permissions. AI exec
 | --- | --- |
 | Personal settings | Live reference compared. Android showed Profile without the draft warning and recovered from blank time-off dates. Dec 17–18 saved as two days, then removal restored the empty year. Repeat on current Windows and Chrome builds. Verify remaining profile, regional, status and notification actions on all three. |
 | Notification permission | Chrome requested permission on localhost. Block displayed the blocked state. Allow removed the permission prompt. Restored Ask (default) and left clipboard settings alone. No external email. |
-| GraphQL and imports | Complete the remaining Tuesday operations and verify unchanged MCP requests. Direct new-board file imports remain in Import and export. |
+| GraphQL and imports | Complete the remaining Tuesday operations and verify unchanged MCP requests. The shared spreadsheet wizard supports existing and new boards. |
 
 
 The Owner included persistent sign-in, interactive account roles and access, personal keys, MCP and the Monday compatibility layer. Admin history is deferred. LiteDB, Aircall and Sidekick OAuth are excluded. Unchanged Tuesday MCP clients and the other GraphQL product operations remain in scope.
@@ -1352,6 +1352,12 @@ Windows and Android downloaded matching CSV and Excel files for Review. WASM dow
 The owner supplied an account ZIP and chose a separate persistent database. The first run exposed delayed cancellation and missing history-only items. Cancelling rolled back the entire publication. WASM subsequently showed archive progress, accepted Cancel, retained the inputs and retried. The completed run published all 96 boards and 49,176 items, including 18,164 subitems and one item recovered from updates. All 77,400 posts and replies have source metadata. All 60 roster identities are distinct and disabled. After restart, WASM, Windows and the dedicated Pixel opened populated boards. The Pixel workspace list briefly used a dark background. No explicit connection URL columns were detected in this export. Do not infer a target from a title alone.
 
 Terra retried a two-board ZIP on Windows after a failed transaction. The receipt reported two attachments saved, one empty file and one unlinked file left in the ZIP. PostgreSQL confirmed one dependency and one cross-board link. The original URL text stays in the archive. The real ZIP supplied no team membership column, so membership was verified with dummy data.
+
+The owner included Pause and Resume during ZIP processing and new-board spreadsheet import. The shared mapping screen uses the current workspace and creates a private board. Validation uses a savepoint so no empty board appears during review. The worker publishes the board, its ownership, rows and receipt together.
+
+Windows created a board from XLSX and the Pixel created one from CSV. Each had three items and five new columns. WASM mapped Task to Item from pasted CSV and created two items with one Notes column. Database counts agreed with all three receipts. Replaying a completed request in the GraphQL test produced only one board. The two GPUI mapping and receipt checks passed.
+
+During real ZIP repeats, Windows resumed from 994 to 1,575 MiB, WASM from 1,526 to 1,977 MiB and Android from 1,710 to 3,074 MiB. All three cancelled with the ZIP name, subdomain and Skip choice retained for retry. The Pixel's floating keyboard toolbar partially obscured the progress line and Pause/Resume label. The controls remained usable. The real database totals were unchanged and the private archive folder had no incomplete uploads.
 
 ## 2026-12-05 - Scheduled updates
 

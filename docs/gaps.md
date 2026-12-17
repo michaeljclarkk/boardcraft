@@ -11,7 +11,7 @@ The Owner assigned the following Tuesday GraphQL resolver gaps to their product 
 | Files and conversations | Board documents, post editing and tasks, reaction catalogue, reaction types, marking posts seen and file deletion |
 | Search | Verify full nested GraphQL projections and visit mutations against Tuesday |
 | Jobs | Retry cleanup |
-| Import and export | Direct new-board spreadsheet import and its `validateCsvImport` operation |
+| GraphQL compatibility | The shared spreadsheet wizard uses `validateItemImport` for both destinations. The separate Tuesday operation name `validateCsvImport` is not exposed. |
 
 History now exposes the five typed activity reads, including board export, last viewed and updates. Pal receipt recording and isolated rename Undo are covered by database tests. Pal execution, chat tools and thread responses remain deferred. OAuth, LiteDB, Aircall and Admin history are excluded from Accounts and access.
 
@@ -108,7 +108,7 @@ Updated 2026-12-06. This is the short list of what is not done or not verified. 
 
 **Durable jobs, 2026-12-04.** The queue, recurring registry, leases, retry, restart recovery and inspection/cancel API are implemented in `crates/jobs`. File purge, `deliver-local-notifications` and `run-board-imports` are live; delivery checks current access/preferences and suppresses a lost grant, and imports claim a two-minute lease and survive a stopped process. Retry backoff and cancellation are verified by PostgreSQL checks but were not induced in the running server. The reference exposes no Jobs dashboard, so no product inspection screen exists. [Import checks](workflows.md#2026-12-04--runcsvimports) · [Delivery checks](workflows.md#2026-12-04--delivernotifications) · [Engine checks](workflows.md#2026-12-04--durable-jobs-engine-and-file-purge)
 
-**Import and export, 2026-12-17.** The real account ZIP, repeat import, progress, cancellation, retry, relationships and existing-board CSV and Excel round trips passed. Direct new-board spreadsheet imports remain open. Offline cancellation rolls back the transaction and retry starts again. There is no separate pause button. [Import checks](workflows.md#2026-12-17--offline-account-import)
+**Import and export, 2026-12-17.** The real account ZIP, repeat import, progress, cancellation, retry, relationships and existing-board CSV and Excel round trips passed. Windows, WASM and Android created new private boards from spreadsheets. Pause takes effect at the next progress checkpoint. A server restart rolls back an incomplete ZIP import and requires retry. The original ZIP remains available for files that cannot be attached. [Import checks](workflows.md#2026-12-17--offline-account-import)
 
 **Foundation store workflows closed, 2026-12-04.** Cold-restart bulk Status recovery and the board Activity log are implemented and verified on Chrome; the store and shared UI checks pass. Windows desktop and WebAssembly build, but Windows live recovery/Activity and Android packaging/observation remain open. Activity date sections, relative ages, item thumbnails, source board-log composition and live refresh on other clients are still missing. Foundation is 100% for its database/store workflows; Columns and UI keep their own gaps. [Cold restart](workflows.md#2026-12-04--cold-restart-bulk-status-recovery) and [Board Activity](workflows.md#2026-12-04--board-activity-log)
 

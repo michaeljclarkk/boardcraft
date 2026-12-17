@@ -189,11 +189,15 @@ pub fn item_import_upload_path(
 
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
-    pub fn monday_account_progress(&self, cancel: bool) -> Result<String, ItemImportError> {
+    pub fn monday_account_progress(
+        &self,
+        cancel: bool,
+        paused: Option<bool>,
+    ) -> Result<String, ItemImportError> {
         self.gql_with_decoder(
             "POST",
             "/navigation/monday-account/progress",
-            Some(serde_json::json!({"cancel": cancel})),
+            Some(serde_json::json!({"cancel": cancel, "paused": paused})),
             crate::gql::decode_item_import,
         )
         .map(|(progress, _)| progress)
@@ -311,10 +315,21 @@ impl crate::EditClient {
         expected_revision: i64,
         config: &ItemImportConfig,
     ) -> Result<ItemImportRecord, ItemImportError> {
+        self.validate_item_import_target(board, id, expected_revision, config, None)
+    }
+
+    pub fn validate_item_import_target(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        expected_revision: i64,
+        config: &ItemImportConfig,
+        new_board_name: Option<&str>,
+    ) -> Result<ItemImportRecord, ItemImportError> {
         let value = serde_json::to_value(config).map_err(|_| EditError::InvalidDraft)?;
         let (record, _): (ItemImportRecord, _) = self.gql_with_decoder(
             "POST",
-            &format!("/navigation/item-imports/{board}/{id}/validate?revision={expected_revision}"),
+            &crate::gql::item_import_validation_path(board, id, expected_revision, new_board_name),
             Some(value),
             crate::gql::decode_item_import,
         )?;

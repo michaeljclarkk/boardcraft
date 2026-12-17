@@ -6261,6 +6261,11 @@ fn item_import_adds_and_updates_in_an_existing_group_beyond_the_legacy_grid_limi
     let client = EditClient::with_bearer(host.port, token.encoded()).unwrap();
     let before = client.read_main_table_structure(f.board).unwrap();
     assert_eq!(before.groups()[0].item_count(), 502);
+    db.execute("INSERT INTO account_import_progress(owner_id,stage) VALUES($1,'Reading ZIP')", &[&owner]).unwrap();
+    assert_eq!(client.monday_account_progress(false, Some(true)).unwrap(), "Paused · Reading ZIP");
+    assert_eq!(client.monday_account_progress(false, None).unwrap(), "Paused · Reading ZIP");
+    assert_eq!(client.monday_account_progress(false, Some(false)).unwrap(), "Reading ZIP");
+    db.execute("DELETE FROM account_import_progress WHERE owner_id=$1", &[&owner]).unwrap();
     let id = Uuid::new_v4();
     let uploaded = client
         .upload_item_import(f.board, id, "add.csv", b"Item,Approved\nImported,yes")
@@ -6286,6 +6291,24 @@ fn item_import_adds_and_updates_in_an_existing_group_beyond_the_legacy_grid_limi
         .validate_item_import(f.board, id, uploaded.revision, &config)
         .unwrap();
     assert_eq!(ready.state, ItemImportState::Ready);
+
+    let destination = Uuid::new_v4();
+    let sheet = client.upload_item_import(f.board, destination, "board.csv", b"Item,Notes\nFirst,check").unwrap();
+    let mut mapping = config.clone();
+    mapping.board_revision = 0;
+    mapping.group_id = None;
+    mapping.columns[0].column_id = None;
+    mapping.columns[0].create_column = true;
+    let review = client.validate_item_import_target(f.board, destination, sheet.revision, &mapping, Some("Imported board")).unwrap();
+    assert_eq!(review.state, ItemImportState::Ready);
+    assert!(db.query_opt("SELECT 1 FROM boards WHERE id=$1", &[&destination]).unwrap().is_none());
+    for _ in 0..2 {
+        let result = client.apply_item_import(f.board, destination, review.revision).unwrap();
+        assert_eq!(result.receipt.unwrap().added, 1);
+    }
+    assert_eq!(db.query_one("SELECT count(*) FROM board_policies b JOIN board_items i USING(board_id)
+        WHERE b.board_id=$1 AND b.workspace_id=$2 AND b.kind='private' AND b.name='Imported board' AND i.title='First'",
+        &[&destination,&workspace]).unwrap().get::<_,i64>(0), 1);
 
     let web = Host::start_web_api(&f.schema.config, board).unwrap();
     let origin = format!("http://127.0.0.1:{}", web.port);

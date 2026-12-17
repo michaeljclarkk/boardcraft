@@ -2826,6 +2826,7 @@ impl Mutation {
     fn validate_item_import(
         context: &GraphqlContext,
         mut input: GqlValidateItemImport,
+        new_board_name: Option<String>,
     ) -> FieldResult<GqlItemImportRecord> {
         let board_id = input.board_id.or(input.configuration.board_id).ok_or_else(bad_input)?;
         if input.configuration.board_id.is_some_and(|id| id != board_id) {
@@ -2843,13 +2844,14 @@ impl Mutation {
                     &[&separator, &input.id, &actor, &board_id, &i64::from(input.revision)])
                     .map_err(|_|ApiError::Status(503))?;
             }
-            store::item_import::validate(
+            store::item_import::validate_destination(
                 tx,
                 board,
                 actor,
                 input.id,
                 i64::from(input.revision),
                 config,
+                new_board_name.as_deref(),
             )
             .map_err(item_import::import_error)
         })
@@ -3051,16 +3053,18 @@ impl Mutation {
         )?)
     }
 
-    fn monday_account_progress(context:&GraphqlContext,cancel:bool)->FieldResult<String>{
+    fn monday_account_progress(context:&GraphqlContext,cancel:bool,paused:Option<bool>)->FieldResult<String>{
         context.import_owner()?;
         let mut db=context.db.lock().map_err(|_|internal())?;
-        let sql=if cancel {
-            "UPDATE account_import_progress SET cancelled=true WHERE owner_id=$1 RETURNING stage,cancelled"
+        let row=if cancel || paused.is_some() {
+            db.query_opt("UPDATE account_import_progress SET cancelled=cancelled OR $2,paused=COALESCE($3,paused)
+                WHERE owner_id=$1 RETURNING stage,cancelled,paused",&[&context.account.id,&cancel,&paused])
         } else {
-            "SELECT stage,cancelled FROM account_import_progress WHERE owner_id=$1"
+            db.query_opt("SELECT stage,cancelled,paused FROM account_import_progress WHERE owner_id=$1",&[&context.account.id])
         };
-        Ok(db.query_opt(sql,&[&context.account.id]).map_err(|_|internal())?
-            .map(|r|if r.get::<_,bool>(1){"Cancelling import…".to_owned()}else{r.get(0)})
+        Ok(row.map_err(|_|internal())?
+            .map(|r|if r.get::<_,bool>(1){"Cancelling import…".to_owned()}
+                else if r.get::<_,bool>(2){format!("Paused · {}",r.get::<_,String>(0))}else{r.get(0)})
             .unwrap_or_default())
     }
     fn import_monday_account(context: &GraphqlContext, file_name: String, subdomain: String, skip_existing: bool) -> FieldResult<String> {
@@ -3079,10 +3083,12 @@ impl Mutation {
         context.check_import_owner(&mut tx)?;
         let message=archive.publish_account(&mut tx,context.account.id,&source,&path,&digest,skip_existing,|stage,i,n|progress.report(stage,i,n))
             .map_err(|e|status_error(item_import::import_error(e)))?;
-        let cancelled=tx.query_one("SELECT cancelled FROM account_import_progress WHERE owner_id=$1 FOR UPDATE",&[&context.account.id])
-            .map_err(|_|internal())?.get::<_,bool>(0);
-        if cancelled {return Err(status_error(ApiError::ItemImportRejected(422,"Account import cancelled.".into())))}
-        tx.execute("DELETE FROM account_import_progress WHERE owner_id=$1",&[&context.account.id]).map_err(|_|internal())?;
+        while tx.execute("DELETE FROM account_import_progress WHERE owner_id=$1 AND NOT paused AND NOT cancelled",
+            &[&context.account.id]).map_err(|_|internal())? == 0 {
+            if !progress.report("Finishing import",1,1) {
+                return Err(status_error(ApiError::ItemImportRejected(422,"Account import cancelled.".into())));
+            }
+        }
         tx.commit().map_err(|_|internal())?;
         Ok(message)
     }

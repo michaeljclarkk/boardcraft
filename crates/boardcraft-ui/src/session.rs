@@ -212,7 +212,7 @@ pub trait BoardTransport: AutomationTransport {
         String::new()
     }
 
-    fn monday_account_progress(&self, _: bool) -> ItemImportFuture<String> {
+    fn monday_account_progress(&self, _: bool, _: Option<bool>) -> ItemImportFuture<String> {
         Box::pin(async { Err(EditError::Transport.into()) })
     }
     fn import_monday_account(&self, _: String, _: String, _: bool) -> ItemImportFuture<String> {
@@ -248,6 +248,7 @@ pub trait BoardTransport: AutomationTransport {
         _: Uuid,
         _: i64,
         _: ItemImportConfig,
+        _: Option<String>,
     ) -> ItemImportFuture<ItemImportRecord> {
         Box::pin(async { Err(EditError::Transport.into()) })
     }
@@ -943,8 +944,8 @@ impl Session {
     pub fn save_status_defaults(&self, input: SaveStatusDefaults) -> BoardFuture<StatusDefaults> {
         self.transport.save_status_defaults(input)
     }
-    pub fn monday_account_progress(&self, cancel: bool) -> ItemImportFuture<String> {
-        self.transport.monday_account_progress(cancel)
+    pub fn monday_account_progress(&self, cancel: bool, paused: Option<bool>) -> ItemImportFuture<String> {
+        self.transport.monday_account_progress(cancel, paused)
     }
     pub fn import_monday_account(
         &self,
@@ -989,9 +990,10 @@ impl Session {
         id: Uuid,
         expected_revision: i64,
         config: ItemImportConfig,
+        new_board_name: Option<String>,
     ) -> ItemImportFuture<ItemImportRecord> {
         self.transport
-            .validate_item_import(board, id, expected_revision, config)
+            .validate_item_import(board, id, expected_revision, config, new_board_name)
     }
     pub fn apply_item_import(
         &self,

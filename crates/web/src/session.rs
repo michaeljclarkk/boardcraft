@@ -36,13 +36,14 @@ use uuid::Uuid;
 pub(super) async fn monday_account_progress(
     binding: &str,
     cancel: bool,
+    paused: Option<bool>,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<String, ItemImportError> {
     item_import_request(
         binding,
         "POST",
         "/navigation/monday-account/progress",
-        Some(serde_json::json!({"cancel": cancel}).to_string()),
+        Some(serde_json::json!({"cancel": cancel, "paused": paused}).to_string()),
         executor,
     )
     .await
@@ -131,12 +132,15 @@ pub(super) async fn validate_item_import(
     id: Uuid,
     revision: i64,
     config: &ItemImportConfig,
+    new_board_name: Option<&str>,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ItemImportRecord, ItemImportError> {
     let record: ItemImportRecord = item_import_request(
         binding,
         "POST",
-        &format!("/navigation/item-imports/{board}/{id}/validate?revision={revision}"),
+        &boardcraft_mobile_edit_client::gql::item_import_validation_path(
+            board, id, revision, new_board_name,
+        ),
         body(config)?,
         executor,
     )

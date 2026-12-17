@@ -1,4 +1,4 @@
-//! Durable spreadsheet review and application on an existing board.
+//! Durable spreadsheet review and atomic publication to existing or new boards.
 use crate::BoardId;
 use postgres::{Client, Row, Transaction};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -165,7 +165,7 @@ fn read_row(
     let lock = if locked { " FOR UPDATE" } else { "" };
     tx.query_opt(
         &format!(
-            "SELECT {RECORD_FIELDS},content,csv_delimiter FROM board_item_imports
+            "SELECT {RECORD_FIELDS},content,csv_delimiter,board_name,workspace_id FROM board_item_imports
             WHERE board_id=$1 AND owner_id=$2 AND id=$3 AND format=0{lock}"
         ),
         &[&board.as_uuid(), &actor, &id],
@@ -316,6 +316,18 @@ pub fn validate(
     expected_revision: i64,
     config: ItemImportConfig,
 ) -> Result<ItemImportRecord, ItemImportError> {
+    validate_destination(tx, board, actor, id, expected_revision, config, None)
+}
+
+pub fn validate_destination(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    actor: Uuid,
+    id: Uuid,
+    expected_revision: i64,
+    config: ItemImportConfig,
+    new_board_name: Option<&str>,
+) -> Result<ItemImportRecord, ItemImportError> {
     let row = read_row(tx, board, actor, id, true)?;
     let previous = record(&row)?;
     if previous.state == ItemImportState::Completed {
@@ -333,7 +345,28 @@ pub fn validate(
         return Err(ItemImportError::Conflict(STALE_REVIEW.into()));
     }
     let table = csv::parse_delimited(row.get(8), &previous.file_name, config.header_row,row.get(9),config.sheet.as_deref())?;
-    let prepared = mapping::prepare(tx, board, id, &table, &config, false)?;
+    let mut config = config;
+    let name = new_board_name.map(str::trim);
+    let mut workspace: Option<Uuid> = None;
+    let prepared = if let Some(name) = name {
+        if name.is_empty() || name.contains('\0') || name.encode_utf16().count() > 160 {
+            return Err(rejected("Enter a board name of up to 160 characters."));
+        }
+        workspace = Some(tx.query_opt(
+            "SELECT w.id FROM board_policies b JOIN workspaces w ON b.workspace_id=w.id
+             WHERE b.board_id=$1 AND b.active AND w.active FOR SHARE",
+            &[&board.as_uuid()],
+        )?.ok_or_else(|| rejected("Choose a board in an active workspace."))?.get(0));
+        // Validate against the exact empty destination without publishing a board.
+        config.board_revision = 1;
+        let mut review = tx.transaction()?;
+        let target = spreadsheet_board(&mut review, id)?;
+        let prepared = mapping::prepare(&mut review, target, id, &table, &config, false)?;
+        review.rollback()?;
+        prepared
+    } else {
+        mapping::prepare(tx, board, id, &table, &config, false)?
+    };
     let state = if prepared.issue_count == 0 {
         ItemImportState::Ready
     } else {
@@ -351,12 +384,20 @@ pub fn validate(
         .map_err(|_| rejected("Could not save the mapping."))?;
     let mut result = record(&tx.query_one(
         &format!("UPDATE board_item_imports SET state=$2,revision=revision+1,
-            configuration=$3::text::jsonb,issues=$4::text::jsonb,error_text=$5,updated_at=clock_timestamp()
+            configuration=$3::text::jsonb,issues=$4::text::jsonb,error_text=$5,board_name=$6,workspace_id=$7,updated_at=clock_timestamp()
             WHERE id=$1 RETURNING {RECORD_FIELDS}"),
-        &[&id, &(state as i16), &config, &issues, &error_text],
+        &[&id, &(state as i16), &config, &issues, &error_text, &name.unwrap_or(""), &workspace],
     )?)?;
     result.preview = Some(table.preview());
     Ok(result)
+}
+
+fn spreadsheet_board(tx: &mut Transaction<'_>, id: Uuid) -> Result<BoardId, ItemImportError> {
+    let board = BoardId::new(id).ok_or_else(|| rejected("Invalid import identity."))?;
+    if tx.execute("INSERT INTO boards(id) VALUES($1) ON CONFLICT DO NOTHING", &[&id])? != 1 {
+        return Err(rejected("This board already exists. Start a new spreadsheet import."));
+    }
+    Ok(board)
 }
 
 /// Apply a ready (or already claimed running) import in the caller's
@@ -389,6 +430,21 @@ pub fn apply_now(
         ));
     };
     let table = csv::parse_delimited(row.get(8), &previous.file_name, config.header_row,row.get(9),config.sheet.as_deref())?;
+    let name: &str = row.get(10);
+    let board = if name.is_empty() {
+        board
+    } else {
+        let workspace: Uuid = row.get::<_, Option<Uuid>>(11).ok_or_else(|| rejected(STALE_BOARD))?;
+        tx.query_opt("SELECT 1 FROM workspaces w JOIN board_policies b ON w.id=b.workspace_id
+            WHERE w.id=$1 AND w.active AND b.board_id=$2 AND b.active FOR UPDATE",
+            &[&workspace, &board.as_uuid()])?.ok_or_else(|| rejected(STALE_BOARD))?;
+        let target = spreadsheet_board(tx, id)?;
+        tx.execute("INSERT INTO board_policies(board_id,workspace_id,name,position,kind,creator_id,active)
+            SELECT $1,$2,$3,COALESCE(MAX(position)+1,0),'private',$4,true
+            FROM board_policies WHERE workspace_id=$2", &[&id,&workspace,&name,&actor])?;
+        tx.execute("INSERT INTO board_owners(board_id,account_id) VALUES($1,$2)", &[&id,&actor])?;
+        target
+    };
     let prepared = mapping::prepare(tx, board, id, &table, &config, true)?;
     if prepared.issue_count > 0 {
         return Err(rejected(
