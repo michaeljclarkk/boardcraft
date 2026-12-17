@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-18 — Columns and cells verification accepted
+
+The Owner confirmed verification of the document editor fix, closing the remaining verification hold. Restored Columns and cells from 99% to 100% and refreshed the generated port table and chart. [Verification record](docs/workflows.md#2026-12-17--document-content-html).
+
 ### 2026-12-17 — Offline account and spreadsheet import
 
 Compared Tuesday's account workbooks and user binding changes in ee67171, 3739218 and bd8cece. Added Rust account ZIP reading, identity matching, workbook publication and XLSX worksheet selection. Built-in sessions `/root/ui` and `/root/terra` worked on shared controls and transport. Terra inspected account import and member setup on Windows and the owner-approved Tuesday_Test_Pixel_16G on emulator-5556. WASM published a dummy ZIP and exercised both conflict choices. [Verification status](docs/workflows.md#2026-12-17--offline-account-import).
