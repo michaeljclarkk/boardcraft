@@ -12,7 +12,7 @@ Originally built as an internal tool in C# and React, boardcraft is being rebuil
 <!-- PORT-STATUS:START -->
 ## Port map
 
-**87% ported** · Average across 16 areas · [View chart](docs/port-status.svg)
+**90% ported** · Average across 16 areas · [View chart](docs/port-status.svg)
 
 <details>
 <summary>Progress by area</summary>
@@ -33,7 +33,7 @@ Originally built as an internal tool in C# and React, boardcraft is being rebuil
 | [UI components](areas/ui.md) | 57% |
 | [Files and conversations](areas/files.md) | 100% |
 | [Import and export](areas/import.md) | 30% |
-| [Search](areas/search.md) | 60% |
+| [Search](areas/search.md) | 100% |
 | [Android](areas/android.md) | 48% |
 
 Each area counts equally. An area reaches 100% when its workflows and UI match the original tool on every applicable platform. See the [workflow register](docs/workflows.md) for verification details and remaining gaps.

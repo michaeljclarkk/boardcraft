@@ -69,6 +69,7 @@ pub(super) fn directory(
     db: &mut Client,
     req: &mut dyn WireRequest,
     actor: access::Actor,
+    hub: &crate::realtime::Hub,
 ) -> ApiResult {
     if req.method() != &Method::Post {
         return Err(405);
@@ -106,6 +107,14 @@ pub(super) fn directory(
     }
     let account = actor.resolve(&mut tx)?;
     let mut metadata = TeamMetadata::default();
+    let access_change = match &request.action {
+        Some(DirectoryAction::WorkspaceAccess { change, .. }) => match change {
+            WorkspaceChange::Member { account, .. } => Some(Some(*account)),
+            WorkspaceChange::Read | WorkspaceChange::Recovery => None,
+            _ => Some(None),
+        },
+        _ => None,
+    };
     let page = match process(
         &mut tx,
         &account,
@@ -115,6 +124,9 @@ pub(super) fn directory(
     ) {
         Ok(page) => {
             tx.commit().map_err(|_| 503u16)?;
+            if let Some(recipient) = access_change {
+                hub.publish_search_access(recipient);
+            }
             page
         }
         Err(Failure::Message(message)) => DirectoryPage {

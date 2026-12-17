@@ -164,6 +164,12 @@ impl Hub {
         );
     }
 
+    // A removed member is outside the board audience. Invalidate their
+    // results without disclosing any former board or item identifiers.
+    pub(super) fn publish_search_access(&self, recipient: Option<Uuid>) {
+        self.publish(recipient, ChangeKind::BoardChanged, Uuid::nil(), Uuid::nil(), None, None, None);
+    }
+
     pub(super) fn publish_profile_title(&self, account: Uuid) {
         self.publish(
             Some(account),
@@ -644,6 +650,19 @@ mod tests {
                 .iter()
                 .all(|e| e.kind == ChangeKind::NotificationsChanged)
         );
+    }
+
+    #[test]
+    fn search_access_refresh_reaches_only_the_changed_member_without_record_ids() {
+        let hub = Hub::new();
+        let member = Uuid::from_u128(1);
+        let (_, live) = hub.subscribe(member, None, true, None);
+        let (_, other) = hub.subscribe(Uuid::from_u128(2), None, true, None);
+        hub.publish_search_access(Some(member));
+        let event = live.try_recv().unwrap();
+        assert!(matches!(event.kind, ChangeKind::BoardChanged));
+        assert!(event.board_id.is_nil() && event.item_id.is_nil() && event.cell.is_none());
+        assert!(other.try_recv().is_err());
     }
 
     #[test]

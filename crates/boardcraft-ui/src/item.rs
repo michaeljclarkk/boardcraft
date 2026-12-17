@@ -36,13 +36,6 @@ mod activity;
 mod extraction;
 mod scheduled;
 pub(crate) mod updates;
-pub(crate) fn search_post_text(post: &boardcraft_mobile_edit_client::ConversationPost) -> String {
-    match post.html.as_deref() {
-        Some(source) => updates::scheduled_plain_text(source),
-        None if post.body_format == "markdown" => post.body.clone(),
-        None => updates::scheduled_plain_text(&post.body),
-    }
-}
 // File previews use the same embedded reference faces, including when opened
 // from a Files column before an item editor has been mounted.
 pub(crate) use updates::composer::{

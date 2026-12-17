@@ -83,6 +83,39 @@ pub(super) fn post_text_style(native: bool, cx: &gpui_kit::App) -> TextViewStyle
     }
 }
 
+pub(crate) fn search_post_body(post: &ConversationPost, touch: bool, cx: &gpui_kit::App) -> AnyElement {
+    let source = post.html.as_deref().unwrap_or(&post.body);
+    let text = display::without_attachment_links(source, &post.files);
+    if post.html.is_none() && post.body_format == "markdown" {
+        return div().whitespace_normal().child(text).into_any_element();
+    }
+    TextView::html(
+        SharedString::from(format!("search-post-body-{}", post.id)),
+        structured::Document::native_display(&text),
+    )
+    .style(post_text_style(touch, cx))
+    .selectable(true)
+    .into_any_element()
+}
+
+#[test]
+fn search_preview_keeps_formatting_without_repeating_the_attachment_button() {
+    let file = FileEntry::new(
+        Uuid::from_u128(17), "cobalt.txt".into(), 12, "text/plain".into(),
+        Uuid::from_u128(1), String::new(), Some(Uuid::from_u128(2)), false,
+    );
+    let html = format!(
+        r##"<p>Review &amp; <strong>reply</strong></p><p><a data-reference-attachment="{}" href="#">cobalt.txt</a></p>"##,
+        file.id
+    );
+    let clean = display::without_attachment_links(&html, &[file]);
+    assert!(!clean.contains("cobalt.txt"));
+    let body = structured::Document::native_display(&clean);
+    assert!(body.contains("<strong>reply</strong>"));
+    let text = composer::from_html(&body).0;
+    assert_eq!(text.trim(), "Review & reply");
+}
+
 pub(super) fn scheduled_plain_text(html: &str) -> String {
     structured::Document::native_display(html)
 }

@@ -51,11 +51,11 @@ const QUICK_TYPES: [SearchResultKind; 4] = [
     SearchResultKind::Document,
     SearchResultKind::Agent,
 ];
-const RELATIONS: [(SearchRelation, &str, &str); 4] = [
-    (SearchRelation::AssignedToMe, "I'm assigned to", "◧"),
-    (SearchRelation::MyFiles, "My Files", "▯"),
-    (SearchRelation::ArchivedBoards, "Archived Boards", "▣"),
-    (SearchRelation::MentionedMe, "I was mentioned", "@"),
+const RELATIONS: [(SearchRelation, &str, IconName); 4] = [
+    (SearchRelation::AssignedToMe, "I'm assigned to", IconName::PanelsTopLeft),
+    (SearchRelation::MyFiles, "My Files", IconName::File),
+    (SearchRelation::ArchivedBoards, "Archived Boards", IconName::Archive),
+    (SearchRelation::MentionedMe, "I was mentioned", IconName::AtSign),
 ];
 
 #[derive(Clone, Debug)]
@@ -120,6 +120,7 @@ pub(crate) struct GlobalSearch {
     export_status: Option<SharedString>,
     preference_busy: bool,
     scroll: ScrollHandle,
+    thread_scroll: ScrollHandle,
     active_result: usize,
     panel: Option<FilterPanel>,
     more_open: bool,
@@ -133,6 +134,7 @@ pub(crate) struct GlobalSearch {
     suggestions_open: bool,
     suggestion_index: usize,
     preview: Option<GlobalSearchResult>,
+    attachment_origin: Option<GlobalSearchResult>,
     preview_focus: FocusHandle,
     preview_return: Option<FocusHandle>,
     related_link: Option<Entity<crate::item::ShareLink>>,
@@ -227,6 +229,7 @@ impl GlobalSearch {
             export_status: None,
             preference_busy: false,
             scroll: ScrollHandle::new(),
+            thread_scroll: ScrollHandle::new(),
             active_result: 0,
             panel: None,
             more_open: false,
@@ -240,6 +243,7 @@ impl GlobalSearch {
             suggestions_open: false,
             suggestion_index: 0,
             preview: None,
+            attachment_origin: None,
             preview_focus: cx.focus_handle(),
             preview_return: None,
             related_link: None,
@@ -322,6 +326,7 @@ impl GlobalSearch {
         }
         self.active = true;
         self.preview = None;
+        self.attachment_origin = None;
         self.related_link = None;
         self.file_request = None;
         self.linked_update = None;
@@ -338,6 +343,7 @@ impl GlobalSearch {
         self.previous_focus = window.focused(cx);
         self.active = true;
         self.preview = None;
+        self.attachment_origin = None;
         self.panel = None;
         self.more_open = false;
         self.load(false, false, cx);
@@ -351,6 +357,7 @@ impl GlobalSearch {
         self.export_status = None;
         self.active = false;
         self.preview = None;
+        self.attachment_origin = None;
         self.linked_update = None;
         self.preview_return = None;
         self.related_link = None;
@@ -377,6 +384,12 @@ impl GlobalSearch {
             self.related_link = None;
             self.file_request = None;
             self.file_preview = None;
+            if let Some(update) = self.attachment_origin.take() {
+                self.preview = Some(update);
+                self.preview_focus.focus(window, cx);
+                cx.notify();
+                return true;
+            }
             self.linked_update = None;
             if let Some(focus) = self.preview_return.take() {
                 focus.focus(window, cx);
@@ -427,6 +440,7 @@ impl GlobalSearch {
         self.export_status = None;
         self.action_error = None;
         self.suggestions_open = false;
+        self.suggestion_index = 0;
         self.active_result = 0;
         self.scroll.set_offset(Default::default());
         self.load(false, true, cx);
@@ -437,6 +451,7 @@ impl GlobalSearch {
         self.home_request = None;
         if clear_preview {
             self.preview = None;
+            self.attachment_origin = None;
             self.preview_return = None;
             self.related_link = None;
             self.linked_update = None;
@@ -669,6 +684,9 @@ impl GlobalSearch {
                     if let Ok(values) = result {
                         view.suggestions = values;
                         view.suggestions_open &= view.suggestions.len() > 1;
+                        if view.suggestion_index >= view.suggestions.len() {
+                            view.suggestion_index = 0;
+                        }
                         cx.notify();
                     }
                     view.suggestions_request = None;
@@ -678,7 +696,7 @@ impl GlobalSearch {
     }
 
     fn remember(&self, cx: &mut Context<Self>) {
-        if !self.active || self.criteria.query.trim().chars().count() <= 2 {
+        if !self.active || self.criteria.query.trim().encode_utf16().count() <= 2 {
             return;
         }
         let request = self.services.remember_global_search(self.criteria.clone());
@@ -858,7 +876,12 @@ impl GlobalSearch {
     }
 
     fn complete(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(value) = self.suggestions.get(index).cloned() {
+        if let Some(value) = self
+            .suggestions
+            .get(index)
+            .or_else(|| self.suggestions.first())
+            .cloned()
+        {
             self.apply(
                 GlobalSearchInput {
                     query: value,
@@ -893,7 +916,7 @@ impl GlobalSearch {
             }
             return;
         }
-        if !self.query.read(cx).focus_handle(cx).is_focused(window) {
+        if self.more_open || !self.query.read(cx).focus_handle(cx).is_focused(window) {
             return;
         }
         match key {
@@ -1103,7 +1126,7 @@ impl Render for GlobalSearch {
             .id("global-search-panel")
             .role(Role::Dialog)
             .aria_label(if quick {
-                "Quick Search"
+                "Quick search"
             } else {
                 "Search Everything"
             })
@@ -1122,10 +1145,14 @@ impl Render for GlobalSearch {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(quick, |panel| {
                 panel
-                    .w(px(704.).min((viewport.width - px(24.)).max(px(0.))))
-                    .h(px(650.).min((viewport.height - px(112.)).max(px(300.))))
-                    .mt(px((f32::from(viewport.height) * 0.165).clamp(44., 150.)))
-                    .rounded_xl()
+                    .w(px(704.).min((viewport.width - px(if tight { 16. } else { 40. })).max(px(0.))))
+                    .h(if tight {
+                        (viewport.height - px(52.) - self.top_inset - self.bottom_inset).max(px(0.))
+                    } else {
+                        px(650.).min((viewport.height - px(100.)).max(px(320.)))
+                    })
+                    .mt(px(if tight { 44. } else { (f32::from(viewport.height) * 0.165).clamp(44., 150.) }))
+                    .rounded(px(if tight { 12. } else { 16. }))
                     .shadow_lg()
             })
             .when(!quick, |panel| {
@@ -1148,7 +1175,7 @@ impl Render for GlobalSearch {
             .children((!quick && self.searching()).then(|| self.category_filters(cx)))
             .children((quick || self.searching()).then(|| self.filter_bar(cx)))
             .child(self.search_content(viewport.width, cx))
-            .children(quick.then(|| self.quick_footer(cx)))
+            .children(quick.then(|| self.quick_footer(tight, cx)))
             .child(
                 div().absolute().right_2().top_2().child(
                     Button::new("close-search-everything")
@@ -1156,7 +1183,7 @@ impl Render for GlobalSearch {
                         .small()
                         .icon(IconName::Close)
                         .accessibility_label(if quick {
-                            "Close Quick Search"
+                            "Close quick search"
                         } else {
                             "Close Search Everything"
                         })
@@ -1260,9 +1287,10 @@ impl GlobalSearch {
         let quick = self.quick();
         let completion = if quick {
             self.suggestions.first().and_then(|suggestion| {
-                suggestion
-                    .get(self.criteria.query.len()..)
-                    .filter(|suffix| !suffix.is_empty())
+                let Some(("", _, suffix)) = results::match_query(suggestion, &self.criteria.query) else {
+                    return None;
+                };
+                (!suffix.is_empty()).then_some(suffix)
             })
         } else {
             None
@@ -1323,7 +1351,8 @@ impl GlobalSearch {
                             .aria_label("Search for anything")
                             .w_full()
                             .h(px(48.))
-                            .text_size(px(size)),
+                            .text_size(px(size))
+                            .line_height(px(size * 1.25)),
                     ),
             )
             .children((quick && self.suggestions.len() > 1).then(|| {
@@ -1681,10 +1710,19 @@ impl GlobalSearch {
                 .items_center()
                 .gap_2()
                 .text_lg()
+                .font_weight(FontWeight::SEMIBOLD)
                 .child(Icon::new(icon).with_size(px(20.)).text_color(color))
                 .child(label)
         };
-        let related = block(if narrow { 168. } else { 180. })
+        let medium = !narrow && width <= px(1280.);
+        let column = if narrow {
+            ((f32::from(width) - 68.) / 2.).max(0.)
+        } else if medium {
+            ((f32::from(width) - 350.) / 2.).clamp(190., 365.)
+        } else {
+            270.
+        };
+        let related = block(if narrow { column } else if medium { 170. } else { 180. })
             .child(title("Related to me", IconName::User, cx.theme().warning))
             .child(div().flex().flex_wrap().children(RELATIONS.map(
                 |(relation, label, symbol)| {
@@ -1697,14 +1735,15 @@ impl GlobalSearch {
                         })
                         .justify_start()
                         .text_color(cx.theme().muted_foreground)
-                        .child(div().w(px(18.)).text_lg().child(symbol))
-                        .child(label)
+                        .child(div().w_full().flex().items_center().gap_2()
+                            .child(Icon::new(symbol).with_size(px(18.)))
+                            .child(label))
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.relation(relation, window, cx)
                         }))
                 },
             )));
-        let saved = block(if narrow { 180. } else { 270. })
+        let saved = block(column)
             .child(title("Saved Searches", IconName::Star, cx.theme().success))
             .children(
                 self.home
@@ -1765,7 +1804,7 @@ impl GlobalSearch {
                             )
                     }),
             );
-        let recent = block(if narrow { 180. } else { 270. })
+        let recent = block(column)
             .child(title("Recent Searches", IconName::Clock, cx.theme().link))
             .children(
                 self.home
@@ -1795,8 +1834,9 @@ impl GlobalSearch {
                         .ghost()
                         .w_full()
                         .justify_start()
-                        .icon(IconName::Search)
-                        .child(div().truncate().child(recent.query.clone()))
+                        .child(div().w_full().flex().items_center().gap_2()
+                            .child(Icon::new(IconName::Search).with_size(px(16.)))
+                            .child(div().truncate().child(recent.query.clone())))
                         .on_click(cx.listener(
                             move |view, _, window, cx| view.history(query.clone(), window, cx),
                         ))
@@ -1819,7 +1859,8 @@ impl GlobalSearch {
                             }))
                     }),
             );
-        let promo = block(290.)
+        let promo = block(if narrow { column } else { 290. })
+            .when(medium, |block| block.ml(px(200.)).mt_4())
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().selection)
@@ -1873,6 +1914,7 @@ impl GlobalSearch {
                     .flex()
                     .flex_wrap()
                     .gap(px(if narrow { 16. } else { 30. }))
+                    .when(medium, |grid| grid.max_w(px(960.)))
                     .items_start()
                     .when(stack, |grid| grid.flex_col().gap_7())
                     .child(related)
@@ -1924,11 +1966,11 @@ impl GlobalSearch {
             )
     }
 
-    fn quick_footer(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn quick_footer(&self, tight: bool, cx: &Context<Self>) -> impl IntoElement {
         div()
             .flex_none()
-            .px_4()
-            .py_3()
+            .px(px(if tight { 14. } else { 24. }))
+            .py(px(if tight { 10. } else { 12. }))
             .border_t_1()
             .border_color(cx.theme().border)
             .flex()
@@ -1946,14 +1988,14 @@ impl GlobalSearch {
                     .child(keycap("↑", cx))
                     .child(keycap("↓", cx))
                     .child("to navigate")
-                    .child(keycap("↵", cx))
+                    .child(keycap("Enter", cx))
                     .child("to select"),
             )
             .child(
                 Button::new("open-search-everything")
-                    .ghost()
+                    .outline()
                     .small()
-                    .label("Open Search Everything")
+                    .label("Open classic search")
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.switch_mode(SearchMode::Classic, window, cx)
                     })),
@@ -1963,7 +2005,7 @@ impl GlobalSearch {
                     .primary()
                     .small()
                     .label(if self.toolbar_mode() == SearchMode::Quick {
-                        "Use Search Everything by default"
+                        "Use classic search by default"
                     } else {
                         "Make Quick Search default"
                     })
@@ -2037,7 +2079,7 @@ fn kind_name(kind: SearchResultKind) -> &'static str {
 fn kind_icon(kind: SearchResultKind) -> IconName {
     match kind {
         SearchResultKind::Board => IconName::PanelsTopLeft,
-        SearchResultKind::Item => IconName::Circle,
+        SearchResultKind::Item => IconName::PanelsTopLeft,
         SearchResultKind::Update => IconName::MessageSquare,
         SearchResultKind::File => IconName::File,
         SearchResultKind::Person => IconName::User,

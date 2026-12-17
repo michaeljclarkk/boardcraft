@@ -102,6 +102,11 @@ pub(super) fn read(
     let title = fold("c.title");
     let text = fold("concat_ws(' ',c.title,c.body)");
     let body = fold("m.body");
+    let item_sources = if kinds.contains(&Item) && input.mode == SearchMode::Classic && !input.query.is_empty() {
+        CLASSIC_ITEM_SOURCES
+    } else {
+        ""
+    };
     let sql = format!(
         "{}, options AS (
              SELECT $11::bool AS archived, {term} AS term,
@@ -111,7 +116,7 @@ pub(super) fn read(
              SELECT b.* FROM visible_boards b
              WHERE (cardinality($2::uuid[])=0 OR b.workspace_id=ANY($2))
                AND (cardinality($3::uuid[])=0 OR b.board_id=ANY($3))
-         ), items AS ({}), candidates AS ({}),
+         ), items AS ({}), {item_sources} candidates AS ({}),
          matched AS MATERIALIZED (
              SELECT DISTINCT ON (c.kind,c.target_key) c.*,
                CASE WHEN options.term<>'' AND {title}=options.term THEN 0
@@ -234,7 +239,9 @@ fn scope_issues(
 }
 
 fn fold(expression: &str) -> String {
-    format!("lower(normalize({expression},NFC) COLLATE \"und-x-icu\")")
+    // Normalizing long imported updates repeatedly dominates a full search.
+    // Keep canonical equivalence for decomposed text without rewriting NFC input.
+    format!("lower((CASE WHEN ({expression}) IS NFC NORMALIZED THEN {expression} ELSE normalize({expression},NFC) END) COLLATE \"und-x-icu\")")
 }
 
 struct Candidate<'a> {
@@ -344,40 +351,60 @@ const ASSIGNEES: &str = "ARRAY(SELECT DISTINCT unnest(c.people) FROM item_cells 
     JOIN board_columns col ON (col.board_id,col.id)=(c.board_id,c.column_id)
     WHERE (c.board_id,c.item_id)=(i.board_id,i.id) AND col.state=0 AND c.kind='people')";
 
-const CELL_SEARCH_TEXT: &str = "concat_ws(' ',
-   (SELECT string_agg(concat_ws(' ',
+// Aggregate each source once for the eligible items. In particular, avoid
+// resolving the whole visible directory separately for every row on a board.
+const CLASSIC_ITEM_SOURCES: &str = "
+   search_items AS MATERIALIZED (
+    SELECT i.* FROM items i CROSS JOIN options
+    WHERE (cardinality($4::text[])=0 OR i.group_id=ANY($4))
+      AND (options.date_from IS NULL OR i.created_at>=options.date_from)
+      AND (options.date_to IS NULL OR i.created_at<options.date_to)
+   ), cell_text AS (
+    SELECT i.id,string_agg(concat_ws(' ',
     CASE WHEN c.kind IN ('doc','connect_boards') THEN NULL ELSE c.text_value END, c.number_value::text,
     CASE WHEN c.checked_value THEN 'Yes' WHEN NOT c.checked_value THEN 'No' END,
     c.date_value::text,c.time_value::text,c.link_url,c.link_text,c.location_address,c.location_latitude,c.location_longitude,
     c.timeline_start::text,c.timeline_end::text,s.label,
     CASE WHEN c.kind='tags' AND cardinality(c.label_ids)>0 THEN '#' || array_to_string(c.label_ids,' #') END,
-    (SELECT string_agg(d.name,' ' ORDER BY d.position,d.id) FROM dropdown_options d
-        WHERE d.column_id=c.column_id AND d.id=ANY(c.label_ids))), ' ' ORDER BY col.position,col.id)
-    FROM item_cells c JOIN board_columns col ON (col.board_id,col.id)=(c.board_id,c.column_id)
+    CASE WHEN cardinality(c.label_ids)>0 THEN
+      (SELECT string_agg(d.name,' ' ORDER BY d.position,d.id) FROM dropdown_options d
+        WHERE d.column_id=c.column_id AND d.id=ANY(c.label_ids)) END), ' ' ORDER BY col.position,col.id) AS body
+    FROM search_items i JOIN item_cells c ON (c.board_id,c.item_id)=(i.board_id,i.id)
+    JOIN board_columns col ON (col.board_id,col.id)=(c.board_id,c.column_id)
     LEFT JOIN status_labels s ON (s.column_id,s.key)=(c.column_id,c.value)
-    WHERE (c.board_id,c.item_id)=(i.board_id,i.id) AND col.state=0),
-   (SELECT string_agg(label.label,' ' ORDER BY col.position,col.id)
-    FROM board_columns col JOIN status_labels label ON label.column_id=col.id AND label.key='empty'
+    WHERE col.state=0 GROUP BY i.id
+   ), default_text AS (
+    SELECT i.id,string_agg(label.label,' ' ORDER BY col.position,col.id) AS body
+    FROM search_items i JOIN board_columns col ON col.board_id=i.board_id
+    JOIN status_labels label ON label.column_id=col.id AND label.key='empty'
     LEFT JOIN item_cells c ON (c.board_id,c.column_id,c.item_id)=(col.board_id,col.id,i.id)
-    WHERE col.board_id=i.board_id AND col.kind='status' AND col.state=0
-        AND label.label<>'' AND c.value IS NULL),
-   (WITH assigned AS MATERIALIZED (
-        SELECT DISTINCT unnest(c.people) AS id FROM item_cells c
+    WHERE col.kind='status' AND col.state=0 AND label.label<>'' AND c.value IS NULL GROUP BY i.id
+   ), directory AS (
+    SELECT id::text AS person,name FROM visible_people
+    UNION ALL SELECT id::text,name FROM teams WHERE NOT deleted
+    UNION ALL SELECT 'team:'||id::text,name FROM teams WHERE NOT deleted
+   ), person_text AS (
+    SELECT chosen.id,string_agg(DISTINCT d.name,' ' ORDER BY d.name) AS body
+    FROM (
+        SELECT id,created_by::text AS person FROM search_items
+        UNION ALL SELECT i.id,unnest(c.people) FROM search_items i
+        JOIN item_cells c ON (c.board_id,c.item_id)=(i.board_id,i.id)
         JOIN board_columns col ON (col.board_id,col.id)=(c.board_id,c.column_id)
-        WHERE (c.board_id,c.item_id)=(i.board_id,i.id) AND col.state=0 AND c.kind='people'
-    ) SELECT string_agg(DISTINCT principal.name,' ') FROM (
-        SELECT p.name FROM visible_people p
-        WHERE p.id=i.created_by OR p.id::text IN (SELECT id FROM assigned)
-        UNION SELECT t.name FROM teams t
-        WHERE NOT t.deleted AND EXISTS (
-            SELECT 1 FROM assigned a WHERE a.id IN (t.id::text,'team:'||t.id::text))
-    ) principal),
-   (SELECT string_agg(t.title,' ' ORDER BY t.title,t.id) FROM item_connections e
+        WHERE col.state=0 AND c.kind='people'
+    ) chosen JOIN directory d ON d.person=chosen.person GROUP BY chosen.id
+   ), link_text AS (
+    SELECT i.id,string_agg(t.title,' ' ORDER BY t.title,t.id) AS body
+    FROM search_items i JOIN item_connections e ON (e.board_id,e.item_id)=(i.board_id,i.id)
     JOIN board_columns col ON (col.board_id,col.id)=(e.board_id,e.column_id) AND col.state=0
     JOIN board_items t ON t.id=e.target_item_id
     JOIN visible_boards b ON b.board_id=t.board_id
     JOIN board_groups g ON (g.board_id,g.id)=(t.board_id,t.group_id)
-    WHERE (e.board_id,e.item_id)=(i.board_id,i.id) AND t.state=0 AND g.active))";
+    WHERE t.state=0 AND g.active AND NOT g.deleted AND NOT b.archived
+      AND (t.parent_item_id IS NULL OR EXISTS (
+        SELECT FROM board_items parent JOIN board_groups pg ON (pg.board_id,pg.id)=(parent.board_id,parent.group_id)
+        WHERE (parent.board_id,parent.id)=(t.board_id,t.parent_item_id) AND parent.state=0 AND pg.active AND NOT pg.deleted))
+    GROUP BY i.id
+   ),";
 
 fn branch(kind: SearchResultKind, input: &GlobalSearchInput) -> Option<String> {
     use SearchResultKind::*;
@@ -426,7 +453,11 @@ fn branch(kind: SearchResultKind, input: &GlobalSearchInput) -> Option<String> {
             ..Candidate::default()
         }),
         Item => (1, Candidate {
-            body: if classic && !input.query.is_empty() { CELL_SEARCH_TEXT } else { "''" },
+            source: if classic && !input.query.is_empty() {
+                "search_items i LEFT JOIN cell_text ct ON ct.id=i.id LEFT JOIN default_text dt ON dt.id=i.id
+                 LEFT JOIN person_text pt ON pt.id=i.id LEFT JOIN link_text lt ON lt.id=i.id"
+            } else { "items i" },
+            body: if classic && !input.query.is_empty() { "concat_ws(' ',ct.body,dt.body,pt.body,lt.body)" } else { "''" },
             people: if input.person_ids.is_empty() { "ARRAY[]::text[]" } else { &people },
             predicate: if input.relation == SearchRelation::AssignedToMe { &predicate } else { "TRUE" },
             ..Candidate::item()
@@ -434,7 +465,7 @@ fn branch(kind: SearchResultKind, input: &GlobalSearchInput) -> Option<String> {
         Update => (2, Candidate {
             key: "u.id::text", post: "u.id", reply_to: "u.parent_id", created: "u.created_at",
             source: "items i JOIN item_updates u ON (u.board_id,u.item_id)=(i.board_id,i.id)",
-            body: "CASE WHEN u.body_format='markdown' THEN u.body ELSE regexp_replace(coalesce(u.rendered_html,u.body),'<[^>]*>',' ','g') END",
+            body: "CASE WHEN u.body_format='markdown' AND strpos(u.body,'<')=0 THEN u.body ELSE regexp_replace(coalesce(u.rendered_html,u.body),'<[^>]*>',' ','g') END",
             people: "ARRAY[u.author_id::text]", person: "u.author_id::text", predicate: &post_filter,
             ..Candidate::item()
         }),
@@ -461,7 +492,7 @@ fn branch(kind: SearchResultKind, input: &GlobalSearchInput) -> Option<String> {
         }),
         Document => (6, Candidate {
             key: "i.id::text || ':' || c.column_id::text", title: "COALESCE(NULLIF(c.link_text,''),i.title)",
-            body: if classic { "regexp_replace(coalesce(c.text_value,''),'[[:space:]]+',' ','g')" } else { "''" },
+            body: if classic { "regexp_replace(regexp_replace(coalesce(c.text_value,''),'<[^>]*>',' ','g'),'[[:space:]]+',' ','g')" } else { "''" },
             source: "items i JOIN item_cells c ON (c.board_id,c.item_id)=(i.board_id,i.id)
                 JOIN board_columns col ON (col.board_id,col.id)=(c.board_id,c.column_id) AND col.state=0",
             people: "ARRAY[i.created_by::text]", document: "c.column_id::text",

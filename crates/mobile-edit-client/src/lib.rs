@@ -477,8 +477,12 @@ impl EditClient {
         decode_result: impl FnOnce(&gql::Call, &serde_json::Value) -> Result<(T, gql::Meta), E>,
     ) -> Result<(T, gql::Meta), E> {
         let call = gql::translate(method, path, body.as_ref())?;
+        let mut request = self.http.post(format!("{}/graphql", self.origin()));
+        if let Some(timeout) = call.search_timeout() {
+            request = request.config().timeout_global(Some(timeout)).build();
+        }
         let response = self
-            .authorize(self.http.post(format!("{}/graphql", self.origin())))
+            .authorize(request)
             .send_json(serde_json::json!({
                 "query": call.document,
                 "variables": call.variables,

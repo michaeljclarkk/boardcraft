@@ -8235,6 +8235,16 @@ fn global_search_checks_private_replies_files_and_archives_at_read_time() {
     assert!(page.results.iter().any(|r|r.file_id==Some(file)&&r.post_id==Some(reply)));
     assert_eq!(member.global_search(&input).unwrap().total_count,0);
     assert!(member.search_suggestions("cobalt").unwrap().is_empty());
+    // Keep the same session and search criteria across both permission changes.
+    let grant: &[&(dyn postgres::types::ToSql + Sync)] =
+        &[&catalog.ash.workspace_id, &catalog.member.id];
+    db.execute("INSERT INTO workspace_members VALUES ($1,$2)",grant).unwrap();
+    assert_eq!(member.global_search(&input).unwrap().total_count,2);
+    db.execute("DELETE FROM workspace_members WHERE workspace_id=$1 AND account_id=$2",grant).unwrap();
+    let revoked=member.global_search(&input).unwrap();
+    assert_eq!(revoked.total_count,0);
+    assert!(revoked.results.is_empty() && revoked.board_tables.is_empty());
+    assert!(member.search_suggestions("cobalt").unwrap().is_empty());
     db.execute("UPDATE item_updates SET deleted=true WHERE id=$1",&[&root]).unwrap();
     assert_eq!(viewer.global_search(&input).unwrap().total_count,0);
     db.execute("UPDATE board_policies SET state='archived',active=false WHERE board_id=$1",&[&board]).unwrap();

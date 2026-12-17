@@ -374,7 +374,7 @@ impl GraphqlContext {
                 column_summaries.push(value);
             }
         }
-        let mut summaries = include_column_summaries.then_some(summary_groups);
+        let mut summaries = (include_column_summaries && can_read_summaries).then_some(summary_groups);
         let mut groups = projection.groups;
         let search_revision = Some(projection.search_revision);
         let mut group_ids = HashMap::new();

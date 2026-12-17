@@ -540,6 +540,10 @@ async fn request_with_decoder<T: DeserializeOwned, E: From<EditError>>(
         EditError::Transport
     };
     let timeout_error = std::cell::Cell::new(connection_error);
+    let deadline = translated
+        .as_ref()
+        .and_then(|call| call.search_timeout())
+        .unwrap_or(std::time::Duration::from_secs(12));
     let work = async {
         let options = RequestInit::new();
         options.set_method(request_method);
@@ -610,9 +614,7 @@ async fn request_with_decoder<T: DeserializeOwned, E: From<EditError>>(
     .boxed_local();
     match futures::future::select(
         work,
-        executor
-            .timer(std::time::Duration::from_secs(12))
-            .boxed_local(),
+        executor.timer(deadline).boxed_local(),
     )
     .await
     {

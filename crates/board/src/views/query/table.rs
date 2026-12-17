@@ -364,6 +364,16 @@ fn plan_for_page(db:&mut Transaction<'_>,board:BoardId,actor:Uuid,input:&TableVi
         .or_else(|| saved.settings.clone())
         .unwrap_or_default();
     if input.settings.is_some() {
+        // Imported tables store the built-in Name column as "name". Searching
+        // previews the saved layout, which uses "$name" for that same column.
+        for id in settings.column_order.iter_mut()
+            .chain(settings.hidden_column_ids.iter_mut())
+            .chain(settings.column_widths.iter_mut().map(|width| &mut width.column_id))
+        {
+            if id == "name" {
+                *id = "$name".into();
+            }
+        }
         validate(db, board, actor, &settings, false)?;
     }
     let schema = Schema::read(db, board, actor, &[])?;

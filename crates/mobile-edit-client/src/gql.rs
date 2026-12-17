@@ -26,6 +26,26 @@ pub struct Call {
     pub variables: Value,
 }
 
+impl Call {
+    /// A cross-board scan includes the visible cells and conversation bodies.
+    /// Keep ordinary reads on the transport's short deadline.
+    pub fn search_timeout(&self) -> Option<std::time::Duration> {
+        let search = match self.field {
+            "globalSearchJson" | "exportGlobalSearchJson" => true,
+            "board" | "mainTableWindow" => {
+                self.variables["search"].as_str().is_some_and(|s| !s.is_empty())
+                    || self.variables["viewSettings"].as_str().is_some_and(|settings| {
+                        serde_json::from_str::<Value>(settings).ok().is_some_and(|v| {
+                            v["search"].as_str().is_some_and(|s| !s.is_empty())
+                        })
+                    })
+            }
+            _ => false,
+        };
+        search.then(|| std::time::Duration::from_secs(90))
+    }
+}
+
 impl std::fmt::Debug for Call {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Call")

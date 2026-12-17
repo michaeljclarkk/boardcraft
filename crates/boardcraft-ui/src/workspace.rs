@@ -662,7 +662,7 @@ impl Workspace {
                     let work = view.services.export_global_search(input.clone());
                     let binding = view.session.clone();
                     cx.spawn(async move |owner, cx| {
-                        let error = match work.await {
+                        let outcome = match work.await {
                             Ok(bytes) => {
                                 let Ok(Some(save)) = owner.update(cx, |_, cx| {
                                     (search.read(cx).export_ticket() == ticket).then(|| {
@@ -673,17 +673,17 @@ impl Workspace {
                                         ))
                                     })
                                 }) else { return };
-                                save.await.err()
+                                save.await
                             }
                             Err(EditError::SessionRejected) => {
                                 _ = owner.update(cx, |_, cx| cx.emit(WorkspaceEvent::SessionRejected));
                                 return;
                             }
-                            Err(_) => Some("Could not export search results. Narrow the search and try again.".into()),
+                            Err(_) => Err("Could not export search results. Narrow the search and try again.".into()),
                         };
                         _ = owner.update(cx, |_, cx| search.update(cx, |search, cx| {
                             if search.export_ticket() == ticket {
-                                search.finish_export(error, cx);
+                                search.finish_export(outcome, cx);
                             }
                         }));
                     }).detach();

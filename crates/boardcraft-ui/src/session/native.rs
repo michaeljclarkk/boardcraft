@@ -461,12 +461,13 @@ pub fn native_file_saver(cx: &mut gpui_kit::App, download: FileDownload) -> File
             .map_err(|_| "The save dialog was interrupted.".to_owned())?
             .map_err(|_| "Could not open the save dialog.".to_owned())?;
         let Some(path) = path else {
-            return Ok(());
+            return Ok(false);
         };
         let (_, _, bytes) = download.into_parts();
         executor
             .spawn(async move {
                 fs::write(&path, &bytes)
+                    .map(|_| true)
                     .map_err(|_| "The file could not be saved. Choose another location.".to_owned())
             })
             .await

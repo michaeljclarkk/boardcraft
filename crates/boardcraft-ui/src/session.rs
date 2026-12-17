@@ -73,9 +73,9 @@ pub struct FilePickOptions {
     pub multiple: bool,
     pub accepted_mime_types: &'static [&'static str],
 }
-/// The shell writes one accepted file where the person chooses. A cancelled
-/// save dialog is `Ok(())`; only a real failure carries copy for the banner.
-pub type FileSaveFuture = LocalBoxFuture<'static, Result<(), String>>;
+/// True once the shell accepts the download. Cancelling a native save dialog
+/// returns false so callers can avoid reporting a successful export.
+pub type FileSaveFuture = LocalBoxFuture<'static, Result<bool, String>>;
 /// A launched external viewer retains an opaque OS cache lease until the
 /// shared preview closes. `None` means no installed app can open the file.
 pub type FileOpenFuture = LocalBoxFuture<'static, Result<Option<Box<dyn std::any::Any>>, String>>;

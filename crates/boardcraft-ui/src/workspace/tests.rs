@@ -2646,9 +2646,24 @@ fn time_tracking_history_takes_focus_and_dismisses_before_board_search(cx: &mut 
     let column = Uuid::from_u128(501);
     let trigger = format!("time-tracking-history-{column}-{item}");
     let destination = BoardDestination::board(Uuid::from_u128(201));
+    let columns = ColumnTable {
+        actor_id: Uuid::from_u128(601),
+        user_presentation: Default::default(),
+        board_revision: 1,
+        can_manage: true,
+        columns: vec![
+            serde_json::from_value(serde_json::json!({
+                "id": column, "title": "Time tracking", "kind": "time_tracking",
+                "position": 1, "width": 160, "revision": 1
+            }))
+            .unwrap(),
+        ],
+        hidden_columns: Vec::new(),
+        cells: Vec::new(),
+    };
     let (window, visit) = visit_with(
         cx,
-        Session::with_snapshot_for_tests(read_open()),
+        Session::with_column_snapshot_for_tests(read_open(), columns),
         Some(destination),
     );
     cx.update(|cx| cx.set_reduce_motion(true));
@@ -2657,26 +2672,6 @@ fn time_tracking_history_takes_focus_and_dismisses_before_board_search(cx: &mut 
     assert!(destination.view_id.is_some());
     let search_focus = cx
         .update_window(window, |_, w, cx| {
-            let table = workspace.read(cx).table.clone().unwrap();
-            let columns = ColumnTable {
-                actor_id: Uuid::from_u128(601),
-                user_presentation: Default::default(),
-                board_revision: 1,
-                can_manage: true,
-                columns: vec![
-                    serde_json::from_value(serde_json::json!({
-                        "id": column, "title": "Time tracking", "kind": "time_tracking",
-                        "position": 1, "width": 160, "revision": 1
-                    }))
-                    .unwrap(),
-                ],
-                hidden_columns: Vec::new(),
-                cells: Vec::new(),
-            };
-            table.update(cx, |table, cx| {
-                table.set_column_structure(columns, None, w, cx);
-                cx.notify();
-            });
             w.render_frame(cx);
             w.click("board-search-input", cx);
             w.input("Review", cx);

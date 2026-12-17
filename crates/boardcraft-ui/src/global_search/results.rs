@@ -162,7 +162,7 @@ impl GlobalSearch {
                         .text_color(cx.theme().muted_foreground)
                         .child(kind_name(result.kind))
                 }))
-                .children((quick && active).then(|| keycap("↵", cx)))
+                .children((quick && active).then(|| keycap("Enter", cx)))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.activate(destination.clone(), window, cx)
                 })),
@@ -173,13 +173,16 @@ impl GlobalSearch {
         self.exporting.then_some(self.export_generation)
     }
 
-    pub(crate) fn finish_export(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn finish_export(&mut self, outcome: Result<bool, String>, cx: &mut Context<Self>) {
         self.exporting = false;
-        if let Some(message) = error {
-            self.action_error = Some(message.into());
-        } else if let Some(page) = &self.page {
-            self.export_status =
-                Some(format!("Exported all {} matching items.", page.total_count).into());
+        match outcome {
+            Err(message) => self.action_error = Some(message.into()),
+            Ok(false) => self.export_status = Some("Export cancelled.".into()),
+            Ok(true) => {
+                self.export_status = self.page.as_ref().map(|page| {
+                    format!("Exported all {} matching items.", page.total_count).into()
+                });
+            }
         }
         cx.notify();
     }
@@ -782,7 +785,18 @@ impl GlobalSearch {
                 self.preview_return = window.focused(cx);
             }
             self.preview_focus.focus(window, cx);
-            self.linked_update = None;
+            // An attachment opens above its conversation. Back returns to the
+            // thread, including the reply that originally matched the search.
+            if result.kind == SearchResultKind::File
+                && self
+                    .preview
+                    .as_ref()
+                    .is_some_and(|row| row.kind == SearchResultKind::Update)
+            {
+                self.attachment_origin = self.preview.take();
+            } else {
+                self.linked_update = None;
+            }
             self.related_link = result
                 .person_id
                 .as_ref()
@@ -818,7 +832,13 @@ impl GlobalSearch {
             _ = view.update(cx, |view, cx| {
                 view.file_request = None;
                 view.linked_update = match result {
-                    Ok(update) => Some(Ok(update)),
+                    Ok(update) => {
+                        view.thread_scroll = ScrollHandle::new();
+                        if let Some(index) = update.posts.iter().position(|p| p.id == update.target_post_id) {
+                            view.thread_scroll.scroll_to_item(index);
+                        }
+                        Some(Ok(update))
+                    }
                     Err(EditError::SessionRejected) => {
                         cx.emit(GlobalSearchEvent::SessionRejected);
                         None
@@ -922,10 +942,10 @@ impl GlobalSearch {
                     } else if file {
                         "File preview"
                     } else {
-                        "Update preview"
+                        "Preview update"
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .w(px(620.))
+                    .w(px(if person || file { 620. } else { 900. }))
                     .max_w_full()
                     .max_h_full()
                     .overflow_y_scroll()
@@ -948,7 +968,11 @@ impl GlobalSearch {
                                     .flex_1()
                                     .text_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(result.title.clone()),
+                                    .child(if person || file {
+                                        result.title.clone()
+                                    } else {
+                                        "Preview update".to_owned()
+                                    }),
                             )
                             .child(
                                 Button::new("close-search-preview")
@@ -999,8 +1023,22 @@ impl GlobalSearch {
                             .child(file_details(result))
                     }))
                     .children(file.then(|| self.file_preview_content(cx)))
+                    .children((!person && !file).then(|| {
+                        let destination = result.clone();
+                        div().flex().items_center().flex_wrap().gap_3().pb_3()
+                            .border_b_1().border_color(cx.theme().border)
+                            .child(div().font_weight(FontWeight::SEMIBOLD)
+                                .child(result.item_name.clone().unwrap_or_else(|| result.title.clone())))
+                            .child(div().flex_1().text_xs().text_color(cx.theme().muted_foreground)
+                                .child(result_context(result)))
+                            .child(Button::new("search-preview-go-update").ghost().small()
+                                .text_color(cx.theme().link).label("Go to update")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(GlobalSearchEvent::Open(destination.clone()))
+                                })))
+                    }))
                     .children((!person && !file).then(|| self.update_preview_content(result, cx)))
-                    .children((!person).then(|| self.destinations(result, cx)))
+                    .children(file.then(|| self.destinations(result, cx)))
                     .children(related.map(|id| {
                         Button::new("search-preview-related-items")
                             .primary()
@@ -1042,30 +1080,42 @@ impl GlobalSearch {
                 )
                 .into_any_element(),
             Some(Ok(update)) => div()
+                .id("search-preview-thread")
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.thread_scroll)
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(result_context(result)),
-                )
+                .children(update.posts.is_empty().then(|| "This update is unavailable. Open the item to review its current conversation."))
                 .children(update.posts.iter().map(|post| {
+                    let mut destination = result.clone();
+                    destination.post_id = Some(post.id);
+                    destination.parent_post_id = post.parent_id;
+                    destination.post_is_reply = post.parent_id.is_some();
+                    destination.href = format!(
+                        "/boards/{}/items/{}/updates/{}",
+                        update.board_id, update.item_id, post.id
+                    );
+                    let reactions: u64 = post.reactions.iter().map(|r| u64::from(r.count)).sum();
                     div()
+                        .flex_shrink_0()
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .p_3()
-                        .rounded_md()
-                        .when(post.parent_id.is_some(), |row| row.ml_4())
+                        .p_4()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .when(post.parent_id.is_some(), |row| row.ml_6())
                         .when(post.id == update.target_post_id, |row| {
-                            row.bg(cx.theme().accent)
+                            row.border_l(px(3.)).border_color(cx.theme().primary)
                         })
                         .child(
                             div()
                                 .flex()
                                 .items_center()
+                                .flex_wrap()
                                 .gap_2()
                                 .child(avatar(&post.author_name, cx))
                                 .child(
@@ -1081,13 +1131,23 @@ impl GlobalSearch {
                                             &post.created_at,
                                             self.personal.date_format,
                                         )),
-                                ),
+                                )
+                                .children(post.parent_id.map(|_| {
+                                    div()
+                                        .rounded_sm()
+                                        .px_2()
+                                        .text_xs()
+                                        .bg(cx.theme().muted)
+                                        .child("Reply")
+                                }))
+                                .children(post.edited.then(|| {
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("Edited")
+                                })),
                         )
-                        .child(
-                            div()
-                                .whitespace_normal()
-                                .child(crate::item::search_post_text(post)),
-                        )
+                        .child(crate::item::updates::search_post_body(post, self.touch, cx))
                         .children(post.files.iter().filter_map(|file| {
                             let (board, item) = (result.board_id?, result.item_id?);
                             let destination = GlobalSearchResult {
@@ -1105,6 +1165,39 @@ impl GlobalSearch {
                             };
                             Some(self.attachment_button(destination, true, cx))
                         }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .children((reactions > 0).then(|| {
+                                    div()
+                                        .flex_1()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!(
+                                            "{reactions} reaction{}",
+                                            if reactions == 1 { "" } else { "s" }
+                                        ))
+                                }))
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "search-open-post-{}",
+                                        post.id
+                                    )))
+                                    .ghost()
+                                    .small()
+                                    .label(if post.parent_id.is_some() {
+                                        "Open reply"
+                                    } else {
+                                        "Open update"
+                                    })
+                                    .text_color(cx.theme().link)
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(GlobalSearchEvent::Open(destination.clone()))
+                                    })),
+                                ),
+                        )
                 }))
                 .into_any_element(),
         }
@@ -1188,7 +1281,11 @@ fn result_context(result: &GlobalSearchResult) -> String {
 }
 
 fn match_parts<'a>(text: &'a str, query: &str) -> Option<(&'a str, &'a str, &'a str)> {
-    let query = query.trim().to_lowercase();
+    match_query(text, query.trim())
+}
+
+pub(super) fn match_query<'a>(text: &'a str, query: &str) -> Option<(&'a str, &'a str, &'a str)> {
+    let query = query.to_lowercase();
     if query.is_empty() {
         return None;
     }
@@ -1231,6 +1328,7 @@ fn highlight(text: &str, query: &str, cx: &App) -> AnyElement {
 
 #[test]
 fn search_highlights_original_text_after_case_conversion() {
+    assert_eq!(match_query("K project", "k "), Some(("", "K ", "project")));
     assert_eq!(
         match_parts("İstanbul Kelvin!", " kelvin "),
         Some(("İstanbul ", "Kelvin", "!"))

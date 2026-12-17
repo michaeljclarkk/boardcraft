@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-17 — Search from 60% to 100% on the second workstation
+
+Built-in sessions `/root/ui` and `/root/cross_platform` ran concurrently. Terra verified Windows and the approved Pixel with Computer Use. The parent session compared Tuesday and WASM in the integrated browser. Fixed imported Name layouts, stale access results, slow post searches, reply and attachment previews, keyboard selection and cancelled exports. All six workflows passed across the shared clients. The three Sketch exports matched byte for byte. All 47 focused UI tests and seven host checks passed. [Search observations](docs/workflows.md#2026-12-17--search-on-the-second-workstation).
+
 ### 2026-12-17 — Search, 45% to 60%
 
 Owner paused the 100% goal. Built-in sessions `/root/ui` and `/root/platform` worked concurrently. Terra Medium handled Computer Use in `01a282b3-1a80-7702-8420-3352a0eab2b7`. Windows matched Tuesday’s CRM row, five Quick Search titles and 12 Cross Boards hits. Four pgrust tests passed. The GPUI search filter passed 42 of 43 checks. New builds were not verified live before the pause. See [Search](areas/search.md) and the [workflow register](docs/workflows.md#2026-12-17--search-checkpoint).

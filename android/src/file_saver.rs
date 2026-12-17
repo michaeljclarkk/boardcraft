@@ -8,7 +8,7 @@ const FAILED: &str = "The file could not be saved to Downloads.";
 
 pub(super) fn save(download: FileDownload) -> FileSaveFuture {
     let result = write(download);
-    Box::pin(async move { result })
+    Box::pin(async move { result.map(|_| true) })
 }
 
 fn write(download: FileDownload) -> Result<(), String> {

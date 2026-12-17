@@ -746,7 +746,7 @@ fn operation(
     };
     let actor = || Ok(resolved_actor.clone());
     let result = match path.as_str() {
-        "/navigation/directory" if navigation => teams::directory(db,req,resolved_actor.clone()).map_err(ApiError::from),
+        "/navigation/directory" if navigation => teams::directory(db,req,resolved_actor.clone(),hub).map_err(ApiError::from),
         "/navigation/boards" if navigation => navigation_boards(db, req, actor())
             .map(|body| (body, None))
             .map_err(ApiError::from),

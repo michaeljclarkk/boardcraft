@@ -36,5 +36,5 @@ pub(super) fn save(_: &mut gpui_kit::App, download: FileDownload) -> FileSaveFut
             .map_err(|_| "The browser blocked the download.".to_owned())?;
         Ok(())
     })();
-    Box::pin(async move { result })
+    Box::pin(async move { result.map(|_| true) })
 }

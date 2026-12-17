@@ -651,7 +651,7 @@ fn image_markers(source: &str, files: &[FileEntry]) -> Vec<(Range<usize>, FileEn
     images
 }
 
-fn without_attachment_links(source: &str, files: &[FileEntry]) -> String {
+pub(super) fn without_attachment_links(source: &str, files: &[FileEntry]) -> String {
     let mut result = String::new();
     let mut remaining = source;
     while let Some(start) = remaining.find("<a ") {

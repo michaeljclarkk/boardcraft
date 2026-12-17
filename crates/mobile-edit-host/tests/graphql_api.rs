@@ -4979,6 +4979,22 @@ fn main_table_structure_preserves_counts_without_item_or_cell_values() {
     assert_eq!(filtered.groups()[0].subitem_count(), 1);
     assert_eq!(total(&filtered), "5");
 
+    // Software Development retains the imported Name width when the toolbar
+    // submits a preview. Unknown column ids must still fail validation.
+    let preview = |column: &str| {
+        let settings = json!({
+            "search":"Review",
+            "column_widths":[{"column_id":column,"width":698}]
+        });
+        json_body(&gql(host.port, Some(token.encoded()), json!({
+            "query":"query($board:UUID!,$settings:String!){board(boardId:$board,includeItems:false,viewSettings:$settings){groups{id itemCount}}}",
+            "variables":{"board":f.board,"settings":settings.to_string()}
+        })))
+    };
+    let imported = preview("name");
+    assert_eq!(payload(&imported, "board")["groups"][0]["itemCount"], 2);
+    assert_eq!(preview("missing")["errors"][0]["message"], "view_column");
+
     let mut loaded = structure.clone();
     loaded.replace_loaded_items(
         structure.groups()[0].id(),
@@ -8285,7 +8301,55 @@ fn global_search_typed_operations_export_only_visible_rows() {
             assert!(result["errors"].is_null(),"{result}");
             result["data"].clone()
         };
-        let page=run("query($input:GlobalSearchInput!){globalSearch(input:$input){totalCount hasMore offset issues results{key kind title href boardId itemId} boardTables{boardName items{id name}}} exportGlobalSearch(input:$input){fileName contentBase64 rows} searchSuggestions(query:\"Private\") searchWorkspaceChoices(query:\"Search\"){choices{id name} offset}}");
+        let page=run(r#"query($input:GlobalSearchInput!){
+            globalSearch(input:$input){
+                totalCount hasMore offset issues
+                results {
+                    key kind title snippet href workspaceId workspaceName boardId boardName itemId itemName
+                    groupId groupName postId fileId documentColumnId personId createdAt isSubitem archived
+                    contentType fileSize authorId authorName postIsReply parentPostId attachmentCount
+                    hasMoreAttachments attachments { id name contentType size href available }
+                    personKind personRole personSource
+                }
+                boardTables {
+                    boardId boardName
+                    groups { ... on BoardGroup { id boardId name position color revision state collapsed } }
+                    columns { ... on BoardColumn {
+                        id boardId name kind formulaExpression formulaItemScope position width isSystem
+                        legacyField defaultLabelId revision state allowMultipleConnections isImportedConnection
+                        mirrorSettings { connectionColumnId numbers doneOnly targets { boardId columnId } }
+                        button { text color } autoNumber { acrossBoard descending prefix }
+                        progressTracking { sources { columnId percent } }
+                        extraction { sourceColumnId mode instructions }
+                        connectedBoardIds connectedBoards { id name workspaceName }
+                        labels { isDone id name color position state }
+                    } }
+                    people { id name role canAssign }
+                    labels { kind id name position color }
+                    productColumns { id name position labels { value labelId name color position } }
+                    items { ... on WorkItem {
+                        mirrorCells { columnId kind numberResult doneOnly issue
+                            values { itemId boardId itemName columnId text color done } }
+                        timeCells { columnId completedSeconds runningSince runningId }
+                        autoNumber { groupNumber groupSize boardNumber boardSize }
+                        creationActor lastUpdated { at actor } id sourceId boardId parentItemId subitemCount
+                        updateCount checklistTotal checklistCompleted state name groupId status category
+                        priority approved assigned enteredBy recorded due completed revision createdAt
+                        calculatedCells { applicable columnId numberText error }
+                        connectionCells { ... on BoardConnectionCell {
+                            columnId totalCount hasMore usesImportedConnections itemRevision columnRevision
+                            links { itemId boardId itemName boardName url available imported sourceItemId }
+                        } }
+                        fileCells { columnId count } productStatuses { columnId labelId value }
+                        cells { columnId docTitle text labelId labelIds people date time linkUrl linkText
+                            locationAddress locationLatitude locationLongitude countryCode countryName
+                            timelineStart timelineEnd checked numberText }
+                    } }
+                }
+            }
+            exportGlobalSearch(input:$input){fileName contentBase64 rows}
+            searchSuggestions(query:"Private") searchWorkspaceChoices(query:"Search"){choices{id name} offset}
+        }"#);
         assert_eq!(page["globalSearch"]["totalCount"],count);
         assert_eq!(page["exportGlobalSearch"]["rows"],count);
         assert!(page["exportGlobalSearch"]["contentBase64"].as_str().unwrap().starts_with("UEs"));
@@ -8294,6 +8358,10 @@ fn global_search_typed_operations_export_only_visible_rows() {
             assert_eq!(page["searchSuggestions"],json!([]));
             assert_eq!(run("{searchHome{savedSearches{id} recentSearches{id}}}")["searchHome"]["recentSearches"],json!([]));
         } else {
+            let item=&page["globalSearch"]["boardTables"][0]["items"][0];
+            assert_eq!(item["id"],page["globalSearch"]["results"][0]["itemId"]);
+            assert_eq!(item["autoNumber"]["boardSize"],2);
+            assert!(item["lastUpdated"]["at"].is_string());
             let saved=run("mutation($id:UUID!,$input:GlobalSearchInput!){saveGlobalSearch(id:$id,name:\"Review\",input:$input){id name input{query types}} rememberGlobalSearch(input:$input) setQuickSearchForToolbar(value:true)}");
             assert_eq!(saved["saveGlobalSearch"]["input"]["types"],json!(["ITEM"]));
             assert_eq!(run("{searchHome{savedSearches{id} recentSearches{query} useQuickSearchForToolbar}}")["searchHome"]["recentSearches"][0]["query"],"Private");

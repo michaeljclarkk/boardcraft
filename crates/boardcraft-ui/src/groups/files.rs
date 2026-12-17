@@ -7564,7 +7564,7 @@ mod tests {
                 .with_file_saver(move |_, download| {
                     calls.set(calls.get() + 1);
                     saved.borrow_mut().push(download);
-                    Box::pin(async { Ok(()) })
+                    Box::pin(async { Ok(true) })
                 });
                 let mut read = snapshot();
                 read.cells[0].value = CellValue::Files(1);
