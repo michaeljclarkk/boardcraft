@@ -1393,6 +1393,72 @@ pub(super) struct TextCell {
 }
 impl EventEmitter<TextEvent> for TextCell {}
 
+/// A deep link can point outside the loaded rows of a windowed board. Mount
+/// the same Doc editor from the permission-checked, single-item read.
+pub(crate) fn open_document_column<T: 'static>(
+    binding: session::Session,
+    preview: boardcraft_mobile_edit_client::ConnectionPreview,
+    column: Uuid,
+    presentation: UiPresentation,
+    w: &mut Window,
+    cx: &mut Context<T>,
+) -> bool {
+    let Some(definition) = preview.columns.columns.iter()
+        .find(|entry| entry.id == column && entry.kind == ColumnKind::Doc)
+    else { return false };
+    let Some(value) = preview.columns.cells.iter().find(|cell| {
+        cell.column_id == column && cell.item_id == preview.item_id
+            && matches!(cell.value, CellValue::Doc(Some(_)))
+    }) else { return false };
+    let title = format!("{} · {}", preview.item_name, definition.title);
+    let cell = cx.new(|cx| {
+        let mut editor = TextCell::new(
+            binding, preview.columns.actor_id, preview.board_id, value.clone(), w, cx,
+        );
+        editor.sync(value, &definition.title, &preview.item_name, &definition.labels, cx);
+        editor.configure(presentation, preview.can_edit, false, cx);
+        if preview.can_edit {
+            editor.open_from_idle(w, cx);
+        } else {
+            // Read-only visits never expose a previously stored edit.
+            editor.storage = None;
+            editor.loaded = true;
+            editor.set_raw(&editor.accepted_raw(), w, cx);
+        }
+        editor
+    });
+    let observer = cx.observe_in(&cell, w, |_, cell, w, cx| {
+        let editor = cell.read(cx);
+        if editor.loaded && editor.editable && !editor.has_work()
+            && !editor.failed && !editor.storage_failed && !editor.unreadable
+        {
+            w.close_dialog(cx);
+        }
+        cx.notify();
+    });
+    w.open_dialog(cx, move |dialog, w, cx| {
+        let _keep_observer = &observer;
+        let editor = cell.read(cx);
+        let busy = editor.pending() || editor.storing;
+        let body = if !editor.loaded {
+            div().child("Loading document…").into_any_element()
+        } else if editor.unreadable {
+            div().child("Could not read the document draft. Close and try again.").into_any_element()
+        } else if busy && !editor.editing {
+            div().child("Saving document…").into_any_element()
+        } else if !editor.editing && editor.editable {
+            // The normal cell exposes Retry and retained failed writes.
+            cell.clone().into_any_element()
+        } else {
+            cell.update(cx, |editor, cx| editor.doc_editor(w, cx))
+        };
+        dialog.title(title.clone()).centered()
+            .width((w.viewport_size().width - gpui_kit::px(12.)).min(gpui_kit::px(412.)))
+            .close_button(!busy).keyboard(!busy).overlay_closable(!busy).child(body)
+    });
+    true
+}
+
 // This is only year-view focus/cursor/geometry. CalendarState remains the sole
 // tentative Date, separate from the retained raw pair.
 struct DateYears {
@@ -11913,7 +11979,14 @@ impl TextCell {
                             .py_0()
                             .text_sm()
                             .when(touch, |button| button.min_h(rems(2.75)))
-                            .on_click(cx.listener(|cell, _, w, cx| cell.discard_scalar(w, cx))),
+                            .on_click(cx.listener(|cell, _, w, cx| {
+                                if cell.editable {
+                                    cell.discard_scalar(w, cx);
+                                    cx.notify();
+                                } else {
+                                    w.close_dialog(cx);
+                                }
+                            })),
                     ),
             )
             .into_any_element()
@@ -14980,6 +15053,38 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(writes.get(), 0);
     }
+    #[gpui_kit::test]
+    fn search_document_opens_the_selected_column_outside_the_grid(cx: &mut TestAppContext) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let columns = doc_snapshot(Some("Search spec"), Some("Document body"));
+                let mut preview = boardcraft_mobile_edit_client::ConnectionPreview::new(
+                    table.board, ids().1, "Review".into(), "Ink".into(),
+                    "work".into(), "Work".into(), "#579bfc".into(),
+                    columns, Vec::new(), Vec::new(),
+                );
+                preview.can_edit = true;
+                assert!(open_document_column(
+                    table.binding.clone(), preview, ids().0, table.presentation, w, cx,
+                ));
+            });
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(doc_id("title")).value(), Some("Search spec"));
+            assert!(w.try_find(doc_id("content")).is_some());
+            w.click(doc_id("cancel"), cx);
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(doc_id("title")).is_none());
+        }).unwrap();
+    }
+
     #[gpui_kit::test]
     fn doc_editor_title_and_content_fields_and_actions(cx: &mut TestAppContext) {
         use std::{cell::Cell, rc::Rc};

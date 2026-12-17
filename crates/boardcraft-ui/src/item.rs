@@ -36,6 +36,13 @@ mod activity;
 mod extraction;
 mod scheduled;
 pub(crate) mod updates;
+pub(crate) fn search_post_text(post: &boardcraft_mobile_edit_client::ConversationPost) -> String {
+    match post.html.as_deref() {
+        Some(source) => updates::scheduled_plain_text(source),
+        None if post.body_format == "markdown" => post.body.clone(),
+        None => updates::scheduled_plain_text(&post.body),
+    }
+}
 // File previews use the same embedded reference faces, including when opened
 // from a Files column before an item editor has been mounted.
 pub(crate) use updates::composer::{
@@ -189,9 +196,17 @@ pub(crate) enum ItemScreenEvent {
 
 impl EventEmitter<ItemScreenEvent> for ItemScreen {}
 
-/// Items and workspace conversations use the same link dialog.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShareTarget {
+    Item,
+    Chat,
+    Search,
+    RelatedItems,
+}
+
+/// Items, workspace conversations and searches use the same link dialog.
 pub(crate) struct ShareLink {
-    chat: bool,
+    target: ShareTarget,
     session: Session,
     title: String,
     address: String,
@@ -204,6 +219,14 @@ pub(crate) struct ShareLink {
 }
 
 impl ShareLink {
+    pub(crate) fn related_items(session: Session, address: String, window: &mut Window, cx: &mut gpui_kit::App) -> Entity<Self> {
+        cx.new(|cx| Self::new(session, String::new(), address, ShareTarget::RelatedItems, window, cx))
+    }
+
+    pub(crate) fn search(session: Session, title: String, address: String, window: &mut Window, cx: &mut gpui_kit::App) {
+        Self::show(session, title, address, ShareTarget::Search, window, cx);
+    }
+
     pub(crate) fn workspace_chat(
         session: Session,
         id: Uuid,
@@ -212,12 +235,16 @@ impl ShareLink {
         cx: &mut gpui_kit::App,
     ) {
         let address = session.workspace_chat_link(id);
-        let share = cx.new(|cx| Self::new(session, title, address, true, window, cx));
+        Self::show(session, title, address, ShareTarget::Chat, window, cx);
+    }
+
+    fn show(session: Session, title: String, address: String, target: ShareTarget, window: &mut Window, cx: &mut gpui_kit::App) {
+        let share = cx.new(|cx| Self::new(session, title, address, target, window, cx));
         let width = (window.viewport_size().width - px(24.)).clamp(px(0.), px(620.));
         let input = share.read(cx).input.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title("Share workspace chat")
+                .title(if target == ShareTarget::Search { "Share search" } else { "Share workspace chat" })
                 .w(width)
                 .child(share.clone())
         });
@@ -231,7 +258,7 @@ impl ShareLink {
         session: Session,
         title: String,
         address: String,
-        chat: bool,
+        target: ShareTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -245,7 +272,7 @@ impl ShareLink {
             session,
             title,
             address,
-            chat,
+            target,
             input,
             copied: false,
             copying: false,
@@ -287,24 +314,39 @@ impl ShareLink {
 
 impl Render for ShareLink {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (label, input_id, copy_id, open_id) = match self.target {
+            ShareTarget::Item => ("Item", "item-share-url", "item-share-copy", "item-share-open"),
+            ShareTarget::Chat => ("Workspace chat", "chat-share-url", "chat-copy", "chat-share-open"),
+            ShareTarget::Search => ("Search", "search-share-url", "search-share-copy", "search-share-open"),
+            ShareTarget::RelatedItems => return div().flex().flex_col().gap_2()
+                .child(Button::new("copy-related-items-link")
+                    .label(if self.copying { "Copying…" } else { "Copy related items link" })
+                    .disabled(self.copying)
+                    .on_click(cx.listener(|view, _, window, cx| view.copy(window, cx))))
+                .children(self.copied.then(|| div().id("related-link-status").role(Role::Status)
+                    .child("Link copied. It does not grant access.")))
+                .children(self.copy_failed.then(|| div().id("related-link-error").role(Role::Alert)
+                    .child("The link could not be copied. Select the address below to copy it.")
+                    .child(Input::new(&self.input).readonly(true).aria_label("Related items link").w_full()))),
+        };
         div()
             .flex()
             .flex_col()
             .gap_3()
             .line_height(gpui_kit::relative(1.5))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(self.title.clone()))
-            .child(if self.chat {
+            .child(if self.target == ShareTarget::Chat {
                 "This conversation is shared with people who can access this workspace in Boardcraft. The link does not grant access."
             } else {
-                "Recipients need access to this resource in the reference app to open the link."
+                "Recipients need access to this resource in Boardcraft to open the link."
             })
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(if self.chat { "Workspace chat" } else { "Item" }))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
             .child(
                 div().w_full().on_mouse_up(gpui_kit::MouseButton::Left, cx.listener(|view, _, window, cx| {
                     view.input.update(cx, |input, cx| input.select_all(window, cx));
                 })).child(Input::new(&self.input)
-                    .id(if self.chat { "chat-share-url" } else { "item-share-url" })
-                    .aria_label(if self.chat { "Workspace chat URL" } else { "Item URL" })
+                    .id(input_id)
+                    .aria_label(format!("{label} URL"))
                     .readonly(true)
                     .w_full()),
             )
@@ -314,18 +356,18 @@ impl Render for ShareLink {
                     .gap(px(16.))
                     .flex_wrap()
                     .child(
-                        Button::new(if self.chat { "chat-copy" } else { "item-share-copy" })
+                        Button::new(copy_id)
                             .label(if self.copying { "Copying…" } else { "Copy link" })
                             .disabled(self.copying)
-                            .accessibility_label(if self.chat { "Copy workspace chat link" } else { "Copy item link" })
+                            .accessibility_label(format!("Copy {} link", label.to_lowercase()))
                             .on_click(cx.listener(|view, _, window, cx| view.copy(window, cx))),
                     )
                     .child(
-                        Button::new(if self.chat { "chat-share-open" } else { "item-share-open" })
+                        Button::new(open_id)
                             .ghost()
                             .label("Open in new tab")
                             .on_click(cx.listener(|view, _, window, cx| {
-                                if view.chat && view.session.has_external_url_launcher() {
+                                if view.target != ShareTarget::Item && view.session.has_external_url_launcher() {
                                     let launch = view.session.launch_external_url(view.address.clone());
                                     window.close_dialog(cx);
                                     cx.spawn(async move |_, _| { let _ = launch.await; }).detach();
@@ -1971,7 +2013,7 @@ impl ItemScreen {
         let address = self.session.item_link(self.board, None, self.item);
         let title = self.current_title();
         let share =
-            cx.new(|cx| ShareLink::new(self.session.clone(), title, address, false, window, cx));
+            cx.new(|cx| ShareLink::new(self.session.clone(), title, address, ShareTarget::Item, window, cx));
         let width = (window.viewport_size().width - px(24.))
             .min(px(620.))
             .max(px(0.));

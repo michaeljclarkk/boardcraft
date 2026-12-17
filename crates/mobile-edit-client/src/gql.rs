@@ -260,16 +260,20 @@ fn build(
                 &[("board_id", "boardId"), ("group_id", "groupId")],
             )?),
         ),
+        ("POST", ["navigation", "search", "export"]) => call(
+            "exportGlobalSearchJson", "query", &[("input","String!")], &[],
+            Some(json!({"input": input_text})),
+        ),
         ("POST", ["navigation", "search"]) => call(
-            "globalSearch",
+            "globalSearchJson",
             "query",
             &[("input", "String!"), ("auditStamps", "Boolean!")],
             &[],
             Some(json!({"input": input_text.clone().unwrap_or_else(|| "null".to_string()), "auditStamps": true})),
         ),
-        ("GET", ["navigation", "search", "home"]) => call("searchHome", "query", &[], &[], None),
+        ("GET", ["navigation", "search", "home"]) => call("searchHomeJson", "query", &[], &[], None),
         ("PUT", ["navigation", "search", "saved"]) => call(
-            "saveGlobalSearch",
+            "saveGlobalSearchJson",
             "mutation",
             &[("input", "String!")],
             &[],
@@ -283,7 +287,7 @@ fn build(
             Some(json!({"id": id})),
         ),
         ("PUT", ["navigation", "search", "recent"]) => call(
-            "rememberGlobalSearch",
+            "rememberGlobalSearchJson",
             "mutation",
             &[("input", "String!")],
             &[],
@@ -293,21 +297,21 @@ fn build(
             call("clearRecentSearches", "mutation", &[], &[], None)
         }
         ("PUT", ["navigation", "search", "preference"]) => call(
-            "setQuickSearchForToolbar",
+            "setQuickSearchForToolbarJson",
             "mutation",
             &[("input", "String!")],
             &[],
             Some(json!({"input": input_text.clone().unwrap_or_else(|| "null".to_string())})),
         ),
         ("GET", ["navigation", "search", "suggestions"]) => call(
-            "searchSuggestions",
+            "searchSuggestionsJson",
             "query",
             &[("query", "String!")],
             &[],
             Some(json!({"query": query.get("query").unwrap_or_default()})),
         ),
         ("GET", ["navigation", "search", "workspaces"]) => call(
-            "searchWorkspaceChoices",
+            "searchWorkspaceChoicesJson",
             "query",
             &[("query", "String!"), ("offset", "Int!")],
             &[],
@@ -1972,7 +1976,7 @@ fn int(value: &str) -> Result<i64, EditError> {
     value.parse().map_err(|_| EditError::Transport)
 }
 
-fn decode_segment(value: &str) -> Result<String, EditError> {
+pub(crate) fn decode_segment(value: &str) -> Result<String, EditError> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -2020,13 +2024,13 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
     }
     if matches!(
         call.field,
-        "globalSearch"
-            | "searchHome"
-            | "saveGlobalSearch"
+        "globalSearchJson" | "exportGlobalSearchJson"
+            | "searchHomeJson"
+            | "saveGlobalSearchJson"
             | "boardLog"
             | "accountDirectory"
-            | "searchWorkspaceChoices"
-            | "searchSuggestions"
+            | "searchWorkspaceChoicesJson"
+            | "searchSuggestionsJson"
     ) {
         let json = payload.as_str().ok_or(EditError::Transport)?;
         let data = serde_json::from_str(json).map_err(|_| EditError::Transport)?;

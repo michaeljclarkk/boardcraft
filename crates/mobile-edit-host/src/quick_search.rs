@@ -71,7 +71,10 @@ fn candidates() -> String {
              SELECT 'item',i.id,b.id,i.title,concat_ws(' · ',b.name,b.workspace_name),i.created_at,1
              FROM board_items i JOIN visible_boards b ON b.id=i.board_id
              JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
-             WHERE i.state=0 AND g.active
+             WHERE i.state=0 AND g.active AND NOT g.deleted
+             AND (i.parent_item_id IS NULL OR EXISTS (
+                SELECT 1 FROM board_items p JOIN board_groups pg ON (pg.board_id,pg.id)=(p.board_id,p.group_id)
+                WHERE (p.board_id,p.id)=(i.board_id,i.parent_item_id) AND p.state=0 AND pg.active AND NOT pg.deleted))
              UNION ALL
              SELECT 'workspace',w.id,NULL,w.name,w.name,NULL,2 FROM visible_workspaces w
          )",
@@ -189,6 +192,7 @@ fn result_row(row: &Row) -> QuickSearchRow {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Visit {
+    board_id: Option<Uuid>,
     kind: QuickSearchKind,
     id: Uuid,
     query: String,
@@ -209,10 +213,10 @@ fn record_visit(tx: &mut Transaction<'_>, account: Uuid, visit: Visit) -> Result
     )
     .map_err(unavailable)?;
     let sql = format!(
-        "{} SELECT 1 FROM candidates WHERE kind=$2 AND id=$3",
+        "{} SELECT 1 FROM candidates WHERE kind=$2 AND id=$3 AND ($4::uuid IS NULL OR board_id=$4)",
         candidates()
     );
-    tx.query_opt(&sql, &[&account, &kind, &visit.id])
+    tx.query_opt(&sql, &[&account, &kind, &visit.id, &visit.board_id])
         .map_err(unavailable)?
         .ok_or(404u16)?;
     if visit.kind != QuickSearchKind::Board {

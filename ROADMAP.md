@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-17 — Search, 45% to 60%
+
+Owner paused the 100% goal. Built-in sessions `/root/ui` and `/root/platform` worked concurrently. Terra Medium handled Computer Use in `01a282b3-1a80-7702-8420-3352a0eab2b7`. Windows matched Tuesday’s CRM row, five Quick Search titles and 12 Cross Boards hits. Four pgrust tests passed. The GPUI search filter passed 42 of 43 checks. New builds were not verified live before the pause. See [Search](areas/search.md) and the [workflow register](docs/workflows.md#2026-12-17--search-checkpoint).
+
 ### 2026-12-17 — History and activity, 10% to 100% of agreed scope
 
 Built-in sessions `/root/ui` and `/root/platform` worked on the shared UI and client adapters. The integrated browser rejected subagent access. At the owner's request Terra Medium performed Computer Use in thread `01a28235-6b3b-7ed2-8596-ff420b0fe245`. Compared the running Tuesday CRM panel at the same viewport with the shared GPUI implementation. CRM databases contained different historical changes. All test renames took place on private Review and the original title was restored. Android received the browser rename without refresh. History survived server restarts.

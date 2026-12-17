@@ -6,6 +6,7 @@ use std::{collections::HashSet, time::Duration};
 
 #[derive(GraphQLScalar)]
 #[graphql(transparent)]
+#[derive(serde::Deserialize)]
 pub(super) struct Long(pub i32);
 
 #[derive(GraphQLEnum, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

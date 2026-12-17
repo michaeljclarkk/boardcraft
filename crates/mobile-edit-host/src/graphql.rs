@@ -46,6 +46,10 @@ mod graphql_teams;
 mod notices;
 #[path = "graphql_activity.rs"]
 mod activity_api;
+#[path = "graphql_search.rs"]
+mod search_api;
+#[path = "graphql_search_items.rs"]
+mod search_items;
 #[path="graphql_personal.rs"]
 mod personal;
 #[path="graphql_pal_settings.rs"]
@@ -477,6 +481,7 @@ impl GraphqlContext {
             .map(|item| {
                 let id = item.id.as_uuid();
                 Ok(GqlWorkItem {
+                    fields: Default::default(),
                     id,
                     board_id: requested,
                     name: item.title,
@@ -973,7 +978,39 @@ impl Query {
         payload(context.call(Method::Get, "/navigation/profile".into(), None)?)
     }
 
-    fn global_search(
+    fn global_search(context: &GraphqlContext, input: search_api::GlobalSearchInput) -> FieldResult<search_api::GlobalSearchPage> {
+        payload(context.call(Method::Post, "/navigation/search/typed".into(), Some(&serde_json::json!(input)))?)
+    }
+
+    fn export_global_search(context: &GraphqlContext, input: search_api::GlobalSearchInput) -> FieldResult<activity_api::GlobalSearchExportFile> {
+        use base64::Engine;
+        let (bytes, rows) = search_api::export(context, &serde_json::json!(input))?;
+        Ok(activity_api::GlobalSearchExportFile {
+            file_name: "Boardcraft-search.xlsx".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".into(),
+            content_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            rows,
+        })
+    }
+
+    fn export_global_search_json(context: &GraphqlContext, input: String) -> FieldResult<String> {
+        let (bytes, _): (Vec<u8>, i32) = payload(context.call_text(Method::Post, "/navigation/search/export".into(), &input)?)?;
+        serde_json::to_string(&bytes).map_err(|_| internal())
+    }
+
+    fn search_home(context: &GraphqlContext) -> FieldResult<search_api::SearchHome> {
+        payload(context.call(Method::Get, "/navigation/search/home".into(), None)?)
+    }
+
+    fn search_suggestions(context: &GraphqlContext, query: String) -> FieldResult<Vec<String>> {
+        payload(context.call(Method::Get, format!("/navigation/search/suggestions?query={}", encode_segment(&query)), None)?)
+    }
+
+    fn search_workspace_choices(context: &GraphqlContext, query: String, #[graphql(default = 0)] offset: i32) -> FieldResult<search_api::SearchScopeChoicePage> {
+        payload(context.call(Method::Get, format!("/navigation/search/workspaces?query={}&offset={offset}", encode_segment(&query)), None)?)
+    }
+
+    fn global_search_json(
         context: &GraphqlContext,
         input: String,
         #[graphql(default = false)] audit_stamps: bool,
@@ -1004,11 +1041,11 @@ impl Query {
         serde_json::to_string(&page).map_err(|_| internal())
     }
 
-    fn search_home(context: &GraphqlContext) -> FieldResult<String> {
+    fn search_home_json(context: &GraphqlContext) -> FieldResult<String> {
         context.call(Method::Get, "/navigation/search/home".into(), None)
     }
 
-    fn search_suggestions(context: &GraphqlContext, query: String) -> FieldResult<String> {
+    fn search_suggestions_json(context: &GraphqlContext, query: String) -> FieldResult<String> {
         context.call(
             Method::Get,
             format!(
@@ -1019,7 +1056,7 @@ impl Query {
         )
     }
 
-    fn search_workspace_choices(
+    fn search_workspace_choices_json(
         context: &GraphqlContext,
         query: String,
         offset: i32,
@@ -1093,7 +1130,7 @@ impl Query {
             let input=table_query_input(tx,board,context.account.id,view_id,view_settings,"",&ViewFilters::default())?;
             let (page,total_count,view_issues)=boardcraft_board::views::parent_item_page(tx,board,context.account.id,&input,mine,include_inactive_items,search,Some(&group_id),i64::from(offset),100).map_err(table_error)?;
             let mut items=page.items.into_iter().map(|i|Ok(GqlWorkItem{id:i.id,board_id,name:i.title,group_id:i.group_id,revision:i32_revision(i.revision)?,
-                parent_item_id:None,update_count:i.update_count as i32})).collect::<FieldResult<Vec<_>>>()?;
+                parent_item_id:None,update_count:i.update_count as i32,..Default::default()})).collect::<FieldResult<Vec<_>>>()?;
             let has_more=offset.saturating_add(items.len() as i32)<total_count;
             if include_children && !items.is_empty(){
                 let parents:Vec<_>=items.iter().map(|i|i.id).collect();
@@ -1102,7 +1139,7 @@ impl Query {
                     FROM board_items WHERE board_id=$1 AND parent_item_id=ANY($2) AND ($3 OR state=0)) c WHERE n<=100 ORDER BY array_position($2,parent_item_id),n",
                     &[&board_id,&parents,&include_inactive_items]).map_err(|_|internal())?;
                 for r in rows{
-                    items.push(GqlWorkItem{id:r.get(0),board_id,group_id:r.get(1),name:r.get(2),revision:i32_revision(r.get(3))?,parent_item_id:r.get(4),update_count:r.get(5)});
+                    items.push(GqlWorkItem{id:r.get(0),board_id,group_id:r.get(1),name:r.get(2),revision:i32_revision(r.get(3))?,parent_item_id:r.get(4),update_count:r.get(5),..Default::default()});
                 }
             }
             Ok(GroupItemPage{board_id,group_id,offset,items,has_more,total_count,view_issues})
@@ -1135,7 +1172,7 @@ impl Query {
                 &[&board_id,&parent_item_id,&include_inactive,&i64::from(offset)]).map_err(|_|internal())?;
             let has_more=rows.len()>100;
             let items=rows.into_iter().take(100).map(|r|Ok(GqlWorkItem{id:r.get(0),board_id,group_id:r.get(1),name:r.get(2),revision:i32_revision(r.get(3))?,
-                update_count:r.get(4),parent_item_id:Some(parent_item_id)})).collect::<FieldResult<Vec<_>>>()?;
+                update_count:r.get(4),parent_item_id:Some(parent_item_id),..Default::default()})).collect::<FieldResult<Vec<_>>>()?;
             Ok(SubitemPage{items,has_more})
         })
     }
@@ -3714,7 +3751,31 @@ impl Mutation {
         )?)
     }
 
-    fn save_global_search(context: &GraphqlContext, input: String) -> FieldResult<String> {
+    fn save_global_search(context: &GraphqlContext, id: Uuid, name: String, input: search_api::GlobalSearchInput) -> FieldResult<search_api::SavedGlobalSearch> {
+        payload(context.call(Method::Put, "/navigation/search/saved".into(), Some(&serde_json::json!({ "id": id, "name": name, "input": input })))?)
+    }
+
+    fn remember_global_search(context: &GraphqlContext, input: search_api::GlobalSearchInput) -> FieldResult<bool> {
+        payload(context.call(Method::Put, "/navigation/search/recent".into(), Some(&serde_json::json!(input)))?)
+    }
+
+    fn set_quick_search_for_toolbar(context: &GraphqlContext, value: bool) -> FieldResult<bool> {
+        payload(context.call(Method::Put, "/navigation/search/preference".into(), Some(&Value::Bool(value)))?)
+    }
+
+    fn record_search_visit(context: &GraphqlContext, board_id: Uuid, item_id: Option<Uuid>) -> FieldResult<bool> {
+        if let Some(id) = item_id {
+            payload(context.call(Method::Put, "/navigation/quick-search/visit".into(), Some(&serde_json::json!({"kind":"item","board_id":board_id,"id":id,"query":""})))?)
+        } else {
+            payload(context.call(Method::Put, format!("/navigation/boards/{board_id}/visit"), Some(&serde_json::json!({})))?)
+        }
+    }
+
+    fn record_search_workspace_visit(context: &GraphqlContext, workspace_id: Uuid) -> FieldResult<bool> {
+        payload(context.call(Method::Put, "/navigation/quick-search/visit".into(), Some(&serde_json::json!({"kind":"workspace","id":workspace_id,"query":""})))?)
+    }
+
+    fn save_global_search_json(context: &GraphqlContext, input: String) -> FieldResult<String> {
         context.call_text(Method::Put, "/navigation/search/saved".into(), &input)
     }
 
@@ -3726,7 +3787,7 @@ impl Mutation {
         )?)
     }
 
-    fn remember_global_search(context: &GraphqlContext, input: String) -> FieldResult<bool> {
+    fn remember_global_search_json(context: &GraphqlContext, input: String) -> FieldResult<bool> {
         payload(context.call_text(Method::Put, "/navigation/search/recent".into(), &input)?)
     }
 
@@ -3734,7 +3795,7 @@ impl Mutation {
         payload(context.call(Method::Delete, "/navigation/search/recent".into(), None)?)
     }
 
-    fn set_quick_search_for_toolbar(context: &GraphqlContext, input: String) -> FieldResult<bool> {
+    fn set_quick_search_for_toolbar_json(context: &GraphqlContext, input: String) -> FieldResult<bool> {
         payload(context.call_text(Method::Put, "/navigation/search/preference".into(), &input)?)
     }
 
@@ -4591,7 +4652,8 @@ fn guest_request(request:&GraphQLRequest<DefaultScalarValue>,schema:&Schema)->bo
                 "savedViews"|"selectView"|"notificationUnreadCount"|"viewCatalog"|"chartReport"|"mapReport"|"visualReport"|"viewFacets"|"columns"|"statusTable"|"statusLabels"|
                 "itemConversation"|"conversationReplies"|"linkedUpdate"|"itemFiles"|"scheduledPosts"|"boardFileColumn"|
                 "boardLog"|"boardRevisionEntries"|"itemRevisionEntries"|"boardLastViewed"|"boardActivityUpdates"|"exportBoardActivity"|"boardActivity"|"itemActivity"|"capturedItemActivity"|"connectionCell"|"connectionPreview"|"postSeen"|"notificationInbox"|"reactionTypes"|"dontMiss"|"dontMissThread"|"setDontMissRead"|
-                "searchHome"|"globalSearch"|"searchSuggestions"|"quickSearch"|"searchWorkspaceChoices"|
+                "searchHomeJson"|"globalSearchJson"|"searchSuggestionsJson"|"searchWorkspaceChoicesJson"|"exportGlobalSearchJson"|
+                "recordSearchVisit"|"recordSearchWorkspaceVisit"|"exportGlobalSearch"|"searchHome"|"globalSearch"|"searchSuggestions"|"quickSearch"|"searchWorkspaceChoices"|
                 "recordQuickSearchVisit"|"recordBoardVisit"|"setBoardFavorite"|"markNotificationsSeen"|"selectBoardView"
     ))
 }

@@ -195,6 +195,9 @@ pub trait WorkspaceTransport {
     fn global_search(&self, _: GlobalSearchInput) -> WorkspaceFuture<GlobalSearchPage> {
         Box::pin(async { Err(EditError::Transport) })
     }
+    fn export_global_search(&self, _: GlobalSearchInput) -> WorkspaceFuture<Vec<u8>> {
+        Box::pin(async { Err(EditError::Transport) })
+    }
     fn search_home(&self) -> WorkspaceFuture<SearchHome> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -349,6 +352,12 @@ pub trait WorkspaceTransport {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn board_link(&self, board: Uuid) -> String;
+    fn search_link(&self, input: &GlobalSearchInput) -> String {
+        let path = boardcraft_mobile_edit_client::search_path(input);
+        let home = self.my_work_link();
+        let origin = home.strip_suffix(boardcraft_mobile_edit_client::MY_WORK_WEB_PATH).unwrap_or("");
+        format!("{origin}{path}")
+    }
     fn parse_board_link(&self, text: &str) -> Option<Uuid> {
         let id = Uuid::parse_str(text.rsplit_once('/')?.1).ok()?;
         (!id.is_nil() && text == self.board_link(id)).then_some(id)
@@ -381,6 +390,7 @@ pub enum WorkspaceEvent {
     ApiKeysChanged(bool),
     WorkspaceOpened(Uuid),
     BoardChanged(Option<BoardDestination>),
+    SearchClosed(Option<BoardDestination>),
     LinkedItemChanged {
         destination: BoardDestination,
         item: Option<Uuid>,
@@ -412,8 +422,23 @@ enum Page {
     Failed,
 }
 
+/// Require the typed result and its attachment address to describe the same record.
+pub(crate) fn search_file_target(
+    result: &GlobalSearchResult,
+) -> Option<(Uuid, Option<Uuid>, Uuid, Uuid)> {
+    let (board, item, file) = (result.board_id?, result.item_id?, result.file_id?);
+    let column = if result.href == format!("/navigation/item-files/{board}/{item}/{file}") {
+        None
+    } else {
+        Some(result.href.strip_prefix(&format!("/navigation/files/{board}/"))?
+            .strip_suffix(&format!("/{item}/{file}"))?.parse().ok()?)
+    };
+    Some((board, column, item, file))
+}
+
 enum PendingItem {
     Row(Uuid),
+    Archive(Uuid),
     Linked {
         item: Uuid,
         title: String,
@@ -495,6 +520,7 @@ pub struct Workspace {
     global_search_open: bool,
     global_search_return: bool,
     global_search_origin: Option<BoardDestination>,
+    search_document_request: Option<Task<()>>,
     mobile_browse: Option<mobile_browse::MobileBrowse>,
     safe_top: gpui_kit::Pixels,
     safe_bottom: gpui_kit::Pixels,
@@ -630,7 +656,39 @@ impl Workspace {
             &global_search,
             window,
             |view, _, event, w, cx| match event {
-                GlobalSearchEvent::Close => view.close_global_search(w, cx),
+                GlobalSearchEvent::Export(input) => {
+                    let search = view.global_search.clone();
+                    let ticket = search.read(cx).export_ticket();
+                    let work = view.services.export_global_search(input.clone());
+                    let binding = view.session.clone();
+                    cx.spawn(async move |owner, cx| {
+                        let error = match work.await {
+                            Ok(bytes) => {
+                                let Ok(Some(save)) = owner.update(cx, |_, cx| {
+                                    (search.read(cx).export_ticket() == ticket).then(|| {
+                                        binding.save_download(cx, session::FileDownload::new(
+                                            "Boardcraft-search.xlsx".into(),
+                                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".into(),
+                                            bytes,
+                                        ))
+                                    })
+                                }) else { return };
+                                save.await.err()
+                            }
+                            Err(EditError::SessionRejected) => {
+                                _ = owner.update(cx, |_, cx| cx.emit(WorkspaceEvent::SessionRejected));
+                                return;
+                            }
+                            Err(_) => Some("Could not export search results. Narrow the search and try again.".into()),
+                        };
+                        _ = owner.update(cx, |_, cx| search.update(cx, |search, cx| {
+                            if search.export_ticket() == ticket {
+                                search.finish_export(error, cx);
+                            }
+                        }));
+                    }).detach();
+                }
+                GlobalSearchEvent::Close => view.dismiss_search_address(w, cx),
                 GlobalSearchEvent::Open(result) => view.open_global_search_result(result, w, cx),
                 GlobalSearchEvent::SessionRejected => cx.emit(WorkspaceEvent::SessionRejected),
                 GlobalSearchEvent::MobileCommand(command) => {
@@ -734,6 +792,7 @@ impl Workspace {
             global_search_open: false,
             global_search_return: false,
             global_search_origin: None,
+            search_document_request: None,
             mobile_browse: None,
             safe_top: px(0.),
             safe_bottom: px(0.),
@@ -1313,6 +1372,9 @@ impl Workspace {
     ) {
         if self.destination == destination {
             if self.close_linked_item(cx) {
+                if self.global_search_return && destination == self.global_search_origin {
+                    self.resume_global_search(window, cx);
+                }
                 return;
             }
             if matches!(self.pending_item, Some(PendingItem::Linked { .. })) {
@@ -1521,6 +1583,11 @@ impl Workspace {
                                 view.open_item_import(w, cx);
                             }
                             match view.pending_item.take() {
+                                Some(PendingItem::Archive(item)) => {
+                                    table.update(cx, |table, cx| {
+                                        table.open_archived_item(Some(item), w, cx)
+                                    });
+                                }
                                 Some(PendingItem::Linked { item, title, focus }) => {
                                     view.show_linked_item(
                                         view.destination.expect("selected board"),
@@ -1811,6 +1878,42 @@ impl Workspace {
         }
     }
 
+    pub fn open_search_address(
+        &mut self,
+        input: Option<GlobalSearchInput>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.global_search_return {
+            self.resume_global_search(window, cx);
+            return;
+        }
+        self.global_search_open = true;
+        let presentation = self.session.user_presentation();
+        self.global_search.update(cx, |search, cx| {
+            search.set_user_presentation(presentation);
+            match input {
+                Some(criteria) => search.open_criteria(criteria, window, cx),
+                None => {
+                    search.open_criteria(GlobalSearchInput::default(), window, cx);
+                    search.destination_error("This search link is invalid.", cx);
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn search_address_visible(&self) -> bool {
+        self.global_search_open
+    }
+
+    pub fn dismiss_search_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.global_search_open {
+            self.close_global_search(window, cx);
+            cx.emit(WorkspaceEvent::SearchClosed(self.destination));
+        }
+    }
+
     fn open_global_search(
         &mut self,
         mode: SearchMode,
@@ -1829,6 +1932,7 @@ impl Workspace {
     }
 
     fn close_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_document_request = None;
         self.global_search_open = false;
         self.global_search
             .update(cx, |search, cx| search.close(window, cx));
@@ -1836,6 +1940,9 @@ impl Workspace {
     }
 
     fn resume_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.linked_item_open && self.destination == self.global_search_origin {
+            self.close_linked_item(cx);
+        }
         if self.presentation.is_touch() {
             self.open_quick_search(window, cx);
         } else if self.destination != self.global_search_origin && !self.is_busy(cx) {
@@ -1843,6 +1950,7 @@ impl Workspace {
         }
         self.item_screen = None;
         self.item_events.clear();
+        self.linked_item_open = false;
         self.global_search_open = true;
         self.global_search_return = false;
         self.global_search
@@ -1865,14 +1973,16 @@ impl Workspace {
             });
             return;
         }
+        let archived_board = result.archived
+            && (result.item_id.is_none() || result.href.starts_with("/workspaces/"));
         let unsupported = match result.kind {
-            _ if result.archived => Some("This archived destination is unavailable."),
-            SearchResultKind::Document => Some("This document destination is unavailable."),
+            _ if archived_board && result.workspace_id.is_none() => {
+                Some("This archived board is unavailable.")
+            }
+            SearchResultKind::Update if !result.archived && (result.post_id.is_none() || result.item_id.is_none()) =>
+                Some("This update is unavailable."),
             SearchResultKind::Agent | SearchResultKind::Dashboard => {
                 Some("This destination is unavailable.")
-            }
-            SearchResultKind::Update | SearchResultKind::File => {
-                Some("This destination is unavailable. Use Go to item or Go to board.")
             }
             SearchResultKind::Workspace if result.workspace_id.is_none() => {
                 Some("This workspace is unavailable.")
@@ -1888,6 +1998,20 @@ impl Workspace {
             return;
         }
 
+        if archived_board {
+            if let (Some(workspace), Some(board)) = (result.workspace_id, result.board_id) {
+                self.open_workspace_recovery(workspace, Some(board), window, cx);
+            }
+            return;
+        }
+        if !result.archived && result.kind == SearchResultKind::File {
+            self.download_search_file(result, window, cx);
+            return;
+        }
+        if !result.archived && result.kind == SearchResultKind::Document {
+            self.open_search_document(result, window, cx);
+            return;
+        }
         self.close_global_search(window, cx);
         self.return_to_my_work = false;
         self.quick_search_return = false;
@@ -1908,8 +2032,36 @@ impl Workspace {
                 self.manage_workspace(workspace, window, cx);
             }
         } else if let Some(board) = result.board_id {
+            if result.archived {
+                self.navigate_to_target(
+                    Some(BoardDestination::board(board)),
+                    result.item_id.map(PendingItem::Archive),
+                    window,
+                    cx,
+                );
+                return;
+            }
             if let Some(item) = result.item_id {
                 self.record_global_search_visit(QuickSearchKind::Item, item, cx);
+                if result.kind == SearchResultKind::Update || !self.presentation.is_touch() {
+                    // Desktop links publish the item address to browser history.
+                    // Ordinary mobile results start on the native item overview.
+                    let focus = ItemPanelFocus {
+                        post_id: result.post_id,
+                        tab: None,
+                    };
+                    self.navigate_to_target(
+                        Some(BoardDestination::board(board)),
+                        Some(PendingItem::Linked {
+                            item,
+                            title: String::new(),
+                            focus,
+                        }),
+                        window,
+                        cx,
+                    );
+                    return;
+                }
             }
             self.navigate_to(
                 Some(BoardDestination::board(board)),
@@ -1918,6 +2070,91 @@ impl Workspace {
                 cx,
             );
         }
+    }
+
+    fn open_search_document(
+        &mut self,
+        result: &GlobalSearchResult,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let column = result.document_column_id.as_deref().and_then(|id| id.parse::<Uuid>().ok());
+        let (Some(board), Some(item), Some(column)) = (result.board_id, result.item_id, column) else {
+            self.global_search.update(cx, |search, cx| {
+                search.destination_error("This document is unavailable.", cx)
+            });
+            return;
+        };
+        let binding = self.session.clone();
+        self.search_document_request = Some(cx.spawn_in(window, async move |owner, cx| {
+            let read = binding.connection_preview(board, item).await;
+            _ = owner.update_in(cx, |view, w, cx| {
+                if !view.global_search_open { return; }
+                match read {
+                    Ok(preview) if preview.board_id == board && preview.item_id == item => {
+                        if crate::groups::open_document_column(
+                            binding, preview, column, view.presentation, w, cx,
+                        ) {
+                            view.record_global_search_visit(QuickSearchKind::Item, item, cx);
+                            return;
+                        }
+                    }
+                    Err(EditError::SessionRejected) => {
+                        cx.emit(WorkspaceEvent::SessionRejected);
+                        return;
+                    }
+                    _ => {}
+                }
+                view.global_search.update(cx, |search, cx| {
+                    search.destination_error("Could not open this document. Try again.", cx)
+                });
+            });
+        }));
+    }
+
+    fn download_search_file(
+        &mut self,
+        result: &GlobalSearchResult,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((board, column, item, file)) = search_file_target(result) else {
+            self.global_search.update(cx, |search, cx| {
+                search.destination_error("This file is unavailable.", cx)
+            });
+            return;
+        };
+        let binding = self.session.clone();
+        let executor = cx.background_executor().clone();
+        let title = result.title.clone();
+        let mime = result.content_type.clone().unwrap_or_else(|| "application/octet-stream".into());
+        cx.spawn_in(window, async move |owner, cx| {
+            let bytes = match column {
+                Some(column) => session::read_file(&binding, board, column, item, file, &executor).await,
+                None => session::read_item_file(&binding, board, item, file, &executor).await,
+            };
+            let error = match bytes {
+                Ok(bytes) => {
+                    let download = session::FileDownload::new(title, mime, bytes);
+                    let Ok(save) = owner.update(cx, |_, cx| binding.save_download(cx, download)) else {
+                        return;
+                    };
+                    save.await.err()
+                }
+                Err(EditError::SessionRejected) => {
+                    _ = owner.update(cx, |_, cx| cx.emit(WorkspaceEvent::SessionRejected));
+                    return;
+                }
+                Err(_) => Some("Could not download this file. Try again.".to_owned()),
+            };
+            if let Some(error) = error {
+                _ = owner.update(cx, |view, cx| {
+                    if view.global_search_open {
+                        view.global_search.update(cx, |search, cx| search.destination_error(&error, cx));
+                    }
+                });
+            }
+        }).detach();
     }
 
     fn record_global_search_visit(&self, kind: QuickSearchKind, id: Uuid, cx: &mut Context<Self>) {
@@ -2926,6 +3163,16 @@ impl Workspace {
         if event.kind == ChangeKind::MyWorkPreferences {
             return;
         }
+        if self.global_search_open {
+            let invalidate = matches!(event.kind, ChangeKind::BoardChanged | ChangeKind::ProfileTitleChanged);
+            self.global_search.update(cx, |search, cx| search.refresh_results(invalidate, cx));
+        }
+        if matches!(self.page, Page::QuickSearch)
+            && matches!(event.kind, ChangeKind::BoardChanged | ChangeKind::ItemCreated | ChangeKind::ItemRenamed)
+            && let Some(search) = &self.quick_search
+        {
+            search.update(cx, |search, cx| search.retry(cx));
+        }
         if event.kind == ChangeKind::ProfileTitleChanged {
             if self.settings_visible() || self.settings.profile.is_some() {
                 let services = self.services.clone();
@@ -2996,7 +3243,7 @@ impl Workspace {
                 .global_search
                 .update(cx, |search, cx| search.dismiss(window, cx))
             {
-                self.close_global_search(window, cx);
+                self.dismiss_search_address(window, cx);
             }
             return true;
         }
@@ -3207,6 +3454,10 @@ impl Workspace {
     }
 
     fn table_access_lost(&mut self, error: EditError, window: &mut Window, cx: &mut Context<Self>) {
+        if self.global_search_open {
+            self.search_document_request = None;
+            self.global_search.update(cx, |search, cx| search.refresh_results(true, cx));
+        }
         if error != EditError::Missing {
             self.fail(error, cx);
             return;

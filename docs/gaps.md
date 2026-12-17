@@ -9,7 +9,7 @@ The Owner assigned the following Tuesday GraphQL resolver gaps to their product 
 | Boards and columns | Navigation destination, item detail, multi-board moves, column combinations and product status changes |
 | Views | Save a view and create an item in a view |
 | Files and conversations | Board documents, post editing and tasks, reaction catalogue, reaction types, marking posts seen and file deletion |
-| Search | Export global search and record search and workspace visits |
+| Search | Verify full nested GraphQL projections and visit mutations against Tuesday |
 | Jobs | Retry cleanup |
 | Import and export | Workbook decoding, new-board file import and its `validateCsvImport` operation |
 
@@ -157,7 +157,7 @@ Updated 2026-12-06. This is the short list of what is not done or not verified. 
 
 The Main table still requests all value windows for a group when its summary enters the viewport. The reference app reads filtered summary aggregates separately, which matters for groups larger than the viewport. [Window requests](../crates/boardcraft-ui/src/groups/row_windows.rs)
 
-**Search Everything, 2026-12-02.** The Owner exercised search on Windows and Android and accepted the current slice. Codex's integrated browser verified both entry points, duplicate results, the corrected Board filter, retained Back, empty results, paging and People preview. Live retry recovery, restricted results in the running clients and the in-board comparison are still open. The reference app phone is connected to a separate dataset. The imported boards have no the reference app update threads or source attachments. Archived board, archived item and document destinations are unavailable from search. Standalone dashboard and agent results, rich update previews, file preview and download checks, sharing search links and Cross Boards Excel export remain open. The imported CRM assignee contributes one additional item in the `r` comparison. Search is 45%.
+**Search, 2026-12-17 — 60%.** Windows CRM comparison and focused permission checks advanced the baseline. Live verification on the rebuilt clients, nested GraphQL fields and the remaining workflow checks are listed in the [Search register](workflows.md#2026-12-17--search-checkpoint).
 
 **My Work, 2026-12-02.** The phone opens the date or status field selected in a detailed card. The reference app opens that field's editor. The item screen also switched from light My Work to dark and showed an assignee ID on the imported item. The reference app Pixel used a different account and dataset. The final Android bucket strip exposed Without a Date during a swipe, then clipped the tile again after release. Stable selection of that bucket and submission through the phone's title input remain unverified. At equal browser width, Boardcraft's first row was about 16 px lower and its headings and desktop column spacing differed. The desktop item drawer has working limited item details and activity, with the reference app's update composer, scheduled tab and item share still absent. The browser showed the correct personal link, but the integrated clipboard check did not confirm a copied value.
 

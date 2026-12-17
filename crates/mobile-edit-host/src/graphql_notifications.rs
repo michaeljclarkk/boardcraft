@@ -173,6 +173,7 @@ pub(super) fn read(
 // receipt identities, board grants and the same accepted read timestamps.
 #[derive(juniper::GraphQLScalar)]
 #[graphql(transparent)]
+#[derive(serde::Deserialize)]
 pub(super) struct DateTime(pub(super) String);
 
 #[derive(GraphQLObject)]

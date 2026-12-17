@@ -4,7 +4,7 @@ pub use item::{
     rename_item, set_status,
 };
 mod workbook;
-pub use workbook::workbook;
+pub use workbook::{workbook,search_workbook};
 
 pub(crate) fn record_item_event(
     db: &mut impl postgres::GenericClient,

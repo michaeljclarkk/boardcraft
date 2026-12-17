@@ -2030,6 +2030,108 @@ fn mark_seen_failure_is_visible_in_inbox_and_retry_reloads_notifications(cx: &mu
     .unwrap();
 }
 
+#[test]
+fn search_file_target_checks_each_identity_before_reading_bytes() {
+    let (board, column, item, file) = (
+        Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4),
+    );
+    let mut result = GlobalSearchResult {
+        kind: SearchResultKind::File,
+        board_id: Some(board),
+        item_id: Some(item),
+        file_id: Some(file),
+        href: format!("/navigation/files/{board}/{column}/{item}/{file}"),
+        ..Default::default()
+    };
+    assert_eq!(search_file_target(&result), Some((board, Some(column), item, file)));
+    result.href = format!("/navigation/item-files/{board}/{item}/{file}");
+    assert_eq!(search_file_target(&result), Some((board, None, item, file)));
+    result.href.push_str("/other");
+    assert_eq!(search_file_target(&result), None);
+    result.href = format!("/navigation/files/{board}/{column}/{item}/{file}");
+    result.item_id = Some(board);
+    assert_eq!(search_file_target(&result), None);
+}
+
+#[gpui_kit::test]
+fn search_address_restores_filters_and_reloads_on_a_remote_rename(cx: &mut TestAppContext) {
+    let state = Rc::new(AuxiliaryState::default());
+    let (window, visit) = visit_with_services(
+        cx, Session::with_snapshot_for_tests(read()), None,
+        Rc::new(AuxiliaryServices::new(state.clone())),
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let board = Uuid::from_u128(202);
+    let input = boardcraft_mobile_edit_client::parse_search_path(
+        &format!("/web/search?q=Review%20notes&boards={board}&types=ITEM&archived=true"),
+    );
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |view, cx| view.open_search_address(input, w, cx));
+        w.render_frame(cx);
+        assert_eq!(w.find("global-search-query").value(), Some("Review notes"));
+    }).unwrap();
+    cx.run_until_parked();
+    cx.background_executor.advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    let calls = state.search_calls.get();
+    assert!(calls > 0);
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |view, cx| view.receive_change(ChangeEvent {
+            board_id: board, item_id: Uuid::from_u128(61), seq: 1,
+            kind: ChangeKind::ItemRenamed, cell: None,
+        }, w, cx));
+    }).unwrap();
+    cx.run_until_parked();
+    assert!(state.search_calls.get() > calls);
+    let input = state.last_search.borrow();
+    assert_eq!(input.query, "Review notes");
+    assert_eq!(input.types, [SearchResultKind::Item]);
+    assert_eq!(input.board_ids, [board]);
+    assert!(input.include_archived);
+}
+
+#[gpui_kit::test]
+fn search_update_opens_exact_reply_and_history_returns_to_query(cx: &mut TestAppContext) {
+    let (window, visit) = visit(cx);
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    let origin = cx.read(|cx| workspace.read(cx).destination.unwrap());
+    let item = Uuid::from_u128(61);
+    let reply = Uuid::from_u128(87);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|cx| {
+        let events = events.clone();
+        cx.subscribe(&workspace, move |_, event: &WorkspaceEvent, _| {
+            if let WorkspaceEvent::LinkedItemChanged { item, focus, .. } = event {
+                events.borrow_mut().push((*item, focus.post_id));
+            }
+        })
+    });
+    cx.update_window(window, |_, w, cx| {
+        workspace.update(cx, |view, cx| {
+            view.open_global_search(SearchMode::Classic, Some("Review".into()), w, cx);
+            view.open_global_search_result(&GlobalSearchResult {
+                kind: SearchResultKind::Update,
+                board_id: Some(origin.board_id),
+                item_id: Some(item),
+                post_id: Some(reply),
+                post_is_reply: true,
+                parent_post_id: Some(Uuid::from_u128(86)),
+                ..Default::default()
+            }, w, cx);
+        });
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(events.borrow().first(), Some(&(Some(item), Some(reply))));
+        workspace.update(cx, |view, cx| view.navigate_history(Some(origin), w, cx));
+        w.render_frame(cx);
+        assert!(workspace.read(cx).global_search_open);
+        assert!(workspace.read(cx).item_screen.is_none());
+        assert_eq!(w.find("global-search-query").value(), Some("Review"));
+    }).unwrap();
+}
+
 #[gpui_kit::test]
 fn desktop_search_retries_and_ctrl_k_opens_quick_search(cx: &mut TestAppContext) {
     let state = Rc::new(AuxiliaryState {

@@ -58,7 +58,7 @@ pub(crate) use columns::time_tracking::timer_tick;
 use editor::{Editor, Kind, Phase};
 use rename::FailedRename;
 use status_column::StatusColumn;
-pub(crate) use text_cell::hour_caption;
+pub(crate) use text_cell::{hour_caption, open_document_column};
 
 /// Field-display date caption shared with [`crate::item_value`].
 pub(crate) fn date_caption(value: &str, year: bool, format: UserDateFormat) -> String {

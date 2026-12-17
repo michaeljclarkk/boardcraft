@@ -1413,6 +1413,9 @@ impl WorkspaceTransport for NativeSessionTransport {
     fn global_search(&self, input: GlobalSearchInput) -> WorkspaceFuture<GlobalSearchPage> {
         self.request(move |client| client.global_search(&input))
     }
+    fn export_global_search(&self, input: GlobalSearchInput) -> WorkspaceFuture<Vec<u8>> {
+        self.request(move |client| client.export_global_search(&input))
+    }
     fn search_home(&self) -> WorkspaceFuture<SearchHome> {
         self.request(|client| client.search_home())
     }

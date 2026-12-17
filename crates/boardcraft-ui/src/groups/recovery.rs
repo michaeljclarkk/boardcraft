@@ -29,6 +29,7 @@ pub(super) struct RecoveryDialog {
     board: Uuid,
     touch: bool,
     search: Entity<InputState>,
+    target: Option<Uuid>,
     query: RecoveryRequest,
     page: Option<ArchiveRead>,
     group_pages: Vec<ArchiveRead>,
@@ -44,6 +45,15 @@ pub(super) struct RecoveryDialog {
 
 impl Table {
     pub(crate) fn open_archived_content(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_archived_item(None, w, cx);
+    }
+
+    pub(crate) fn open_archived_item(
+        &mut self,
+        item: Option<Uuid>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.pending || self.reconcile || self.editor.is_some() || self.recovery.is_some() {
             return;
         }
@@ -59,7 +69,10 @@ impl Table {
             )
         });
         self.recovery = Some(dialog.clone());
-        dialog.update(cx, |dialog, cx| dialog.load(None, w, cx));
+        dialog.update(cx, |dialog, cx| {
+            dialog.target = item;
+            dialog.load(None, w, cx);
+        });
         let initial = std::cell::Cell::new(true);
         w.open_dialog(cx, move |shell, w, cx| {
             if initial.replace(false) {
@@ -108,6 +121,7 @@ impl RecoveryDialog {
             board,
             touch,
             search,
+            target: None,
             query: RecoveryRequest::default(),
             page: None,
             group_pages: Vec::new(),
@@ -130,6 +144,7 @@ impl RecoveryDialog {
             let _ = dialog.update_in(cx, |dialog, w, cx| {
                 let query = dialog.search.read(cx).value().trim().to_owned();
                 if query != dialog.query.search {
+                    dialog.target = None;
                     dialog.query.search = query;
                     dialog.query.item_offset = 0;
                     dialog.load(None, w, cx);
@@ -142,6 +157,9 @@ impl RecoveryDialog {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let mut request = self.query.clone();
+        if let Some(target) = self.target {
+            request.search = target.to_string();
+        }
         request.group_cursor = cursor;
         self.loading = true;
         self.read_error = None;
@@ -457,6 +475,20 @@ impl Render for RecoveryDialog {
                     .text_base()
                     .child("Items"),
             )
+            .when(self.target.is_some(), |content| {
+                content.child(
+                    div().flex().flex_wrap().items_center().gap_2()
+                        .child("Showing the item selected from search.")
+                        .child(Button::new("recovery-show-all-items")
+                            .label("Show all items")
+                            .disabled(busy)
+                            .on_click(cx.listener(|dialog, _, w, cx| {
+                                dialog.target = None;
+                                dialog.query.item_offset = 0;
+                                dialog.load(None, w, cx);
+                            })))
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -475,6 +507,7 @@ impl Render for RecoveryDialog {
                                         if dialog.query.trash != trash && dialog.restoring.is_none()
                                         {
                                             dialog.query.trash = trash;
+                                            dialog.target = None;
                                             dialog.query.item_offset = 0;
                                             dialog.load(None, w, cx);
                                         }
@@ -563,6 +596,9 @@ impl Render for RecoveryDialog {
         );
         for item in page.items() {
             let id = item.id();
+            if self.target.is_some_and(|target| target != id) {
+                continue;
+            }
             let target = Restore::Item {
                 id,
                 revision: item.revision(),

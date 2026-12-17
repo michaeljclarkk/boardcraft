@@ -642,6 +642,7 @@ impl Connected {
                     | WorkspaceEvent::PermissionsChanged(_)
                     | WorkspaceEvent::OwnershipChanged(_)
                     | WorkspaceEvent::SessionsChanged(_)
+                    | WorkspaceEvent::SearchClosed(_)
                     | WorkspaceEvent::NotificationsOpened(_) => {}
                     WorkspaceEvent::SessionRejected => view.signed_out(w, cx),
                     WorkspaceEvent::BoardChanged(destination) => view.destination = *destination,

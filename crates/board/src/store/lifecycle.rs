@@ -54,7 +54,9 @@ pub fn search_recovery_inventory(
     offset: i32,
     search: &str,
 ) -> Result<ArchivePage, ReorderError> {
-    read_recovery_items(tx, board, trash, offset, search, false)
+    // Search links include inherited archived subitems, even when the child
+    // itself is still active. Preserve the normal inventory for free text.
+    read_recovery_items(tx, board, trash, offset, search, Uuid::parse_str(search).is_ok())
 }
 
 fn read_recovery_items(
@@ -83,7 +85,7 @@ fn read_recovery_items(
                 WHEN $2 THEN g.deleted OR i.state=2 OR parent.state=2
                 ELSE NOT g.deleted AND i.state<>2 AND parent.state IS DISTINCT FROM 2
                      AND (i.state=1 OR NOT g.active OR parent.state=1)
-            END AND ($3='' OR strpos(i.title,$3)>0
+            END AND ($3='' OR i.id::text=$3 OR strpos(i.title,$3)>0
                      OR strpos(COALESCE(i.source_id,''),$3)>0)
         )
         SELECT b.revision,p.id,p.title,p.group_id,p.group_name,p.revision,p.state,

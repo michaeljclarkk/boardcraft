@@ -250,6 +250,118 @@ pub struct SearchHome {
     pub favorites: Vec<GlobalSearchResult>,
 }
 
+pub fn search_path(input: &GlobalSearchInput) -> String {
+    let mut parts = Vec::new();
+    let mut add = |key: &str, value: String| {
+        if !value.is_empty() {
+            parts.push(format!("{key}={}", crate::encode_query(&value)))
+        }
+    };
+    fn names<T: Serialize>(values: &[T]) -> String {
+        values
+            .iter()
+            .filter_map(|v| {
+                serde_json::to_value(v)
+                    .ok()?
+                    .as_str()
+                    .map(str::to_ascii_uppercase)
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+    add("q", input.query.clone());
+    add("types", names(&input.types));
+    add(
+        "workspaces",
+        input
+            .workspace_ids
+            .iter()
+            .map(Uuid::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    add(
+        "boards",
+        input
+            .board_ids
+            .iter()
+            .map(Uuid::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    add("people", input.person_ids.join(","));
+    add("groups", input.group_ids.join(","));
+    if input.relation != SearchRelation::Any {
+        add("relation", names(&[input.relation]))
+    }
+    add("from", input.date_from.clone().unwrap_or_default());
+    add("to", input.date_to.clone().unwrap_or_default());
+    if input.sort != SearchSort::Relevance {
+        add("sort", names(&[input.sort]))
+    }
+    if input.include_archived {
+        add("archived", "true".into())
+    }
+    add("updates", names(&input.post_filters));
+    add("files", names(&input.file_types));
+    if parts.is_empty() {
+        "/web/search".into()
+    } else {
+        format!("/web/search?{}", parts.join("&"))
+    }
+}
+
+pub fn parse_search_path(path: &str) -> Option<GlobalSearchInput> {
+    fn values<T: serde::de::DeserializeOwned>(s: &str) -> Option<Vec<T>> {
+        s.split(',')
+            .map(|part| {
+                serde_json::from_value(serde_json::Value::String(part.to_ascii_lowercase())).ok()
+            })
+            .collect()
+    }
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    if !matches!(route, "/web/search" | "/search") {
+        return None;
+    }
+    let mut input = GlobalSearchInput::default();
+    for pair in query.split('&').filter(|s| !s.is_empty()) {
+        let (key, value) = pair.split_once('=')?;
+        let value = crate::gql::decode_segment(&value.replace('+', " ")).ok()?;
+        match key {
+            "q" => input.query = value,
+            "types" => input.types = values(&value)?,
+            "boards" => input.board_ids = values(&value)?,
+            "workspaces" => input.workspace_ids = values(&value)?,
+            "groups" => input.group_ids = value.split(',').map(str::to_owned).collect(),
+            "people" => input.person_ids = value.split(',').map(str::to_owned).collect(),
+            "from" => input.date_from = Some(value),
+            "to" => input.date_to = Some(value),
+            "archived" => input.include_archived = value == "true",
+            "relation" => input.relation = values(&value)?.pop()?,
+            "sort" => input.sort = values(&value)?.pop()?,
+            "updates" => input.post_filters = values(&value)?,
+            "files" => input.file_types = values(&value)?,
+            _ => {}
+        }
+    }
+    Some(input)
+}
+
+#[test]
+fn search_link_round_trip_preserves_scopes_and_special_characters() {
+    let input = GlobalSearchInput {
+        query: "A + B & café".into(),
+        types: vec![SearchResultKind::Update],
+        board_ids: vec![Uuid::from_u128(13)],
+        group_ids: vec!["AbC".into()],
+        post_filters: vec![UpdateSearchFilter::IMentioned],
+        include_archived: true,
+        ..Default::default()
+    };
+    assert_eq!(parse_search_path(&search_path(&input)), Some(input));
+    assert!(parse_search_path("/web/search?boards=invalid").is_none());
+}
+
 pub fn search_choices_path(path: &str, query: &str, offset: usize) -> String {
     format!(
         "/navigation/search/{path}?query={}&offset={offset}",
@@ -267,6 +379,17 @@ impl crate::EditClient {
             .map(|(data, _)| data)
     }
 
+    pub fn export_global_search(
+        &self,
+        input: &GlobalSearchInput,
+    ) -> Result<Vec<u8>, crate::EditError> {
+        self.gql_as(
+            "POST",
+            "/navigation/search/export",
+            Some(serde_json::json!(input)),
+        )
+        .map(|(data, _)| data)
+    }
     pub fn search_home(&self) -> Result<SearchHome, crate::EditError> {
         self.gql_as("GET", "/navigation/search/home", None)
             .map(|(data, _)| data)

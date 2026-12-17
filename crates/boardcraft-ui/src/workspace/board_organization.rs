@@ -651,12 +651,26 @@ impl Workspace {
         }) else {
             return;
         };
+        self.open_workspace_recovery(workspace, None, w, cx);
+    }
+
+    pub(super) fn open_workspace_recovery(
+        &mut self,
+        workspace: Uuid,
+        target: Option<Uuid>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.board_recovery.is_some() {
+            return;
+        }
         let owner = cx.weak_entity();
         let view = cx.new(|cx| {
             BoardRecoveryDialog::new(
                 owner.clone(),
                 self.services.clone(),
                 workspace,
+                target,
                 self.presentation.is_touch(),
                 w,
                 cx,
@@ -1737,6 +1751,7 @@ pub(super) struct BoardRecoveryDialog {
     owner: WeakEntity<Workspace>,
     services: Rc<dyn WorkspaceTransport>,
     workspace: Uuid,
+    target: Option<Uuid>,
     touch: bool,
     records: Option<Vec<BoardRecord>>,
     failed: bool,
@@ -1749,6 +1764,7 @@ impl BoardRecoveryDialog {
         owner: WeakEntity<Workspace>,
         services: Rc<dyn WorkspaceTransport>,
         workspace: Uuid,
+        target: Option<Uuid>,
         touch: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -1757,6 +1773,7 @@ impl BoardRecoveryDialog {
             owner,
             services: services.clone(),
             workspace,
+            target,
             touch,
             records: None,
             failed: false,
@@ -1810,6 +1827,9 @@ impl BoardRecoveryDialog {
                 view.restoring = None;
                 match result {
                     Ok(restored) => {
+                        if view.target == Some(restored.id) {
+                            view.target = None;
+                        }
                         if let Some(records) = &mut view.records {
                             records.retain(|candidate| candidate.id != restored.id);
                         }
@@ -1869,12 +1889,15 @@ impl Render for BoardRecoveryDialog {
                     let record = record.clone();
                     let rows_view = rows_view.clone();
                     div()
+                        .when(self.target == Some(id), |row| {
+                            row.bg(cx.theme().selection).border_1().border_color(cx.theme().ring)
+                        })
                         .flex()
                         .items_center()
                         .justify_between()
                         .gap_3()
                         .border_b_1()
-                        .border_color(border)
+                        .when(self.target != Some(id), |row| row.border_color(border))
                         .pb_2()
                         .child(
                             div()
@@ -1914,6 +1937,9 @@ impl Render for BoardRecoveryDialog {
                     .text_color(secondary)
                     .child("Restore a board with its groups, columns, items and history."),
             )
+            .when(self.target.is_some(), |body| {
+                body.child("The search result belongs to the highlighted board. Restore it to open its retained contents.")
+            })
             .child(
                 div()
                     .id("board-recovery-list")

@@ -73,7 +73,7 @@ const TOOLS: &[Tool] = &[
         name: "search",
         description: "Search visible resources using a typed global search input.",
         args: "input",
-        document: "query($input:String!){globalSearch(input:$input)}",
+        document: "query($input:String!){globalSearch:globalSearchJson(input:$input)}",
     },
     Tool {
         name: "save_item",

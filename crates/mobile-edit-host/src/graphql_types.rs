@@ -201,9 +201,9 @@ pub(crate) struct GqlBoardGroup {
     pub summaries: Option<Vec<GqlGroupColumnSummary>>,
 }
 
-#[derive(Clone, Debug, GraphQLObject)]
-#[graphql(name = "WorkItem")]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct GqlWorkItem {
+    pub fields: super::search_items::Fields,
     pub id: Uuid,
     pub board_id: Uuid,
     pub name: String,
@@ -1083,6 +1083,10 @@ pub(crate) enum GqlUserWeekStart {
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "DropdownOption")]
 pub(crate) struct GqlDropdownOption {
+    #[serde(default)]
+    pub is_done: bool,
+    #[serde(default = "active_resource")]
+    pub state: GqlResourceState,
     pub id: String,
     pub name: String,
     pub color: String,
@@ -1146,6 +1150,8 @@ pub(crate) struct GqlProgressTrackingSettings {
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "ProgressWeight")]
 pub(crate) struct GqlProgressWeight {
+    #[serde(default)]
+    pub percent: f64,
     pub column_id: String,
     pub basis_points: i32,
 }
@@ -1282,6 +1288,8 @@ pub(crate) struct GqlTextCellValue {
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "ItemAuditStamp")]
 pub(crate) struct GqlItemAuditStamp {
+    #[serde(default)]
+    pub actor: String,
     pub actor_id: Option<Uuid>,
     pub actor_name: String,
     pub at: String,
@@ -1595,9 +1603,31 @@ fn payload(kind: GqlColumnKind, value: Value) -> Result<GqlCellPayload, String> 
     })
 }
 
+fn active_resource() -> GqlResourceState { GqlResourceState::Active }
+
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "BoardColumn")]
 pub(crate) struct GqlBoardColumn {
+    #[serde(default)]
+    pub board_id: Option<Uuid>,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mirror_settings: Option<GqlMirrorSettings>,
+    #[serde(default)]
+    pub connected_board_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub allow_multiple_connections: bool,
+    #[serde(default)]
+    pub formula_expression: Option<String>,
+    #[serde(default)]
+    pub formula_item_scope: Option<GqlFormulaScope>,
+    #[serde(default)]
+    pub is_system: bool,
+    #[serde(default)]
+    pub default_label_id: Option<String>,
+    #[serde(default = "active_resource")]
+    pub state: GqlResourceState,
     #[serde(default)]
     pub legacy_field: Option<String>,
     #[serde(default)]

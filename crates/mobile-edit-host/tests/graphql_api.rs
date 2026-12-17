@@ -8267,6 +8267,41 @@ fn progress_tracking_round_trips_weights_and_bounded_derived_values() {
 }
 
 #[test]
+fn global_search_typed_operations_export_only_visible_rows() {
+    let f = Fixture::with_titles(["Private amber", "Private cobalt"]);
+    let owner = f.seed_account("search-owner","password",Role::Owner);
+    f.seed_account("search-member","password",Role::Member);
+    let workspace=Uuid::new_v4();
+    let mut db=f.connect();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES($1,$2,'Search',0,true,true)",&[&workspace,&owner]).unwrap();
+    db.execute("INSERT INTO board_policies(board_id,creator_id,workspace_id,name,position,kind) VALUES($1,$2,$3,'Review',0,'private')",&[&f.board,&owner,&workspace]).unwrap();
+    let host=Host::start_with_navigation(&f.schema.config,BoardId::new(f.board).unwrap()).unwrap();
+    let input=json!({"query":"Private","types":["ITEM"],"mode":"CLASSIC","workspaceIds":[],"boardIds":[],"personIds":[],"groupIds":[],"postFilters":[],"fileTypes":[],"includeArchived":false,"relation":"ANY","sort":"RELEVANCE","limit":1,"offset":1});
+    let id=Uuid::new_v4();
+    for (name,count) in [("search-owner",2),("search-member",0)] {
+        let token=sign_in(&f.schema.config,name,"password").unwrap();
+        let run=|query:&str|{
+            let result=json_body(&gql(host.port,Some(token.encoded()),json!({"query":query,"variables":{"input":input,"id":id}})));
+            assert!(result["errors"].is_null(),"{result}");
+            result["data"].clone()
+        };
+        let page=run("query($input:GlobalSearchInput!){globalSearch(input:$input){totalCount hasMore offset issues results{key kind title href boardId itemId} boardTables{boardName items{id name}}} exportGlobalSearch(input:$input){fileName contentBase64 rows} searchSuggestions(query:\"Private\") searchWorkspaceChoices(query:\"Search\"){choices{id name} offset}}");
+        assert_eq!(page["globalSearch"]["totalCount"],count);
+        assert_eq!(page["exportGlobalSearch"]["rows"],count);
+        assert!(page["exportGlobalSearch"]["contentBase64"].as_str().unwrap().starts_with("UEs"));
+        if count==0 {
+            assert_eq!(page["globalSearch"]["boardTables"],json!([]));
+            assert_eq!(page["searchSuggestions"],json!([]));
+            assert_eq!(run("{searchHome{savedSearches{id} recentSearches{id}}}")["searchHome"]["recentSearches"],json!([]));
+        } else {
+            let saved=run("mutation($id:UUID!,$input:GlobalSearchInput!){saveGlobalSearch(id:$id,name:\"Review\",input:$input){id name input{query types}} rememberGlobalSearch(input:$input) setQuickSearchForToolbar(value:true)}");
+            assert_eq!(saved["saveGlobalSearch"]["input"]["types"],json!(["ITEM"]));
+            assert_eq!(run("{searchHome{savedSearches{id} recentSearches{query} useQuickSearchForToolbar}}")["searchHome"]["recentSearches"][0]["query"],"Private");
+        }
+    }
+}
+
+#[test]
 fn audit_columns_project_viewer_local_stamps_and_keep_legacy_text() {
     use boardcraft_mobile_edit_client::{
         CellEdit, CellValue, ColumnKind, CreateColumn, EditClient, EditError, GlobalSearchInput,
@@ -8416,7 +8451,7 @@ fn audit_columns_project_viewer_local_stamps_and_keep_legacy_text() {
         host.port,
         Some(token.encoded()),
         json!({
-            "query":"query($input: String!){globalSearch(input:$input)}",
+            "query":"query($input: String!){globalSearch:globalSearchJson(input:$input)}",
             "variables":{"input":serde_json::to_string(&search).unwrap()},
         }),
     );

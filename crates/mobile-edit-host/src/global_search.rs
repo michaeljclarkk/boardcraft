@@ -5,6 +5,7 @@ use serde::Serialize;
 use tiny_http::Method;
 use uuid::Uuid;
 
+mod export;
 mod profile;
 mod query;
 mod tables;
@@ -20,7 +21,11 @@ pub(super) fn route(
     let actor = actor?;
     let (path, parameters) = path.split_once('?').unwrap_or((path, ""));
     let read = req.method() == &Method::Get
-        || (req.method() == &Method::Post && path == "/navigation/search");
+        || (req.method() == &Method::Post
+            && matches!(
+                path,
+                "/navigation/search" | "/navigation/search/typed" | "/navigation/search/export"
+            ));
     let mut transaction = db.build_transaction();
     if read {
         transaction = transaction.isolation_level(IsolationLevel::RepeatableRead);
@@ -28,13 +33,28 @@ pub(super) fn route(
     let mut tx = transaction.start().map_err(unavailable)?;
     let account = actor.resolve(&mut tx)?.id;
     let body = match (req.method(), path) {
-        (&Method::Post, "/navigation/search") if parameters.is_empty() => {
+        (&Method::Post, "/navigation/search/export") if parameters.is_empty() => {
+            let input = accepted_input(&mut tx, read_json_limit(req, MAXIMUM_CRITERIA_BYTES)?)?;
+            encode(&export::read(&mut tx, account, input)?)?
+        }
+        (&Method::Post, "/navigation/search" | "/navigation/search/typed")
+            if parameters.is_empty() =>
+        {
             let input = accepted_input(&mut tx, read_json_limit(req, MAXIMUM_CRITERIA_BYTES)?)?;
             let mut page = query::read(&mut tx, account, &input)?;
             if input.mode == SearchMode::Classic {
                 page.board_tables = tables::read(&mut tx, account, &page.results)?;
             }
-            encode(&page)?
+            if path.ends_with("/typed") {
+                let mut data = serde_json::to_value(page).map_err(|_| 503u16)?;
+                for table in data["board_tables"].as_array_mut().ok_or(503u16)? {
+                    tables::enrich_items(&mut tx, table)?;
+                    tables::enrich_columns(&mut tx, account, table)?;
+                }
+                encode(&data)?
+            } else {
+                encode(&page)?
+            }
         }
         (&Method::Get, "/navigation/search/home") if parameters.is_empty() => {
             encode(&profile::home(&mut tx, account)?)?

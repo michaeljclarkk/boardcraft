@@ -8199,6 +8199,52 @@ fn global_search_preserves_exact_destinations_across_pages_and_permissions() {
 }
 
 #[test]
+fn global_search_checks_private_replies_files_and_archives_at_read_time() {
+    use boardcraft_mobile_edit_client::{GlobalSearchInput,SearchResultKind as Kind,SearchRelation,UpdateSearchFilter};
+    use uuid::Uuid;
+    let f=Fixture::start();
+    let catalog=navigation::Catalog::seed(&f);
+    let host=catalog.host(&f);
+    let viewer=catalog.viewer.client(host.port);
+    let member=catalog.member.client(host.port);
+    let mut db=f.connect();
+    let board=catalog.ash.id;
+    let item=fixture::FIRST;
+    let author=catalog.viewer.id;
+    let root=Uuid::new_v4();
+    let reply=Uuid::new_v4();
+    let file=Uuid::new_v4();
+    db.execute("INSERT INTO item_updates(id,board_id,item_id,author_id,body,parent_id,mention_ids)
+        VALUES($1,$2,$3,$4,'Review amber',NULL,'{}'),($5,$2,$3,$4,'Cobalt private reply https://example.test',$1,ARRAY[$4::uuid::text])",
+        &[&root,&board,&item,&author,&reply]).unwrap();
+    db.execute("INSERT INTO column_files(id,board_id,item_id,owner_id,name,size,content_type,content,post_id)
+        VALUES($1,$2,$3,$4,'cobalt.pdf',1,'application/pdf',$5,$6)",&[&file,&board,&item,&author,&vec![1u8],&reply]).unwrap();
+    let mut input=GlobalSearchInput{query:"cobalt".into(),relation:SearchRelation::MentionedMe,
+        post_filters:vec![UpdateSearchFilter::IWrote,UpdateSearchFilter::HasAttachments,UpdateSearchFilter::HasLinks,UpdateSearchFilter::IsReply],..Default::default()};
+    let page=viewer.global_search(&input).unwrap();
+    assert_eq!(page.total_count,1);
+    let post=&page.results[0];
+    assert_eq!((post.post_id,post.parent_post_id,post.item_id),(Some(reply),Some(root),Some(item)));
+    assert_eq!(post.attachments[0].id,file);
+    assert!(post.post_is_reply && post.attachments[0].available);
+    input.relation=SearchRelation::Any;
+    input.post_filters.clear();
+    input.types=vec![Kind::Update,Kind::File];
+    let page=viewer.global_search(&input).unwrap();
+    assert_eq!(page.total_count,2);
+    assert!(page.results.iter().any(|r|r.file_id==Some(file)&&r.post_id==Some(reply)));
+    assert_eq!(member.global_search(&input).unwrap().total_count,0);
+    assert!(member.search_suggestions("cobalt").unwrap().is_empty());
+    db.execute("UPDATE item_updates SET deleted=true WHERE id=$1",&[&root]).unwrap();
+    assert_eq!(viewer.global_search(&input).unwrap().total_count,0);
+    db.execute("UPDATE board_policies SET state='archived',active=false WHERE board_id=$1",&[&board]).unwrap();
+    input=GlobalSearchInput{relation:SearchRelation::ArchivedBoards,board_ids:vec![board],..Default::default()};
+    let archived=viewer.global_search(&input).unwrap();
+    assert!(archived.results[0].archived && archived.results[0].href.ends_with(&format!("archive?board={board}")));
+    assert_eq!(member.global_search(&input).unwrap().total_count,0);
+}
+
+#[test]
 fn global_search_history_keeps_personal_filters_with_their_reader() {
     use boardcraft_mobile_edit_client::{GlobalSearchInput, SearchResultKind, SearchSort};
     use uuid::Uuid;

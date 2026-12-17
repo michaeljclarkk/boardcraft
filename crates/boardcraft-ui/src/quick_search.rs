@@ -196,12 +196,12 @@ impl QuickSearch {
                     Err(error) => {
                         this.status = match error {
                             EditError::Transport => {
-                                "Cannot reach Reference. Your search is kept. Reconnect and tap Retry."
+                                "Cannot reach Boardcraft. Your search is kept. Reconnect and tap Retry."
                             }
                             EditError::InvalidDraft => {
                                 "Search supports up to 240 characters without control characters."
                             }
-                            EditError::HostFault => "The reference app could not complete this action. Retry.",
+                            EditError::HostFault => "Boardcraft could not complete this action. Retry.",
                             _ => crate::home::reason(&error),
                         }
                         .into();
@@ -240,7 +240,7 @@ impl QuickSearch {
         let input = Input::new(&self.input)
             .id("mobile-search-input")
             .role(Role::SearchInput)
-            .aria_label("Search the reference app boards, items and workspaces")
+            .aria_label("Search Boardcraft boards, items and workspaces")
             .appearance(false)
             .prefix(
                 Icon::new(IconName::Search)
@@ -424,7 +424,7 @@ impl Render for QuickSearch {
         let p = self.palette.unwrap_or_else(|| Palette::from_theme(cx));
         let loading = self.request.is_some();
         let status_label = if loading {
-            SharedString::from("Searching the reference app")
+            SharedString::from("Searching Boardcraft")
         } else {
             self.status.clone()
         };
@@ -617,7 +617,7 @@ mod tests {
             assert_eq!(w.find("mobile-search-input").value(), Some("Review"));
             assert_eq!(
                 w.find("mobile-search-status").label(),
-                Some("Searching the reference app")
+                Some("Searching Boardcraft")
             );
         })
         .unwrap();
@@ -635,7 +635,7 @@ mod tests {
             w.render_frame(cx);
             assert_eq!(
                 w.find("mobile-search-status").label(),
-                Some("Cannot reach Reference. Your search is kept. Reconnect and tap Retry.")
+                Some("Cannot reach Boardcraft. Your search is kept. Reconnect and tap Retry.")
             );
             w.click("mobile-search-retry", cx);
         })

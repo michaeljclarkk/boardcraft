@@ -92,6 +92,7 @@ impl GlobalSearch {
                 .h_auto()
                 .py_2()
                 .justify_start()
+                .tab_stop(!quick)
                 .selected(active)
                 .accessibility_label(result.title.clone())
                 .child(
@@ -168,6 +169,21 @@ impl GlobalSearch {
             )
     }
 
+    pub(crate) fn export_ticket(&self) -> Option<u64> {
+        self.exporting.then_some(self.export_generation)
+    }
+
+    pub(crate) fn finish_export(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        self.exporting = false;
+        if let Some(message) = error {
+            self.action_error = Some(message.into());
+        } else if let Some(page) = &self.page {
+            self.export_status =
+                Some(format!("Exported all {} matching items.", page.total_count).into());
+        }
+        cx.notify();
+    }
+
     fn cross_boards(
         &self,
         rows: &[&GlobalSearchResult],
@@ -189,9 +205,44 @@ impl GlobalSearch {
             .child(
                 div()
                     .py_1()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Items grouped by board and group"),
+                    .child(div().flex_1().child("Items grouped by board and group"))
+                    .child(
+                        Button::new("search-export")
+                            .small()
+                            .icon(IconName::Download)
+                            .label(if self.exporting {
+                                "Preparing Excel…"
+                            } else {
+                                "Export to Excel"
+                            })
+                            .disabled(self.exporting || rows.is_empty())
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.export_generation += 1;
+                                view.exporting = true;
+                                view.action_error = None;
+                                view.export_status = None;
+                                cx.emit(GlobalSearchEvent::Export(view.criteria.clone()));
+                                cx.notify();
+                            })),
+                    )
+                    .children(self.exporting.then(|| {
+                        Button::new("search-cancel-export")
+                            .small()
+                            .ghost()
+                            .label("Cancel export")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.exporting = false;
+                                view.export_status = Some("Export cancelled.".into());
+                                cx.notify();
+                            }))
+                    })),
             )
+            .children(self.export_status.clone())
             .children(
                 tables
                     .iter()
@@ -507,9 +558,9 @@ impl GlobalSearch {
                     .bg(cx.theme().muted)
                     .accessibility_label(preview_action.clone())
                     .child(Icon::new(IconName::File).with_size(px(42.)))
-                    .on_click(
-                        cx.listener(move |view, _, _, cx| view.open_preview(preview.clone(), cx)),
-                    )
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.open_preview(preview.clone(), window, cx)
+                    }))
             }))
             .child(
                 div()
@@ -543,8 +594,8 @@ impl GlobalSearch {
                             .ghost()
                             .small()
                             .label(preview_action)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.open_preview(preview.clone(), cx)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.open_preview(preview.clone(), window, cx)
                             }))
                     })),
             )
@@ -587,9 +638,9 @@ impl GlobalSearch {
                                 result.snippet.clone()
                             }),
                     )
-                    .on_click(
-                        cx.listener(move |view, _, _, cx| view.open_preview(preview.clone(), cx)),
-                    )
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.open_preview(preview.clone(), window, cx)
+                    }))
             }))
             .children((!result.attachments.is_empty()).then(|| {
                 div()
@@ -597,15 +648,28 @@ impl GlobalSearch {
                     .flex_wrap()
                     .gap_2()
                     .children(result.attachments.iter().map(|file| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .rounded_md()
-                            .bg(cx.theme().muted)
-                            .p_2()
-                            .gap_1()
-                            .child(Icon::new(IconName::File).with_size(px(18.)))
-                            .child(file.name.clone())
+                        let destination = GlobalSearchResult {
+                            kind: SearchResultKind::File,
+                            title: file.name.clone(),
+                            file_id: Some(file.id),
+                            file_size: Some(file.size),
+                            href: file.href.clone(),
+                            content_type: Some(file.content_type.clone()),
+                            attachments: vec![],
+                            attachment_count: 0,
+                            ..result.clone()
+                        };
+                        self.attachment_button(destination, file.available, cx)
+                    }))
+                    .children(result.has_more_attachments.then(|| {
+                        let preview = preview.clone();
+                        Button::new(SharedString::from(format!("search-view-all-{id}")))
+                            .small()
+                            .ghost()
+                            .label(format!("View all {} attachments", result.attachment_count))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.open_preview(preview.clone(), window, cx)
+                            }))
                     }))
             }))
             .children((!person).then(|| self.destinations(result, cx)))
@@ -645,7 +709,31 @@ impl GlobalSearch {
                         }
                     ))
             }))
+            .children(
+                (result.kind == SearchResultKind::File
+                    && result.file_id.is_some()
+                    && !result.archived)
+                    .then(|| {
+                        let file = result.clone();
+                        Button::new(SharedString::from(format!(
+                            "search-download-{}",
+                            result.key
+                        )))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Download)
+                        .label("Download")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(GlobalSearchEvent::Open(file.clone()))
+                        }))
+                    }),
+            )
             .children(links.into_iter().map(|(label, destination)| {
+                let mut destination = destination;
+                if label == "Go to update" {
+                    destination.kind = SearchResultKind::Update;
+                    destination.file_id = None;
+                }
                 Button::new(SharedString::from(format!(
                     "search-destination-{}-{label}",
                     result.key
@@ -660,11 +748,52 @@ impl GlobalSearch {
             }))
     }
 
-    pub(super) fn open_preview(&mut self, result: GlobalSearchResult, cx: &mut Context<Self>) {
+    fn attachment_button(
+        &self,
+        destination: GlobalSearchResult,
+        available: bool,
+        cx: &Context<Self>,
+    ) -> Button {
+        Button::new(SharedString::from(format!(
+            "search-attachment-{}-{}",
+            destination.key,
+            destination.file_id.unwrap_or_default()
+        )))
+        .small()
+        .ghost()
+        .disabled(!available && !destination.archived)
+        .icon(IconName::File)
+        .label(destination.title.clone())
+        .on_click(cx.listener(move |view, _, window, cx| {
+            view.open_preview(destination.clone(), window, cx)
+        }))
+    }
+
+    pub(super) fn open_preview(
+        &mut self,
+        result: GlobalSearchResult,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if result.archived {
             cx.emit(GlobalSearchEvent::Open(result));
         } else {
-            if result.kind == SearchResultKind::File {
+            if self.preview.is_none() {
+                self.preview_return = window.focused(cx);
+            }
+            self.preview_focus.focus(window, cx);
+            self.linked_update = None;
+            self.related_link = result
+                .person_id
+                .as_ref()
+                .filter(|_| result.kind == SearchResultKind::Person)
+                .map(|id| {
+                    let address = self.services.search_link(&related_items(id));
+                    crate::item::ShareLink::related_items(self.session.clone(), address, window, cx)
+                });
+            if result.kind == SearchResultKind::Update {
+                self.load_update_preview(&result, cx);
+            } else if result.kind == SearchResultKind::File {
                 self.load_file_preview(&result, cx);
             }
             self.preview = Some(result);
@@ -672,21 +801,39 @@ impl GlobalSearch {
         }
     }
 
+    fn load_update_preview(&mut self, result: &GlobalSearchResult, cx: &mut Context<Self>) {
+        self.file_request = None;
+        self.linked_update = None;
+        let (Some(board), Some(item), Some(post)) =
+            (result.board_id, result.item_id, result.post_id)
+        else {
+            self.linked_update = Some(Err("This update is unavailable.".into()));
+            return;
+        };
+        let session = self.session.clone();
+        let executor = cx.background_executor().clone();
+        self.file_request = Some(cx.spawn(async move |view, cx| {
+            let result =
+                crate::session::read_linked_update(&session, board, item, post, &executor).await;
+            _ = view.update(cx, |view, cx| {
+                view.file_request = None;
+                view.linked_update = match result {
+                    Ok(update) => Some(Ok(update)),
+                    Err(EditError::SessionRejected) => {
+                        cx.emit(GlobalSearchEvent::SessionRejected);
+                        None
+                    }
+                    Err(error) => Some(Err(crate::home::reason(&error).into())),
+                };
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn load_file_preview(&mut self, result: &GlobalSearchResult, cx: &mut Context<Self>) {
         self.file_request = None;
-        let identity = || {
-            let mut path = result.href.strip_prefix("/navigation/files/")?.split('/');
-            let board = Uuid::parse_str(path.next()?).ok()?;
-            let column = Uuid::parse_str(path.next()?).ok()?;
-            let item = Uuid::parse_str(path.next()?).ok()?;
-            let file = Uuid::parse_str(path.next()?).ok()?;
-            (path.next().is_none()
-                && result.board_id == Some(board)
-                && result.item_id == Some(item)
-                && result.file_id == Some(file))
-            .then_some((board, column, item, file))
-        };
-        let Some((board, column, item, file)) = identity() else {
+        let Some((board, column, item, file)) = crate::workspace::search_file_target(result) else {
             self.file_preview = Some(FilePreview::Unavailable(
                 "This file preview is unavailable.",
             ));
@@ -708,8 +855,14 @@ impl GlobalSearch {
         let session = self.session.clone();
         let executor = cx.background_executor().clone();
         self.file_request = Some(cx.spawn(async move |view, cx| {
-            let result =
-                crate::session::read_file(&session, board, column, item, file, &executor).await;
+            let result = match column {
+                Some(column) => {
+                    crate::session::read_file(&session, board, column, item, file, &executor).await
+                }
+                None => {
+                    crate::session::read_item_file(&session, board, item, file, &executor).await
+                }
+            };
             _ = view.update(cx, |view, cx| {
                 view.file_request = None;
                 view.file_preview = match result {
@@ -742,7 +895,7 @@ impl GlobalSearch {
     ) -> impl IntoElement {
         let person = result.kind == SearchResultKind::Person;
         let file = result.kind == SearchResultKind::File;
-        let related = result.person_id.clone();
+        let related = result.person_id.clone().filter(|_| person);
         div()
             .id("search-preview-backdrop")
             .absolute()
@@ -810,13 +963,34 @@ impl GlobalSearch {
                     .children(person.then(|| {
                         div().flex().flex_col().gap_2().children(
                             [
-                                &result.person_kind,
-                                &result.person_role,
-                                &result.person_source,
+                                ("Role", result.person_role.as_deref()),
+                                ("Type", result.person_kind.as_deref()),
+                                (
+                                    "Record",
+                                    result.person_source.as_deref().map(|source| {
+                                        if source == "Imported" {
+                                            "Imported Monday person"
+                                        } else {
+                                            "Boardcraft account"
+                                        }
+                                    }),
+                                ),
                             ]
                             .into_iter()
-                            .flatten()
-                            .map(|value| div().child(value.clone())),
+                            .filter_map(|(label, value)| {
+                                value.map(|value| {
+                                    div()
+                                        .flex()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .w(px(84.))
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(label),
+                                        )
+                                        .child(value.to_owned())
+                                })
+                            }),
                         )
                     }))
                     .children(file.then(|| {
@@ -825,29 +999,115 @@ impl GlobalSearch {
                             .child(file_details(result))
                     }))
                     .children(file.then(|| self.file_preview_content(cx)))
-                    .children(
-                        (!person && !file)
-                            .then(|| div().whitespace_normal().child(result.snippet.clone())),
-                    )
+                    .children((!person && !file).then(|| self.update_preview_content(result, cx)))
                     .children((!person).then(|| self.destinations(result, cx)))
                     .children(related.map(|id| {
                         Button::new("search-preview-related-items")
                             .primary()
-                            .label("Find related items")
+                            .label("View related items")
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.preview = None;
-                                view.apply(
-                                    GlobalSearchInput {
-                                        types: vec![SearchResultKind::Item],
-                                        person_ids: vec![id.clone()],
-                                        ..Default::default()
-                                    },
-                                    window,
-                                    cx,
-                                );
+                                view.related_link = None;
+                                view.apply(related_items(&id), window, cx);
+                                view.focus_query(window, cx);
                             }))
-                    })),
+                    }))
+                    .children(self.related_link.clone())
+                    .focus_trap("search-preview-focus", &self.preview_focus),
             )
+    }
+
+    fn update_preview_content(
+        &self,
+        result: &GlobalSearchResult,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        match &self.linked_update {
+            None => div()
+                .flex()
+                .gap_2()
+                .child(Spinner::new())
+                .child("Loading update and replies…")
+                .into_any_element(),
+            Some(Err(message)) => self
+                .problem(
+                    "retry-update-preview",
+                    message.clone(),
+                    cx.listener(|view, _, _, cx| {
+                        if let Some(result) = view.preview.clone() {
+                            view.load_update_preview(&result, cx);
+                        }
+                    }),
+                    cx,
+                )
+                .into_any_element(),
+            Some(Ok(update)) => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(result_context(result)),
+                )
+                .children(update.posts.iter().map(|post| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .rounded_md()
+                        .when(post.parent_id.is_some(), |row| row.ml_4())
+                        .when(post.id == update.target_post_id, |row| {
+                            row.bg(cx.theme().accent)
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(avatar(&post.author_name, cx))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(post.author_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(date_label(
+                                            &post.created_at,
+                                            self.personal.date_format,
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .whitespace_normal()
+                                .child(crate::item::search_post_text(post)),
+                        )
+                        .children(post.files.iter().filter_map(|file| {
+                            let (board, item) = (result.board_id?, result.item_id?);
+                            let destination = GlobalSearchResult {
+                                key: format!("{}-{}", post.id, file.id),
+                                kind: SearchResultKind::File,
+                                title: file.name.clone(),
+                                post_id: Some(post.id),
+                                file_id: Some(file.id),
+                                file_size: i64::try_from(file.size).ok(),
+                                content_type: Some(file.content_type.clone()),
+                                href: format!("/navigation/item-files/{board}/{item}/{}", file.id),
+                                attachments: vec![],
+                                attachment_count: 0,
+                                ..result.clone()
+                            };
+                            Some(self.attachment_button(destination, true, cx))
+                        }))
+                }))
+                .into_any_element(),
+        }
     }
 
     fn file_preview_content(&self, cx: &Context<Self>) -> AnyElement {
@@ -905,6 +1165,14 @@ fn table_cell(width: Pixels, caption: String, cx: &App) -> gpui_kit::Div {
         .child(caption)
 }
 
+fn related_items(id: &str) -> GlobalSearchInput {
+    GlobalSearchInput {
+        types: vec![SearchResultKind::Item],
+        person_ids: vec![id.to_owned()],
+        ..Default::default()
+    }
+}
+
 fn result_context(result: &GlobalSearchResult) -> String {
     [
         result.workspace_name.as_deref(),
@@ -919,19 +1187,30 @@ fn result_context(result: &GlobalSearchResult) -> String {
     .join(" › ")
 }
 
-fn highlight(text: &str, query: &str, cx: &App) -> AnyElement {
-    let query = query.trim();
+fn match_parts<'a>(text: &'a str, query: &str) -> Option<(&'a str, &'a str, &'a str)> {
+    let query = query.trim().to_lowercase();
     if query.is_empty() {
-        return div().truncate().child(text.to_owned()).into_any_element();
+        return None;
     }
-    let lower = text.to_lowercase();
-    if let Some(index) = lower.find(&query.to_lowercase())
-        && let (Some(before), Some(matched), Some(after)) = (
-            text.get(..index),
-            text.get(index..index + query.len()),
-            text.get(index + query.len()..),
-        )
-    {
+    let index = text.to_lowercase().find(&query)?;
+    // Lowercasing can change byte lengths, even before the matched range.
+    let mut offset = 0;
+    let mut start = None;
+    for (position, ch) in text.char_indices() {
+        if offset == index {
+            start = Some(position);
+        }
+        offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if offset == index + query.len() {
+            let end = position + ch.len_utf8();
+            return Some((&text[..start?], &text[start?..end], &text[end..]));
+        }
+    }
+    None
+}
+
+fn highlight(text: &str, query: &str, cx: &App) -> AnyElement {
+    if let Some((before, matched, after)) = match_parts(text, query) {
         div()
             .flex()
             .min_w_0()
@@ -948,6 +1227,16 @@ fn highlight(text: &str, query: &str, cx: &App) -> AnyElement {
     } else {
         div().truncate().child(text.to_owned()).into_any_element()
     }
+}
+
+#[test]
+fn search_highlights_original_text_after_case_conversion() {
+    assert_eq!(
+        match_parts("İstanbul Kelvin!", " kelvin "),
+        Some(("İstanbul ", "Kelvin", "!"))
+    );
+    assert_eq!(match_parts("ABab", "ab"), Some(("", "AB", "ab")));
+    assert_eq!(match_parts("ABab", "  "), None);
 }
 
 fn to_item(result: &GlobalSearchResult) -> GlobalSearchResult {

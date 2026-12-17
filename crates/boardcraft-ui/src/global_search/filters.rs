@@ -386,6 +386,21 @@ impl GlobalSearch {
                             })),
                     )
             }))
+            .children((!quick).then(|| {
+                Button::new("share-global-search")
+                    .outline()
+                    .small()
+                    .label("Share")
+                    .accessibility_label("Share search")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        let title = if view.criteria.query.is_empty() {
+                            "Search Everything".to_string()
+                        } else {
+                            view.criteria.query.clone()
+                        };
+                        crate::item::ShareLink::search(view.session.clone(), title, view.services.search_link(&view.criteria), window, cx);
+                    }))
+            }))
             .children(has_filters(&self.criteria).then(|| {
                 Button::new("clear-global-search-filters")
                     .ghost()

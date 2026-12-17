@@ -2,6 +2,16 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+### 2026-12-17 — Search checkpoint
+
+| Workflow | Evidence and limits |
+| --- | --- |
+| CRM comparison | On the running Windows Docker client and Tuesday, `sample query` narrowed CRM to one matching record. Quick Search returned the same five titles in order and opened Updates. Cross Boards returned 12. The databases differed on historical posts. CRM was left unchanged. |
+| Private Review | Terra confirmed Private in the browser, then posted `Review search amber 17` and replied `Review reply cobalt 17` on Work → Codex automation verification item. Verify both through search on rebuilt clients. Android Docker opened CRM and the Quick find keyboard. Text entry and results remain unconfirmed. |
+| Search access and export | Four focused pgrust tests passed across GraphQL and loopback. They covered typed criteria, visible export counts across pages, private scopes, personal history, post attachments, hidden parent replies and archived boards. The expanded nested fragment query and final enum changes await another run. |
+| Shared controls | 42 of 43 GPUI tests matching search passed, including paging, highlighting, document opening, keyboard and retained navigation. The time-tracking focus test saw loading placeholders. Its revised fixture needs a rerun. Verify the new share and workbook controls, previews, exact destinations, shortcuts, retry and realtime permission changes on all three clients. The release guest, rebuilt web and signed Android UI were not rechecked before the owner paused. |
+| Scope | Owner retained Tuesday’s unavailable Agent and standalone Dashboard messages and group filters. Full nested board fragments are included. No CRM data migration. |
+
 ### 2026-12-17 — History and activity
 
 | Workflow | Observed result |

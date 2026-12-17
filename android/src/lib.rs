@@ -269,6 +269,7 @@ impl BoardView {
                     WorkspaceEvent::LogOut => view.logout(window, cx),
                     WorkspaceEvent::SessionRejected => view.reject_session(window, cx),
                     WorkspaceEvent::BoardChanged(_)
+                    | WorkspaceEvent::SearchClosed(_)
                     | WorkspaceEvent::LinkedItemChanged { .. }
                     | WorkspaceEvent::MyWorkOpened
                     | WorkspaceEvent::WorkspaceOpened(_)

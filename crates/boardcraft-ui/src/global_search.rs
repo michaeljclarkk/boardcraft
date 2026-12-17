@@ -61,6 +61,7 @@ const RELATIONS: [(SearchRelation, &str, &str); 4] = [
 #[derive(Clone, Debug)]
 pub(crate) enum GlobalSearchEvent {
     Close,
+    Export(GlobalSearchInput),
     Open(GlobalSearchResult),
     SessionRejected,
     MobileCommand(MobileSearchCommand),
@@ -114,6 +115,9 @@ pub(crate) struct GlobalSearch {
     action_request: Option<Task<()>>,
     action_error: Option<SharedString>,
     saving: bool,
+    export_generation: u64,
+    exporting: bool,
+    export_status: Option<SharedString>,
     preference_busy: bool,
     scroll: ScrollHandle,
     active_result: usize,
@@ -129,6 +133,10 @@ pub(crate) struct GlobalSearch {
     suggestions_open: bool,
     suggestion_index: usize,
     preview: Option<GlobalSearchResult>,
+    preview_focus: FocusHandle,
+    preview_return: Option<FocusHandle>,
+    related_link: Option<Entity<crate::item::ShareLink>>,
+    linked_update: Option<Result<boardcraft_mobile_edit_client::LinkedUpdate, SharedString>>,
     file_preview: Option<results::FilePreview>,
     file_request: Option<Task<()>>,
     date_months: u32,
@@ -214,6 +222,9 @@ impl GlobalSearch {
             action_request: None,
             action_error: None,
             saving: false,
+            export_generation: 0,
+            exporting: false,
+            export_status: None,
             preference_busy: false,
             scroll: ScrollHandle::new(),
             active_result: 0,
@@ -229,6 +240,10 @@ impl GlobalSearch {
             suggestions_open: false,
             suggestion_index: 0,
             preview: None,
+            preview_focus: cx.focus_handle(),
+            preview_return: None,
+            related_link: None,
+            linked_update: None,
             file_preview: None,
             file_request: None,
             date_months: 4,
@@ -283,14 +298,6 @@ impl GlobalSearch {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.active {
-            self.previous_focus = window.focused(cx);
-        }
-        self.active = true;
-        self.preview = None;
-        self.panel = None;
-        self.more_open = false;
-        self.date_months = 4;
         let criteria = if let Some(query) = mobile_query {
             GlobalSearchInput {
                 query,
@@ -301,7 +308,28 @@ impl GlobalSearch {
         } else {
             self.criteria.clone()
         };
-        self.apply(GlobalSearchInput { mode, ..criteria }, window, cx);
+        self.open_criteria(GlobalSearchInput { mode, ..criteria }, window, cx);
+    }
+
+    pub(crate) fn open_criteria(
+        &mut self,
+        input: GlobalSearchInput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.active {
+            self.previous_focus = window.focused(cx);
+        }
+        self.active = true;
+        self.preview = None;
+        self.related_link = None;
+        self.file_request = None;
+        self.linked_update = None;
+        self.file_preview = None;
+        self.panel = None;
+        self.more_open = false;
+        self.date_months = 4;
+        self.apply(input, window, cx);
         self.load_home(cx);
         self.focus_query(window, cx);
     }
@@ -319,7 +347,13 @@ impl GlobalSearch {
 
     pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remember(cx);
+        self.exporting = false;
+        self.export_status = None;
         self.active = false;
+        self.preview = None;
+        self.linked_update = None;
+        self.preview_return = None;
+        self.related_link = None;
         self.search_generation += 1;
         self.search_request = None;
         self.scope_request = None;
@@ -340,9 +374,15 @@ impl GlobalSearch {
             return true;
         }
         if self.preview.take().is_some() {
+            self.related_link = None;
             self.file_request = None;
             self.file_preview = None;
-            self.focus_query(window, cx);
+            self.linked_update = None;
+            if let Some(focus) = self.preview_return.take() {
+                focus.focus(window, cx);
+            } else {
+                self.focus_query(window, cx);
+            }
             cx.notify();
             return true;
         }
@@ -383,12 +423,42 @@ impl GlobalSearch {
     }
 
     fn criteria_changed(&mut self, cx: &mut Context<Self>) {
+        self.exporting = false;
+        self.export_status = None;
         self.action_error = None;
         self.suggestions_open = false;
         self.active_result = 0;
         self.scroll.set_offset(Default::default());
         self.load(false, true, cx);
         self.load_suggestions(cx);
+    }
+
+    pub(crate) fn refresh_results(&mut self, clear_preview: bool, cx: &mut Context<Self>) {
+        self.home_request = None;
+        if clear_preview {
+            self.preview = None;
+            self.preview_return = None;
+            self.related_link = None;
+            self.linked_update = None;
+            self.file_request = None;
+            self.file_preview = None;
+            self.scope_request = None;
+            self.scope_page = None;
+            self.scope_name = None;
+            self.panel = None;
+            self.home = None;
+            self.page = None;
+            self.suggestions.clear();
+            self.suggestions_open = false;
+            self.exporting = false;
+            self.export_status = None;
+        }
+        if self.active {
+            self.load_home(cx);
+            self.load(false, false, cx);
+            self.load_suggestions(cx);
+        }
+        cx.notify();
     }
 
     fn apply(
@@ -481,6 +551,19 @@ impl GlobalSearch {
         self.search_generation += 1;
         self.search_request = None;
         self.search_error = None;
+        // Back restores the loaded range, but re-reads it under current access.
+        let restore = (!append && !debounce)
+            .then(|| self.page.as_ref())
+            .flatten()
+            .map(|page| {
+                (
+                    page.results.len(),
+                    self.scroll.offset(),
+                    page.results
+                        .get(self.active_result)
+                        .map(|row| row.key.clone()),
+                )
+            });
         if !append {
             self.page = None;
         }
@@ -502,7 +585,25 @@ impl GlobalSearch {
             if debounce {
                 cx.background_executor().timer(delay).await;
             }
-            let result = services.global_search(input).await;
+            let result = async {
+                if let Some((count, _, _)) = &restore {
+                    input.limit = input.limit.max(*count).min(100);
+                }
+                let mut page = services.global_search(input.clone()).await?;
+                if let Some((count, _, _)) = &restore {
+                    while page.has_more && page.offset + page.results.len() < *count {
+                        input.offset = page.offset + page.results.len();
+                        input.limit = (*count - input.offset).min(100);
+                        let next = services.global_search(input.clone()).await?;
+                        if next.results.is_empty() || next.offset != input.offset {
+                            break;
+                        }
+                        merge_pages(&mut page, next);
+                    }
+                }
+                Ok(page)
+            }
+            .await;
             _ = view.update(cx, |view, cx| {
                 if view.search_generation != generation {
                     return;
@@ -513,6 +614,14 @@ impl GlobalSearch {
                         if let Some(previous) = view.page.as_mut().filter(|_| append) {
                             merge_pages(previous, page);
                         } else {
+                            if let Some((_, offset, key)) = restore {
+                                view.active_result = page
+                                    .results
+                                    .iter()
+                                    .position(|row| Some(&row.key) == key.as_ref())
+                                    .unwrap_or(0);
+                                view.scroll.set_offset(offset);
+                            }
                             view.page = Some(page);
                         }
                     }
@@ -725,11 +834,12 @@ impl GlobalSearch {
         cx: &mut Context<Self>,
     ) {
         match result.kind {
+            _ if result.archived => cx.emit(GlobalSearchEvent::Open(result)),
             SearchResultKind::Tag => {
                 self.history(result.title, window, cx);
             }
-            SearchResultKind::Person | SearchResultKind::File if !result.archived => {
-                self.open_preview(result, cx);
+            SearchResultKind::Person => {
+                self.open_preview(result, window, cx);
             }
             _ => cx.emit(GlobalSearchEvent::Open(result)),
         }
@@ -738,10 +848,10 @@ impl GlobalSearch {
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.suggestions_open {
             self.complete(self.suggestion_index, window, cx);
-        } else if self.quick() {
-            if let Some(result) = self.results().get(self.active_result) {
-                self.activate((*result).clone(), window, cx);
-            }
+        } else if self.quick()
+            && let Some(result) = self.results().get(self.active_result)
+        {
+            self.activate((*result).clone(), window, cx);
         } else if self.search_error.is_some() {
             self.load(self.page.is_some(), false, cx);
         }
@@ -881,38 +991,107 @@ fn toggle<T: PartialEq>(values: &mut Vec<T>, value: T) {
 }
 
 fn merge_pages(previous: &mut GlobalSearchPage, page: GlobalSearchPage) {
+    use std::collections::HashSet;
+    // Live inserts can repeat a row at the page boundary. Advance by the
+    // number fetched even when a duplicate is omitted from the list.
+    let next = page.offset + page.results.len();
     previous.total_count = page.total_count;
     previous.has_more = page.has_more;
     previous.issues = page.issues;
-    for row in page.results {
-        if !previous.results.iter().any(|old| old.key == row.key) {
-            previous.results.push(row);
-        }
-    }
+    let mut keys: HashSet<_> = previous.results.iter().map(|row| row.key.clone()).collect();
+    previous.results.extend(
+        page.results
+            .into_iter()
+            .filter(|row| keys.insert(row.key.clone())),
+    );
+    previous.offset = next.saturating_sub(previous.results.len());
     for table in page.board_tables {
         if let Some(old) = previous
             .board_tables
             .iter_mut()
             .find(|old| old.board_id == table.board_id)
         {
-            for item in table.items {
-                if !old.items.iter().any(|old| old.id == item.id) {
-                    old.items.push(item);
-                }
-            }
-            for cell in table.cells {
-                if !old
+            // The server projects only groups and people used on this page.
+            let mut groups: HashSet<_> = old.groups.iter().map(|g| g.id.clone()).collect();
+            old.groups.extend(
+                table
+                    .groups
+                    .into_iter()
+                    .filter(|g| groups.insert(g.id.clone())),
+            );
+            let mut people: HashSet<_> = old.people.iter().map(|p| p.id.clone()).collect();
+            old.people.extend(
+                table
+                    .people
+                    .into_iter()
+                    .filter(|p| people.insert(p.id.clone())),
+            );
+            let mut items: HashSet<_> = old.items.iter().map(|item| item.id).collect();
+            old.items
+                .extend(table.items.into_iter().filter(|item| items.insert(item.id)));
+            let mut cells: HashSet<_> = old
+                .cells
+                .iter()
+                .map(|cell| (cell.item_id, cell.column_id))
+                .collect();
+            old.cells.extend(
+                table
                     .cells
-                    .iter()
-                    .any(|old| old.item_id == cell.item_id && old.column_id == cell.column_id)
-                {
-                    old.cells.push(cell);
-                }
-            }
+                    .into_iter()
+                    .filter(|cell| cells.insert((cell.item_id, cell.column_id))),
+            );
         } else {
             previous.board_tables.push(table);
         }
     }
+}
+
+#[test]
+fn search_paging_keeps_new_groups_and_people_after_a_repeated_result() {
+    use boardcraft_mobile_edit_client::{SearchBoardGroup, SearchBoardTable, SearchPersonChoice};
+    let page = |offset, ids: &[&str]| GlobalSearchPage {
+        offset,
+        results: ids
+            .iter()
+            .map(|id| GlobalSearchResult {
+                key: id.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+        board_tables: vec![SearchBoardTable {
+            board_id: Uuid::from_u128(1),
+            board_name: "CRM".into(),
+            groups: ids
+                .iter()
+                .map(|id| SearchBoardGroup {
+                    id: id.to_string(),
+                    name: id.to_string(),
+                    color: String::new(),
+                })
+                .collect(),
+            people: ids
+                .iter()
+                .map(|id| SearchPersonChoice {
+                    id: id.to_string(),
+                    name: id.to_string(),
+                })
+                .collect(),
+            columns: vec![],
+            items: vec![],
+            cells: vec![],
+            labels: vec![],
+        }],
+        ..Default::default()
+    };
+    let mut first = page(0, &["a", "b"]);
+    merge_pages(&mut first, page(2, &["b", "c"]));
+    assert_eq!(first.results.len(), 3);
+    assert_eq!(first.offset + first.results.len(), 4);
+    let table = &first.board_tables[0];
+    assert_eq!(table.groups.len(), 3);
+    assert_eq!(table.groups[2].id, "c");
+    assert_eq!(table.people.len(), 3);
+    assert_eq!(table.people[2].id, "c");
 }
 
 impl Render for GlobalSearch {
@@ -1152,6 +1331,8 @@ impl GlobalSearch {
                     .ghost()
                     .small()
                     .icon(IconName::ArrowRight)
+                    .selected(self.suggestions_open)
+                    .tooltip("Right arrow to show suggestions")
                     .accessibility_label("Show search suggestions")
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.suggestions_open = !view.suggestions_open;
@@ -1217,6 +1398,12 @@ impl GlobalSearch {
                                     .justify_start()
                                     .tab_stop(false)
                                     .selected(index == self.suggestion_index)
+                                    .on_hover(cx.listener(move |view, hovered, _, cx| {
+                                        if *hovered && view.suggestion_index != index {
+                                            view.suggestion_index = index;
+                                            cx.notify();
+                                        }
+                                    }))
                                     .on_click(cx.listener(move |view, _, window, cx| {
                                         view.complete(index, window, cx)
                                     }))
@@ -1246,26 +1433,26 @@ impl GlobalSearch {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .gap_1()
+                    .gap_2()
                     .flex_wrap()
                     .when(tight, |tabs| tabs.flex_nowrap().overflow_x_scroll())
                     .children(CLASSIC_TABS.map(|(label, kind)| {
-                        div()
+                        Button::new(SharedString::from(format!("search-tab-{label}")))
+                            .ghost()
                             .flex_none()
-                            .border_b(px(3.))
-                            .border_color(if kind == active {
-                                cx.theme().primary
-                            } else {
-                                cx.theme().background
+                            .h_8()
+                            .px_4()
+                            .text_base()
+                            .selected(kind == active)
+                            .when(kind == active, |button| {
+                                button
+                                    .bg(cx.theme().selection)
+                                    .text_color(cx.theme().foreground)
                             })
-                            .child(
-                                Button::new(SharedString::from(format!("search-tab-{label}")))
-                                    .ghost()
-                                    .label(label)
-                                    .on_click(cx.listener(move |view, _, window, cx| {
-                                        view.select_classic_tab(kind, window, cx)
-                                    })),
-                            )
+                            .label(label)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.select_classic_tab(kind, window, cx)
+                            }))
                     })),
             )
             .child(

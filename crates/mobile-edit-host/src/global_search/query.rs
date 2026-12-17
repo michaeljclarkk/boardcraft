@@ -5,22 +5,33 @@ use postgres::{Row, Transaction};
 use uuid::Uuid;
 
 pub(super) fn visibility() -> String {
+    visibility_for(false, false)
+}
+
+fn visibility_for(archived: bool, only_archived: bool) -> String {
+    let state = if only_archived {
+        "b.state='archived'"
+    } else if archived {
+        "b.state IN ('active','archived')"
+    } else {
+        "b.active"
+    };
     format!(
         "WITH visible_workspaces AS (
              SELECT w.id,w.name,w.creator_id FROM workspaces w WHERE {}
          ), visible_boards AS (
-             SELECT b.board_id,b.workspace_id,b.name,b.creator_id
-             FROM board_policies b JOIN visible_workspaces w ON w.id=b.workspace_id WHERE {}
+             SELECT b.board_id,b.workspace_id,b.name,b.creator_id,NOT b.active AS archived
+             FROM board_policies b JOIN visible_workspaces w ON w.id=b.workspace_id WHERE {state} AND {}
          ), visible_people AS ({})",
         access::workspace_visible(""),
-        access::board_visible(""),
+        access::board_allowed(""),
         my_work::visible_people(),
     )
 }
 
 pub(super) fn eligible_items() -> &'static str {
     "SELECT i.*,b.workspace_id,g.name AS group_name,
-            (i.state=1 OR NOT g.active OR
+            (b.archived OR i.state=1 OR NOT g.active OR
              coalesce(parent.state=1 OR NOT parent_group.active,false)) AS archived
      FROM options CROSS JOIN board_items i JOIN scoped_boards b ON b.board_id=i.board_id
      JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
@@ -44,7 +55,7 @@ pub(super) fn read(
         SearchRelation::AssignedToMe => &[Item][..],
         SearchRelation::MentionedMe => &[Update],
         SearchRelation::MyFiles => &[File],
-        SearchRelation::ArchivedBoards => &[],
+        SearchRelation::ArchivedBoards => &[Board],
         SearchRelation::Any if !input.types.is_empty() => &input.types,
         SearchRelation::Any if input.mode == SearchMode::Quick => &[Board, Item, Document],
         SearchRelation::Any => &[Board, Item, Update, File, Person, Document],
@@ -123,7 +134,7 @@ pub(super) fn read(
                  m.file_id,m.file_column_id,m.person_id,m.content_type,m.file_size,
                  to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created,
                  m.parent_id IS NOT NULL AS subitem,m.archived,p.name AS author_name,
-                 p.role AS person_role, counts.total
+                 b.archived AS board_archived,p.role AS person_role, counts.total, m.post_id, m.parent_post_id
          FROM (SELECT count(*) AS total FROM matched) counts CROSS JOIN options
          LEFT JOIN result_page m ON true
          LEFT JOIN visible_workspaces w ON w.id=m.workspace_id
@@ -132,7 +143,7 @@ pub(super) fn read(
          LEFT JOIN board_groups g ON (g.board_id,g.id)=(m.board_id,m.group_id)
          LEFT JOIN visible_people p ON p.id::text=m.person_id
          ORDER BY {relevance_final}",
-        visibility(),
+        visibility_for(include_archived,input.relation == SearchRelation::ArchivedBoards),
         eligible_items(),
         branches.join(" UNION ALL "),
     );
@@ -163,6 +174,7 @@ pub(super) fn read(
         let kind = match kind {
             0 => Board,
             1 => Item,
+            2 => Update,
             3 => File,
             4 => Person,
             5 => Tag,
@@ -172,6 +184,7 @@ pub(super) fn read(
         };
         results.push(result(kind, &row));
     }
+    attach_previews(tx, &mut results)?;
     Ok(GlobalSearchPage {
         has_more: input.offset + results.len() < total_count,
         results,
@@ -195,14 +208,10 @@ fn scope_issues(
           (SELECT count(*) FROM visible_workspaces WHERE id=ANY($2)),
           (SELECT count(*) FROM visible_boards WHERE board_id=ANY($3)),
           (SELECT count(DISTINCT g.id) FROM board_groups g JOIN visible_boards b ON b.board_id=g.board_id
-           WHERE g.id=ANY($4) AND g.active)", visibility()),
+           WHERE g.id=ANY($4) AND g.active)", visibility_for(input.include_archived || input.post_filters.contains(&UpdateSearchFilter::Archived), input.relation == SearchRelation::ArchivedBoards)),
         &[&account, &input.workspace_ids, &input.board_ids, &input.group_ids],
     ).map_err(unavailable)?;
-    let boards = if input.relation == SearchRelation::ArchivedBoards {
-        0
-    } else {
-        row.get::<_, i64>(1) as usize
-    };
+    let boards = row.get::<_, i64>(1) as usize;
     let mut issues = Vec::new();
     for (name, selected, available) in [
         (
@@ -242,6 +251,8 @@ struct Candidate<'a> {
     people: &'a str,
     archived: &'a str,
     document: &'a str,
+    post: &'a str,
+    reply_to: &'a str,
     file: &'a str,
     file_column: &'a str,
     person: &'a str,
@@ -266,6 +277,8 @@ impl Default for Candidate<'_> {
             people: "ARRAY[]::text[]",
             archived: "FALSE",
             document: "NULL::text",
+            post: "NULL::uuid",
+            reply_to: "NULL::uuid",
             file: "NULL::uuid",
             file_column: "NULL::uuid",
             person: "NULL::text",
@@ -307,6 +320,8 @@ impl<'a> Candidate<'a> {
             people,
             archived,
             document,
+            post,
+            reply_to,
             file,
             file_column,
             person,
@@ -319,7 +334,7 @@ impl<'a> Candidate<'a> {
             {workspace} AS workspace_id,{board} AS board_id,{item} AS item_id,{group} AS group_id,
             {created} AS created_at,{parent} AS parent_id,{people} AS people,{archived} AS archived,
             {document} AS document_column_id,{file} AS file_id,{file_column} AS file_column_id,
-            {person} AS person_id,{content_type} AS content_type,{file_size} AS file_size
+            {person} AS person_id,{content_type} AS content_type,{file_size} AS file_size,{post} AS post_id,{reply_to} AS parent_post_id
             FROM {source} WHERE {predicate}"
         )
     }
@@ -377,16 +392,36 @@ fn branch(kind: SearchResultKind, input: &GlobalSearchInput) -> Option<String> {
     );
     let file_filter = file_types(&input.file_types);
     let file_predicate = format!(
-        "NOT f.deleted AND f.post_id IS NULL AND {file_filter}{}",
+        "NOT f.deleted AND (f.column_id IS NULL OR col.state=0)
+         AND (f.post_id IS NULL OR EXISTS (SELECT 1 FROM item_updates u WHERE u.id=f.post_id
+           AND (u.board_id,u.item_id)=(i.board_id,i.id) AND NOT u.deleted AND (u.parent_id IS NULL OR EXISTS
+           (SELECT 1 FROM item_updates root WHERE root.id=u.parent_id AND root.item_id=i.id AND NOT root.deleted)))) AND {file_filter}{}",
         if input.relation == SearchRelation::MyFiles {
             " AND f.owner_id=$1"
         } else {
             ""
         }
     );
+    let mut post_filter = String::from(
+        "NOT u.deleted AND (u.parent_id IS NULL OR EXISTS (SELECT 1 FROM item_updates root WHERE root.id=u.parent_id AND root.item_id=i.id AND NOT root.deleted))",
+    );
+    for filter in input.post_filters.iter().copied().chain(
+        (input.relation == SearchRelation::MentionedMe).then_some(UpdateSearchFilter::IMentioned),
+    ) {
+        use UpdateSearchFilter::*;
+        post_filter.push_str(match filter {
+            IMentioned => " AND u.mention_ids && ARRAY(SELECT $1::uuid::text UNION SELECT 'team:'||m.team_id::text FROM team_members m JOIN teams t ON t.id=m.team_id WHERE NOT t.deleted AND m.account_id=$1 UNION SELECT m.team_id::text FROM team_members m JOIN teams t ON t.id=m.team_id WHERE NOT t.deleted AND m.account_id=$1)",
+            IWrote => " AND u.author_id=$1",
+            HasAttachments => " AND EXISTS(SELECT 1 FROM column_files a WHERE a.post_id=u.id AND a.item_id=i.id AND NOT a.deleted)",
+            HasLinks => " AND coalesce(u.rendered_html,u.body) ~* '(<a[[:space:]][^>]*href[[:space:]]*=|https?://)'",
+            IsReply => " AND u.parent_id IS NOT NULL",
+            IDidNotReply => " AND NOT EXISTS(SELECT 1 FROM item_updates r WHERE r.parent_id=coalesce(u.parent_id,u.id) AND r.author_id=$1 AND NOT r.deleted)",
+            Archived => " AND i.archived",
+        });
+    }
     let (order, candidate) = match kind {
         Board => (0, Candidate {
-            key: "b.board_id::text", title: "b.name", source: "scoped_boards b",
+            key: "b.board_id::text", title: "b.name", source: "scoped_boards b", archived: "b.archived",
             workspace: "b.workspace_id", board: "b.board_id", people: "ARRAY[b.creator_id::text]",
             ..Candidate::default()
         }),
@@ -396,10 +431,17 @@ fn branch(kind: SearchResultKind, input: &GlobalSearchInput) -> Option<String> {
             predicate: if input.relation == SearchRelation::AssignedToMe { &predicate } else { "TRUE" },
             ..Candidate::item()
         }),
-        File => (3, Candidate {
+        Update => (2, Candidate {
+            key: "u.id::text", post: "u.id", reply_to: "u.parent_id", created: "u.created_at",
+            source: "items i JOIN item_updates u ON (u.board_id,u.item_id)=(i.board_id,i.id)",
+            body: "CASE WHEN u.body_format='markdown' THEN u.body ELSE regexp_replace(coalesce(u.rendered_html,u.body),'<[^>]*>',' ','g') END",
+            people: "ARRAY[u.author_id::text]", person: "u.author_id::text", predicate: &post_filter,
+            ..Candidate::item()
+        }),
+        File => (3, Candidate { post: "f.post_id",
             key: "f.id::text", title: "f.name", body: "i.title", created: "f.created_at",
             source: "items i JOIN column_files f ON (f.board_id,f.item_id)=(i.board_id,i.id)
-                JOIN board_columns col ON (col.board_id,col.id)=(f.board_id,f.column_id) AND col.state=0",
+                LEFT JOIN board_columns col ON (col.board_id,col.id)=(f.board_id,f.column_id)",
             people: "ARRAY[f.owner_id::text]", person: "f.owner_id::text", file: "f.id",
             file_column: "f.column_id", content_type: "f.content_type", file_size: "f.size", predicate: &file_predicate,
             ..Candidate::item()
@@ -433,9 +475,35 @@ fn branch(kind: SearchResultKind, input: &GlobalSearchInput) -> Option<String> {
                  (cardinality($3::uuid[])=0 OR EXISTS(SELECT 1 FROM scoped_boards b WHERE b.workspace_id=w.id))",
             ..Candidate::default()
         }),
-        Update | Dashboard | Agent => return None,
+        Dashboard | Agent => return None,
     };
     Some(candidate.sql(order))
+}
+
+fn attach_previews(
+    tx: &mut Transaction<'_>,
+    results: &mut [GlobalSearchResult],
+) -> Result<(), u16> {
+    let posts: Vec<_> = results
+        .iter()
+        .filter(|r| r.kind == SearchResultKind::Update)
+        .filter_map(|r| r.post_id)
+        .collect();
+    if posts.is_empty() {
+        return Ok(());
+    }
+    for row in tx.query("SELECT * FROM (SELECT f.id,f.post_id,f.board_id,f.item_id,f.name,f.content_type,f.size,f.content_purged_at IS NULL AS available,
+      count(*) OVER(PARTITION BY f.post_id) AS total,row_number() OVER(PARTITION BY f.post_id ORDER BY f.created_at,f.id) AS pos
+      FROM column_files f LEFT JOIN board_columns c ON (c.board_id,c.id)=(f.board_id,f.column_id)
+      WHERE f.post_id=ANY($1) AND NOT f.deleted AND (f.column_id IS NULL OR c.state=0)) a WHERE pos<=6 ORDER BY pos",&[&posts]).map_err(unavailable)? {
+        let (board,item,post,id):(Uuid,Uuid,Uuid,Uuid)=(row.get("board_id"),row.get("item_id"),row.get("post_id"),row.get("id"));
+        if let Some(r)=results.iter_mut().find(|r|r.kind==SearchResultKind::Update && r.post_id==Some(post)&&r.board_id==Some(board)&&r.item_id==Some(item)){
+            r.attachment_count=row.get::<_,i64>("total") as usize;
+            r.has_more_attachments=r.attachment_count>6;
+            r.attachments.push(SearchAttachmentPreview{id,name:row.get("name"),content_type:row.get("content_type"),size:row.get("size"),href:format!("/navigation/item-files/{board}/{item}/{id}"),available:!r.archived && row.get("available")});
+        }
+    }
+    Ok(())
 }
 
 fn file_types(types: &[SearchFileType]) -> String {
@@ -491,6 +559,8 @@ fn result(kind: SearchResultKind, row: &Row) -> GlobalSearchResult {
     let document_column_id = row.get::<_, Option<String>>("document_column_id");
     let person_id = row.get::<_, Option<String>>("person_id");
     let archived = row.get("archived");
+    let post_id: Option<Uuid> = row.get("post_id");
+    let parent_post_id: Option<Uuid> = row.get("parent_post_id");
     let href = match (kind, board_id, item_id) {
         (SearchResultKind::Workspace, _, _) => format!(
             "/workspaces/{}/home",
@@ -500,7 +570,20 @@ fn result(kind: SearchResultKind, row: &Row) -> GlobalSearchResult {
             "/search?people={}",
             person_id.as_deref().expect("person identity")
         ),
+        (_, Some(board), _) if row.get::<_, Option<bool>>("board_archived") == Some(true) => {
+            let workspace = workspace_id.expect("board workspace");
+            let suffix = item_id.map(|id| format!("&item={id}")).unwrap_or_default();
+            format!("/workspaces/{workspace}/archive?board={board}{suffix}")
+        }
         (_, Some(board), Some(item)) if archived => format!("/boards/{board}/archive?item={item}"),
+        (SearchResultKind::Update, Some(board), Some(item)) => {
+            format!("/boards/{board}/items/{item}/updates/{}", post_id.unwrap())
+        }
+        (SearchResultKind::File, Some(board), Some(item))
+            if row.get::<_, Option<Uuid>>("file_column_id").is_none() =>
+        {
+            format!("/navigation/item-files/{board}/{item}/{}", file_id.unwrap())
+        }
         (SearchResultKind::File, Some(board), Some(item)) => format!(
             "/navigation/files/{board}/{}/{item}/{}",
             row.get::<_, Uuid>("file_column_id"),
@@ -511,12 +594,13 @@ fn result(kind: SearchResultKind, row: &Row) -> GlobalSearchResult {
             document_column_id.as_deref().expect("document column")
         ),
         (_, Some(board), Some(item)) => format!("/boards/{board}/items/{item}"),
+        (_, Some(board), _) if archived => format!("/boards/{board}/archive"),
         (_, Some(board), _) => format!("/boards/{board}"),
         _ => unreachable!("destination for authored search kind"),
     };
     let id: &str = row.get("target_key");
     let snippet: &str = row.get("snippet");
-    let author = kind == SearchResultKind::File;
+    let author = matches!(kind, SearchResultKind::File | SearchResultKind::Update);
     let person = kind == SearchResultKind::Person;
     GlobalSearchResult {
         key: format!("{kind:?}:{id}"),
@@ -533,6 +617,9 @@ fn result(kind: SearchResultKind, row: &Row) -> GlobalSearchResult {
         group_id: row.get("group_id"),
         group_name: row.get("group_name"),
         file_id,
+        post_id,
+        parent_post_id,
+        post_is_reply: parent_post_id.is_some(),
         document_column_id,
         author_id: author.then(|| person_id.clone()).flatten(),
         person_id,

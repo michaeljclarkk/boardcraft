@@ -1385,6 +1385,13 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             .await
         })
     }
+    fn export_global_search(&self, input: GlobalSearchInput) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<u8>> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::navigation_request(&s.binding, "POST", "/navigation/search/export",
+                Some(serde_json::json!(input).to_string()), &s.executor).await
+        })
+    }
     fn search_home(&self) -> boardcraft_ui::workspace::WorkspaceFuture<SearchHome> {
         let s = self.clone();
         Box::pin(async move {

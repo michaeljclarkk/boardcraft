@@ -44,10 +44,10 @@ struct BoardActivityEntry {
 }
 #[derive(GraphQLObject)]
 pub(super) struct GlobalSearchExportFile {
-    file_name: String,
-    content_type: String,
-    content_base64: String,
-    rows: i32,
+    pub(super) file_name: String,
+    pub(super) content_type: String,
+    pub(super) content_base64: String,
+    pub(super) rows: i32,
 }
 #[derive(GraphQLObject)]
 pub(super) struct BoardViewerPage {

@@ -211,10 +211,14 @@ impl Shell {
                 let _ = weak.update(cx, |shell: &mut Self, cx| {
                     if let Some(view) = &shell.workspace {
                         let address = browser_address();
+                        if address != BrowserAddress::Search {
+                            view.update(cx, |view, cx| view.dismiss_search_address(w, cx));
+                        }
                         if !address.is_directory() || matches!(address, BrowserAddress::PersonalSettings(_)) {
                             view.update(cx, |view, cx| view.dismiss_directory(cx));
                         }
                         view.update(cx, |view, cx| match address {
+                            BrowserAddress::Search => view.open_search_address(search_input(), w, cx),
                             BrowserAddress::Notification(id) => view.activate_notification(id, w, cx),
                             BrowserAddress::Notifications(dont_miss) => view.open_notification_address(dont_miss,w,cx),
                             BrowserAddress::MyWork => view.open_my_work(w, cx),
@@ -409,6 +413,7 @@ impl Shell {
             | BrowserAddress::LinkedItem(board, _, _)
             | BrowserAddress::Unavailable(board) => Some(board),
             BrowserAddress::Home
+            | BrowserAddress::Search
             | BrowserAddress::Users
             | BrowserAddress::Sessions
             | BrowserAddress::Permissions
@@ -434,12 +439,21 @@ impl Shell {
         });
         self.events.truncate(1);
         self.events
-            .push(cx.subscribe_in(&workspace, w, |shell, _, event, w, cx| {
+            .push(cx.subscribe_in(&workspace, w, |shell, workspace, event, w, cx| {
                 match event {
+                    WorkspaceEvent::SearchClosed(destination) => {
+                        if browser_address() == BrowserAddress::Search {
+                            replace_address(&destination.map_or_else(
+                                || "/web/".to_owned(), BoardDestination::web_path,
+                            ));
+                        }
+                    }
                     WorkspaceEvent::BoardChanged(destination) => {
                         // A directory save refreshes the board underneath the open dialog.
                         // Explicit navigation dismisses the directory before changing boards.
-                        if browser_address().is_directory() {
+                        if browser_address().is_directory()
+                            || (browser_address() == BrowserAddress::Search && workspace.read(cx).search_address_visible())
+                        {
                             return;
                         }
                         if matches!((browser_address(), destination),
@@ -555,6 +569,9 @@ impl Shell {
                 }
             }));
         match address {
+            BrowserAddress::Search => {
+                workspace.update(cx, |view, cx| view.open_search_address(search_input(), w, cx));
+            }
             BrowserAddress::Workspace(id) => {
                 workspace.update(cx, |view, cx| view.manage_workspace(id, w, cx));
             }
@@ -691,6 +708,7 @@ const API_KEYS_PATH: &str = "/web/settings/api-keys";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BrowserAddress {
+    Search,
     Users,
     Sessions,
     Permissions,
@@ -734,7 +752,14 @@ fn browser_address() -> BrowserAddress {
     parse_browser_address(&path, &search)
 }
 
+fn search_input() -> Option<boardcraft_mobile_edit_client::GlobalSearchInput> {
+    boardcraft_mobile_edit_client::parse_search_path(&current_address(&web_sys::window()?))
+}
+
 fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
+    if path == "/web/search" {
+        return BrowserAddress::Search;
+    }
     if let Some(id) = path
         .strip_prefix("/web/workspaces/")
         .and_then(|s| address_uuid(s.strip_suffix("/home").unwrap_or(s)))
