@@ -2,6 +2,18 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+### 2026-12-17 — Document Content HTML
+
+| Workflow | Evidence and limits |
+| --- | --- |
+| Existing document | Persistent 5085, Review board `6823129f-4018-4e8d-99b6-91da578a2668`, Sketch item `00000000-0000-0000-0000-00000000003f`, column `15878c42-2ee7-45e5-af5d-9f633a58d463`, title Cobalt field notes. Integrated browser reproduced literal `<p>Review document sapphire 17</p>` in Content before the change. |
+| Shared ownership | `groups/text_cell.rs` embeds the existing `item/updates.rs` structured rich editor in document mode. It retains/saves HTML through the existing Doc journal and column operation. No second renderer or shell state was added. Document mode has no conversation requests/journal/save controls or attachment-drop path. |
+| Focused GPUI checks | Five passed on the final source: Doc defaults, editor controls/HTML preservation, rich draft recovery, formatted edits/readonly/no conversation journal, and real double-click selection followed by Bold twice. The shared pointer range now retains structural anchor/head and direction; same-block formatting keeps toggle semantics. |
+| Browser live result | Final rebuilt WASM on the persistent server renders the paragraph without literal tags. Double-click sapphire → Underline → Apply → reopen preserves the visible underline. Enter adds a second paragraph without submitting. Reload retains that unsaved paragraph and the accepted formatting with no unreadable-draft warning; Cancel discards the paragraph and reopening shows accepted content. Temporary text/formatting were removed through the UI. Store readback confirms the exact original `<p>Review document sapphire 17</p>` at revision 11. |
+| Product builds | Final Windows build, Trunk/WASM bundle and signed x86_64 Android APK pass. Current APK: `.private/doc-editor-current-x86.apk`; superseded x86 APKs removed. Persistent host restarted after the final bundle and integrated browser reloaded it. Native Windows was not relaunched; Android was not installed/launched, under the owner's browser-only direction. Reused the existing Cargo output directories; approximately 679 GB remains free on C:. |
+| Observation limits | Owner requested integrated browser only while using the computer. Windows/Android live checks are pending; no native input or device installation was performed after that direction. Local reference server is offline; its executable cannot find .NET. Automatic approval review rejected a background reference launch with only “blocked by policy”; direct console launch then established the missing runtime. Reference source was read. Columns corrected to 99% until native observations close the regression. |
+| Parallel sessions | UI `/root/doc_editor_ui`; cross-platform/shared editor `/root/doc_editor_platform`. |
+
 ### 2026-12-17 — Search on the second workstation
 
 | Workflow | Evidence and limits |

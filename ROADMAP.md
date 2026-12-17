@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-17 — Document Content HTML correction
+
+Reproduced literal `<p>` tags on persistent Review / Sketch / Cobalt field notes in the integrated browser. The Doc Content field now embeds the existing shared Rust structured editor, preserving HTML in the column's retained draft and save path. Fixed Doc recovery admission and retained pointer selection/toggling. Enter edits paragraphs; Title, Apply, Clear value, Cancel, validation and conflicts retain their existing owner. Built-in sessions `/root/doc_editor_ui` and `/root/doc_editor_platform` ran concurrently. Five focused GPUI checks and Windows/WASM/Android builds pass. Final integrated-browser checks verify rendered content, word formatting/save/reopen, paragraph entry, reload recovery and Cancel. Original HTML restored exactly. [Evidence and limits](docs/workflows.md#2026-12-17--document-content-html). Native visual checks remain pending under the owner's integrated-browser-only direction; Columns is corrected from 100% to 99% until those observations close this regression.
+
 ### 2026-12-17 — Search from 60% to 100% on the second workstation
 
 Built-in sessions `/root/ui` and `/root/cross_platform` ran concurrently. Terra verified Windows and the approved Pixel with Computer Use. The parent session compared Tuesday and WASM in the integrated browser. Fixed imported Name layouts, stale access results, slow post searches, reply and attachment previews, keyboard selection and cancelled exports. All six workflows passed across the shared clients. The three Sketch exports matched byte for byte. All 47 focused UI tests and seven host checks passed. [Search observations](docs/workflows.md#2026-12-17--search-on-the-second-workstation).

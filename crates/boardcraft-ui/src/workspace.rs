@@ -4144,7 +4144,7 @@ impl Workspace {
                         UpdatesEvent::PostAccepted | UpdatesEvent::PostScheduled => {
                             v.load_activity(crate::activity::Read::Refresh, w, cx);
                         }
-                        UpdatesEvent::OpenScheduled | UpdatesEvent::CloseLinked => {}
+                        UpdatesEvent::OpenScheduled | UpdatesEvent::CloseLinked | UpdatesEvent::DocumentChanged => {}
                     }
                 });
                 (updates, subscription)

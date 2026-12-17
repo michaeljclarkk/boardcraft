@@ -2,7 +2,7 @@
 id: columns
 name: Columns and cells
 order: 5
-percent: 100
+percent: 99
 code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/board/src/store/files.rs, crates/board/src/store/connections.rs, crates/mobile-edit-host/src/columns.rs, crates/mobile-edit-host/src/column_cells.rs, crates/mobile-edit-host/src/files.rs, crates/mobile-edit-host/src/connections.rs, crates/mobile-edit-host/src/web_session.rs, crates/mobile-edit-client/src/status.rs, crates/mobile-edit-client/src/columns.rs, crates/mobile-edit-client/src/files.rs, crates/mobile-edit-client/src/connections.rs, crates/boardcraft-ui/src/status_labels.rs, crates/boardcraft-ui/src/status_palette.rs, crates/boardcraft-ui/src/groups/status_column.rs, crates/boardcraft-ui/src/groups/status_column, crates/boardcraft-ui/src/groups/columns.rs, crates/boardcraft-ui/src/groups/text_cell.rs, crates/boardcraft-ui/src/groups/files.rs, crates/boardcraft-ui/src/groups/connections.rs, crates/boardcraft-ui/src/groups/connections
 ---
 # Columns and cells
@@ -10,6 +10,8 @@ code: crates/board/src/columns, crates/board/src/store/columns.rs, crates/board/
 Every column type: setup, defaults, validation, editors, display, formulas, linked items and file cells. The same rule serves direct edits, batch writes and imports.
 
 ## Workflows
+
+- [ ] Doc rich content: shared editor connected; native Windows and Android visual verification pending (2026-12-17).
 
 - [x] Item name cell
 - [x] Status, date, people, number and text columns

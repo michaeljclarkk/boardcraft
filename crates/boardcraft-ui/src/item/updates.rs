@@ -402,6 +402,7 @@ struct PendingAttachment {
 }
 
 pub(crate) enum UpdatesEvent {
+    DocumentChanged,
     OpenFile(FileEntry),
     OpenPost(Uuid),
     PostAccepted,
@@ -610,6 +611,7 @@ struct ScheduledEdit {
 }
 
 pub(crate) struct Updates {
+    document_editable: Option<bool>,
     log_root: Option<Uuid>,
     log_path: String,
     log_clock: Option<crate::activity::ActivityClock>,
@@ -1040,6 +1042,7 @@ impl Updates {
                 .flatten()
         }));
         let view = Self {
+            document_editable: None,
             session,
             board,
             item,
@@ -1128,6 +1131,54 @@ impl Updates {
             media_resizing: None,
         };
         view
+    }
+
+    pub(crate) fn new_document(
+        session: Session,
+        board: Uuid,
+        item: Uuid,
+        html: String,
+        editable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::new(session, board, item, window, cx);
+        view.document_editable = Some(editable);
+        view._drop_events = None;
+        view.journal.borrow_mut().loaded = true;
+        view.drafts.clear();
+        view.controls.clear();
+        let mut draft = Draft::blank(Uuid::new_v4(), None, 0);
+        draft.accepted_source = Some(html);
+        draft.accepted_format = Some("html".into());
+        draft.ensure_document();
+        let control = Self::new_control("document".into(), draft.id, window, cx);
+        view.input = control.input.clone();
+        view.controls.insert("document".into(), control);
+        view.drafts.insert("document".into(), draft);
+        view.editor = "document".into();
+        view.expanded = true;
+        view.show_formatting = true;
+        view.sync_input(window, cx);
+        view
+    }
+
+    pub(crate) fn document_html(&self) -> String {
+        self.drafts["document"].source()
+    }
+
+    pub(crate) fn set_document_editable(&mut self, editable: bool, cx: &mut Context<Self>) {
+        if self.document_editable != Some(editable) {
+            self.document_editable = Some(editable);
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    fn focus_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_write() {
+            self.activate_composer("document", window, cx);
+        }
     }
 
     pub(super) fn set_actor(&mut self, actor: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -1350,7 +1401,7 @@ impl Updates {
     }
 
     fn rich_presentation(&self) -> bool {
-        self.desktop || self.rich_mobile
+        self.document_editable.is_some() || self.desktop || self.rich_mobile
     }
 
     fn native_preview(&self, key: &str) -> bool {
@@ -1371,7 +1422,12 @@ impl Updates {
     }
 
     fn request_rich(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.desktop || self.rich_mobile || self.writing || self.pending_rich {
+        if self.document_editable.is_some()
+            || self.desktop
+            || self.rich_mobile
+            || self.writing
+            || self.pending_rich
+        {
             return;
         }
         self.finish_composition(window, cx);
@@ -2261,6 +2317,10 @@ impl Updates {
     }
 
     fn persist(&mut self, cx: &mut Context<Self>) {
+        if self.document_editable.is_some() {
+            cx.emit(UpdatesEvent::DocumentChanged);
+            return;
+        }
         for draft in self.drafts.values_mut() {
             if draft.accepted_source.is_none() {
                 if let Some(document) = &mut draft.document {
@@ -2365,7 +2425,8 @@ impl Updates {
     }
 
     fn can_write(&self) -> bool {
-        self.page.as_ref().is_some_and(|page| page.can_write)
+        self.document_editable
+            .unwrap_or_else(|| self.page.as_ref().is_some_and(|page| page.can_write))
     }
 
     fn reset_reply_pages(&mut self) {
@@ -3041,7 +3102,8 @@ impl Updates {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.writing
+        if self.document_editable.is_some()
+            || self.writing
             || self.picking
             || self.pending_rich
             || !self.can_write()
@@ -3074,6 +3136,7 @@ impl Updates {
         {
             return false;
         }
+        if self.document_editable.is_some() && (!paste.files.is_empty() || paste.deferred_files.is_some()) { return false; }
         if !paste.files.is_empty() {
             self.accept_pasted_files(Box::pin(async move { Ok(Some(paste.files)) }), window, cx);
             return true;
@@ -4080,6 +4143,7 @@ impl Updates {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document_editable.is_some() { return; }
         if self.scheduled_edit.is_some() && self.editor == self.scheduled_edit.as_ref().unwrap().key
         {
             self.submit_scheduled_edit(window, cx);
@@ -4713,7 +4777,9 @@ impl Updates {
             .test_support()
             .accessibility_id(Self::composer_control_id("updates-input", key))
             .role(gpui_kit::Role::MultilineTextInput)
-            .aria_label(if self.drafts[key].parent_id.is_some() {
+            .aria_label(if self.document_editable.is_some() {
+                "Document content"
+            } else if self.drafts[key].parent_id.is_some() {
                 "Write a reply"
             } else {
                 "Write an update"
@@ -7734,6 +7800,34 @@ impl Render for Updates {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drop_targets.borrow_mut().clear();
         self.block_geometries.clear();
+        if let Some(editable) = self.document_editable {
+            let draft = self.drafts.get("document");
+            let mut field = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w_0()
+                .child(self.composer_toolbar("document", draft, !editable, cx));
+            if self.link_range.is_some() {
+                field = field.child(self.composer_link(!editable, cx));
+            }
+            field = field.child(self.composer_body(
+                "document",
+                draft,
+                true,
+                false,
+                "Document content",
+                !editable,
+                cx,
+            ));
+            if self.mention_query.is_some() {
+                field = field.child(self.composer_mentions(!editable, cx));
+            }
+            let scope = self.controls.get("document").map(|control| control.scope.clone());
+            let focused = self.input_focused(window, cx);
+            return self.composer_surface("document", "doc-rich-editor".into(), true, false, false,
+                scope, focused, vec![field.child(self.retained_document_input(cx)).into_any_element()], cx);
+        }
         if let Some(root) = self.log_root {
             let mut card = div().id(SharedString::from(format!("board-update-{root}")))
                 .flex().flex_col().gap_2().min_w_0().w_full().py_2()
@@ -8209,6 +8303,82 @@ mod tests {
             )
             .unwrap()
         })
+    }
+
+    #[gpui_kit::test]
+    fn embedded_document_preserves_html_edits_and_has_no_conversation_journal(cx: &mut TestAppContext) {
+        use gpui_kit::EntityInputHandler;
+        let (window, updates) = visit(cx);
+        let original = "<p>Plain <strong>bold</strong> &amp; text</p><p><em>second</em></p>";
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                *view = Updates::new_document(view.session.clone(), view.board, view.item, original.into(), true, window, cx);
+                assert_eq!(view.document_html(), original);
+                assert!(view.page.is_none());
+                assert!(view.request.is_none());
+                assert!(view.journal.borrow().wanted.is_none());
+                view.focus_document(window, cx);
+                view.replace_text_in_range(Some(0..5), "Edited ", window, cx);
+            });
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                let html = view.document_html();
+                assert!(html.contains("Edited "), "{html}");
+                assert!(html.contains("<strong>bold</strong>"), "{html}");
+                assert!(html.contains("<em>second</em>"), "{html}");
+                assert!(view.journal.borrow().wanted.is_none());
+                view.set_document_editable(false, cx);
+                view.replace_text_in_range(Some(0..6), "Blocked", window, cx);
+                assert_eq!(view.document_html(), html);
+            });
+            window.render_frame(cx);
+        }).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn embedded_document_double_click_then_toolbar_formats_selected_word(cx: &mut TestAppContext) {
+        let (window, updates) = visit(cx);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                *view = Updates::new_document(view.session.clone(), view.board, view.item,
+                    "<p>before sapphire after</p>".into(), true, window, cx);
+            });
+            window.render_frame(cx);
+            let position = {
+                let view = updates.read(cx);
+                let geometry = view.block_geometries.values().next().unwrap();
+                geometry.caret(10).center()
+            };
+            window.dispatch_event(gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left, position, click_count: 2, ..Default::default()
+            }), cx);
+            window.dispatch_event(gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left, position, click_count: 2, ..Default::default()
+            }), cx);
+            assert_eq!(updates.read(cx).input.read(cx).selected_range(), 7..15);
+            {
+                let view = updates.read(cx);
+                let active = view.drafts["document"].document.as_ref().unwrap().active;
+                let (anchor, head) = view.editor_selection.expect("word selection must survive command focus structurally");
+                assert_eq!(anchor.block, active);
+                assert_eq!(head.block, active);
+                assert_eq!((anchor.offset, head.offset), (7, 15));
+            }
+            window.render_frame(cx);
+            window.click(Updates::composer_control_id("updates-format-bold", "document"), cx);
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(updates.read(cx).document_html(), "<p>before <strong>sapphire</strong> after</p>");
+            window.render_frame(cx);
+            window.click(Updates::composer_control_id("updates-format-bold", "document"), cx);
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, _, cx| {
+            assert_eq!(updates.read(cx).document_html(), "<p>before sapphire after</p>");
+        }).unwrap();
     }
 
     const REPLY_ROOT: u128 = 100;

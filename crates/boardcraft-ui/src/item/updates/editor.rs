@@ -870,6 +870,16 @@ impl Element for Paragraph {
                     input.set_selected_range_with_direction(selected, offset < anchor, cx);
                     input.focus(window, cx);
                 });
+                let selected = view.input.read(cx).selected_range();
+                if !selected.is_empty() {
+                    let start = Position { block: id, offset: selected.start };
+                    let end = Position { block: id, offset: selected.end };
+                    view.editor_selection = Some(if view.input.read(cx).is_selection_reversed() {
+                        (end, start)
+                    } else {
+                        (start, end)
+                    });
+                }
                 view.notify_document_selection(window, cx);
                 view.session.request_virtual_keyboard(window);
                 cx.notify();
@@ -1534,9 +1544,14 @@ impl Updates {
         let document = draft.document.as_mut().unwrap();
         document.commit(&draft.body, &draft.marks, &draft.mentions);
         let active = document.active;
+        let single_block = ranges.len() == 1;
         for (id, range) in ranges {
             if let Some((text, mut marks, mentions)) = document.content(id) {
-                super::composer::apply(&mut marks, range, kind.clone());
+                if let Some(kind) = kind.clone().filter(|_| single_block) {
+                    super::composer::toggle(&mut marks, range, kind);
+                } else {
+                    super::composer::apply(&mut marks, range, kind.clone());
+                }
                 document.select(id);
                 document.commit(&text, &marks, &mentions);
             }

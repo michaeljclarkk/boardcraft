@@ -1,5 +1,6 @@
 //! One retained Text editor, shared by every board presentation.
 use super::*;
+use crate::item::updates::{Updates, UpdatesEvent};
 use boardcraft_mobile_edit_client::{
     ButtonColumnSettings, ButtonOutcome, CellEdit, CellValue, ColumnKind, CountryValue, DateValue,
     DocValue, DropdownOption, DropdownValue, EmailValue, ItemAuditStamp, LinkValue, LocationValue,
@@ -1303,6 +1304,8 @@ pub(super) struct TextCell {
     baseline: i64,
     input: Entity<InputState>,
     long_text: Option<Entity<TextareaState>>,
+    doc_content: Option<Entity<Updates>>,
+    doc_events: Option<Subscription>,
     long_text_height: f32,
     long_text_visit: u64,
     long_text_resize_start: LongTextResizeStart,
@@ -1773,6 +1776,8 @@ impl TextCell {
             accepted,
             input,
             long_text: None,
+            doc_content: None,
+            doc_events: None,
             long_text_height: 6.75,
             long_text_visit: 0,
             long_text_resize_start: Rc::new(std::cell::Cell::new(None)),
@@ -2091,10 +2096,18 @@ impl TextCell {
         } else if self.kind == ColumnKind::Doc {
             serde_json::to_string(&DocDraft {
                 title: self.input.read(cx).value().to_string(),
-                content: self
-                    .long_text
-                    .as_ref()
-                    .map_or_else(String::new, |state| state.read(cx).value().to_string()),
+                content: self.doc_content.as_ref().map_or_else(
+                    || {
+                        self.unsubmitted
+                            .as_ref()
+                            .and_then(|draft| serde_json::from_str::<DocDraft>(&draft.value).ok())
+                            .unwrap_or_else(|| {
+                                doc_pair(self.accepted.as_ref().map(|cell| &cell.value))
+                            })
+                            .content
+                    },
+                    |state| state.read(cx).document_html(),
+                ),
             })
             .unwrap()
         } else if self.kind == ColumnKind::People {
@@ -2123,21 +2136,13 @@ impl TextCell {
         }
     }
     fn ensure_long_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.kind, ColumnKind::LongText | ColumnKind::Doc) || self.long_text.is_some()
-        {
+        if self.kind != ColumnKind::LongText || self.long_text.is_some() {
             return;
         }
-        let value = if self.kind == ColumnKind::Doc {
-            self.unsubmitted
-                .as_ref()
-                .and_then(|draft| serde_json::from_str::<DocDraft>(&draft.value).ok())
-                .unwrap_or_else(|| doc_pair(self.accepted.as_ref().map(|cell| &cell.value)))
-                .content
-        } else {
-            self.unsubmitted
-                .as_ref()
-                .map_or_else(|| self.accepted_raw(), |draft| draft.value.clone())
-        };
+        let value = self
+            .unsubmitted
+            .as_ref()
+            .map_or_else(|| self.accepted_raw(), |draft| draft.value.clone());
         let state = cx.new(|cx| {
             TextareaState::new(w, cx)
                 // The frame supplies the initial six rows and resizable height.
@@ -2152,6 +2157,44 @@ impl TextCell {
                 }
             }));
         self.long_text = Some(state);
+    }
+    fn ensure_doc_content(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != ColumnKind::Doc {
+            return;
+        }
+        if let Some(editor) = &self.doc_content {
+            editor.update(cx, |editor, cx| {
+                editor.set_document_editable(self.editable && !self.blocked, cx)
+            });
+            return;
+        }
+        let html = self
+            .unsubmitted
+            .as_ref()
+            .and_then(|draft| serde_json::from_str::<DocDraft>(&draft.value).ok())
+            .unwrap_or_else(|| doc_pair(self.accepted.as_ref().map(|cell| &cell.value)))
+            .content;
+        self.set_doc_content(html, w, cx);
+    }
+    fn set_doc_content(&mut self, html: String, w: &mut Window, cx: &mut Context<Self>) {
+        let editor = cx.new(|cx| {
+            Updates::new_document(
+                self.binding.clone(),
+                self.board,
+                self.item,
+                html,
+                self.editable && !self.blocked,
+                w,
+                cx,
+            )
+        });
+        self.doc_events = Some(cx.subscribe_in(&editor, w, |cell, _, event, w, cx| {
+            if matches!(event, UpdatesEvent::DocumentChanged) && cell.editing {
+                cell.retain(w, cx);
+                cx.notify();
+            }
+        }));
+        self.doc_content = Some(editor);
     }
     fn ensure_destination_inputs(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !destination_kind(self.kind) || self.link_label.is_some() {
@@ -3909,13 +3952,10 @@ impl TextCell {
                     .update(cx, |input, cx| input.set_value(draft.end, w, cx));
             }
         } else if self.kind == ColumnKind::Doc {
-            self.ensure_long_text(w, cx);
             if let Ok(draft) = serde_json::from_str::<DocDraft>(raw) {
                 self.input
                     .update(cx, |input, cx| input.set_value(draft.title, w, cx));
-                if let Some(area) = &self.long_text {
-                    area.update(cx, |state, cx| state.set_value(draft.content, w, cx));
-                }
+                self.set_doc_content(draft.content, w, cx);
             }
         } else if self.kind == ColumnKind::People {
             if let Ok(draft) = serde_json::from_str::<PeopleDraft>(raw) {
@@ -4156,6 +4196,7 @@ impl TextCell {
                                 draft.kind.unwrap_or(ColumnKind::Text),
                                 ColumnKind::Text
                                     | ColumnKind::LongText
+                                    | ColumnKind::Doc
                                     | ColumnKind::Number
                                     | ColumnKind::Checkbox
                                     | ColumnKind::Rating
@@ -4170,6 +4211,11 @@ impl TextCell {
                                     | ColumnKind::People
                                     | ColumnKind::Date
                             )
+                            && (draft.kind != Some(ColumnKind::Doc)
+                                || (doc_value(&draft.value).is_ok()
+                                    && draft.previous_failure.as_ref().is_none_or(
+                                        |failure| doc_value(&failure.value).is_ok(),
+                                    )))
                             && (draft.kind != Some(ColumnKind::People)
                                 || (people_value(&draft.value).is_ok()
                                     && draft.previous_failure.as_ref().is_none_or(
@@ -4227,9 +4273,9 @@ impl TextCell {
                             }) =>
                     {
                         self.kind = draft.kind.unwrap_or(ColumnKind::Text);
-                        // Older builds retained the submitted People value after acknowledgement.
+                        // Older builds retained submitted values after acknowledgement.
                         // Only retire an exact match on a newer revision, never a failed edit.
-                        let confirmed_people = self.kind == ColumnKind::People
+                        let confirmed_submission = matches!(self.kind, ColumnKind::People | ColumnKind::Doc)
                             && !draft.failed
                             && draft.previous_failure.is_none()
                             && self.accepted.as_ref().is_some_and(|cell| {
@@ -4249,7 +4295,7 @@ impl TextCell {
                         };
                         self.failed = self.failed_value.is_some();
                         self.unsubmitted = (!draft.failed
-                            && !confirmed_people
+                            && !confirmed_submission
                             && !matches!(self.kind, ColumnKind::Checkbox | ColumnKind::Rating))
                         .then(|| RetainedValue {
                             value: draft.value.clone(),
@@ -4264,6 +4310,7 @@ impl TextCell {
                                     | ColumnKind::Rating
                                     | ColumnKind::Date
                                     | ColumnKind::LongText
+                                    | ColumnKind::Doc
                                     | ColumnKind::ColorPicker
                                     | ColumnKind::Link
                                     | ColumnKind::Email
@@ -4274,7 +4321,7 @@ impl TextCell {
                                     | ColumnKind::Tags
                                     | ColumnKind::People
                             );
-                        if confirmed_people {
+                        if confirmed_submission {
                             self.wanted = None;
                             self.pump_storage(w, cx);
                         }
@@ -4532,7 +4579,7 @@ impl TextCell {
                 .clone()
                 .or_else(|| self.accepted.as_ref().map(|c| c.value.clone()));
         }
-        if matches!(self.kind, ColumnKind::LongText | ColumnKind::Doc) {
+        if self.kind == ColumnKind::LongText {
             self.long_text_height = 6.75;
             self.long_text_visit += 1;
             self.long_text_resize_start = Rc::new(std::cell::Cell::new(None));
@@ -5616,7 +5663,7 @@ impl TextCell {
         {
             return;
         }
-        self.ensure_long_text(w, cx);
+        self.ensure_doc_content(w, cx);
         let raw = if clear {
             doc_raw(None)
         } else {
@@ -11823,7 +11870,7 @@ impl TextCell {
             .into_any_element()
     }
     fn doc_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.ensure_long_text(w, cx);
+        self.ensure_doc_content(w, cx);
         let touch = self.presentation.is_touch();
         let focus_color = cx.theme().ring;
         let title_focused =
@@ -11839,18 +11886,12 @@ impl TextCell {
             .gap_2()
             .p_3()
             .min_w_0()
-            .w((w.viewport_size().width - gpui_kit::px(16.)).min(gpui_kit::px(360.)))
-            .max_h(gpui_kit::px(380.))
+            .w((w.viewport_size().width - gpui_kit::px(16.)).min(gpui_kit::px(700.)))
+            .max_h((w.viewport_size().height - gpui_kit::px(32.)).min(gpui_kit::px(650.)))
             .overflow_y_scroll()
             .capture_action(
                 cx.listener(|cell, _: &gpui_kit::component::input::Escape, w, cx| {
                     cell.close_scalar(true, w, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .capture_action(
-                cx.listener(|cell, _: &gpui_kit::component::input::Enter, w, cx| {
-                    cell.apply_doc(false, w, cx);
                     cx.stop_propagation();
                 }),
             )
@@ -11891,19 +11932,7 @@ impl TextCell {
                             .relative()
                             .w_full()
                             .min_w_0()
-                            .h(rems(self.long_text_height))
-                            .child(
-                                Textarea::new(self.long_text.as_ref().unwrap())
-                                    .small()
-                                    .aria_label(format!("Content for {}", self.title))
-                                    .disabled(!self.editable || self.blocked)
-                                    .w_full()
-                                    .min_w_0()
-                                    .h(rems(self.long_text_height))
-                                    .min_h_0()
-                                    .text_sm()
-                                    .line_height(rems(1.)),
-                            ),
+                            .child(self.doc_content.as_ref().unwrap().clone()),
                     ),
             );
         if self.accepted_revision() > self.baseline {
@@ -15086,13 +15115,51 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn doc_recovers_rich_draft_without_opening_or_marking_it_unreadable(cx: &mut TestAppContext) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                let read = doc_snapshot(Some("Spec"), Some("<p>Saved</p>"));
+                table.columns.text.clear();
+                table.accept_columns(read, w, cx);
+            });
+        }).unwrap();
+        cx.run_until_parked();
+        let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
+        cx.update_window(window, |_, w, cx| {
+            cell.update(cx, |cell, cx| {
+                let html = "<p>Draft <strong>bold</strong> &amp; <em>italic</em></p>";
+                let raw = serde_json::to_string(&Draft {
+                    kind: Some(ColumnKind::Doc),
+                    value: serde_json::to_string(&DocDraft { title: "Draft spec".into(), content: html.into() }).unwrap(),
+                    revision: cell.accepted_revision(),
+                    ..Draft::default()
+                }).unwrap();
+                cell.finish_recovery(Ok(Some(raw)), w, cx);
+                assert!(!cell.unreadable);
+                assert!(!cell.editing);
+                assert!(cell.unsubmitted.is_some());
+                cell.open(w, cx);
+                assert!(cell.editing);
+                let draft: DocDraft = serde_json::from_str(&cell.current_raw(cx)).unwrap();
+                assert_eq!(draft.title, "Draft spec");
+                assert_eq!(draft.content, html);
+                assert_eq!(cell.doc_content.as_ref().unwrap().read(cx).document_html(), html);
+            });
+        }).unwrap();
+    }
+
+    #[gpui_kit::test]
     fn doc_editor_title_and_content_fields_and_actions(cx: &mut TestAppContext) {
         use std::{cell::Cell, rc::Rc};
         let writes = Rc::new(Cell::new(0));
         let (window, table) = crate::groups::columns::tests::visit(cx);
         cx.update_window(window, |_, w, cx| {
             table.update(cx, |table, cx| {
-                let read = doc_snapshot(Some("Spec"), Some("<p>Hello world</p>"));
+                let read = doc_snapshot(
+                    Some("Spec"),
+                    Some("<p>Hello <strong>world</strong> &amp; friends</p>"),
+                );
                 table.binding = session::Session::with_column_snapshot_and_writes_for_tests(
                     table.read.clone(),
                     read.clone(),
@@ -15115,9 +15182,24 @@ mod tests {
                 Some("Title for monday Doc")
             );
             assert!(w.try_find(doc_id("content")).is_some());
+            assert!(cell.read(cx).long_text.is_none());
+            let html = "<p>Hello <strong>world</strong> &amp; friends</p>";
+            assert_eq!(
+                cell.read(cx)
+                    .doc_content
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .document_html(),
+                html
+            );
+            let draft: DocDraft = serde_json::from_str(&cell.read(cx).current_raw(cx)).unwrap();
+            assert_eq!(draft.content, html);
             assert_eq!(w.find(doc_id("apply")).label(), Some("Apply"));
             assert_eq!(w.find(doc_id("clear")).label(), Some("Clear value"));
             assert_eq!(w.find(doc_id("cancel")).label(), Some("Cancel"));
+            // Title-only submission must not flatten or rewrite accepted formatting.
+            cell.update(cx, |cell, cx| cell.apply_doc(false, w, cx));
         })
         .unwrap();
         cx.run_until_parked();

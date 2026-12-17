@@ -23,7 +23,7 @@ Originally built as an internal tool in C# and React, boardcraft is being rebuil
 | [Accounts and access](areas/accounts.md) | 100% |
 | [Teams and users](areas/teams.md) | 100% |
 | [Boards, groups and items](areas/boards.md) | 100% |
-| [Columns and cells](areas/columns.md) | 100% |
+| [Columns and cells](areas/columns.md) | 99% |
 | [Views and charts](areas/views.md) | 100% |
 | [Automation engine](areas/automation.md) | 100% |
 | [Notifications](areas/notifications.md) | 100% |

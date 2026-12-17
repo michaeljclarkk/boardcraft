@@ -682,7 +682,7 @@ impl ItemScreen {
                         screen.rich_tab = ItemTab::Updates;
                         screen.select_tab(ItemTab::Updates, window, cx);
                     }
-                    updates::UpdatesEvent::PostScheduled => {}
+                    updates::UpdatesEvent::PostScheduled | updates::UpdatesEvent::DocumentChanged => {}
                     updates::UpdatesEvent::OpenScheduled => {
                         screen.choose_panel_tab(ItemTab::Scheduled, window, cx);
                     }
