@@ -1623,12 +1623,12 @@ fn new_board_keeps_the_selected_workspace_and_retries_the_same_id(cx: &mut TestA
     })
     .unwrap();
     cx.run_until_parked();
-    let open_dialog = |cx: &mut TestAppContext| {
+    let open_dialog = |label: &'static str, cx: &mut TestAppContext| {
         cx.update_window(window, |_, w, cx| {
             w.render_frame(cx);
             w.click("workspace-add-content", cx);
             w.render_frame(cx);
-            let button = w.find_by_label("New board");
+            let button = w.find_by_label(label);
             let menu = button
                 .path()
                 .iter()
@@ -1642,7 +1642,15 @@ fn new_board_keeps_the_selected_workspace_and_retries_the_same_id(cx: &mut TestA
         .unwrap();
         cx.run_until_parked();
     };
-    open_dialog(cx);
+    open_dialog("Import data", cx);
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("new-board-create").label(), Some("Create and import"));
+        w.click("new-board-cancel", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    open_dialog("New board", cx);
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         assert_eq!(w.find("new-board-name").focused(), Some(true));
@@ -1655,7 +1663,7 @@ fn new_board_keeps_the_selected_workspace_and_retries_the_same_id(cx: &mut TestA
     .unwrap();
     cx.run_until_parked();
     assert!(state.create_board_requests.borrow().is_empty());
-    open_dialog(cx);
+    open_dialog("New board", cx);
     let (respond, pending) = futures::channel::oneshot::channel();
     state.create_board_pending.replace(Some(pending));
     cx.update_window(window, |_, w, cx| {
@@ -4846,6 +4854,64 @@ fn notification_opens_its_item_uuid_in_the_item_pane(cx: &mut TestAppContext) {
         let pane = workspace.read(cx).item_screen.as_ref().expect("notification item pane");
         assert_eq!(pane.read(cx).item_id(), Uuid::from_u128(61));
         assert!(workspace.read(cx).linked_item_open);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn board_share_copies_distinct_links_and_returns_to_current_view(cx: &mut TestAppContext) {
+    let board = Uuid::from_u128(201);
+    let destination = BoardDestination::view(board, Some(Uuid::from_u128(701)));
+    let binding = Session::with_snapshot_and_views_for_tests(read_open(), saved_view_deletion_views());
+    let (window, visit) = visit_with(cx, binding, Some(destination));
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("share", cx);
+        w.render_frame(cx);
+        assert!(w.has_active_dialog(cx));
+        for (button, target) in [
+            ("copy-link", BoardDestination::board(board)),
+            ("copy-current-view", destination),
+        ] {
+            w.click(button, cx);
+            w.render_frame(cx);
+            let url = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+            assert!(url.ends_with(&target.web_path()), "{url}");
+        }
+        assert!(workspace.update(cx, |s, cx| s.back(w, cx)));
+        w.render_frame(cx);
+        assert!(!w.has_active_dialog(cx));
+        assert_eq!(workspace.read(cx).destination, Some(destination));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn board_share_failed_copy_keeps_the_address_for_manual_copy(cx: &mut TestAppContext) {
+    let board = Uuid::from_u128(201);
+    let binding = Session::with_snapshot_and_views_for_tests(read_open(), saved_view_deletion_views())
+        .with_text_clipboard_writer(|_| false);
+    let (window, _) = visit_with(cx, binding, Some(BoardDestination::board(board)));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("share", cx);
+        w.render_frame(cx);
+        w.click("copy-link", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("copy-link-error").visible());
+        assert!(w.try_find("copy-link-status").is_none());
+        let url = w.find("board-share-url").value().unwrap().to_owned();
+        assert!(url.ends_with(&BoardDestination::board(board).web_path()));
+        w.input("replacement", cx);
+        assert_eq!(w.find("board-share-url").value(), Some(url.as_str()));
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(!w.has_active_dialog(cx));
     })
     .unwrap();
 }

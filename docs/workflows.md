@@ -2,6 +2,22 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+### 2026-12-18 — Shared table and workspace menu
+
+**Checkpoint at the Owner's stop request.** 45 focused GPUI Kit tests passed. The final integrated browser build selected the board URL on open. One clipboard write failed, selected the view URL for manual copy and displayed the error. Retry succeeded. Both clipboard values matched and Open in new tab returned to the correct view. The earlier Windows build exposed the toolbar problem and verified profile editing and picker photos. The Pixel observations below predate the last Share, photo and icon changes. Rebuild Windows and install the latest APK on the dedicated Pixel, then check the toolbar through the full scroll range, mobile Share and Back, profile and filter pictures, touch assignment and remaining menus. No full button audit or cross-platform completion claim.
+
+The Owner includes existing workflows and Tuesday's unavailable states in shared UI parity. Account-wide Trash and Archive need an account inventory beyond existing board recovery. Pal conversations are separate from Workspace Chats and Pal settings. Track these missing services separately. Tuesday also disables two-way connections, workspace permissions and advanced form options.
+
+On Software Development, the browser showed lines and backgrounds left of the group rail at intermediate and maximum horizontal offsets. The shared viewport now bounds paint and input at that rail. Two stale narrow desktop expectations now include the 40 px desktop gutter seen in Tuesday. The same named boards have different records.
+
+Before the Share change, Windows and Chrome showed a clean gutter but exposed a toolbar that scrolled away. After moving it, the integrated browser showed fixed tools at the middle, right edge and back at the left. Expanded Software Errors, folded and reopened groups, inspected subitem connectors and add rows, selected and cleared a row. Checked initials, team icons, hover names and picker selection by label with cancel. Local profiles and teams had no photos. Opened Person, Quick Filters, Sort, Hide, Group by, overflow, Automate, board recovery, view sharing, New group and workspace Import data. Activity returned to the same offset and expansion. No destructive commands or saved imports exercised.
+
+On Tuesday_Test_Pixel_16G, Home opened Software Development with the loading message clear of system bars. Checked the board header, view picker, fold and reopen, child disclosure, horizontal drag with fixed item names and dock, Quick find open and cancel, and Filters options and dismissal. Momentum carried Assigned off screen and the keyboard overlay interrupted query input. These observations do not establish full picker or search parity.
+
+With the Owner's approval, temporarily set the blank local admin picture from Boardcraft's icon using the native profile picker. Windows and web showed the picture beside the original two checked people in the Assigned picker. Cancel retained both people. The Person filter initially used plain text. After the update, web showed the picture at startup, in Me (dynamic) and admin in all four Person lists with initials for others. Compared Tuesday's per-column lists and counts with Monday's compact photo choices.
+
+In the integrated browser, selected all 23 Software Errors parents from the group menu at Assigned, opened the bulk label chooser and cleared selection. Opened column settings, scrolled to the width field and cancelled. The first error's row menu opened five updates, Files, Activity log and Scheduled. Share item showed the read-only address. Its adjacent options glyph rendered as a box. Verified the replacement Kit icon opens Reload, Copy and Open, and closing the drawer retained the horizontal offset. Board and Main table copies matched their URLs and opening Main table created a new tab on the same board and view. Reused the item link control for clipboard failure handling after this pass.
+
 ### 2026-12-17 — Document Content HTML
 
 | Workflow | Evidence and limits |

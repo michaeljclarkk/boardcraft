@@ -169,6 +169,7 @@ pub(crate) fn reason(error: &EditError) -> &'static str {
 #[derive(IntoElement)]
 pub(crate) struct HomeContent {
     data: Option<HomeData>,
+    picture: Option<gpui_kit::Div>,
     hour: Option<u8>,
     top_inset: gpui_kit::Pixels,
     palette: Option<Palette>,
@@ -187,6 +188,7 @@ impl HomeContent {
             data,
             hour,
             top_inset: px(0.),
+            picture: None,
             palette,
             loading: false,
             message: SharedString::default(),
@@ -195,6 +197,11 @@ impl HomeContent {
             scroll: ScrollHandle::new(),
             action: None,
         }
+    }
+
+    pub(crate) fn picture(mut self, picture: Option<gpui_kit::Div>) -> Self {
+        self.picture = picture;
+        self
     }
 
     pub(crate) fn loading(mut self, loading: bool) -> Self {
@@ -244,7 +251,7 @@ impl RenderOnce for HomeContent {
             Some(data) if !data.person_name.trim().is_empty() => {
                 (data.person_name.clone(), initials(&data.person_name))
             }
-            _ => ("Reference".to_owned(), "R".to_owned()),
+            _ => ("Boardcraft".to_owned(), "B".to_owned()),
         };
         let unread = self.data.as_ref().map_or("— unread".to_owned(), |data| {
             format!("{} unread", data.unread)
@@ -260,7 +267,7 @@ impl RenderOnce for HomeContent {
             .child(header(
                 p,
                 &name,
-                &initials,
+                self.picture.unwrap_or_else(|| div().child(initials)),
                 greeting_label(self.hour),
                 self.action.clone(),
             ));
@@ -352,7 +359,7 @@ impl RenderOnce for HomeContent {
 fn header(
     p: Palette,
     name: &str,
-    initials: &str,
+    picture: gpui_kit::Div,
     greeting: &'static str,
     action: Option<HomeActionFn>,
 ) -> impl IntoElement {
@@ -371,7 +378,7 @@ fn header(
         .text_size(px(21.))
         .font_weight(FontWeight::BOLD)
         .text_color(p.foreground)
-        .child(initials.to_owned());
+        .child(picture);
     if let Some(run) = action.clone() {
         profile = profile.on_click(move |_, window, cx| {
             run(&HomeAction::OpenSettings, window, cx);
@@ -380,7 +387,7 @@ fn header(
     let mut search = Button::new("mobile-home-search")
         .ghost()
         .accessibility_id("mobile-home-search")
-        .accessibility_label("Search the reference app")
+        .accessibility_label("Search Boardcraft")
         .size(px(44.))
         .rounded(px(16.))
         .bg(p.surface)

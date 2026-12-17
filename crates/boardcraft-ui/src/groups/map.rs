@@ -4105,8 +4105,10 @@ impl Render for MapSettings {
                         "Refreshing Date columns…"
                     } else if kanban {
                         "Refreshing Status columns…"
-                    } else {
+                    } else if self.accepted.kind == ViewKind::Map {
                         "Refreshing Location columns…"
+                    } else {
+                        "Refreshing board columns…"
                     }),
             );
         }
@@ -4125,8 +4127,10 @@ impl Render for MapSettings {
                             "Retry Date columns"
                         } else if kanban {
                             "Retry Status columns"
-                        } else {
+                        } else if self.accepted.kind == ViewKind::Map {
                             "Retry Location columns"
+                        } else {
+                            "Retry board columns"
                         })
                         .on_click(
                             cx.listener(|settings, _, w, cx| settings.refresh_columns(w, cx)),

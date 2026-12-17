@@ -547,7 +547,7 @@ impl BoardIntegrationsDialog {
             if show_api {
                 apps = apps.child(integration_app(
                     "API & custom apps",
-                    "The reference app GraphQL",
+                    "Boardcraft GraphQL",
                     "{ }",
                     border,
                     secondary,
@@ -595,7 +595,7 @@ impl BoardIntegrationsDialog {
                     .border_color(border)
                     .rounded_md()
                     .child(div().child(
-                        "Connect a custom app using the reference app's existing GraphQL API.",
+                        "Connect a custom app using Boardcraft's GraphQL API.",
                     ))
                     .child(div().text_sm().text_color(secondary).child(
                         "For clients that control the URL, Authorization header and GraphQL \

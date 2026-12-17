@@ -401,13 +401,17 @@ impl Workspace {
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Content"))
                                 .child(add_content_menu(Some(*id), false, true, move |w,cx|{
                                     _=create.update(cx,|v,cx|v.edit_workspace(WorkspaceAction::Create,w,cx));
-                                },move |id, w, cx| {
+                                },move |id, import, w, cx| {
                                     let _ = owner.update(cx, |view, cx| {
                                         if matches!(
                                             view.mobile_browse.as_ref().map(|browse| &browse.section),
                                             Some(Section::Workspace { id: current, .. }) if *current == id
                                         ) && matches!(view.page, Page::MobileBrowse) {
-                                            view.open_new_board(id, w, cx);
+                                            if import {
+                                                view.open_new_board_for_import(id, w, cx);
+                                            } else {
+                                                view.open_new_board(id, w, cx);
+                                            }
                                         }
                                     });
                                 })),

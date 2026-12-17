@@ -1262,7 +1262,7 @@ impl GlobalSearch {
             .child(
                 Button::new("search-mobile-more")
                     .ghost()
-                    .label("⋯")
+                    .icon(gpui_kit::assets::IconName::Ellipsis)
                     .accessibility_label("More options")
                     .dropdown_menu(move |menu, _, _| {
                         [

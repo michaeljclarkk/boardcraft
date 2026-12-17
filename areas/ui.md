@@ -2,10 +2,12 @@
 id: ui
 name: UI components
 order: 12
-percent: 57
+percent: 86
 code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
+
+2026-12-18 — **84% → 86% estimated.** The Owner reassessed the previous 57% entry at 84%. The two additional points reflect observed gutter clipping fixes, frozen rows and touch scrolling, desktop People picker pictures and the browser's fixed toolbar, import and sharing flows. [Verification and outstanding checks](../docs/workflows.md#2026-12-18--shared-table-and-workspace-menu). Repeat the latest Share and photo checks on Windows and the dedicated Tuesday_Test_Pixel_16G on emulator-5556. Continue the menu audit, including mobile assignment, keyboard and touch behavior. The Owner includes existing workflows and Tuesday's unavailable states. Track missing services such as account-wide Trash and Archive separately from board recovery.
 
 GPUI Kit controls, layout, theme, dialogs, keyboard and focus. The entire shared application UI lives in `boardcraft-ui`: screens, composition, retained drafts, controls and platform presentation conditions. Windows and browser present the reference app's desktop layout; Android presents the reference mobile app's phone screens from the same components.
 

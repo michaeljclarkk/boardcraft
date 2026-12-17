@@ -397,6 +397,105 @@ fn people_summary(value: Option<&PeopleValue>, users: &[ViewPrincipal]) -> Strin
             .join(", ")
     })
 }
+pub(super) fn person_badge(id: &str, user: Option<&ViewPrincipal>) -> AnyElement {
+    if let Some(photo) = user
+        .and_then(|user| user.avatar_data_url.as_deref())
+        .filter(|url| url.starts_with("data:image/png;base64,iVBORw0KGgo"))
+    {
+        return crate::workspace::directory::avatar(Some(photo), 25.).into_any_element();
+    }
+    let team = user.is_some_and(|user| user.kind.eq_ignore_ascii_case("team"))
+        || id.starts_with("team:")
+        || id.starts_with("monday:team:");
+    let fallback = if team {
+        gpui_kit::component::Icon::new(IconName::Users)
+            .size(rems(0.875))
+            .into_any_element()
+    } else {
+        let initials = user
+            .filter(|user| !user.name.trim().is_empty())
+            .map_or_else(|| "?".into(), |user| crate::home::initials(&user.name));
+        div().child(initials).into_any_element()
+    };
+    gpui_kit::base::Avatar::new()
+        .size(rems(1.5625))
+        .flex_shrink_0()
+        .rounded_full()
+        .overflow_hidden()
+        .bg(crate::theme::view_person_tint(id))
+        .text_color(crate::theme::view_lane_foreground())
+        .text_xs()
+        .fallback(
+            gpui_kit::base::AvatarFallback::new()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(fallback),
+        )
+        .into_any_element()
+}
+
+fn people_stack(
+    value: Option<&CellValue>,
+    users: &[ViewPrincipal],
+    label: String,
+    cx: &App,
+) -> AnyElement {
+    let ids = match value {
+        Some(CellValue::People(Some(value))) => value.people(),
+        _ => &[],
+    };
+    let mut stack = div()
+        .id("people-stack")
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_xs();
+    if ids.is_empty() {
+        stack = stack
+            .text_color(cx.theme().muted_foreground)
+            .child(gpui_kit::component::Icon::new(IconName::User).size(rems(1.125)));
+    }
+    for (index, id) in ids.iter().take(3).enumerate() {
+        let mut badge = div()
+            .rounded_full()
+            .border_1()
+            .border_color(cx.theme().background)
+            .flex_shrink_0()
+            .when(index != 0, |badge| badge.ml(rems(-0.5)));
+        if index == 2 && ids.len() > 3 {
+            badge = badge
+                .min_w(rems(1.6875))
+                .h(rems(1.6875))
+                .bg(cx.theme().muted)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(format!("+{}", ids.len() - index));
+        } else {
+            badge = badge.child(person_badge(
+                id,
+                users.iter().find(|user| user.id == *id),
+            ));
+        }
+        stack = stack.child(badge);
+    }
+    stack
+        .tooltip(move |w, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(if label.is_empty() {
+                "Unassigned".to_owned()
+            } else {
+                label.clone()
+            })
+            .build(w, cx)
+        })
+        .into_any_element()
+}
+
 fn ecma_trim(value: &str) -> &str {
     value.trim_matches(|ch|matches!(ch,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}'))
 }
@@ -4447,7 +4546,9 @@ impl TextCell {
             .accessibility_label(label)
             .on_click(activate)
             .refine_style(style);
-        let button = if kind == ColumnKind::ColorPicker {
+        let button = if kind == ColumnKind::People {
+            button.child(people_stack(Some(value), people, caption, cx))
+        } else if kind == ColumnKind::ColorPicker {
             button.child(
                 div().w_full().flex().justify_center().children(
                     value
@@ -4498,11 +4599,12 @@ impl TextCell {
                     |button| button.justify_start(),
                 )
                 .children((!caption.is_empty()).then(|| {
-                    if kind == ColumnKind::LongText {
+                    let text = if kind == ColumnKind::LongText {
                         long_text_caption(&caption)
                     } else {
                         caption
-                    }
+                    };
+                    div().min_w_0().truncate().child(text)
                 }))
         };
         button.into_any_element()
@@ -9849,7 +9951,7 @@ impl TextCell {
         let id = launch.id;
         let (title, message, confirm) = match launch.stage {
             PhoneLaunchStage::Confirm(_) => (
-                "Open outside the reference app?",
+                "Open outside Boardcraft?",
                 "This link will open in another application.",
                 true,
             ),
@@ -12332,6 +12434,17 @@ impl TextCell {
             )
             .into_any_element()
     }
+    fn select_person(&mut self, id: &str, checked: bool, cx: &mut Context<Self>) {
+        if checked {
+            if !self.people_selected.iter().any(|selected| selected == id) {
+                self.people_selected.push(id.to_owned());
+            }
+        } else {
+            self.people_selected.retain(|selected| selected != id);
+        }
+        cx.notify();
+    }
+
     fn people_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.ensure_people(w, cx);
         let query = self
@@ -12393,6 +12506,9 @@ impl TextCell {
         } else {
             for user in users {
                 let selected = self.people_selected.contains(&user.id);
+                let badge = person_badge(&user.id, Some(&user));
+                let target = user.id.clone();
+                let hover = cx.theme().list_hover;
                 let id = user.id;
                 let username = if user.kind == "Team" {
                     format!("{} · Team", user.name)
@@ -12405,6 +12521,14 @@ impl TextCell {
                             "people-row-{}-{}-{}",
                             self.column, self.item, id
                         )))
+                        .rounded_md()
+                        .px_1()
+                        .min_h(rems(if self.presentation.is_touch() {
+                            2.75
+                        } else {
+                            2.125
+                        }))
+                        .hover(move |style| style.bg(hover))
                         .flex()
                         .items_center()
                         .gap_2()
@@ -12413,21 +12537,29 @@ impl TextCell {
                                 "people-check-{}-{}-{}",
                                 self.column, self.item, id
                             )))
+                            .accessibility_label(username.clone())
                             .checked(selected)
                             .on_change(cx.listener(
                                 move |cell, checked, _, cx| {
-                                    if *checked {
-                                        if !cell.people_selected.contains(&id) {
-                                            cell.people_selected.push(id.clone());
-                                        }
-                                    } else {
-                                        cell.people_selected.retain(|selected| selected != &id);
-                                    }
-                                    cx.notify();
+                                    cell.select_person(&id, *checked, cx);
                                 },
                             )),
                         )
-                        .child(div().text_sm().child(username)),
+                        .child(
+                            div()
+                                .id("person-label")
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap_2()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |cell, _, _, cx| {
+                                    cell.select_person(&target, !selected, cx);
+                                }))
+                                .child(badge)
+                                .child(div().min_w_0().truncate().text_sm().child(username)),
+                        ),
                 );
             }
         }
@@ -13635,7 +13767,9 @@ impl Render for TextCell {
                                 &summary
                             }
                         ))
-                        .child(if self.kind == ColumnKind::ColorPicker {
+                        .child(if self.kind == ColumnKind::People {
+                            people_stack(value, &self.people_users, summary.clone(), cx)
+                        } else if self.kind == ColumnKind::ColorPicker {
                             div()
                                 .w_full()
                                 .flex()
@@ -13831,6 +13965,26 @@ mod tests {
     };
     fn ids() -> (Uuid, Uuid) {
         (Uuid::from_u128(501), Uuid::from_u128(59))
+    }
+    #[gpui_kit::test]
+    fn people_stack_keeps_all_assignments_in_the_cell_label(cx: &mut TestAppContext) {
+        let (window, table) = crate::groups::columns::tests::visit(cx);
+        let people: Vec<_> = (60..64).map(|n| Uuid::from_u128(n).to_string()).collect();
+        let label = format!("People for Ink: {}", people.join(", "));
+        cx.update_window(window, |_, w, cx| {
+            let mut read = crate::groups::columns::tests::snapshot(160);
+            read.columns[1].kind = ColumnKind::People;
+            read.columns[1].title = "People".into();
+            read.cells[0].value = CellValue::People(Some(PeopleValue::new(people)));
+            table.update(cx, |table, cx| table.accept_columns(read, w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find(trigger(ids().1)).label(), Some(label.as_str()));
+        })
+        .unwrap();
     }
     fn trigger(item: Uuid) -> String {
         format!("text-cell-{}-{item}", ids().0)

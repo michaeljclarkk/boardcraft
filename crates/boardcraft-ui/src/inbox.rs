@@ -1504,7 +1504,7 @@ fn notification_options(
     .flex_shrink_0()
     .rounded(px(12.))
     .bg(if touch { p.surface } else { p.background })
-    .child(div().text_size(px(24.)).text_color(p.foreground).child("⋯"))
+    .child(div().text_color(p.foreground).child(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Ellipsis)))
     .dropdown_menu(move |menu, _, _| {
         let read_all = read_all.clone();
         let refresh = refresh.clone();
@@ -2043,7 +2043,7 @@ fn mobile_row(
         .flex_shrink_0()
         .rounded(px(0.))
         .bg(gpui_kit::transparent_black())
-        .child(div().text_size(px(24.)).text_color(p.foreground).child("⋯"))
+        .child(div().text_color(p.foreground).child(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Ellipsis)))
         .dropdown_menu(move |menu, _, _| {
             let read_swipe = more_swipe.clone();
             let read_action = more_action.clone();

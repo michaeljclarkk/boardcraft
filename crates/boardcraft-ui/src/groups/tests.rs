@@ -155,6 +155,7 @@ fn sticky_group_controls_keep_their_alignment_and_handoff_at_the_group_end(
         w.render_frame(cx);
         let viewport = w.find("content-scroll").bounds();
         let name_left = w.find("name-header-first").bounds().left();
+        let search = w.find("board-search-input").bounds();
         let title_left = w.find("section-first").bounds().left();
         let distance = px(475.);
         w.scroll(
@@ -182,6 +183,7 @@ fn sticky_group_controls_keep_their_alignment_and_handoff_at_the_group_end(
         assert!(table.read(cx).scroll.offset().y < -distance);
         assert_eq!(w.find("section-first").bounds().left(), title_left);
         assert_eq!(w.find("name-header-first").bounds().left(), name_left);
+        assert_eq!(w.find("board-search-input").bounds(), search);
         assert_eq!(w.find("columns-first").bounds().top(), pinned.bottom());
 
         w.click("check-group-first", cx);
@@ -1671,16 +1673,16 @@ fn touch_updates_action_and_row_context_menu_keep_existing_commands(cx: &mut Tes
             table.set_presentation(crate::UiPresentation::Mobile, cx)
         });
         window.render_frame(cx);
-        assert_eq!(window.find("fold-glyph-g-a").value(), Some("v"));
-        assert_eq!(window.find("group-menu-glyph-g-a").value(), Some("…"));
+        assert_eq!(window.find("fold-g-a").expanded(), Some(true));
+        assert!(window.find("group-menu-g-a").visible());
         assert!(window.try_find(format!("item-menu-{item}")).is_none());
         assert_eq!(
             window.find(format!("item-updates-{item}")).label(),
             Some("Open updates for Ink")
         );
         assert_eq!(
-            window.find(format!("grip-glyph-{item}")).value(),
-            Some("::")
+            window.find(format!("grip-{item}")).label(),
+            Some("Drag Ink")
         );
         assert!(
             window
@@ -1727,7 +1729,7 @@ fn touch_updates_action_and_row_context_menu_keep_existing_commands(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn touch_fold_text_tracks_the_same_local_collapse_state(cx: &mut TestAppContext) {
+fn touch_fold_tracks_the_same_local_collapse_state(cx: &mut TestAppContext) {
     let (window, table) = visit(cx, false);
     cx.update_window(window, |_, window, cx| {
         table.update(cx, |table, cx| {
@@ -1735,7 +1737,6 @@ fn touch_fold_text_tracks_the_same_local_collapse_state(cx: &mut TestAppContext)
         });
         window.render_frame(cx);
         window.click("fold-g-b", cx);
-        assert_eq!(window.find("fold-glyph-g-b").value(), Some(">"));
         assert_eq!(window.find("fold-g-b").expanded(), Some(false));
         assert!(
             window
@@ -1743,7 +1744,6 @@ fn touch_fold_text_tracks_the_same_local_collapse_state(cx: &mut TestAppContext)
                 .is_none()
         );
         window.click("fold-g-b", cx);
-        assert_eq!(window.find("fold-glyph-g-b").value(), Some("v"));
         assert_eq!(window.find("fold-g-b").expanded(), Some(true));
         assert!(!table.read(cx).pending);
     })

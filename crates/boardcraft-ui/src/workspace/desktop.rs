@@ -328,7 +328,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let initials = home::initials(self.account_name());
+        let picture = self.account_picture(38.);
         let unread = self.inbox.as_ref().map_or_else(|| self.home.as_ref().map_or(0, |home| home.unread), |inbox| inbox.unread);
         let weak = cx.weak_entity();
         let content = weak.clone();
@@ -366,7 +366,7 @@ impl Workspace {
                             .bg(cx.theme().primary)
                             .text_color(cx.theme().primary_foreground)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(initials),
+                            .child(picture.unwrap_or_else(|| div().child(home::initials(self.account_name())))),
                     ),
             )
             .content(move |_, window, cx| {

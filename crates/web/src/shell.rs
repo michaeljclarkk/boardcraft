@@ -549,15 +549,9 @@ impl Shell {
                     },
                     WorkspaceEvent::LogOut => shell.logout(w, cx),
                     WorkspaceEvent::SessionRejected => shell.check(w, cx),
-                    WorkspaceEvent::OpenWindow(address) => {
-                        if let Some(id) = address
-                            .rsplit('/')
-                            .next()
-                            .and_then(|s| Uuid::parse_str(s).ok())
-                        {
-                            if let Some(browser) = web_sys::window() {
-                                let _ = browser.open_with_url(&format!("/web/boards/{id}"));
-                            }
+                    WorkspaceEvent::OpenWindow(destination) => {
+                        if let Some(browser) = web_sys::window() {
+                            let _ = browser.open_with_url(&destination.web_path());
                         }
                     }
                 }

@@ -32,6 +32,14 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-18 — Shared table scrolling, People and workspace import
+
+Owner-requested stop for a PC change. Shared UI estimate moved from the Owner's 84% baseline to 86%. All 45 focused checks passed. The latest web client ran against the persistent host. Windows and Android observations span earlier builds. Rebuild and exercise both from the pushed tree before closing those workflows.
+
+Reproduced row backgrounds and separators painting into the workspace gutter after panning Software Development with expanded subitems. Compared Tuesday's desktop gutter and Monday's contextual row controls. Changed shared clipping, column visibility, row selection and hover, People badges and picker targets, and wired the workspace Import data action. Moved desktop tools out of the scrolling body after seeing them disappear on Windows and web. Replaced the inline Share footer with board and view links and preserved both IDs in window requests. [Workflow observations](docs/workflows.md#2026-12-18--shared-table-and-workspace-menu).
+
+UI session `01a285eb-bdbe-7c92-a2ad-825b0719ee64`. Cross-platform session `01a285eb-cc90-7850-bf7f-bb91022fa6db` confirmed existing avatar transport on all three clients and connected both window adapters. Owner-authorized Computer Use session `01a2860b-f140-7b82-9bc2-0ce377201254` checked the dedicated Pixel. It could not access the integrated browser, so the parent session checked the web client.
+
 ### 2026-12-18 — Columns and cells verification accepted
 
 The Owner confirmed verification of the document editor fix, closing the remaining verification hold. Restored Columns and cells from 99% to 100% and refreshed the generated port table and chart. [Verification record](docs/workflows.md#2026-12-17--document-content-html).

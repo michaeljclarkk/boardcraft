@@ -3556,11 +3556,6 @@ impl Render for Table {
                     cx.notify();
                 }
             }));
-        // The phone carries view commands in its own bar and quick find in
-        // the dock; the desktop toolbar never renders in the touch layout.
-        if !self.presentation.is_touch() {
-            body = body.child(self.toolbar(cx));
-        }
         body = body.children(self.table_draft_notice(cx));
         for (index, issue) in self.read.issues().iter().enumerate() {
             body = body.child(
@@ -3765,6 +3760,17 @@ impl Render for Table {
             .flex_col()
             .size_full()
             .min_h_0()
+            // Keep commands in the available workspace width. The grid can
+            // pan independently without carrying the toolbar off screen.
+            .children((!self.presentation.is_touch()).then(|| {
+                div()
+                    .flex_none()
+                    .w_full()
+                    .pl(gpui_kit::rems(left_inset))
+                    .pr(gpui_kit::rems(right_inset))
+                    .pb_3()
+                    .child(self.toolbar(cx))
+            }))
             .children(status_notice.map(|notice| {
                 div()
                     .flex_none()

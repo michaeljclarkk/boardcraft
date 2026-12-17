@@ -5,7 +5,7 @@ use crate::BoardRow;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{ElementExt, TestTextExt};
 use gpui_kit::component::menu::ContextMenuExt;
-use gpui_kit::component::{Sizable, WindowExt, button::ButtonVariants, label::Label};
+use gpui_kit::component::{Sizable, WindowExt, button::ButtonVariants};
 use gpui_kit::{
     AnyElement, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element, ElementId, FontWeight,
     GlobalElementId, InspectorElementId, KeyDownEvent, LayoutId, Modifiers, MouseButton,
@@ -196,7 +196,15 @@ impl Element for GroupViewport {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let viewport = window.content_mask().bounds;
-        let clip = bounds.intersect(&viewport);
+        // The scroll owner includes the workspace gutter. Keep both drawing
+        // and hit testing inside the stationary group rail as rows pan.
+        let (inset, _) = crate::board_chrome::board_content_insets(self.table.read(cx).presentation);
+        let mut clip = bounds.intersect(&viewport);
+        let left = (viewport.left() + window.rem_size() * inset)
+            .min(clip.right())
+            .max(clip.left());
+        clip.size.width = (clip.right() - left).max(px(0.));
+        clip.origin.x = left;
         let (group_drag, row_drags, tracks, offset) = self.table.read_with(cx, |table, cx| {
             let offset = table.horizontal_offset(window);
             let tracks = table.column_viewport(viewport.size.width, offset, window, cx);
@@ -1141,7 +1149,6 @@ impl Table {
         let collapsed = self.folded(g.id(), g.is_collapsed());
         let derived = self.table_is_derived(cx);
         let touch = self.presentation.is_touch();
-        let text_icons = cfg!(target_os = "android") || touch;
         let mut header = div()
             .flex()
             .size_full()
@@ -1161,19 +1168,10 @@ impl Table {
                 Button::new(key(format!("fold-{id}")))
                     .small()
                     .ghost()
-                    .map(|button| {
-                        if text_icons {
-                            button.child(
-                                Label::new(if collapsed { ">" } else { "v" })
-                                    .id(key(format!("fold-glyph-{id}"))),
-                            )
-                        } else {
-                            button.icon(if collapsed {
-                                IconName::ChevronRight
-                            } else {
-                                IconName::ChevronDown
-                            })
-                        }
+                    .icon(if collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
                     })
                     .when(touch, |button| {
                         button
@@ -1238,13 +1236,7 @@ impl Table {
                 .small()
                 .ghost()
                 .accessibility_label(format!("Group menu for {name}"))
-                .map(|button| {
-                    if text_icons {
-                        button.child(Label::new("…").id(key(format!("group-menu-glyph-{id}"))))
-                    } else {
-                        button.icon(IconName::Ellipsis)
-                    }
-                })
+                .icon(IconName::Ellipsis)
                 .when(touch, |button| {
                     button
                         .large()
@@ -1799,7 +1791,6 @@ impl Table {
     ) -> AnyElement {
         let name_only = self.read.is_name_only();
         let touch = self.presentation.is_touch();
-        let text_icons = cfg!(target_os = "android") || touch;
         let expanded = self.subitem_open.contains(&item_id);
         let Some(name_row) = self.rows.get(&item_id) else {
             return div().h(row_height).into_any_element();
@@ -1820,6 +1811,7 @@ impl Table {
             .w_full()
             .h(row_height)
             .id(key(format!("row-{item_id}")))
+            .group("board-item")
             .test_support()
             .role(Role::Row)
             .relative()
@@ -1840,6 +1832,10 @@ impl Table {
         let geometry = drag.clone();
         let rid = item_id.to_string();
         let grip = div()
+            .when(!touch && !checked && !moving, |grip| {
+                grip.opacity(0.25)
+                    .group_hover("board-item", |style| style.opacity(1.))
+            })
             .on_prepaint(move |bounds, _, _| {
                 if let Some(s) = geometry.borrow_mut().section_mut(&rid) {
                     s.set_grip(bounds);
@@ -1849,13 +1845,7 @@ impl Table {
                 Button::new(key(format!("grip-{item_id}")))
                     .small()
                     .ghost()
-                    .map(|button| {
-                        if text_icons {
-                            button.child(Label::new("::").id(key(format!("grip-glyph-{item_id}"))))
-                        } else {
-                            button.icon(IconName::GripVertical)
-                        }
-                    })
+                    .icon(IconName::GripVertical)
                     .accessibility_label(format!("Drag {title}"))
                     .accessibility_id(format!("grip-{item_id}"))
                     .disabled(!drag_enabled || (checked && self.selection.len() > 1)),
@@ -1919,20 +1909,10 @@ impl Table {
                                     Button::new(key(format!("subitems-{item_id}")))
                                         .small()
                                         .ghost()
-                                        .map(|button| {
-                                            if text_icons {
-                                                button.child(Label::new(if expanded {
-                                                    "v"
-                                                } else {
-                                                    ">"
-                                                }))
-                                            } else {
-                                                button.icon(if expanded {
-                                                    IconName::ChevronDown
-                                                } else {
-                                                    IconName::ChevronRight
-                                                })
-                                            }
+                                        .icon(if expanded {
+                                            IconName::ChevronDown
+                                        } else {
+                                            IconName::ChevronRight
                                         })
                                         .when(subitem_count > 0, |button| {
                                             button
@@ -2099,6 +2079,7 @@ impl Table {
             .presentation(self.presentation)
             .viewport_width(width)
             .horizontal_offset(horizontal_offset)
+            .item_selected(checked)
             .name_indent(if subitem { 2. } else { 0. })
             .when(!name_only, |row| {
                 self.column_cells(row.leading(leading), tracks, item_id, &title, editing, cx)

@@ -191,15 +191,18 @@ impl EventEmitter<ItemScreenEvent> for ItemScreen {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ShareTarget {
+    Board,
+    CurrentView,
     Item,
     Chat,
     Search,
     RelatedItems,
 }
 
-/// Items, workspace conversations and searches use the same link dialog.
+/// Shared read-only link, clipboard feedback and manual copy fallback.
 pub(crate) struct ShareLink {
     target: ShareTarget,
+    open_board: Option<Rc<dyn Fn(&mut gpui_kit::App)>>,
     session: Session,
     title: String,
     address: String,
@@ -212,6 +215,30 @@ pub(crate) struct ShareLink {
 }
 
 impl ShareLink {
+    pub(crate) fn board(
+        session: Session,
+        label: String,
+        address: String,
+        current_view: bool,
+        open: Option<Rc<dyn Fn(&mut gpui_kit::App)>>,
+        window: &mut Window,
+        cx: &mut gpui_kit::App,
+    ) -> Entity<Self> {
+        let target = if current_view { ShareTarget::CurrentView } else { ShareTarget::Board };
+        cx.new(|cx| {
+            let mut link = Self::new(session, label, address, target, window, cx);
+            link.open_board = open;
+            link
+        })
+    }
+
+    pub(crate) fn select_address(&self, window: &mut Window, cx: &mut gpui_kit::App) {
+        self.input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+    }
+
     pub(crate) fn related_items(session: Session, address: String, window: &mut Window, cx: &mut gpui_kit::App) -> Entity<Self> {
         cx.new(|cx| Self::new(session, String::new(), address, ShareTarget::RelatedItems, window, cx))
     }
@@ -266,6 +293,7 @@ impl ShareLink {
             title,
             address,
             target,
+            open_board: None,
             input,
             copied: false,
             copying: false,
@@ -293,10 +321,7 @@ impl ShareLink {
                 view.copied = written;
                 view.copy_failed = !written;
                 if !written {
-                    view.input.update(cx, |input, cx| {
-                        input.focus(window, cx);
-                        input.select_all(window, cx);
-                    });
+                    view.select_address(window, cx);
                 }
                 cx.notify();
             });
@@ -307,7 +332,10 @@ impl ShareLink {
 
 impl Render for ShareLink {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let board = matches!(self.target, ShareTarget::Board | ShareTarget::CurrentView);
         let (label, input_id, copy_id, open_id) = match self.target {
+            ShareTarget::Board => ("Board", "board-share-url", "copy-link", "new-window"),
+            ShareTarget::CurrentView => (self.title.as_str(), "current-view-url", "copy-current-view", "open-current-view"),
             ShareTarget::Item => ("Item", "item-share-url", "item-share-copy", "item-share-open"),
             ShareTarget::Chat => ("Workspace chat", "chat-share-url", "chat-copy", "chat-share-open"),
             ShareTarget::Search => ("Search", "search-share-url", "search-share-copy", "search-share-open"),
@@ -327,13 +355,13 @@ impl Render for ShareLink {
             .flex_col()
             .gap_3()
             .line_height(gpui_kit::relative(1.5))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(self.title.clone()))
+            .when(!board, |body| body.child(div().font_weight(FontWeight::SEMIBOLD).child(self.title.clone()))
             .child(if self.target == ShareTarget::Chat {
                 "This conversation is shared with people who can access this workspace in Boardcraft. The link does not grant access."
             } else {
                 "Recipients need access to this resource in Boardcraft to open the link."
-            })
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+            }))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(label.to_owned()))
             .child(
                 div().w_full().on_mouse_up(gpui_kit::MouseButton::Left, cx.listener(|view, _, window, cx| {
                     view.input.update(cx, |input, cx| input.select_all(window, cx));
@@ -355,12 +383,14 @@ impl Render for ShareLink {
                             .accessibility_label(format!("Copy {} link", label.to_lowercase()))
                             .on_click(cx.listener(|view, _, window, cx| view.copy(window, cx))),
                     )
-                    .child(
+                    .when(!board || self.open_board.is_some(), |row| row.child(
                         Button::new(open_id)
                             .ghost()
-                            .label("Open in new tab")
+                            .label(if board && !cfg!(target_arch = "wasm32") { "Open in new window" } else { "Open in new tab" })
                             .on_click(cx.listener(|view, _, window, cx| {
-                                if view.target != ShareTarget::Item && view.session.has_external_url_launcher() {
+                                if let Some(open) = &view.open_board {
+                                    open(cx);
+                                } else if view.target != ShareTarget::Item && view.session.has_external_url_launcher() {
                                     let launch = view.session.launch_external_url(view.address.clone());
                                     window.close_dialog(cx);
                                     cx.spawn(async move |_, _| { let _ = launch.await; }).detach();
@@ -368,18 +398,18 @@ impl Render for ShareLink {
                                     view.session.open_external_url(&view.address, crate::session::ExternalUrlTarget::NewWindow, cx);
                                 }
                             })),
-                    ),
+                    )),
             )
             .children(self.copied.then(|| {
                 div()
-                    .id("item-share-status")
+                    .id(if board { format!("{copy_id}-status") } else { "item-share-status".into() })
                     .test_support()
                     .role(Role::Status)
                     .aria_label("Link copied.")
                     .child("Link copied.")
             }))
             .children(self.copy_failed.then(|| {
-                div().id("item-share-error").test_support().role(Role::Alert)
+                div().id(if board { format!("{copy_id}-error") } else { "item-share-error".into() }).test_support().role(Role::Alert)
                     .text_size(px(13.)).text_color(cx.theme().danger)
                     .child("The link could not be copied automatically. Select the address above and copy it manually.")
             }))
@@ -2084,7 +2114,7 @@ impl ItemScreen {
             .child(
                 Button::new("item-pane-options")
                     .ghost()
-                    .label("⋯")
+                    .icon(gpui_kit::assets::IconName::Ellipsis)
                     .accessibility_label("Item options")
                     .dropdown_menu(move |menu, _, _| {
                         let reload = weak.clone();
@@ -2570,7 +2600,7 @@ impl ItemScreen {
                     .child(
                         Button::new(SharedString::from(format!("mobile-item-file-options-{id}")))
                             .ghost()
-                            .label("⋯")
+                            .icon(gpui_kit::assets::IconName::Ellipsis)
                             .accessibility_label(format!("Options for {}", file.name))
                             .w(px(44.))
                             .h(px(44.))
@@ -3326,7 +3356,7 @@ impl ItemScreen {
                     .child(
                         Button::new("mobile-rich-options")
                             .ghost()
-                            .label("⋯")
+                            .icon(gpui_kit::assets::IconName::Ellipsis)
                             .accessibility_label("Item options")
                             .on_click(
                                 cx.listener(|screen, _, window, cx| {
@@ -3632,7 +3662,7 @@ impl Render for ItemScreen {
                             .size(px(48.))
                             .text_size(px(24.))
                             .text_color(cx.theme().foreground)
-                            .child("⋯")
+                            .child(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Ellipsis))
                             .on_click(
                                 cx.listener(|screen, _, window, cx| {
                                     screen.open_options(window, cx)

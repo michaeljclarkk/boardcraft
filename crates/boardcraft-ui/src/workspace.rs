@@ -401,7 +401,7 @@ pub enum WorkspaceEvent {
     ChatsOpened(Option<Uuid>),
     LogOut,
     SessionRejected,
-    OpenWindow(String),
+    OpenWindow(BoardDestination),
 }
 
 enum Page {
@@ -566,6 +566,7 @@ impl Workspace {
                 view.navigate((*board).map(BoardDestination::board), w, cx)
             }
             NavigationEvent::NewBoard(workspace) => view.open_new_board(*workspace, w, cx),
+            NavigationEvent::ImportData(workspace) => view.open_new_board_for_import(*workspace, w, cx),
             NavigationEvent::Refresh => view.refresh(w, cx),
             NavigationEvent::Manage(workspace) => view.manage_workspace(*workspace, w, cx),
             NavigationEvent::BrowseWorkspaces => view.browse_workspaces(w, cx),
@@ -848,7 +849,24 @@ impl Workspace {
         }
         view.navigate(destination, window, cx);
         view.sync_inbox(None,window,cx);
+        // The account badge and mobile Home are visible before Settings is opened.
+        let services = view.services.clone();
+        cx.spawn(async move |workspace, cx| {
+            if let Ok(profile) = services.personal_profile().await {
+                _ = workspace.update(cx, |view, cx| {
+                    if view.settings_generation == 0 && view.settings.profile.is_none() {
+                        view.settings.accept_profile(profile);
+                        cx.notify();
+                    }
+                });
+            }
+        }).detach();
         view
+    }
+
+    fn account_picture(&self, size: f32) -> Option<gpui_kit::Div> {
+        let url = self.settings.profile.as_ref()?.avatar_data_url.as_deref()?;
+        Some(directory::avatar(Some(url), size))
     }
 
     pub fn destination(&self) -> Option<BoardDestination> {
@@ -3091,7 +3109,7 @@ impl Workspace {
             dialog
                 .title("Not configured")
                 .child(Label::new(
-                    "The reference app is a private development build. This source destination is not configured, so no external page will be opened.",
+                    "This Boardcraft build has no source link configured.",
                 ))
                 .child(
                     Button::new("settings-unavailable-ok")
@@ -3213,6 +3231,11 @@ impl Workspace {
     }
 
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.share {
+            self.share = false;
+            window.close_dialog(cx);
+            return true;
+        }
         if let Some(keys) = self.api_keys.clone() {
             keys.update(cx, |keys, cx| keys.back(cx));
             return true;
@@ -3359,11 +3382,6 @@ impl Workspace {
         if self.return_to_my_work && matches!(self.page, Page::Board | Page::Loading | Page::Failed)
         {
             self.open_my_work(window, cx);
-            return true;
-        }
-        if self.share {
-            self.share = false;
-            cx.notify();
             return true;
         }
         if matches!(self.page, Page::Board | Page::Loading | Page::Failed)
@@ -4238,6 +4256,50 @@ impl Workspace {
         }
     }
 
+    fn share_board(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(destination) = self.destination else { return };
+        let board = destination.board_id;
+        let name = self.boards.iter().find(|b| b.id == board)
+            .map_or_else(|| "Board".to_owned(), |b| b.name.clone());
+        let mut links = vec![("Board".to_owned(), self.services.board_link(board))];
+        if let Some(view) = destination.view_id {
+            let label = self.table.as_ref().map(|t| t.read(cx).view_label())
+                .filter(|label| !label.is_empty()).unwrap_or("Current view");
+            links.push((label.to_owned(), self.session.view_link(board, Some(view))));
+        }
+        let windows = self.services.has_secondary_windows();
+        let fields = links.into_iter().enumerate().map(|(index, (label, url))| {
+            let owner = cx.weak_entity();
+            let target = if index == 0 { BoardDestination::board(board) } else { destination };
+            let open: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                let _ = owner.update(cx, |_, cx| cx.emit(WorkspaceEvent::OpenWindow(target)));
+            });
+            crate::item::ShareLink::board(
+                self.session.clone(), label, url, index != 0, windows.then_some(open), w, cx,
+            )
+        }).collect::<Vec<_>>();
+        let first = fields[0].clone();
+        let owner = cx.weak_entity();
+        self.share = true;
+        w.open_dialog(cx, move |dialog, window, cx| {
+            let close = owner.clone();
+            let width = (window.viewport_size().width - px(24.)).clamp(px(0.), px(620.));
+            dialog.title("Share board").centered().w(width)
+                .on_close(move |_, _, cx| {
+                    let _ = close.update(cx, |s, cx| {
+                        s.share = false;
+                        cx.notify();
+                    });
+                })
+                .child(div().flex().flex_col().gap_3().min_w_0()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                    .child(div().text_color(cx.theme().muted_foreground)
+                        .child("Recipients need existing access to this board."))
+                    .children(fields.iter().cloned()))
+        });
+        first.update(cx, |link, cx| link.select_address(w, cx));
+    }
+
     /// The reference mobile app's board bar: back, title, overflow. Search moves to the dock.
     fn mobile_board_bar(&self, title: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.weak_entity();
@@ -4297,7 +4359,7 @@ impl Workspace {
                     )
                     .child(
                         Button::new("mobile-board-more")
-                            .label("⋯")
+                            .icon(gpui_kit::assets::IconName::Ellipsis)
                             .large()
                             .ghost()
                             .p_0()
@@ -4318,11 +4380,8 @@ impl Workspace {
                                         },
                                     ))
                                 })
-                                .item(PopupMenuItem::new("Share").on_click(move |_, _, cx| {
-                                    let _ = share.update(cx, |v, cx| {
-                                        v.share = true;
-                                        cx.notify();
-                                    });
+                                .item(PopupMenuItem::new("Share").on_click(move |_, w, cx| {
+                                    let _ = share.update(cx, |v, cx| v.share_board(w, cx));
                                 }))
                                 .item(
                                     PopupMenuItem::new("Reload board").on_click(move |_, w, cx| {
@@ -4418,7 +4477,10 @@ impl Render for Workspace {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .h_full();
+            .h_full()
+            .when(touch && matches!(self.page, Page::Loading | Page::Failed), |page| {
+                page.pt(safe_top).pb(self.safe_bottom.max(px(16.)))
+            });
         let mut body = div().flex().flex_col().gap_3().min_w_0();
         let mut body_owns_scroll = false;
         let palette = self
@@ -4467,10 +4529,7 @@ impl Render for Workspace {
                     if !name_only {
                         header = header.title_action(self.board_actions_menu(cx)).actions(
                             self.button("share", "Share", cx).on_click(cx.listener(
-                                |v, _, _, cx| {
-                                    v.share = !v.share;
-                                    cx.notify();
-                                },
+                                |v, _, w, cx| v.share_board(w, cx),
                             )),
                         );
                     }
@@ -4540,6 +4599,7 @@ impl Render for Workspace {
                         }),
                         self.session.local_clock().map(|(hour, _, _)| hour),
                     )
+                    .picture(self.account_picture(44.))
                     .loading(self.home_loading && (self.home.is_none() || self.home_progress))
                     .top_inset(safe_top)
                     .message(self.home_message.clone())
@@ -4781,7 +4841,18 @@ impl Render for Workspace {
                         _ = weak.update(cx, |v, cx| v.activity_action(action, w, cx));
                     }, cx));
             }
-            Page::Loading => body = body.child(Label::new("Loading…")),
+            Page::Loading => {
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .py_6()
+                        .child(gpui_kit::component::spinner::Spinner::new())
+                        .child(Label::new("Loading…")),
+                );
+            }
             Page::Failed => {
                 body = body.child(Label::new(self.message.clone())).child(
                     self.button("workspace-retry", "Retry", cx)
@@ -4821,33 +4892,6 @@ impl Render for Workspace {
                     .bg(palette.background);
             }
             content = content.child(scroll.child(body));
-        }
-        if self.share {
-            if let Some(destination) = self.destination {
-                let board = destination.board_id;
-                let address = self.services.board_link(board);
-                content = content.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(Label::new(address.clone()))
-                        .child(Label::new("Recipients need existing access to this board."))
-                        .child(self.button("copy-link", "Copy link", cx).on_click(
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(address.clone()))
-                            },
-                        ))
-                        .children(self.services.has_secondary_windows().then(|| {
-                            self.button("new-window", "Open in new window", cx)
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    cx.emit(WorkspaceEvent::OpenWindow(
-                                        v.services.board_link(board),
-                                    ))
-                                }))
-                        })),
-                );
-            }
         }
         if !self.message.is_empty()
             && !matches!(

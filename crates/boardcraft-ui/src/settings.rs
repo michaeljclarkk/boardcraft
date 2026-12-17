@@ -2479,7 +2479,7 @@ fn support_card(p: Palette, run: Option<SettingsEventFn>) -> impl IntoElement {
                 .text_size(px(14.))
                 .text_color(p.secondary)
                 .child(
-                    "The reference app is a private development build. Public support, rating, tutorial and policy destinations are not configured.",
+                    "This is a private development build of Boardcraft. Public links for support, ratings, tutorials and policies are unavailable.",
                 ),
         )
 }

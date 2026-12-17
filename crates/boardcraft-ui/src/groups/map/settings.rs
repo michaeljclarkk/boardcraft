@@ -1942,7 +1942,19 @@ impl MapSettings {
             .filter(|v| v.count > 0)
             .map_or_else(String::new, |v| format!(" {}", v.count))
     }
-    fn quick_button(&self, id: String, label: SharedString, count: String, cx: &App) -> Button {
+    fn filter_badge(&self, id: &str) -> Option<AnyElement> {
+        self.editors.principals.iter().find(|p| p.id == id)
+            .map(|p| crate::groups::text_cell::person_badge(id, Some(p)))
+    }
+
+    fn quick_button(
+        &self,
+        id: String,
+        label: SharedString,
+        count: String,
+        badge: Option<AnyElement>,
+        cx: &App,
+    ) -> Button {
         self.button(id, cx)
             .accessibility_label(format!("{label}{count}"))
             .h_auto()
@@ -1958,6 +1970,7 @@ impl MapSettings {
                     .flex()
                     .items_center()
                     .gap(rems(0.3125))
+                    .children(badge)
                     .child(div().min_w_0().truncate().text_xs().child(label))
                     .child(
                         div()
@@ -2079,6 +2092,7 @@ impl MapSettings {
                         self.actor_id(cx).map_or_else(String::new, |actor| {
                             self.count_label(&id, &actor.to_string())
                         }),
+                        self.actor_id(cx).and_then(|actor| self.filter_badge(&actor.to_string())),
                         cx,
                     )
                     .selected(dynamic)
@@ -2185,6 +2199,11 @@ impl MapSettings {
                         format!("map-quick-{id}-{value}"),
                         label,
                         self.count_label(&id, &value),
+                        if normalized == ColumnKind::People {
+                            self.filter_badge(&value)
+                        } else {
+                            None
+                        },
                         cx,
                     )
                     .selected(selected)
@@ -2206,6 +2225,7 @@ impl MapSettings {
                             format!("map-quick-{id}-{}", choice.value),
                             choice.title,
                             String::new(),
+                            None,
                             cx,
                         )
                         .selected(selected)
@@ -2260,6 +2280,7 @@ impl MapSettings {
                     }
                     .into(),
                     self.count_label(&id, ""),
+                    None,
                     cx,
                 )
                 .selected(selected)
@@ -2500,6 +2521,7 @@ impl MapSettings {
                             .items_center()
                             .gap(rems(0.4375))
                             .text_xs()
+                            .when(current, |row| row.children(self.filter_badge(&value)))
                             .when_some(color, |label, color| {
                                 label.child(
                                     div().size(rems(0.625)).flex_none().rounded_full().bg(color),

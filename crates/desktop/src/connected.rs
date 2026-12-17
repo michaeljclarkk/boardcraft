@@ -652,22 +652,13 @@ impl Connected {
                     WorkspaceEvent::MyWorkOpened
                     | WorkspaceEvent::ChatsOpened(_)
                     | WorkspaceEvent::WorkspaceOpened(_) => view.destination = None,
-                    WorkspaceEvent::OpenWindow(address) => {
-                        if let Some(id) = address
-                            .rsplit('/')
-                            .next()
-                            .and_then(|s| Uuid::parse_str(s).ok())
-                        {
-                            let address = view.address;
-                            open_with_client(
-                                address,
-                                id,
-                                view.client.clone(),
-                                view.stored_session.clone(),
-                                cx,
-                            );
-                        }
-                    }
+                    WorkspaceEvent::OpenWindow(destination) => open_with_client(
+                        view.address,
+                        *destination,
+                        view.client.clone(),
+                        view.stored_session.clone(),
+                        cx,
+                    ),
                 }
             }));
         self.events
@@ -836,7 +827,7 @@ impl Connected {
 }
 fn open_with_client(
     address: ServerAddress,
-    board: Uuid,
+    destination: BoardDestination,
     client: Option<EditClient>,
     marker: Option<String>,
     cx: &mut App,
@@ -844,7 +835,7 @@ fn open_with_client(
     gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
         w.set_window_title("Boardcraft");
         cx.new(|cx| {
-            let mut view = Connected::new(address, Some(BoardDestination::board(board)), w, cx);
+            let mut view = Connected::new(address, Some(destination), w, cx);
             if let Some(client) = client {
                 view.stored_session = marker;
                 view.resolve(client, w, cx);

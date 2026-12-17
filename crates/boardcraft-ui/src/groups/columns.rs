@@ -11575,7 +11575,7 @@ pub(super) mod tests {
     ) {
         for (width, presentation, left_inset) in [
             (360., UiPresentation::Mobile, 16.),
-            (673., UiPresentation::Desktop, 24.),
+            (673., UiPresentation::Desktop, 40.),
         ] {
             let (window, table) = visit(cx);
             cx.simulate_window_resize(
@@ -11751,7 +11751,8 @@ pub(super) mod tests {
             let selection = w.find("check-group-g-b").bounds();
             assert_eq!(table.read(cx).board_viewport, Some(viewport.size.width));
             assert!(viewport.left() >= gpui_kit::px(72.));
-            assert_eq!(name.left(), viewport.left() + gpui_kit::px(68.));
+            // Desktop gutter (40), group rail (6) and compact selection lane (38).
+            assert_eq!(name.left(), viewport.left() + gpui_kit::px(84.));
             assert!((name.size.width - gpui_kit::px(360.)).abs() <= gpui_kit::px(1.));
             assert!(name.right() < viewport.right());
             // Exercise the normal retained frame path. Kit's scroll helper

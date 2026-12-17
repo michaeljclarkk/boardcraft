@@ -522,20 +522,10 @@ impl RenderOnce for BoardViewRow {
                     .w(px(1.))
                     .bg(p.secondary),
             );
-        let chevron = if cfg!(target_os = "android") {
-            div()
-                .flex_shrink_0()
-                .text_size(px(14.))
-                .text_color(p.secondary)
-                .child("v")
-                .into_any_element()
-        } else {
-            div()
-                .flex_shrink_0()
-                .text_color(p.secondary)
-                .child(gpui_kit::component::Icon::new(IconName::ChevronDown).small())
-                .into_any_element()
-        };
+        let chevron = div()
+            .flex_shrink_0()
+            .text_color(p.secondary)
+            .child(gpui_kit::component::Icon::new(IconName::ChevronDown).small());
         let mut picker = div()
             .id("mobile-views-open")
             .test_support()
@@ -585,7 +575,8 @@ impl RenderOnce for BoardViewRow {
                 .rounded(px(12.))
                 .bg(p.selected)
                 .cursor_pointer()
-                .child(div().text_size(px(24.)).text_color(p.foreground).child("+"));
+                .text_color(p.foreground)
+                .child(gpui_kit::component::Icon::new(IconName::Plus).size(px(20.)));
             if let Some(on_add) = self.on_add {
                 add = add.on_click(move |_, window, cx| on_add(window, cx));
             }
@@ -750,6 +741,7 @@ pub struct BoardRow {
     name_width: Option<f32>,
     /// Subitem rows indent their frozen name lane without moving the columns.
     name_indent: f32,
+    item_selected: Option<bool>,
 }
 
 enum BoardCell {
@@ -782,10 +774,15 @@ impl BoardRow {
             column_extent: None,
             name_width: None,
             name_indent: 0.,
+            item_selected: None,
         }
     }
     pub(crate) fn name_indent(mut self, indent: f32) -> Self {
         self.name_indent = indent.max(0.);
+        self
+    }
+    pub(crate) fn item_selected(mut self, selected: bool) -> Self {
+        self.item_selected = Some(selected);
         self
     }
     pub(crate) fn name_width(mut self, width: f32) -> Self {
@@ -894,6 +891,13 @@ fn compact_name_track(viewport: f32, name_width: Option<f32>) -> f32 {
     (viewport - 4.).clamp(10., name_width.unwrap_or(22.5).max(10.))
 }
 
+fn desktop_name_track(viewport: f32, name_width: Option<f32>) -> f32 {
+    // Leave room for a data column even when a sidebar or panel opens.
+    name_width
+        .unwrap_or(22.5)
+        .min((viewport - 3.5 - 10.).max(10.))
+}
+
 /// Track positions and clipping use the same fixed lanes as the rendered row.
 pub(crate) fn board_column_viewport(
     width: gpui_kit::Pixels,
@@ -903,18 +907,21 @@ pub(crate) fn board_column_viewport(
     window: &Window,
 ) -> (f32, std::ops::Range<f32>, f32) {
     let viewport = board_row_viewport(width, presentation, window);
+    // Right padding follows the last column. During a pan the viewport can
+    // show cells all the way to the window edge, past that padding.
+    let right = offset + viewport + board_content_insets(presentation).1 - 0.375;
     if compact_board_rows(presentation, window) {
         let name = compact_name_track(viewport, name_width);
         let fixed = 2.375 + name;
         let frozen = 2.375 + (name - offset).clamp(10., name);
         (
             fixed,
-            offset + frozen - fixed..offset + viewport - fixed,
+            offset + frozen - fixed..right - fixed,
             8.75,
         )
     } else {
-        let fixed = 3.5 + name_width.unwrap_or(22.5);
-        (fixed, offset..offset + viewport - fixed, 10.)
+        let fixed = 3.5 + desktop_name_track(viewport, name_width);
+        (fixed, offset..right - fixed, 10.)
     }
 }
 
@@ -926,6 +933,15 @@ impl RenderOnce for BoardRow {
             window,
         );
         let offset = self.horizontal_offset.max(0.);
+        // The opaque frozen lane must reflect the same state as the row
+        // behind it, including when the pointer is over a scrolling cell.
+        let item_surface = |lane: gpui_kit::Div| match self.item_selected {
+            Some(true) => lane.bg(cx.theme().list_active),
+            Some(false) if !self.touch => {
+                lane.group_hover("board-item", |s| s.bg(cx.theme().list_hover))
+            }
+            _ => lane,
+        };
         let viewport_right = offset + viewport;
         if compact_board_rows(self.presentation, window) {
             // Mobile bridge geometry belongs to this shared row. The name lane
@@ -1002,6 +1018,7 @@ impl RenderOnce for BoardRow {
                 .w(rems(rail + frozen))
                 .pl(rems(self.name_indent))
                 .bg(cx.theme().background)
+                .map(item_surface)
                 .block_mouse_except_scroll()
                 .when(!self.summary, |name| {
                     name.border_r_1().border_color(cx.theme().border)
@@ -1021,20 +1038,19 @@ impl RenderOnce for BoardRow {
             }
             return row.child(name);
         }
+        let name_width = desktop_name_track(viewport, self.name_width);
         let name = div()
             .min_w_0()
             .px_2()
             .flex()
             .items_center()
-            .w(rems(
-                (self.name_width.unwrap_or(22.5) - self.name_indent).max(0.),
-            ))
+            .w(rems((name_width - self.name_indent).max(0.)))
             .flex_shrink_0()
             .when(!self.summary, |name| {
                 name.border_l_1().border_color(cx.theme().border)
             })
             .child(self.name);
-        let fixed_width = 3.5 + self.name_width.unwrap_or(22.5);
+        let fixed_width = 3.5 + name_width;
         let extent = self.column_extent.unwrap_or_else(|| {
             self.cells.iter().map(|cell| cell.width(10.)).sum::<f32>()
                 + if self.trailing.is_some() { 4.25 } else { 0. }
@@ -1049,6 +1065,7 @@ impl RenderOnce for BoardRow {
             .min_h(if self.touch { rems(2.75) } else { rems(2.25) })
             .when(!self.summary, |row| {
                 row.bg(cx.theme().group_box)
+                    .map(item_surface)
                     .border_b_1()
                     .border_color(cx.theme().border)
             });
@@ -1065,7 +1082,7 @@ impl RenderOnce for BoardRow {
             let left = left.map_or(cell_left, |left| fixed_width + left);
             cell_left += cell_width;
             if self.column_extent.is_none()
-                && (cell_left <= offset + fixed_width || left >= viewport_right)
+                && (left + cell_width <= offset + fixed_width || left >= viewport_right)
             {
                 continue;
             }
@@ -1113,7 +1130,11 @@ impl RenderOnce for BoardRow {
                 } else {
                     cx.theme().group_box
                 })
+                .map(item_surface)
                 .block_mouse_except_scroll()
+                .when(offset > 0. && !self.summary, |lane| {
+                    lane.border_r_1().border_color(cx.theme().border)
+                })
                 .child(
                     div()
                         .w(rems(3.5))
@@ -1415,6 +1436,17 @@ mod tests {
                 Some(15.),
                 w,
             );
+            for offset in [0., 2.75, 74.5] {
+                let (lane, visible, _) = super::board_column_viewport(
+                    w.rem_size() * 34.,
+                    crate::UiPresentation::Desktop,
+                    offset,
+                    Some(50.),
+                    w,
+                );
+                assert_eq!(lane, 20.);
+                assert_eq!(visible, offset..offset + 11.125);
+            }
             assert!(
                 (w.find("header-status").bounds().left() - w.rem_size() * fixed).abs() <= px(1.)
             );

@@ -609,7 +609,7 @@ impl ViewScreen {
                     .flex_col()
                     .gap_4()
                     .child(div().font_semibold().child(resource.clone()))
-                    .child("Recipients need access to this resource in the reference app to open the link.")
+                    .child("Only people with access to this form in Boardcraft can open the link.")
                     .child(
                         div().child("Form").child(
                             Input::new(&input)

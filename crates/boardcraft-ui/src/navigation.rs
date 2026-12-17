@@ -49,6 +49,7 @@ pub(crate) enum NavigationEvent {
     Workspace(WorkspaceAction),
     Open(Option<Uuid>),
     NewBoard(Uuid),
+    ImportData(Uuid),
     Refresh,
     Manage(Uuid),
     BrowseWorkspaces,
@@ -1008,12 +1009,16 @@ impl Navigation {
                                     cx.emit(NavigationEvent::Workspace(WorkspaceAction::Create));
                                 });
                             },
-                            move |workspace, _, cx| {
+                            move |workspace, import, _, cx| {
                                 let _ = nav.update(cx, |nav, cx| {
                                     if nav.can_create_board
                                         && nav.current_workspace() == Some(workspace)
                                     {
-                                        cx.emit(NavigationEvent::NewBoard(workspace));
+                                        cx.emit(if import {
+                                            NavigationEvent::ImportData(workspace)
+                                        } else {
+                                            NavigationEvent::NewBoard(workspace)
+                                        });
                                     }
                                 });
                             },
@@ -1086,7 +1091,7 @@ pub(crate) fn add_content_menu(
     disabled: bool,
     touch: bool,
     open_workspace: impl Fn(&mut Window, &mut App) + 'static,
-    open_new_board: impl Fn(Uuid, &mut Window, &mut App) + 'static,
+    open_new_board: impl Fn(Uuid, bool, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let open_new_board = std::rc::Rc::new(open_new_board);
     let open_workspace = std::rc::Rc::new(open_workspace);
@@ -1097,18 +1102,19 @@ pub(crate) fn add_content_menu(
         .accessibility_label("Add to workspace")
         .disabled(disabled)
         .dropdown_menu(move |menu, _, _| {
-            let open_new_board = open_new_board.clone();
-            menu.item(
-                PopupMenuItem::new("New board")
+            let board_action = |label: &'static str, import: bool| {
+                let open_new_board = open_new_board.clone();
+                PopupMenuItem::new(label)
                     .disabled(workspace.is_none())
                     .on_click(move |_, w, cx| {
                         if let Some(workspace) = workspace {
                             let open_new_board = open_new_board.clone();
-                            w.defer(cx, move |w, cx| open_new_board(workspace, w, cx));
+                            w.defer(cx, move |w, cx| open_new_board(workspace, import, w, cx));
                         }
-                    }),
-            )
-            .item(PopupMenuItem::new("Import data").disabled(true))
+                    })
+            };
+            menu.item(board_action("New board", false))
+            .item(board_action("Import data", true))
             .item(PopupMenuItem::new("New workspace").on_click({
                 let open = open_workspace.clone();
                 move |_, w, cx| {

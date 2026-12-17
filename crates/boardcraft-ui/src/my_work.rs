@@ -662,7 +662,7 @@ impl MyWork {
                     Err(error) => {
                         if let Some(draft) = &mut this.draft {
                             draft.error = Some(match error {
-                                EditError::Transport | EditError::HostFault => "The reference app couldn't confirm creation. Retry the unchanged draft or check the board first.",
+                                EditError::Transport | EditError::HostFault => "Boardcraft couldn't confirm whether the item was created. Retry the unchanged draft or check the board first.",
                                 _ => reason(&error),
                             }.into());
                         }
@@ -721,7 +721,7 @@ async fn request_page(
                 .next_offset
                 .is_none_or(|next| next > offset && !bucket.items.is_empty())
     }) {
-        return Err("The reference app returned an incomplete page. Try refreshing.".into());
+        return Err("Boardcraft returned an incomplete page. Try refreshing.".into());
     }
     Ok(data)
 }

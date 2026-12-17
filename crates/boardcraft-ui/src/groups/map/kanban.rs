@@ -974,11 +974,7 @@ fn kanban_card_content(
                         .border_1()
                         .border_color(cx.theme().border)
                         .bg(crate::theme::view_person_tint(id))
-                        .text_color(if id.starts_with("monday:") {
-                            crate::theme::view_lane_foreground()
-                        } else {
-                            cx.theme().background
-                        })
+                        .text_color(crate::theme::view_lane_foreground())
                         .text_xs()
                         .font_bold()
                         .when_some(avatars.get(id), |avatar, image| {

@@ -60,6 +60,7 @@ gpui_kit::assets::icon_assets!(
         ChevronLeft,
         ChevronRight,
         ChevronDown,
+        GripVertical,
         ChevronsUpDown,
         ArrowUp,
         ArrowDown,
