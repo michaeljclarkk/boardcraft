@@ -347,6 +347,12 @@ pub(super) fn present_posts(
     can_write: bool,
 ) -> Result<Vec<ConversationPost>, ApiError> {
     let authors: Vec<_> = posts.iter().map(|post| post.author_id).collect();
+    let historical: Vec<_> = posts.iter().filter(|post|post.historical).map(|post|post.id).collect();
+    let source_names = if historical.is_empty() {
+        Vec::new()
+    } else {
+        tx.query("SELECT update_id,author_name FROM account_import_posts WHERE update_id=ANY($1) AND author_name<>''", &[&historical]).map_err(|_|503u16)?
+    };
     let names = tx
         .query(
             "SELECT id,username FROM accounts WHERE id=ANY($1)",
@@ -363,6 +369,8 @@ pub(super) fn present_posts(
             author_id: post.author_id,
             author_name: if post.sent_via_email {
                 "Sent via email".into()
+            } else if let Some(row)=source_names.iter().find(|row|row.get::<_, uuid::Uuid>(0)==post.id){
+                row.get(1)
             } else {
                 names
                     .iter()

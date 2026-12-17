@@ -212,6 +212,12 @@ pub trait BoardTransport: AutomationTransport {
         String::new()
     }
 
+    fn monday_account_progress(&self, _: bool) -> ItemImportFuture<String> {
+        Box::pin(async { Err(EditError::Transport.into()) })
+    }
+    fn import_monday_account(&self, _: String, _: String, _: bool) -> ItemImportFuture<String> {
+        Box::pin(async { Err(EditError::Transport.into()) })
+    }
     fn upload_item_import(
         &self,
         _: Uuid,
@@ -221,7 +227,16 @@ pub trait BoardTransport: AutomationTransport {
     ) -> ItemImportFuture<ItemImportRecord> {
         Box::pin(async { Err(EditError::Transport.into()) })
     }
-    fn read_item_import(&self, _: Uuid, _: Uuid, _: u32) -> ItemImportFuture<ItemImportRecord> {
+    fn read_item_import(&self, board: Uuid, id: Uuid, header_row: u32) -> ItemImportFuture<ItemImportRecord> {
+        self.read_item_import_sheet(board, id, header_row, None)
+    }
+    fn read_item_import_sheet(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: u32,
+        _: Option<String>,
+    ) -> ItemImportFuture<ItemImportRecord> {
         Box::pin(async { Err(EditError::Transport.into()) })
     }
     fn recent_item_imports(&self, _: Uuid) -> ItemImportFuture<Vec<ItemImportRecord>> {
@@ -489,6 +504,9 @@ pub trait BoardTransport: AutomationTransport {
     }
     fn read_file(&self, _: Uuid, _: Uuid, _: Uuid, _: Uuid) -> BoardFuture<Vec<u8>> {
         Box::pin(async { Err(EditError::Transport) })
+    }
+    fn export_board_file(&self, _: Uuid, _: bool) -> SelectionExportFuture {
+        Box::pin(async { Err("The board could not be exported. Reload and retry.".into()) })
     }
     fn export_selection(&self, _: Uuid, _: Vec<Uuid>) -> SelectionExportFuture {
         Box::pin(async {
@@ -925,6 +943,17 @@ impl Session {
     pub fn save_status_defaults(&self, input: SaveStatusDefaults) -> BoardFuture<StatusDefaults> {
         self.transport.save_status_defaults(input)
     }
+    pub fn monday_account_progress(&self, cancel: bool) -> ItemImportFuture<String> {
+        self.transport.monday_account_progress(cancel)
+    }
+    pub fn import_monday_account(
+        &self,
+        file_name: String,
+        subdomain: String,
+        skip_existing: bool,
+    ) -> ItemImportFuture<String> {
+        self.transport.import_monday_account(file_name, subdomain, skip_existing)
+    }
     pub fn upload_item_import(
         &self,
         board: Uuid,
@@ -941,6 +970,15 @@ impl Session {
         header_row: u32,
     ) -> ItemImportFuture<ItemImportRecord> {
         self.transport.read_item_import(board, id, header_row)
+    }
+    pub fn read_item_import_sheet(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        header_row: u32,
+        sheet: Option<String>,
+    ) -> ItemImportFuture<ItemImportRecord> {
+        self.transport.read_item_import_sheet(board, id, header_row, sheet)
     }
     pub fn recent_item_imports(&self, board: Uuid) -> ItemImportFuture<Vec<ItemImportRecord>> {
         self.transport.recent_item_imports(board)
@@ -1250,6 +1288,10 @@ impl Session {
             None => Box::pin(async { Err("Opening files is unavailable on this device.".into()) }),
         }
     }
+    pub fn export_board_file(&self, board: Uuid, excel: bool) -> SelectionExportFuture {
+        self.transport.export_board_file(board, excel)
+    }
+
     pub(crate) fn export_selection(&self, board: Uuid, ids: Vec<Uuid>) -> SelectionExportFuture {
         self.transport.export_selection(board, ids)
     }

@@ -605,7 +605,21 @@ pub fn export_selection(
     selected: &[Uuid],
     person_names: &HashMap<String, String>,
 ) -> Result<Vec<u8>> {
-    if !(1..=LIMIT).contains(&selected.len())
+    export_rows(tx, board, selected, person_names, None)
+}
+
+pub fn export_board_file(
+    tx: &mut Transaction<'_>, board: BoardId,
+    person_names: &HashMap<String, String>, excel: bool,
+) -> Result<Vec<u8>> {
+    export_rows(tx, board, &[], person_names, Some(excel))
+}
+
+fn export_rows(
+    tx: &mut Transaction<'_>, board: BoardId, selected: &[Uuid],
+    person_names: &HashMap<String, String>, whole_board: Option<bool>,
+) -> Result<Vec<u8>> {
+    if (whole_board.is_none() && !(1..=LIMIT).contains(&selected.len()))
         || selected.iter().collect::<HashSet<_>>().len() != selected.len()
     {
         return Err(SelectionToolError::Rejected(
@@ -615,21 +629,23 @@ pub fn export_selection(
     let rows = tx.query(
         "SELECT i.id,i.parent_item_id,i.title,g.name,i.state
          FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
-         WHERE i.board_id=$1 AND (i.id=ANY($2) OR i.parent_item_id=ANY($2))
-         ORDER BY i.created_at NULLS FIRST,i.id LIMIT 20001",
-        &[&board.0, &selected],
+         WHERE i.board_id=$1 AND (($3 AND i.state=0 AND g.active AND NOT g.deleted)
+             OR i.id=ANY($2) OR i.parent_item_id=ANY($2))
+         ORDER BY CASE WHEN $3 THEN g.position END, CASE WHEN $3 THEN i.position END,
+             i.created_at NULLS FIRST,i.id",
+        &[&board.0, &selected, &whole_board.is_some()],
     )?;
     let ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
     let found: HashSet<_> = ids.iter().copied().collect();
-    if !selected.iter().all(|id| found.contains(id)) || rows.len() > selected.len() + LIMIT {
+    if !selected.iter().all(|id| found.contains(id)) || (whole_board.is_none() && rows.len() > selected.len() + LIMIT) {
         return Err(SelectionToolError::Rejected(
             "Every selected item must belong to this board, with at most 10,000 contained subitems.",
         ));
     }
     let columns: Vec<(Uuid, String)> = tx
         .query(
-            "SELECT id,title FROM board_columns WHERE board_id=$1 ORDER BY position,id",
-            &[&board.0],
+            "SELECT id,title FROM board_columns WHERE board_id=$1 AND (NOT $2 OR state=0) ORDER BY position,id",
+            &[&board.0, &whole_board.is_some()],
         )?
         .iter()
         .map(|row| (row.get(0), row.get(1)))
@@ -698,12 +714,16 @@ pub fn export_selection(
     }
     super::columns::append_export_calculations(tx, board, &ids, &mut values)?;
     let mut csv = String::from("\u{feff}");
-    csv_row(
-        &mut csv,
-        ["Item ID", "Parent item ID", "Name", "Group", "State"]
-            .into_iter()
-            .chain(columns.iter().map(|(_, name)| name.as_str())),
-    );
+    let mut sheet = Vec::new();
+    let mut write_row = |fields: Vec<&str>| {
+        if whole_board == Some(true) {
+            sheet.push(fields.into_iter().map(str::to_owned).collect::<Vec<_>>());
+        } else {
+            csv_row(&mut csv, fields);
+        }
+    };
+    write_row(["Item ID", "Parent item ID", "Name", "Group", "State"]
+        .into_iter().chain(columns.iter().map(|(_, name)| name.as_str())).collect());
     for row in rows {
         let id: Uuid = row.get(0);
         let parent: Option<Uuid> = row.get(1);
@@ -719,14 +739,17 @@ pub fn export_selection(
             row.get(3),
             state.to_owned(),
         ];
-        csv_row(
-            &mut csv,
+        write_row(
             fixed.iter().map(String::as_str).chain(
                 columns
                     .iter()
                     .map(|(column, _)| values.get(&(id, *column)).map_or("", String::as_str)),
-            ),
+            ).collect(),
         );
+    }
+    if whole_board == Some(true) {
+        return crate::history::search_workbook(&[("Board".to_owned(),sheet)])
+            .map_err(|_|SelectionToolError::Rejected("Could not create the Excel workbook."));
     }
     Ok(csv.into_bytes())
 }

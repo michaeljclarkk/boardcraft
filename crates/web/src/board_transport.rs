@@ -190,6 +190,25 @@ impl BoardTransport for BrowserSessionTransport {
             .unwrap_or_default()
     }
 
+    fn monday_account_progress(&self, cancel: bool) -> ItemImportFuture<String> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::monday_account_progress(&s.binding, cancel, &s.executor).await
+        })
+    }
+    fn import_monday_account(
+        &self,
+        file_name: String,
+        subdomain: String,
+        skip_existing: bool,
+    ) -> ItemImportFuture<String> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::import_monday_account(
+                &s.binding, &file_name, &subdomain, skip_existing, &s.executor,
+            ).await
+        })
+    }
     fn upload_item_import(
         &self,
         board: Uuid,
@@ -202,15 +221,16 @@ impl BoardTransport for BrowserSessionTransport {
             session::upload_item_import(&s.binding, board, id, &name, &bytes, &s.executor).await
         })
     }
-    fn read_item_import(
+    fn read_item_import_sheet(
         &self,
         board: Uuid,
         id: Uuid,
         header_row: u32,
+        sheet: Option<String>,
     ) -> ItemImportFuture<ItemImportRecord> {
         let s = self.clone();
         Box::pin(async move {
-            session::read_item_import(&s.binding, board, id, header_row, &s.executor).await
+            session::read_item_import(&s.binding, board, id, header_row, sheet.as_deref(), &s.executor).await
         })
     }
     fn recent_item_imports(&self, board: Uuid) -> ItemImportFuture<Vec<ItemImportRecord>> {
@@ -415,10 +435,18 @@ impl BoardTransport for BrowserSessionTransport {
             session::read_file(&s.binding, board, column, item, file, &s.executor).await
         })
     }
+    fn export_board_file(&self, board: Uuid, excel: bool) -> SelectionExportFuture {
+        let s = self.clone();
+        Box::pin(async move {
+            session::export_sheet(&s.binding, board, &[], Some(excel), &s.executor)
+                .await
+                .map_err(SelectionExportError::into_message)
+        })
+    }
     fn export_selection(&self, board: Uuid, ids: Vec<Uuid>) -> SelectionExportFuture {
         let s = self.clone();
         Box::pin(async move {
-            session::export_selection(&s.binding, board, &ids, &s.executor)
+            session::export_sheet(&s.binding, board, &ids, None, &s.executor)
                 .await
                 .map_err(SelectionExportError::into_message)
         })

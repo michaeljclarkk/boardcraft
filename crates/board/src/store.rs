@@ -81,7 +81,7 @@ mod selection_tools;
 pub use columns::read_selection_columns;
 pub use selection_tools::{
     ColumnMapping, SelectionChange, SelectionTool, SelectionToolError, change_selection,
-    export_selection,
+    export_selection, export_board_file,
 };
 pub mod integrations;
 

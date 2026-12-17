@@ -48,19 +48,15 @@ pub enum ItemImportState {
     Cancelled,
     #[serde(alias = "FAILED")]
     Failed,
-    #[serde(alias = "CAPTURE_QUEUED")]
-    CaptureQueued,
-    #[serde(alias = "CAPTURING")]
-    Capturing,
-    #[serde(alias = "CAPTURE_PAUSING")]
-    CapturePausing,
-    #[serde(alias = "CAPTURE_PAUSED")]
-    CapturePaused,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemImportPreview {
+    #[serde(default)]
+    pub sheets: Vec<String>,
+    #[serde(default)]
+    pub sheet: Option<String>,
     pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
     pub distinct_values: Vec<Vec<String>>,
@@ -90,6 +86,8 @@ pub struct ItemImportReceipt {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemImportConfig {
+    #[serde(default)]
+    pub sheet: Option<String>,
     pub board_revision: i64,
     pub group_id: Option<String>,
     pub header_row: u32,
@@ -191,6 +189,33 @@ pub fn item_import_upload_path(
 
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
+    pub fn monday_account_progress(&self, cancel: bool) -> Result<String, ItemImportError> {
+        self.gql_with_decoder(
+            "POST",
+            "/navigation/monday-account/progress",
+            Some(serde_json::json!({"cancel": cancel})),
+            crate::gql::decode_item_import,
+        )
+        .map(|(progress, _)| progress)
+    }
+
+    pub fn import_monday_account(
+        &self,
+        file_name: &str,
+        subdomain: &str,
+        skip_existing: bool,
+    ) -> Result<String, ItemImportError> {
+        self.gql_with_decoder(
+            "POST",
+            "/navigation/monday-account",
+            Some(serde_json::json!({
+                "fileName": file_name, "subdomain": subdomain, "skipExisting": skip_existing
+            })),
+            crate::gql::decode_item_import,
+        )
+        .map(|(message, _)| message)
+    }
+
     pub fn upload_item_import(
         &self,
         board: Uuid,
@@ -247,9 +272,19 @@ impl crate::EditClient {
         id: Uuid,
         header_row: u32,
     ) -> Result<ItemImportRecord, ItemImportError> {
+        self.read_item_import_sheet(board, id, header_row, None)
+    }
+
+    pub fn read_item_import_sheet(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        header_row: u32,
+        sheet: Option<String>,
+    ) -> Result<ItemImportRecord, ItemImportError> {
         let (record, _): (ItemImportRecord, _) = self.gql_with_decoder(
             "GET",
-            &format!("/navigation/item-imports/{board}/{id}?header_row={header_row}"),
+            &crate::gql::item_import_path(board, id, header_row, sheet.as_deref()),
             None,
             crate::gql::decode_item_import,
         )?;

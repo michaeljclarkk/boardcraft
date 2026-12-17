@@ -728,6 +728,17 @@ impl BoardTransport for NativeSessionTransport {
     fn web_origin(&self) -> String {
         self.client.origin()
     }
+    fn monday_account_progress(&self, cancel: bool) -> ItemImportFuture<String> {
+        self.request(move |client| client.monday_account_progress(cancel))
+    }
+    fn import_monday_account(
+        &self,
+        file_name: String,
+        subdomain: String,
+        skip_existing: bool,
+    ) -> ItemImportFuture<String> {
+        self.request(move |client| client.import_monday_account(&file_name, &subdomain, skip_existing))
+    }
     fn upload_item_import(
         &self,
         board: Uuid,
@@ -737,13 +748,14 @@ impl BoardTransport for NativeSessionTransport {
     ) -> ItemImportFuture<ItemImportRecord> {
         self.request(move |client| client.upload_item_import(board, id, &name, &bytes))
     }
-    fn read_item_import(
+    fn read_item_import_sheet(
         &self,
         board: Uuid,
         id: Uuid,
         header_row: u32,
+        sheet: Option<String>,
     ) -> ItemImportFuture<ItemImportRecord> {
-        self.request(move |client| client.read_item_import(board, id, header_row))
+        self.request(move |client| client.read_item_import_sheet(board, id, header_row, sheet))
     }
     fn recent_item_imports(&self, board: Uuid) -> ItemImportFuture<Vec<ItemImportRecord>> {
         self.request(move |client| client.recent_item_imports(board))
@@ -887,6 +899,13 @@ impl BoardTransport for NativeSessionTransport {
     }
     fn read_file(&self, board: Uuid, column: Uuid, item: Uuid, file: Uuid) -> BoardFuture<Vec<u8>> {
         self.request(move |client| client.read_file(board, column, item, file))
+    }
+    fn export_board_file(&self, board: Uuid, excel: bool) -> SelectionExportFuture {
+        self.request(move |client| {
+            client
+                .export_board_file(board, excel)
+                .map_err(SelectionExportError::into_message)
+        })
     }
     fn export_selection(&self, board: Uuid, ids: Vec<Uuid>) -> SelectionExportFuture {
         self.request(move |client| {

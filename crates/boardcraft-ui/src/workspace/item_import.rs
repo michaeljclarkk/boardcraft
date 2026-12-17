@@ -1,5 +1,5 @@
 use super::{Page, Workspace, WorkspaceEvent};
-use crate::session::{FilePickFuture, SelectedFile, Session};
+use crate::session::{FileDownload, FilePickFuture, SelectedFile, Session};
 use boardcraft_mobile_edit_client::{
     BoardColumn, ColumnKind, DirectoryUser, EditError, ITEM_IMPORT_SIZE_MESSAGE, ItemImportColumn,
     ItemImportConfig, ItemImportDuplicates, ItemImportError, ItemImportPerson, ItemImportPreview,
@@ -90,7 +90,16 @@ struct ItemImport {
     resume_retry: Option<Uuid>,
     paste_open: bool,
     paste: Entity<TextareaState>,
+    account_open: bool,
+    account_zip: Entity<InputState>,
+    account_domain: Entity<InputState>,
+    account_poll: Option<gpui_kit::Task<()>>,
+    account_progress: String,
+    cancelling_account: bool,
+    skip_existing: bool,
+    account_result: Option<String>,
     header_row: Entity<InputState>,
+    layout_sheet: Option<String>,
     layout_open: bool,
     scroll: ScrollHandle,
     busy: Option<&'static str>,
@@ -247,6 +256,20 @@ impl ItemImport {
                 .placeholder("Task,Category\nEmail Setup,Accounts")
         });
         let header_row = cx.new(|cx| InputState::new(w, cx).default_value("1"));
+        let account_zip = cx.new(|cx| InputState::new(w, cx).placeholder("export.zip"));
+        let account_domain = cx.new(|cx| InputState::new(w, cx).placeholder("your-team"));
+        for input in [&account_zip, &account_domain] {
+            cx.subscribe(input, |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.account_result = None;
+                    if view.account_open {
+                        view.error = None;
+                    }
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         cx.subscribe(&paste, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -260,7 +283,16 @@ impl ItemImport {
             touch,
             key,
             paste,
+            account_open: false,
+            account_zip,
+            account_domain,
+            account_poll: None,
+            account_progress: String::new(),
+            cancelling_account: false,
+            skip_existing: false,
+            account_result: None,
             header_row,
+            layout_sheet: None,
             step: Step::Upload,
             record: None,
             preview: None,
@@ -381,6 +413,7 @@ impl ItemImport {
             let result = task.await;
             let _ = view.update_in(cx, |view, w, cx| {
                 view.busy = None;
+                view.account_poll = None;
                 match result {
                     Ok(result) => accept(view, result, w, cx),
                     Err(error) => view.reject(error, cx),
@@ -400,6 +433,12 @@ impl ItemImport {
                     .owner
                     .update(cx, |_, cx| cx.emit(WorkspaceEvent::SessionRejected));
                 "Sign in again to continue this import.".into()
+            }
+            ItemImportError::Request(EditError::PermissionDenied) if self.account_open => {
+                "Only account owners can import an account export.".into()
+            }
+            ItemImportError::Request(EditError::Missing) if self.account_open => {
+                "Check the ZIP filename in the server inbox and try again.".into()
             }
             ItemImportError::Request(EditError::PermissionDenied) => {
                 "Only board owners can import items.".into()
@@ -421,7 +460,7 @@ impl ItemImport {
         if self.is_busy() {
             return;
         }
-        let header_row = draft
+        let (header_row, sheet) = draft
             .as_ref()
             .and_then(|draft| draft.configuration.as_ref())
             .or_else(|| {
@@ -430,13 +469,15 @@ impl ItemImport {
                     .find(|record| record.id == id)
                     .and_then(|record| record.configuration.as_ref())
             })
-            .map_or(1, |config| config.header_row);
+            .map_or((1, None), |config| {
+                (config.header_row, config.sheet.clone())
+            });
         let binding = self.binding.clone();
         let board = self.board.id;
         self.resume_retry = Some(id);
         self.request(
             "Loading import",
-            async move { binding.read_item_import(board, id, header_row).await },
+            binding.read_item_import_sheet(board, id, header_row, sheet),
             move |view, accepted, w, cx| {
                 view.resume_retry = None;
                 view.accept_loaded(accepted, draft, w, cx);
@@ -484,9 +525,11 @@ impl ItemImport {
             .or_else(|| record.configuration.clone())
             .filter(|config| {
                 config.header_row == preview.header_row
+                    && config.sheet == preview.sheet
                     && config.columns.len() == preview.headers.len()
             });
         self.configuration = Some(restored.unwrap_or_else(|| self.initial_mapping(&preview)));
+        self.layout_sheet = preview.sheet.clone();
         self.header_row.update(cx, |input, cx| {
             input.set_value(preview.header_row.to_string(), w, cx)
         });
@@ -502,12 +545,8 @@ impl ItemImport {
             "Choosing a spreadsheet",
             async { selected.await.map_err(ItemImportError::Rejected) },
             |view, files, w, cx| {
-                if let Some(mut files) = files {
-                    if files.len() == 1 {
-                        view.select_file(files.pop().expect("one selected file"), w, cx);
-                    } else if !files.is_empty() {
-                        view.error = Some("Choose one spreadsheet.".into());
-                    }
+                if let Some(file) = files.and_then(|files| files.into_iter().next()) {
+                    view.select_file(file, w, cx);
                 }
             },
             w,
@@ -524,6 +563,15 @@ impl ItemImport {
         let Some((id, file)) = self.upload.clone() else {
             return;
         };
+        if !file.name().rsplit_once('.').is_some_and(|(_, extension)| {
+            ["csv", "xlsx", "tsv"]
+                .iter()
+                .any(|supported| extension.eq_ignore_ascii_case(supported))
+        }) {
+            self.error = Some("Choose a CSV, XLSX or TSV spreadsheet.".into());
+            cx.notify();
+            return;
+        }
         if file.size() == 0 || file.size() > MAXIMUM_ITEM_IMPORT_BYTES {
             self.error = Some(ITEM_IMPORT_SIZE_MESSAGE.into());
             cx.notify();
@@ -543,7 +591,7 @@ impl ItemImport {
                 if accepted.preview.is_some() || accepted.receipt.is_some() {
                     return Ok(accepted);
                 }
-                binding.read_item_import(board, id, 1).await
+                binding.read_item_import_sheet(board, id, 1, None).await
             },
             |view, accepted, w, cx| view.accept_loaded(accepted, None, w, cx),
             w,
@@ -575,6 +623,7 @@ impl ItemImport {
             board_revision: self.board.revision,
             group_id: None,
             header_row: preview.header_row,
+            sheet: preview.sheet.clone(),
             item_name_index: NO_ITEM_COLUMN,
             duplicates: ItemImportDuplicates::Add,
             match_column_id: String::new(),
@@ -621,7 +670,7 @@ impl ItemImport {
         let (binding, board, id) = (self.binding.clone(), self.board.id, record.id);
         self.request(
             "Reading layout",
-            async move { binding.read_item_import(board, id, header_row).await },
+            binding.read_item_import_sheet(board, id, header_row, self.layout_sheet.clone()),
             |view, mut accepted, w, cx| {
                 if let Some(preview) = accepted
                     .preview
@@ -629,6 +678,7 @@ impl ItemImport {
                     .filter(|preview| preview.total_rows > 0)
                 {
                     view.configuration = Some(view.initial_mapping(&preview));
+                    view.layout_sheet = preview.sheet.clone();
                     view.preview = Some(preview);
                     view.record = Some(accepted);
                     view.retain(w, cx);
@@ -689,6 +739,7 @@ impl ItemImport {
         self.resume_retry = None;
         self.error = None;
         self.layout_open = false;
+        self.layout_sheet = None;
         self.paste_open = false;
         self.paste
             .update(cx, |input, cx| input.set_value("", w, cx));
@@ -717,7 +768,7 @@ impl ItemImport {
             "Importing items",
             async move {
                 let current = binding
-                    .read_item_import(board, id, config.header_row)
+                    .read_item_import_sheet(board, id, config.header_row, config.sheet.clone())
                     .await?;
                 if current.state == ItemImportState::Completed {
                     return Ok(current);
@@ -968,7 +1019,233 @@ impl ItemImport {
             .child(div().flex_1().min_w_0().child(steps))
     }
 
+    fn import_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy() {
+            return;
+        }
+        if !self
+            .owner
+            .upgrade()
+            .is_some_and(|owner| owner.read(cx).is_owner())
+        {
+            self.error = Some("Only account owners can import an account export.".into());
+            cx.notify();
+            return;
+        }
+        let file = self.account_zip.read(cx).value().trim().to_owned();
+        let domain = self.account_domain.read(cx).value().trim().to_owned();
+        self.watch_account(false, w, cx);
+        self.request(
+            "Importing Monday account export",
+            self.binding
+                .import_monday_account(file, domain, self.skip_existing),
+            |view, message, _, cx| {
+                view.account_result = Some(message);
+                let _ = view
+                    .owner
+                    .update(cx, |owner, cx| owner.load_home(false, cx));
+            },
+            w,
+            cx,
+        );
+    }
+
+    fn watch_account(&mut self, cancel: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if cancel && (self.account_poll.is_none() || self.cancelling_account) {
+            return;
+        }
+        self.cancelling_account = cancel;
+        self.account_progress.clear();
+        let binding = self.binding.clone();
+        self.account_poll = Some(cx.spawn_in(w, async move |view, cx| {
+            let mut send_cancel = cancel;
+            loop {
+                if !send_cancel {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(2))
+                        .await;
+                }
+                let result = binding.monday_account_progress(send_cancel).await;
+                if view
+                    .update_in(cx, |view, _, cx| {
+                        match result {
+                            Ok(message) if !message.is_empty() => view.account_progress = message,
+                            _ if send_cancel => {
+                                view.cancelling_account = false;
+                                view.account_progress =
+                                    "Could not confirm cancellation. Try again.".into();
+                            }
+                            Err(_) => {
+                                view.account_progress = "Progress unavailable. Retrying…".into()
+                            }
+                            _ => {}
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                send_cancel = false;
+            }
+        }));
+        cx.notify();
+    }
+
+    fn account_view(&self, cx: &mut Context<Self>) -> Div {
+        let disabled = self.is_busy()
+            || self.account_result.is_some()
+            || self.account_zip.read(cx).value().trim().is_empty()
+            || self.account_domain.read(cx).value().trim().is_empty();
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().text_xl().child("Import a Monday account export"))
+            .child("Account export ZIP in the server inbox")
+            .child(
+                Input::new(&self.account_zip)
+                    .id("account-import-zip")
+                    .aria_label("Account export ZIP in the server inbox")
+                    .disabled(self.is_busy()),
+            )
+            .child("Monday account subdomain")
+            .child(
+                Input::new(&self.account_domain)
+                    .id("account-import-domain")
+                    .aria_label("Monday account subdomain")
+                    .disabled(self.is_busy()),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .child("For your-team.monday.com, enter your-team."),
+            )
+            .child("If a board was already imported")
+            .children(
+                [
+                    ("account-import-stop", "Stop for review", false),
+                    (
+                        "account-import-skip",
+                        "Skip existing boards and keep local edits",
+                        true,
+                    ),
+                ]
+                .into_iter()
+                .map(|(id, label, skip)| {
+                    Radio::new(id)
+                        .label(label)
+                        .checked(self.skip_existing == skip)
+                        .disabled(self.is_busy())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if view.skip_existing != skip {
+                                view.skip_existing = skip;
+                                view.account_result = None;
+                                cx.notify();
+                            }
+                        }))
+                }),
+            )
+            .child(
+                Button::new("account-import-start")
+                    .primary()
+                    .label(if self.error.is_some() {
+                        "Retry import"
+                    } else {
+                        "Import account export"
+                    })
+                    .disabled(disabled)
+                    .on_click(cx.listener(|view, _, w, cx| view.import_account(w, cx))),
+            )
+            .when(self.account_poll.is_some(), |section| {
+                section
+                    .when(!self.account_progress.is_empty(), |section| {
+                        section.child(
+                            div()
+                                .id("account-import-progress")
+                                .role(Role::Status)
+                                .child(self.account_progress.clone()),
+                        )
+                    })
+                    .child(
+                        Button::new("account-import-cancel")
+                            .outline()
+                            .label(if self.cancelling_account {
+                                "Cancelling…"
+                            } else {
+                                "Cancel import"
+                            })
+                            .disabled(self.cancelling_account)
+                            .on_click(
+                                cx.listener(|view, _, w, cx| view.watch_account(true, w, cx)),
+                            ),
+                    )
+            })
+            .when_some(self.account_result.clone(), |section, message| {
+                section.child(
+                    div()
+                        .id("account-import-result")
+                        .role(Role::Status)
+                        .child(message),
+                )
+            })
+            .child(
+                Button::new("account-import-back")
+                    .ghost()
+                    .label("Back to spreadsheet import")
+                    .disabled(self.is_busy())
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.account_open = false;
+                        view.error = None;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn export_board(&mut self, excel: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .owner
+            .upgrade()
+            .and_then(|owner| owner.read(cx).board_entry(self.board.id))
+            .map(|board| board.name)
+            .unwrap_or_else(|| "Board".into());
+        let (extension, mime) = if excel {
+            (
+                "xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        } else {
+            ("csv", "text/csv")
+        };
+        let export = self.binding.export_board_file(self.board.id, excel);
+        self.request(
+            "Exporting board",
+            async move { export.await.map_err(ItemImportError::Rejected) },
+            move |view, bytes, w, cx| {
+                let file = FileDownload::new(format!("{name}.{extension}"), mime.into(), bytes);
+                let save = view.binding.save_download(cx, file);
+                view.request(
+                    "Saving board export",
+                    async move { save.await.map_err(ItemImportError::Rejected) },
+                    |_, _, _, _| {},
+                    w,
+                    cx,
+                );
+            },
+            w,
+            cx,
+        );
+    }
+
     fn upload_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let account_owner = self
+            .owner
+            .upgrade()
+            .is_some_and(|owner| owner.read(cx).is_owner());
+        if account_owner && self.account_open {
+            return self.account_view(cx).into_any_element();
+        }
         let accepts_drop = !self.touch && cfg!(target_os = "windows");
         let picker = Button::new("item-import-browse")
             .label("Browse")
@@ -998,7 +1275,7 @@ impl ItemImport {
                         .child("or drag and drop your file"),
                 )
             })
-            .child("(.csv and .tsv supported)")
+            .child("(.csv, .xlsx, and .tsv supported)")
             .child(
                 div()
                     .text_sm()
@@ -1026,6 +1303,43 @@ impl ItemImport {
             .when(self.touch, |section| section.pt_12())
             .when(!self.touch, |section| section.pt_24())
             .child(drop_area.w_full())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap_2()
+                    .when(self.touch, |row| row.flex_col())
+                    .children(
+                        [
+                            ("board-export-csv", "Export board as CSV", false),
+                            ("board-export-excel", "Export board as Excel", true),
+                        ]
+                        .into_iter()
+                        .map(|(id, label, excel)| {
+                            Button::new(id)
+                                .outline()
+                                .label(label)
+                                .disabled(self.is_busy())
+                                .on_click(cx.listener(move |view, _, w, cx| {
+                                    view.export_board(excel, w, cx)
+                                }))
+                        }),
+                    ),
+            )
+            .when(account_owner, |section| {
+                section.child(
+                    Button::new("account-import-open")
+                        .outline()
+                        .label("Import a Monday account export")
+                        .disabled(self.is_busy())
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.account_open = true;
+                            view.error = None;
+                            cx.notify();
+                        })),
+                )
+            })
             .children(
                 self.upload
                     .as_ref()
@@ -1129,10 +1443,6 @@ impl ItemImport {
                         ItemImportState::Completed => "completed",
                         ItemImportState::Cancelled => "cancelled",
                         ItemImportState::Failed => "failed",
-                        ItemImportState::CaptureQueued => "capture queued",
-                        ItemImportState::Capturing => "capturing",
-                        ItemImportState::CapturePausing => "pausing capture",
-                        ItemImportState::CapturePaused => "capture paused",
                     };
                     Button::new(SharedString::from(format!("item-import-recent-{id}")))
                         .ghost()
@@ -1154,6 +1464,7 @@ impl ItemImport {
                         .on_click(cx.listener(|view, _, w, cx| view.load_recent(false, w, cx))),
                 )
             })
+            .into_any_element()
     }
 
     fn map_view(
@@ -1526,6 +1837,27 @@ impl ItemImport {
             .flex()
             .flex_col()
             .gap_2()
+            .when(preview.sheets.len() > 1, |section| {
+                section.child(labeled(
+                    "Worksheet".to_owned(),
+                    self.choices(
+                        "item-import-worksheet",
+                        "Worksheet",
+                        self.layout_sheet.clone(),
+                        preview
+                            .sheets
+                            .iter()
+                            .map(|name| (Some(name.clone()), name.clone()))
+                            .collect(),
+                        false,
+                        |view, sheet, _, cx| {
+                            view.layout_sheet = sheet;
+                            cx.notify();
+                        },
+                        cx,
+                    ),
+                ))
+            })
             .child(
                 div()
                     .flex()
@@ -1927,13 +2259,27 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, w, cx| {
             view.update(cx, |view, cx| {
+                for (name, expected) in [
+                    ("legacy.xls", "Choose a CSV, XLSX or TSV spreadsheet."),
+                    ("empty.XLSX", ITEM_IMPORT_SIZE_MESSAGE),
+                ] {
+                    let file = SelectedFile::new(name.into(), 0, || {
+                        panic!("An invalid spreadsheet should not be read")
+                    });
+                    view.select_file(file, w, cx);
+                    assert_eq!(view.error.as_deref(), Some(expected));
+                }
+                view.upload = None;
+                view.error = None;
                 view.accept_loaded(
                     ItemImportRecord {
                         id: Uuid::from_u128(8),
-                        file_name: "pasted-items.csv".into(),
+                        file_name: "Team items.xlsx".into(),
                         revision: 1,
                         state: ItemImportState::Uploaded,
                         preview: Some(ItemImportPreview {
+                            sheets: vec!["Summary".into(), "Tasks".into()],
+                            sheet: Some("Tasks".into()),
                             headers: vec!["Item".into(), "notes".into()],
                             rows: vec![vec!["Review".into(), "Ready".into()]],
                             distinct_values: vec![vec!["Review".into()], vec!["Ready".into()]],
@@ -1952,6 +2298,21 @@ mod tests {
             });
             w.render_frame(cx);
             assert_eq!(w.find("item-import-continue").disabled(), Some(true));
+            assert_eq!(
+                view.read(cx)
+                    .configuration
+                    .as_ref()
+                    .unwrap()
+                    .sheet
+                    .as_deref(),
+                Some("Tasks")
+            );
+            w.click("item-import-preview-toggle", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("item-import-worksheet").label(), Some("Worksheet"));
+            assert_eq!(view.read(cx).layout_sheet.as_deref(), Some("Tasks"));
+            w.click("item-import-preview-toggle", cx);
+            w.render_frame(cx);
             assert_eq!(
                 view.read(cx).configuration.as_ref().unwrap().columns[1].column_id,
                 Some(notes)
@@ -2027,7 +2388,7 @@ mod tests {
             assert_eq!(
                 w.find(format!("item-import-recent-{}", accepted.id))
                     .label(),
-                Some("pasted-items.csv · completed")
+                Some("Team items.xlsx · completed")
             );
 
             view.update(cx, |view, cx| {

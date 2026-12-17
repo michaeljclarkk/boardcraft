@@ -1,6 +1,6 @@
 //! Protected transport for existing-board spreadsheet imports.
 use crate::{ApiError, ApiResult, access, web_session};
-use boardcraft_board::{BoardId, store::item_import as store, store::monday};
+use boardcraft_board::{BoardId, store::item_import as store};
 use boardcraft_mobile_edit_client::{ITEM_IMPORT_SIZE_MESSAGE, MAXIMUM_ITEM_IMPORT_BYTES};
 use juniper::{GraphQLEnum, GraphQLInputObject, GraphQLObject};
 use postgres::{Client, Transaction};
@@ -112,18 +112,6 @@ pub(crate) struct GqlItemImportRecord {
     format: BoardImportFormat,
     source_board_url: Option<String>,
     source_board_id: Option<String>,
-    sync_board_id: Option<Uuid>,
-    recovery_source_id: Option<Uuid>,
-    monday_import_set_id: Option<Uuid>,
-    #[serde(default)]
-    monday_import_set_resolved: bool,
-    monday_import_set_error: Option<String>,
-    #[serde(default)]
-    capture_items: i32,
-    #[serde(default)]
-    capture_posts: i32,
-    #[serde(default)]
-    capture_files: i32,
     workspace_id: Option<Uuid>,
     board_id: Option<Uuid>,
     #[serde(default)]
@@ -175,15 +163,13 @@ enum GqlItemImportState {
     Completed,
     Cancelled,
     Failed,
-    CaptureQueued,
-    Capturing,
-    CapturePausing,
-    CapturePaused,
 }
 
 #[derive(Deserialize, GraphQLObject)]
 #[graphql(name = "ItemImportPreview")]
 struct GqlItemImportPreview {
+    sheets: Vec<String>,
+    sheet: Option<String>,
     headers: Vec<String>,
     rows: Vec<Vec<String>>,
     distinct_values: Vec<Vec<String>>,
@@ -212,6 +198,7 @@ struct GqlItemImportReceipt {
 #[derive(Deserialize, GraphQLObject)]
 #[graphql(name = "ItemImportConfiguration")]
 struct GqlItemImportConfig {
+    sheet: Option<String>,
     board_revision: i32,
     group_id: Option<String>,
     header_row: i32,
@@ -264,7 +251,6 @@ pub(crate) struct GqlItemImportConfigInput {
     pub board_id: Option<Uuid>,
     #[serde(skip)]
     pub delimiter: Option<String>,
-    #[serde(skip)]
     pub sheet: Option<String>,
     board_revision: i32,
     group_id: Option<String>,
@@ -306,140 +292,27 @@ struct GqlItemImportPersonInput {
     person_ids: Vec<Uuid>,
 }
 
-#[derive(Deserialize, GraphQLObject)]
-#[graphql(name = "MondayImportRecord")]
-pub(crate) struct GqlMondayImportRecord {
-    id: Uuid,
-    file_name: String,
-    revision: i32,
-    state: String,
-    board_name: String,
-    source_board_url: String,
-    source_board_id: String,
-    progress_stage: String,
-    capture_items: i32,
-    capture_posts: i32,
-    capture_files: i32,
-    warnings: Vec<String>,
-    error: Option<String>,
-    source_archive_path: Option<String>,
-    content_hash: Option<String>,
-    monday_import_set_id: Option<Uuid>,
-    monday_import_set_resolved: bool,
-    monday_import_set_error: Option<String>,
-}
-
-impl From<&monday::CaptureRecord> for GqlMondayImportRecord {
-    fn from(record: &monday::CaptureRecord) -> Self {
-        let state = match record.state {
-            0 => "uploaded",
-            1 => "invalid",
-            2 => "ready",
-            3 => "queued",
-            4 => "running",
-            5 => "completed",
-            6 => "cancelled",
-            7 => "failed",
-            8 => "capture_queued",
-            9 => "capturing",
-            10 => "capture_pausing",
-            11 => "capture_paused",
-            _ => "unknown",
-        };
-        Self {
-            id: record.id,
-            file_name: record.file_name.clone(),
-            revision: record.revision as i32,
-            state: state.into(),
-            board_name: record.board_name.clone(),
-            source_board_url: record.source_board_url.clone(),
-            source_board_id: record.source_board_id.clone(),
-            progress_stage: record.progress_stage.clone(),
-            capture_items: record.capture_items as i32,
-            capture_posts: record.capture_posts as i32,
-            capture_files: record.capture_files as i32,
-            warnings: record.warnings.clone(),
-            error: record.error.clone(),
-            source_archive_path: record.source_archive_path.clone(),
-            content_hash: record.content_hash.clone(),
-            monday_import_set_id: record.monday_import_set_id,
-            monday_import_set_resolved: record.monday_import_set_resolved,
-            monday_import_set_error: record.monday_import_set_error.clone(),
-        }
-    }
-}
-
-#[derive(Serialize, GraphQLInputObject)]
-#[graphql(name = "StartMondayCaptureInput")]
-pub(crate) struct GqlStartMondayCapture {
-    pub id: Uuid,
-    pub workspace_id: Option<Uuid>,
-    pub source_board_url: String,
-    pub board_name: String,
-}
-
-#[derive(Serialize, GraphQLInputObject)]
-#[graphql(name = "MondaySetMemberInput")]
-pub(crate) struct GqlMondaySetMember {
-    pub source_board_id: String,
-    pub source_board_url: String,
-    pub board_name: String,
-}
-
-#[derive(Serialize, GraphQLInputObject)]
-#[graphql(name = "BeginMondaySetInput")]
-pub(crate) struct GqlBeginMondaySet {
-    pub id: Uuid,
-    pub workspace_id: Option<Uuid>,
-    pub source_board_url: String,
-    pub board_name: String,
-    #[graphql(default)]
-    pub related: Vec<GqlMondaySetMember>,
-}
-
-#[derive(GraphQLObject)]
-pub(crate) struct MondayImportConfiguration {
-    configured: bool,
-    message: String,
-}
-impl MondayImportConfiguration {
-    pub(crate) fn read() -> Self {
-        let configured = crate::monday_capture::configured();
-        let message = if configured {
-            "Monday connection is configured on this server."
-        } else {
-            "Configure MONDAY_API_TOKEN or MONDAY_API_KEY on the server, or in its private .env file, then restart Boardcraft."
-        };
-        Self {
-            configured,
-            message: message.into(),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Default, Deserialize, GraphQLEnum)]
 enum BoardImportFormat {
     #[default]
     Csv,
-    MondaySnapshot,
+    AccountArchive,
 }
 
 pub(crate) fn import_records(
     db: &mut Client,
     owner: Uuid,
     id: Option<Uuid>,
-    set_id: Option<Uuid>,
 ) -> Result<Vec<GqlItemImportRecord>, u16> {
-    let rows=db.query("SELECT id,owner_id::text,file_name,state,format,source_board_url,source_board_id,sync_board_id,
-        recovery_source_id,monday_import_set_id,monday_import_set_resolved,monday_import_set_error,
-        capture_items,capture_posts,capture_files,revision,workspace_id,board_name,board_id,total_rows,processed_rows,
+    let rows=db.query("SELECT id,owner_id::text,file_name,state,format,source_board_url,source_board_id,
+        revision,workspace_id,board_name,board_id,total_rows,processed_rows,
         total_posts,processed_posts,total_files,processed_files,progress_stage,ignored_rows,error_count,error_text,
         issues::text,warnings::text,
         to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
         to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
         FROM board_item_imports WHERE owner_id=$1 AND ($2::uuid IS NULL OR id=$2)
-        AND ($3::uuid IS NULL OR monday_import_set_id=$3) ORDER BY created_at DESC,id LIMIT 100",
-        &[&owner,&id,&set_id]).map_err(|_|503u16)?;
+        ORDER BY created_at DESC,id LIMIT 100",
+        &[&owner,&id]).map_err(|_|503u16)?;
     rows.into_iter()
         .map(|r| {
             use GqlItemImportState::*;
@@ -451,11 +324,7 @@ pub(crate) fn import_records(
                 4 => Running,
                 5 => Completed,
                 6 => Cancelled,
-                7 => Failed,
-                8 => CaptureQueued,
-                9 => Capturing,
-                10 => CapturePausing,
-                11 => CapturePaused,
+                7..=11 => Failed,
                 _ => return Err(503),
             };
             Ok(GqlItemImportRecord {
@@ -464,40 +333,32 @@ pub(crate) fn import_records(
                 file_name: r.get(2),
                 state,
                 format: if r.get::<_, i16>(4) == 1 {
-                    BoardImportFormat::MondaySnapshot
+                    BoardImportFormat::AccountArchive
                 } else {
                     BoardImportFormat::Csv
                 },
                 source_board_url: r.get(5),
                 source_board_id: r.get(6),
-                sync_board_id: r.get(7),
-                recovery_source_id: r.get(8),
-                monday_import_set_id: r.get(9),
-                monday_import_set_resolved: r.get(10),
-                monday_import_set_error: r.get(11),
-                capture_items: r.get(12),
-                capture_posts: r.get(13),
-                capture_files: r.get(14),
-                revision: i32::try_from(r.get::<_, i64>(15)).map_err(|_| 503u16)?,
-                workspace_id: r.get(16),
-                board_name: r.get::<_, Option<String>>(17).unwrap_or_default(),
-                board_id: r.get(18),
-                total_rows: r.get(19),
-                processed_rows: r.get(20),
-                total_posts: r.get(21),
-                processed_posts: r.get(22),
-                total_files: r.get(23),
-                processed_files: r.get(24),
-                progress_stage: r.get::<_, Option<String>>(25).unwrap_or_default(),
-                ignored_rows: r.get(26),
-                error_count: r.get(27),
-                error: r.get(28),
-                issues: serde_json::from_str(r.get::<_, Option<&str>>(29).unwrap_or("[]"))
+                revision: i32::try_from(r.get::<_, i64>(7)).map_err(|_| 503u16)?,
+                workspace_id: r.get(8),
+                board_name: r.get::<_, Option<String>>(9).unwrap_or_default(),
+                board_id: r.get(10),
+                total_rows: r.get(11),
+                processed_rows: r.get(12),
+                total_posts: r.get(13),
+                processed_posts: r.get(14),
+                total_files: r.get(15),
+                processed_files: r.get(16),
+                progress_stage: r.get::<_, Option<String>>(17).unwrap_or_default(),
+                ignored_rows: r.get(18),
+                error_count: r.get(19),
+                error: r.get(20),
+                issues: serde_json::from_str(r.get::<_, Option<&str>>(21).unwrap_or("[]"))
                     .map_err(|_| 503u16)?,
-                warnings: serde_json::from_str(r.get::<_, Option<&str>>(30).unwrap_or("[]"))
+                warnings: serde_json::from_str(r.get::<_, Option<&str>>(22).unwrap_or("[]"))
                     .map_err(|_| 503u16)?,
-                created_at: r.get(31),
-                updated_at: r.get(32),
+                created_at: r.get(23),
+                updated_at: r.get(24),
                 preview: None,
                 configuration: None,
                 receipt: None,
@@ -506,512 +367,160 @@ pub(crate) fn import_records(
         .collect()
 }
 
-pub(crate) fn archive_id(method: &Method, path: &str) -> Option<Uuid> {
-    if method != &Method::Get {
-        return None;
-    }
-    path.strip_prefix("/api/imports/")?
-        .strip_suffix("/archive")?
-        .parse()
-        .ok()
-}
-pub(crate) fn download(db: &mut Client, actor: &access::Actor, id: Uuid) -> ApiResult {
-    let mut tx = db.transaction().map_err(|_| 503u16)?;
-    let account = actor.resolve(&mut tx)?;
-    if account.role != boardcraft_account::Role::Owner {
-        return Err(403);
-    }
-    let r=tx.query_opt("SELECT source_archive_path,content_hash FROM board_item_imports
-        WHERE id=$1 AND owner_id=$2 AND format=1 AND source_archive_path IS NOT NULL AND content_hash IS NOT NULL",
-        &[&id,&account.id]).map_err(|_|503u16)?.ok_or(404u16)?;
-    let path = std::path::Path::new(r.get::<_, &str>(0));
-    if !archive_digest(path)
-        .map_err(|_| 404u16)?
-        .eq_ignore_ascii_case(r.get::<_, &str>(1))
-    {
-        return Err(409);
-    }
-    let bytes = std::fs::read(path).map_err(|_| 404u16)?;
-    Ok((bytes, None))
-}
-
-#[derive(Deserialize, GraphQLObject)]
-struct SnapshotCoverage {
-    area: String,
-    status: String,
-    details: String,
-}
-#[derive(GraphQLObject)]
-struct SnapshotSourceView {
-    id: String,
-    name: String,
-    #[graphql(name = "type")]
-    kind: String,
-    status: String,
-    view_id: Option<Uuid>,
-    warnings: Vec<String>,
-}
-#[derive(GraphQLObject)]
-struct SnapshotSourceAutomation {
-    id: String,
-    title: String,
-    description: String,
-    active: Option<bool>,
-    kind: String,
-    status: String,
-    rule_id: Option<Uuid>,
-    warnings: Vec<String>,
-}
-#[derive(GraphQLObject)]
-pub(crate) struct SnapshotImportSummary {
-    import_id: Uuid,
-    source_board_id: String,
-    source_board_name: String,
-    captured_at: String,
-    complete: bool,
-    parents: i32,
-    subitems: i32,
-    active_parents: i32,
-    active_subitems: i32,
-    archived_items: i32,
-    deleted_items: i32,
-    updates: i32,
-    replies: i32,
-    reactions: i32,
-    assets: i32,
-    downloaded_assets: i32,
-    unavailable_assets: i32,
-    board_updates: i32,
-    columns: i32,
-    unsupported_columns: i32,
-    source_automations: Vec<SnapshotSourceAutomation>,
-    source_automation_count: i32,
-    source_automation_coverage: String,
-    source_views: Vec<SnapshotSourceView>,
-    imported_view_count: i32,
-    archived_view_count: i32,
-    warnings: Vec<String>,
-    coverage: Vec<SnapshotCoverage>,
-    archive_url: String,
-}
-
-pub(crate) fn summary(
-    db: &mut Client,
+// A separate connection makes progress visible while publication remains atomic.
+pub(super) struct AccountProgress {
+    db: Client,
     owner: Uuid,
-    id: Option<Uuid>,
-    board: Option<Uuid>,
-) -> Result<Option<SnapshotImportSummary>, ApiError> {
-    let Some(row) = db
-        .query_opt(
-            "SELECT id,source_archive_path,content_hash,warnings::text,
-        to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
-        ,board_id FROM board_item_imports WHERE format=1 AND owner_id=$1 AND source_archive_path IS NOT NULL
-        AND (($2::uuid IS NOT NULL AND id=$2) OR ($3::uuid IS NOT NULL AND board_id=$3 AND state=5))
-        ORDER BY updated_at DESC LIMIT 1",
-            &[&owner, &id, &board],
-        )
-        .map_err(|_| 503u16)?
-    else {
-        return Ok(None);
-    };
-    let import_id: Uuid = row.get(0);
-    let path = std::path::Path::new(row.get::<_, &str>(1));
-    if !archive_digest(path)
-        .map_err(import_error)?
-        .eq_ignore_ascii_case(row.get::<_, &str>(2))
-    {
-        return Err(409u16.into());
-    }
-    let m = monday::SnapshotArchive::open(path)
-        .map_err(import_error)?
-        .manifest;
-    let mut warnings: Vec<String> = serde_json::from_str(row.get(3)).map_err(|_| 503u16)?;
-    let value = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
-    let number = |v: &serde_json::Value| v.as_i64().unwrap_or_default() as i32;
-    let stats = &m["counts"];
-    let board = &m["board"];
-    let mut source_views = board["views"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|v| SnapshotSourceView {
-            id: value(&v["id"]),
-            name: value(&v["name"]),
-            kind: value(&v["type"]),
-            status: "archived".into(),
-            view_id: None,
-            warnings: vec![],
-        })
-        .collect::<Vec<_>>();
-    for view in &mut source_views {
-        let key = monday::view_identity(import_id, &view.id);
-        if db
-            .query_opt(
-                "SELECT FROM saved_views WHERE id=$1 AND board_id=$2 AND NOT deleted",
-                &[&key, &row.get::<_, Option<Uuid>>(5)],
+    last: Option<std::time::Instant>,
+}
+
+impl AccountProgress {
+    pub(super) fn start(config: &postgres::Config, owner: Uuid) -> Result<Self, ApiError> {
+        let mut db = config.connect(postgres::NoTls).map_err(|_| 503u16)?;
+        if !db
+            .query_one(
+                "SELECT pg_try_advisory_lock(hashtextextended($1,0))",
+                &[&format!("account-import:{owner}")],
             )
             .map_err(|_| 503u16)?
-            .is_some()
+            .get::<_, bool>(0)
         {
-            view.view_id = Some(key);
-            view.status = "imported".into();
+            return Err(ApiError::ItemImportRejected(
+                409,
+                "An account import is already running.".into(),
+            ));
         }
-    }
-    let imported = source_views.iter().filter(|v| v.view_id.is_some()).count() as i32;
-    let mut active_parents = 0;
-    let mut active_subitems = 0;
-    let mut archived_items = 0;
-    let mut deleted_items = 0;
-    for i in m["items"].as_array().into_iter().flatten() {
-        match i["state"].as_str() {
-            Some("archived") => archived_items += 1,
-            Some("deleted") => deleted_items += 1,
-            _ if i["parent_item"]["id"].is_null() => active_parents += 1,
-            _ => active_subitems += 1,
-        }
-    }
-    let cols = board["columns"].as_array().ok_or(422u16)?;
-    let formulas = db.query(
-        "SELECT monday_source_key FROM board_columns WHERE board_id=$1 AND kind='formula' AND state=0 AND monday_source_key IS NOT NULL",
-        &[&row.get::<_, Option<Uuid>>(5)]
-    ).map_err(|_| 503u16)?.into_iter().map(|r| r.get::<_,String>(0)).collect::<Vec<_>>();
-    let unsupported = cols
-        .iter()
-        .filter(|v| {
-            if v["type"] == "formula" && formulas.contains(&value(&v["id"])) {
-                return false;
-            }
-            !matches!(
-                v["type"].as_str(),
-                Some(
-                    "name"
-                        | "subtasks"
-                        | "text"
-                        | "long_text"
-                        | "text_content"
-                        | "status"
-                        | "color"
-                        | "numbers"
-                        | "number"
-                        | "checkbox"
-                        | "date"
-                        | "link"
-                        | "url"
-                        | "email"
-                        | "phone"
-                        | "hour"
-                        | "country"
-                        | "week"
-                        | "location"
-                        | "timeline"
-                        | "tags"
-                        | "people"
-                        | "files"
-                        | "board_relation"
-                        | "connect_boards"
-                        | "dependency"
-                )
-            )
-        })
-        .count() as i32;
-    if unsupported > 0 {
-        warnings.push(format!(
-            "{unsupported} source columns are preserved as text."
-        ));
-    }
-    let assets = number(&stats["assets"]);
-    let downloaded_assets = number(&stats["downloadedAssets"]);
-    let captured_at=match m["capturedAt"].as_str(){
-        Some(s) if s.contains('T')=>s.to_owned(),
-        Some(s) if s.parse::<i64>().is_ok()=>db.query_one("SELECT to_char(to_timestamp($1::bigint) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",&[&s.parse::<i64>().unwrap()]).map_err(|_|503u16)?.get(0),
-        _=>row.get(4),
-    };
-    Ok(Some(SnapshotImportSummary {
-        import_id,
-        source_board_id: value(&m["sourceBoardId"]),
-        source_board_name: value(&board["name"]),
-        captured_at,
-        complete: m["complete"] == true,
-        parents: number(&stats["parents"]),
-        subitems: number(&stats["subitems"]),
-        active_parents,
-        active_subitems,
-        archived_items,
-        deleted_items,
-        updates: number(&stats["updates"]),
-        replies: number(&stats["replies"]),
-        reactions: number(&stats["reactions"]),
-        assets,
-        downloaded_assets,
-        unavailable_assets: assets - downloaded_assets,
-        board_updates: m["boardUpdates"].as_array().map_or(0, |v| {
-            v.iter().filter(|p| p["item_id"].is_null()).count() as i32
-        }),
-        columns: cols.len() as i32,
-        unsupported_columns: unsupported,
-        source_automations: vec![],
-        source_automation_count: 0,
-        source_automation_coverage: "not-supplied".into(),
-        imported_view_count: imported,
-        archived_view_count: source_views.len() as i32 - imported,
-        source_views,
-        warnings,
-        coverage: serde_json::from_value(m["coverage"].clone()).map_err(|_| 422u16)?,
-        archive_url: format!("/api/imports/{import_id}/archive"),
-    }))
-}
-
-pub(crate) fn validate_snapshot(
-    tx: &mut Transaction<'_>,
-    owner: Uuid,
-    revision: i32,
-    workspace: Uuid,
-    name: &str,
-    accept_gaps: bool,
-    review: SnapshotImportSummary,
-) -> Result<(), ApiError> {
-    let name = name.trim();
-    if name.is_empty() || name.encode_utf16().count() > 160 || name.chars().any(char::is_control) {
-        return Err(ApiError::ItemImportRejected(
-            422,
-            "Choose a valid board name.".into(),
-        ));
-    }
-    if tx
-        .query_opt(
-            "SELECT FROM workspaces WHERE id=$1 AND active FOR SHARE",
-            &[&workspace],
+        db.execute(
+            "INSERT INTO account_import_progress(owner_id,stage) VALUES($1,'Reading ZIP')
+            ON CONFLICT(owner_id) DO UPDATE SET stage=EXCLUDED.stage,cancelled=false",
+            &[&owner],
         )
-        .map_err(|_| 503u16)?
-        .is_none()
+        .map_err(|_| 503u16)?;
+        Ok(Self {
+            db,
+            owner,
+            last: None,
+        })
+    }
+
+    pub(super) fn report(&mut self, label: &str, done: usize, total: usize) -> bool {
+        if done != total
+            && self
+                .last
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500))
+        {
+            return true;
+        }
+        self.last = Some(std::time::Instant::now());
+        self.db
+            .execute(
+                "UPDATE account_import_progress SET stage=$2 WHERE owner_id=$1 AND NOT cancelled",
+                &[&self.owner, &format!("{label} · {done} of {total}")],
+            )
+            .is_ok_and(|n| n == 1)
+    }
+}
+
+impl Drop for AccountProgress {
+    fn drop(&mut self) {
+        let _ = self.db.execute(
+            "DELETE FROM account_import_progress WHERE owner_id=$1",
+            &[&self.owner],
+        );
+    }
+}
+
+/// Preserve the server inbox file before validation. Never accept a client path.
+pub(super) fn preserve_account_zip(
+    name: &str,
+    progress: &mut AccountProgress,
+) -> Result<(std::path::PathBuf, String), ApiError> {
+    use std::{fs, io, path::Path};
+    let bad = |message: &str| ApiError::ItemImportRejected(422, message.to_owned());
+    if name.is_empty()
+        || name.contains(['/', '\\', ':', '\0'])
+        || !name.to_ascii_lowercase().ends_with(".zip")
+        || name.chars().any(char::is_control)
     {
-        return Err(404u16.into());
+        return Err(bad("Choose a ZIP file from the server import folder."));
     }
-    let row=tx.query_opt("SELECT revision,state,recovery_source_id FROM board_item_imports WHERE id=$1 AND owner_id=$2 AND format=1 FOR UPDATE",&[&review.import_id,&owner]).map_err(|_|503u16)?.ok_or(404u16)?;
-    if row.get::<_, i64>(0) != i64::from(revision) {
-        return Err(409u16.into());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local");
+    let source = root.join("account-inbox").join(name);
+    let meta = fs::symlink_metadata(&source)
+        .map_err(|_| bad("The ZIP is missing from the server import folder."))?;
+    let max = 128_u64 * 1024 * 1024 * 1024;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > max {
+        return Err(bad("Choose a nonempty local ZIP up to 128 GiB."));
     }
-    if !matches!(row.get::<_, i16>(1), 0..=2) {
-        return Err(ApiError::ItemImportRejected(
-            422,
-            "A started import keeps its accepted mapping.".into(),
-        ));
-    }
-    let accepted = accept_gaps && row.get::<_, Option<Uuid>>(2).is_some();
-    let valid = review.complete || accepted;
-    let error=(!valid).then_some("The source capture is incomplete. Review captured data and explicitly accept its listed gaps before importing a recovery.");
-    let config =
-        serde_json::json!({"workspaceId":workspace,"boardName":name,"acceptSourceGaps":accepted})
-            .to_string();
-    tx.execute("UPDATE board_item_imports SET workspace_id=$2,board_name=$3,configuration=$4::text::jsonb,total_rows=$5,total_posts=$6,total_files=$7,
-        error_text=$8,error_count=$9,state=$10,revision=revision+1,progress_stage='',updated_at=clock_timestamp() WHERE id=$1",
-        &[&review.import_id,&workspace,&name,&config,&(review.active_parents+review.active_subitems),&(review.updates+review.replies),&review.downloaded_assets,&error,&i32::from(!valid),&(if valid{2i16}else{1})]).map_err(|_|503u16)?;
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Transition {
-    Start,
-    Cancel,
-    Retry,
-}
-pub(crate) fn transition(
-    tx: &mut Transaction<'_>,
-    owner: Uuid,
-    id: Uuid,
-    revision: i32,
-    action: Transition,
-) -> Result<(), ApiError> {
-    use Transition::*;
-    let r=tx.query_opt("SELECT state,revision,source_archive_path IS NOT NULL,configuration IS NOT NULL,error_count FROM board_item_imports WHERE id=$1 AND owner_id=$2 AND format=1 FOR UPDATE",&[&id,&owner]).map_err(|_|503u16)?.ok_or(404u16)?;
-    let state = r.get::<_, i16>(0);
-    match (action, state) {
-        (Start | Retry, 3..=5) | (Retry, 8 | 9) | (Cancel, 6) => return Ok(()),
-        (Cancel, 5) => {
-            return Err(ApiError::ItemImportRejected(
-                422,
-                "The import is complete. Manage its board from the workspace.".into(),
-            ));
-        }
-        (Cancel, 3 | 4 | 8 | 9) => {}
-        _ if r.get::<_, i64>(1) != i64::from(revision) => return Err(409u16.into()),
-        _ => {}
-    }
-    let (next, stage, error) = match (action, state) {
-        (Cancel, _) => (
-            6i16,
-            "Cancelled",
-            Some("Import cancelled. Partial progress is retained for retry."),
-        ),
-        (Retry, 6 | 7 | 11) if !r.get::<_, bool>(2) => (8, "Waiting to capture", None),
-        (Retry, 6 | 7) if !r.get::<_, bool>(3) => (0, "Uploaded", None),
-        (Start, 2) | (Retry, 6 | 7) if r.get::<_, i32>(4) == 0 => {
-            monday::queue_snapshot(tx, owner, id, i64::from(revision)).map_err(import_error)?;
-            return Ok(());
-        }
-        _ => {
-            return Err(ApiError::ItemImportRejected(
-                422,
-                "Review and validate the import before starting it.".into(),
-            ));
-        }
-    };
-    tx.execute("UPDATE board_item_imports SET state=$2,progress_stage=$3,error_text=$4,revision=revision+1,lease_id=NULL,lease_until=NULL,updated_at=clock_timestamp() WHERE id=$1",&[&id,&next,&stage,&error]).map_err(|_|503u16)?;
-    Ok(())
-}
-
-fn archive_digest(path: &std::path::Path) -> Result<String, store::ItemImportError> {
-    use std::io::Read;
-    let error = |_: std::io::Error| {
-        store::ItemImportError::Rejected("The snapshot archive is unreadable.".into())
-    };
-    let mut file = std::fs::File::open(path).map_err(error)?;
-    let mut bytes = vec![0; 128 * 1024];
-    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-    loop {
-        let n = file.read(&mut bytes).map_err(error)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&bytes[..n]);
-    }
-    Ok(hash
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
-}
-
-#[derive(Clone, Copy, GraphQLEnum)]
-pub(crate) enum BoardViewKind {
-    Table,
-    Charts,
-    Form,
-    Calendar,
-    Kanban,
-    Timeline,
-    Gantt,
-    Map,
-}
-pub(crate) fn reconstruct(
-    tx: &mut Transaction<'_>,
-    owner: Uuid,
-    board: BoardId,
-    selected: Option<(&str, BoardViewKind)>,
-) -> Result<(i32,i32), ApiError> {
-    use BoardViewKind::*;
-    let row=tx.query_opt("SELECT id,source_archive_path,content_hash,source_board_id FROM board_item_imports WHERE board_id=$1 AND format=1 AND state=5 AND sync_board_id IS NULL AND owner_id=$2 ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",&[&board.as_uuid(),&owner]).map_err(|_|503u16)?.ok_or(404u16)?;
-    let import: Uuid = row.get(0);
-    let path = std::path::Path::new(row.get::<_, &str>(1));
-    if !archive_digest(path)
-        .map_err(import_error)?
-        .eq_ignore_ascii_case(row.get::<_, &str>(2))
-    {
-        return Err(409u16.into());
-    }
-    let mut manifest = monday::SnapshotArchive::open(path)
-        .map_err(import_error)?
-        .manifest;
-    let source = &mut manifest["board"];
-    // Early captures used the deprecated, empty settings fields. Accept the
-    // board's supplemental view definitions only for matching source IDs.
-    let supplement = path.with_file_name("source-views.json");
-    if supplement.is_file() {
-        let data: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(supplement).map_err(|_| 503u16)?)
-                .map_err(|_| 422u16)?;
-        if data["id"] != row.get::<_, &str>(3) {
-            return Err(409u16.into());
-        }
-        for view in source["views"].as_array_mut().ok_or(422u16)? {
-            if let Some(extra) = data["views"]
-                .as_array()
-                .ok_or(422u16)?
-                .iter()
-                .find(|v| v["id"] == view["id"])
-            {
-                for key in ["filter", "settings", "sort"] {
-                    view[key] = extra[key].clone()
+    let dir = root.join("account-archives");
+    fs::create_dir_all(&dir).map_err(|_| bad("Could not create the private archive folder."))?;
+    let temp = dir.join(format!("{}.upload", Uuid::new_v4()));
+    let output =
+        fs::File::create_new(&temp).map_err(|_| bad("Could not create the private archive."))?;
+    let saved = (|| {
+        use io::{Read, Write};
+        let mut hash_file = |file: &Path, mut output: Option<fs::File>, stage: &str| {
+            let mut input =
+                fs::File::open(file).map_err(|_| bad("Could not read the account ZIP."))?;
+            let mut n = 0u64;
+            let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+            let mut buffer = vec![0; 256 * 1024];
+            loop {
+                if !progress.report(
+                    stage,
+                    (n >> 20) as usize,
+                    meta.len().div_ceil(1024 * 1024) as usize,
+                ) {
+                    return Err(bad("Account import cancelled."));
+                }
+                let size = input
+                    .read(&mut buffer)
+                    .map_err(|_| bad("Could not read the account ZIP."))?;
+                if size == 0 {
+                    break;
+                }
+                n += size as u64;
+                if n > meta.len() {
+                    return Err(bad("The ZIP changed during import."));
+                }
+                hash.update(&buffer[..size]);
+                if let Some(output) = output.as_mut() {
+                    output.write_all(&buffer[..size]).map_err(|_| {
+                        bad("Could not preserve the ZIP. Check available disk space.")
+                    })?;
                 }
             }
+            drop(output);
+            if n != meta.len() {
+                return Err(bad(
+                    "The ZIP changed during import. Retry with a complete copy.",
+                ));
+            }
+            Ok(hash
+                .finish()
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<String>())
+        };
+        let digest = hash_file(&source, Some(output), "Preserving ZIP (MiB)")?;
+        let path = dir.join(format!("{digest}.zip"));
+        match fs::hard_link(&temp, &path) {
+            Ok(()) => (),
+            Err(e)
+                if e.kind() == io::ErrorKind::AlreadyExists
+                    && hash_file(&path, None, "Verifying saved ZIP (MiB)")? == digest =>
+            {
+                ()
+            }
+            _ => {
+                return Err(bad(
+                    "Could not preserve the source ZIP. Check the archive folder.",
+                ));
+            }
         }
-    }
-    let chosen = selected.map(|(id, kind)| {
-        (
-            id,
-            match kind {
-                Table => "table",
-                Charts => "charts",
-                Form => "form",
-                Calendar => "calendar",
-                Kanban => "kanban",
-                Timeline => "timeline",
-                Gantt => "gantt",
-                Map => "map",
-            },
-        )
-    });
-    monday::rebuild_configuration(tx, import, board, owner, source, chosen).map_err(import_error)?;
-    let ids = source["views"].as_array().into_iter().flatten()
-        .filter_map(|view| view["id"].as_str())
-        .map(|id| monday::view_identity(import, id))
-        .collect::<Vec<_>>();
-    let saved=tx.query_one("SELECT count(*)::int FROM saved_views WHERE board_id=$1 AND NOT deleted AND id=ANY($2)",&[&board.as_uuid(),&ids]).map_err(|_|503u16)?.get(0);
-    Ok((ids.len() as i32,saved))
-}
-
-#[derive(GraphQLObject)]
-pub(crate) struct MondayImportSetRecord {
-    id: Uuid,
-    imports: Vec<GqlItemImportRecord>,
-    state: String,
-    unresolved_relationships: i32,
-    error: Option<String>,
-}
-
-pub(crate) fn selection(
-    db: &mut Client,
-    owner: Uuid,
-    id: Uuid,
-) -> Result<MondayImportSetRecord, u16> {
-    use GqlItemImportState::*;
-    let mut imports = import_records(db, owner, None, Some(id))?;
-    let main = imports.iter().find(|r| r.id == id).ok_or(404u16)?;
-    let error = main.monday_import_set_error.clone();
-    let state = if error.is_some()
-        || imports
-            .iter()
-            .any(|m| matches!(m.state, Failed | Cancelled | Invalid))
-    {
-        "Needs attention"
-    } else if imports.iter().all(|m| matches!(m.state, Completed)) {
-        if main.monday_import_set_resolved {
-            "Completed"
-        } else {
-            "Connecting selected boards"
-        }
-    } else if imports
-        .iter()
-        .any(|m| matches!(m.state, CaptureQueued | Capturing))
-    {
-        "Capturing selected boards"
-    } else if imports.iter().any(|m| matches!(m.state, CapturePausing)) {
-        "Pausing selected captures"
-    } else if imports.iter().any(|m| matches!(m.state, CapturePaused)) {
-        "Selected captures paused"
-    } else if imports.iter().any(|m| matches!(m.state, Queued | Running)) {
-        "Creating selected boards"
-    } else {
-        "Review each selected board"
-    };
-    imports.sort_by_key(|r| (r.id != id, r.board_name.clone()));
-    let unresolved_relationships=db.query_one("SELECT count(*)::int FROM imported_relationship_edges e JOIN board_item_imports i ON i.board_id=e.source_board_id WHERE i.monday_import_set_id=$1 AND i.owner_id=$2 AND i.state=5 AND e.resolution<>'Resolved'",&[&id,&owner]).map_err(|_|503u16)?.get(0);
-    Ok(MondayImportSetRecord {
-        id,
-        imports,
-        state: state.into(),
-        unresolved_relationships,
-        error,
-    })
+        Ok((path, digest))
+    })();
+    let _ = fs::remove_file(temp);
+    saved
 }

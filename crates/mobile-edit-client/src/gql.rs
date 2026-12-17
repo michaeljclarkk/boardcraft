@@ -30,6 +30,11 @@ impl Call {
     /// A cross-board scan includes the visible cells and conversation bodies.
     /// Keep ordinary reads on the transport's short deadline.
     pub fn search_timeout(&self) -> Option<std::time::Duration> {
+        // Account publication runs synchronously. Progress and cancellation
+        // use independent requests with the ordinary short deadline.
+        if self.field == "importMondayAccount" {
+            return Some(std::time::Duration::from_secs(3600));
+        }
         let search = match self.field {
             "globalSearchJson" | "exportGlobalSearchJson" => true,
             "board" | "mainTableWindow" => {
@@ -127,15 +132,36 @@ fn build(
     let method = method.to_ascii_uppercase();
     match (method.as_str(), segments) {
         ("GET", ["navigation", "boards"]) => call("navigation", "query", &[], &[], None),
+        ("POST", ["navigation", "monday-account", "progress"]) => call(
+            "mondayAccountProgress",
+            "mutation",
+            &[("cancel", "Boolean!")],
+            &[],
+            body.cloned(),
+        ),
+        ("POST", ["navigation", "monday-account"]) => call(
+            "importMondayAccount",
+            "mutation",
+            &[
+                ("fileName", "String!"),
+                ("subdomain", "String!"),
+                ("skipExisting", "Boolean!"),
+            ],
+            &[],
+            body.cloned(),
+        ),
         ("GET", ["navigation", "item-imports", board]) => {
             board_call(board, "csvImports", "query", "boardId")
         }
         ("GET", ["navigation", "item-imports", board, id]) => call(
             "csvImport",
             "query",
-            &[("boardId", "UUID!"), ("id", "UUID!"), ("headerRow", "Int!")],
+            &[("boardId", "UUID!"), ("id", "UUID!"), ("headerRow", "Int!"), ("sheet", "String")],
             &[],
-            Some(json!({ "boardId": board, "id": id, "headerRow": query.int("header_row", 1)? })),
+            Some(json!({
+                "boardId": board, "id": id, "headerRow": query.int("header_row", 1)?,
+                "sheet": query.get("sheet"),
+            })),
         ),
         ("POST", ["navigation", "item-imports", board, id, "validate"]) => call(
             "validateItemImport",
@@ -1417,6 +1443,15 @@ fn typed_input(body: Option<&Value>, field_names: &[(&str, &str)]) -> Result<Val
     Ok(json!({ "input": input }))
 }
 
+pub fn item_import_path(board: Uuid, id: Uuid, header_row: u32, sheet: Option<&str>) -> String {
+    let mut path = format!("/navigation/item-imports/{board}/{id}?header_row={header_row}");
+    if let Some(sheet) = sheet {
+        path.push_str("&sheet=");
+        path.push_str(&crate::encode_query(sheet));
+    }
+    path
+}
+
 fn item_import_configuration(body: Option<&Value>) -> Result<Value, EditError> {
     let configuration: ItemImportConfig =
         serde_json::from_value(body.cloned().ok_or(EditError::InvalidDraft)?)
@@ -1444,6 +1479,7 @@ fn item_import_configuration(body: Option<&Value>) -> Result<Value, EditError> {
     };
     Ok(json!({
         "boardRevision": configuration.board_revision, "groupId": configuration.group_id,
+        "sheet": configuration.sheet,
         "headerRow": configuration.header_row, "itemNameIndex": configuration.item_name_index,
         "duplicates": duplicates, "matchColumnId": configuration.match_column_id,
         "columns": columns,
@@ -1604,8 +1640,8 @@ fn selection_for(field: &str) -> Option<&'static str> {
     const SELECTION_RECEIPT: &str = "{boardId operationId affectedIds destinationBoardId}";
     const REORDER_RECEIPT: &str = "{operationId itemId boardId}";
     const ITEM_IMPORT: &str = concat!(
-        "{id fileName revision state preview{headers rows distinctValues totalRows headerRow} ",
-        "configuration{boardRevision groupId headerRow itemNameIndex duplicates matchColumnId ",
+        "{id fileName revision state preview{headers rows distinctValues totalRows headerRow sheets sheet} ",
+        "configuration{boardRevision groupId headerRow sheet itemNameIndex duplicates matchColumnId ",
         "columns{sourceIndex columnId createColumn dateFormat numberFormat people{source personIds}}} ",
         "issues{row column value message} error receipt{added updated skipped updatedItem}}",
     );
@@ -2541,6 +2577,46 @@ impl Query {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn worksheet_name_survives_preview_and_mapping() {
+        let sheet = "Q1 + Q2 & café";
+        let path = super::item_import_path(uuid::Uuid::nil(), uuid::Uuid::nil(), 2, Some(sheet));
+        let read = super::translate("GET", &path, None).unwrap();
+        assert_eq!(read.variables["sheet"], sheet);
+        let mut draft = json!({
+            "board_revision": 1, "header_row": 2, "item_name_index": 0,
+            "duplicates": "skip", "match_column_id": "$name", "columns": []
+        });
+        assert!(super::item_import_configuration(Some(&draft)).unwrap()["sheet"].is_null());
+        draft["sheet"] = json!(sheet);
+        assert_eq!(super::item_import_configuration(Some(&draft)).unwrap()["sheet"], sheet);
+    }
+
+    #[test]
+    fn monday_account_mutations_return_scalars_and_only_publication_waits_an_hour() {
+        let import = super::translate(
+            "POST",
+            "/navigation/monday-account",
+            Some(&json!({"fileName": "account.zip", "subdomain": "demo", "skipExisting": true})),
+        ).unwrap();
+        assert_eq!(import.search_timeout(), Some(std::time::Duration::from_secs(3600)));
+        assert!(import.document.contains("skipExisting:$skipExisting"));
+        assert_eq!(import.variables["skipExisting"], true);
+        let message = "Imported 3 boards, skipped 1 existing board.";
+        let result = json!({"data": {"importMondayAccount": message}});
+        assert_eq!(super::decode_item_import::<String>(&import, &result).unwrap().0, message);
+        let poll = super::translate(
+            "POST",
+            "/navigation/monday-account/progress",
+            Some(&json!({"cancel": false})),
+        ).unwrap();
+        assert_eq!(poll.search_timeout(), None);
+        for status in ["", "Reading 2 of 6"] {
+            let result = json!({"data": {"mondayAccountProgress": status}});
+            assert_eq!(super::decode_item_import::<String>(&poll, &result).unwrap().0, status);
+        }
+    }
+
     #[test]
     fn pal_settings_keep_keys_write_only_and_use_accepted_revisions() {
         use crate::{PalEdit, PalPersonal, PalSettings};

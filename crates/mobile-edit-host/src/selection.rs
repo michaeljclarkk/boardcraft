@@ -199,7 +199,8 @@ pub(super) fn export_board(method: &Method, path: &str) -> Option<BoardId> {
     let path = path
         .strip_prefix(crate::web_session::PREFIX)
         .unwrap_or(path);
-    let id = path.strip_prefix("/api/boards/")?.strip_suffix("/export")?;
+    let rest = path.strip_prefix("/api/boards/")?;
+    let id = rest.strip_suffix("/export").or_else(||rest.strip_suffix("/export.csv")).or_else(||rest.strip_suffix("/export.xlsx"))?;
     BoardId::new(id.parse().ok()?)
 }
 
@@ -220,20 +221,25 @@ pub(super) fn export(
     let mut tx = db.transaction().map_err(store_error)?;
     let account = actor.resolve(&mut tx)?;
     access::authorize(&mut tx, &account, board, access::Operation::SelectedRead)?;
+    let whole = path.ends_with("/export.csv") || path.ends_with("/export.xlsx");
+    if whole && !draft.item_ids.is_empty() {return Err(400u16.into())}
     let names = tx
         .query(
             "SELECT DISTINCT p.id::text,p.username FROM accounts p
          JOIN item_cells c ON p.id::text=ANY(c.people)
          JOIN board_items i ON i.id=c.item_id
-         WHERE i.board_id=$1 AND (i.id=ANY($2) OR i.parent_item_id=ANY($2))",
-            &[&board.as_uuid(), &draft.item_ids],
+         WHERE i.board_id=$1 AND ($3 OR i.id=ANY($2) OR i.parent_item_id=ANY($2))",
+            &[&board.as_uuid(), &draft.item_ids, &whole],
         )
         .map_err(store_error)?
         .iter()
         .map(|row| (row.get(0), row.get(1)))
         .collect();
-    let csv =
-        store::export_selection(&mut tx, board, &draft.item_ids, &names).map_err(|error| {
+    let bytes = if whole {
+        store::export_board_file(&mut tx, board, &names, path.ends_with(".xlsx"))
+    } else {
+        store::export_selection(&mut tx, board, &draft.item_ids, &names)
+    }.map_err(|error| {
             match error {
                 store::SelectionToolError::Rejected(message) => ApiError::ExportRejected(message),
                 store::SelectionToolError::Order(error) => {
@@ -242,7 +248,7 @@ pub(super) fn export(
             }
         })?;
     tx.commit().map_err(store_error)?;
-    Ok((csv, None))
+    Ok((bytes, None))
 }
 
 pub(super) fn message(code: &str) -> &'static str {

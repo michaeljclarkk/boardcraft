@@ -378,9 +378,34 @@ impl crate::EditClient {
         board: Uuid,
         ids: &[Uuid],
     ) -> Result<Vec<u8>, SelectionExportError> {
+        self.export_sheet(board, ids, "export", SELECTION_EXPORT_CONTENT_TYPE)
+    }
+
+    pub fn export_board_file(
+        &self,
+        board: Uuid,
+        excel: bool,
+    ) -> Result<Vec<u8>, SelectionExportError> {
+        if excel {
+            self.export_sheet(
+                board, &[], "export.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        } else {
+            self.export_sheet(board, &[], "export.csv", SELECTION_EXPORT_CONTENT_TYPE)
+        }
+    }
+
+    fn export_sheet(
+        &self,
+        board: Uuid,
+        ids: &[Uuid],
+        endpoint: &str,
+        content_type: &str,
+    ) -> Result<Vec<u8>, SelectionExportError> {
         let request = self
             .http
-            .post(format!("{}/api/boards/{board}/export", self.origin()))
+            .post(format!("{}/api/boards/{board}/{endpoint}", self.origin()))
             .config()
             .http_status_as_error(false)
             .build();
@@ -401,7 +426,7 @@ impl crate::EditClient {
             .headers()
             .get("content-type")
             .and_then(|value| value.to_str().ok())
-            != Some(SELECTION_EXPORT_CONTENT_TYPE)
+            != Some(content_type)
         {
             return Err(EditError::Transport.into());
         }

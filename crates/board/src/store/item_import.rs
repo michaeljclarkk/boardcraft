@@ -4,7 +4,7 @@ use postgres::{Client, Row, Transaction};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
-mod csv;
+pub(super) mod csv;
 mod mapping;
 
 pub const MAX_ITEM_IMPORT_BYTES: usize = 50 * 1024 * 1024;
@@ -43,10 +43,6 @@ pub enum ItemImportState {
     Completed,
     Cancelled,
     Failed,
-    CaptureQueued,
-    Capturing,
-    CapturePausing,
-    CapturePaused,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -64,6 +60,8 @@ pub struct ItemImportRecord {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ItemImportPreview {
+    pub sheets:Vec<String>,
+    pub sheet:Option<String>,
     pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
     pub distinct_values: Vec<Vec<String>>,
@@ -90,6 +88,8 @@ pub struct ItemImportReceipt {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ItemImportConfig {
+    #[serde(default)]
+    pub sheet:Option<String>,
     pub board_revision: i64,
     pub group_id: Option<String>,
     pub header_row: u32,
@@ -140,10 +140,6 @@ fn record(row: &Row) -> Result<ItemImportRecord, ItemImportError> {
         5 => ItemImportState::Completed,
         6 => ItemImportState::Cancelled,
         7 => ItemImportState::Failed,
-        8 => ItemImportState::CaptureQueued,
-        9 => ItemImportState::Capturing,
-        10 => ItemImportState::CapturePausing,
-        11 => ItemImportState::CapturePaused,
         _ => return Err(rejected("Could not read the saved import.")),
     };
     Ok(ItemImportRecord {
@@ -170,7 +166,7 @@ fn read_row(
     tx.query_opt(
         &format!(
             "SELECT {RECORD_FIELDS},content,csv_delimiter FROM board_item_imports
-            WHERE board_id=$1 AND owner_id=$2 AND id=$3{lock}"
+            WHERE board_id=$1 AND owner_id=$2 AND id=$3 AND format=0{lock}"
         ),
         &[&board.as_uuid(), &actor, &id],
     )?
@@ -195,14 +191,14 @@ pub fn upload(
     }
     if !file_name
         .rsplit_once('.')
-        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("csv") || ext.eq_ignore_ascii_case("tsv"))
+        .is_some_and(|(_, ext)| ["csv", "tsv", "xlsx"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
     {
-        return Err(rejected("Choose a CSV or TSV spreadsheet."));
+        return Err(rejected("Choose a CSV, XLSX or TSV spreadsheet."));
     }
     if content.is_empty() || content.len() > MAX_ITEM_IMPORT_BYTES {
         return Err(rejected("Choose a nonempty file up to 50 MB."));
     }
-    // Validate the text before creating a durable, recoverable draft.
+    // Validate the spreadsheet before creating a durable, recoverable draft.
     let preview = csv::parse(content, file_name, 1)?.preview();
     let inserted = tx.query_opt(
         &format!(
@@ -228,10 +224,11 @@ pub fn upload(
             .configuration
             .as_ref()
             .map_or(1, |config| config.header_row);
-        result.preview = Some(if header == 1 {
+        let sheet = result.configuration.as_ref().and_then(|c| c.sheet.as_deref());
+        result.preview = Some(if header == 1 && sheet.is_none() && row.get::<_,Option<&str>>(9).is_none() {
             preview
         } else {
-            csv::parse(content, file_name, header)?.preview()
+            csv::parse_delimited(content, file_name, header,row.get(9),sheet)?.preview()
         });
     }
     Ok(result)
@@ -244,15 +241,22 @@ pub fn read(
     id: Uuid,
     header_row: u32,
 ) -> Result<ItemImportRecord, ItemImportError> {
+    read_sheet(tx,board,actor,id,header_row,None)
+}
+
+pub fn read_sheet(tx:&mut Transaction<'_>,board:BoardId,actor:Uuid,id:Uuid,header_row:u32,sheet:Option<&str>)->Result<ItemImportRecord,ItemImportError>{
     let row = read_row(tx, board, actor, id, false)?;
     let mut result = record(&row)?;
     if result.state != ItemImportState::Completed {
-        result.preview = Some(csv::parse_delimited(row.get(8), &result.file_name, header_row,row.get(9))?.preview());
+        let sheet=sheet.or_else(||result.configuration.as_ref().and_then(|c|c.sheet.as_deref()));
+        result.preview = Some(csv::parse_delimited(row.get(8), &result.file_name, header_row,row.get(9),sheet)?.preview());
     }
     Ok(result)
 }
 
 pub struct CsvPreview {
+    pub sheets:Vec<String>,
+    pub sheet:Option<String>,
     pub file_name: String,
     pub delimiter: char,
     pub rows: Vec<(u32, Vec<String>, Option<String>, Option<u32>)>,
@@ -264,10 +268,10 @@ pub struct CsvPreview {
 }
 
 pub fn preview_delimited(tx: &mut Transaction<'_>, board: BoardId, actor: Uuid, id: Uuid,
-    header: u32, delimiter: &str, grouped: bool) -> Result<CsvPreview, ItemImportError> {
+    header: u32, delimiter: &str, grouped: bool,sheet:Option<&str>) -> Result<CsvPreview, ItemImportError> {
     let row = read_row(tx, board, actor, id, false)?;
     let file_name = row.get::<_, String>(1);
-    let table = csv::parse_table(row.get(8), &file_name, header, Some(delimiter), grouped, 25_000)?;
+    let table = csv::parse_table(row.get(8), &file_name, header, Some(delimiter), grouped, 25_000,sheet)?;
     let columns = table.headers.into_iter().enumerate().map(|(i, name)| {
         let mut seen = std::collections::HashSet::new();
         let values = table.rows.iter().map(|r| &r.values[i])
@@ -279,6 +283,7 @@ pub fn preview_delimited(tx: &mut Transaction<'_>, board: BoardId, actor: Uuid, 
         (name, kind, values)
     }).collect();
     Ok(CsvPreview {
+        sheets:table.sheets,sheet:table.sheet,
         file_name, columns, delimiter: table.delimiter, total_rows: table.rows.len(),
         rows: table.rows.into_iter().take(20).map(|r| (r.number, r.values, r.group, r.parent)).collect(),
         excluded_rows: table.excluded_rows, suggested_monday_layout: table.suggested_monday_layout,
@@ -293,7 +298,7 @@ pub fn recent(
 ) -> Result<Vec<ItemImportRecord>, ItemImportError> {
     tx.query(
         &format!(
-            "SELECT {RECORD_FIELDS} FROM board_item_imports WHERE board_id=$1 AND owner_id=$2
+            "SELECT {RECORD_FIELDS} FROM board_item_imports WHERE board_id=$1 AND owner_id=$2 AND format=0
             ORDER BY updated_at DESC,id DESC LIMIT 10"
         ),
         &[&board.as_uuid(), &actor],
@@ -327,7 +332,7 @@ pub fn validate(
     if previous.revision != expected_revision {
         return Err(ItemImportError::Conflict(STALE_REVIEW.into()));
     }
-    let table = csv::parse_delimited(row.get(8), &previous.file_name, config.header_row,row.get(9))?;
+    let table = csv::parse_delimited(row.get(8), &previous.file_name, config.header_row,row.get(9),config.sheet.as_deref())?;
     let prepared = mapping::prepare(tx, board, id, &table, &config, false)?;
     let state = if prepared.issue_count == 0 {
         ItemImportState::Ready
@@ -383,7 +388,7 @@ pub fn apply_now(
             "Review the complete spreadsheet successfully before importing.",
         ));
     };
-    let table = csv::parse_delimited(row.get(8), &previous.file_name, config.header_row,row.get(9))?;
+    let table = csv::parse_delimited(row.get(8), &previous.file_name, config.header_row,row.get(9),config.sheet.as_deref())?;
     let prepared = mapping::prepare(tx, board, id, &table, &config, true)?;
     if prepared.issue_count > 0 {
         return Err(rejected(
@@ -443,7 +448,6 @@ pub struct ImportClaim {
     pub id: Uuid,
     pub lease_id: Uuid,
     pub revision: i64,
-    pub format: i16,
 }
 
 /// Claim one queued import, or an expired running import, with
@@ -457,7 +461,7 @@ pub fn claim_one(
     let row = tx.query_opt(
         "WITH due AS (
              SELECT id FROM board_item_imports
-             WHERE (id=$1 OR $1 IS NULL)
+             WHERE format=0 AND (id=$1 OR $1 IS NULL)
                AND (state=3 OR (state=4 AND lease_until < now()))
              ORDER BY updated_at, id
              LIMIT 1
@@ -468,7 +472,7 @@ pub fn claim_one(
              revision=i.revision+1, error_text=NULL, progress_stage='Importing items',
              processed_rows=0, updated_at=clock_timestamp()
          FROM due WHERE i.id=due.id
-         RETURNING i.id, i.lease_id, i.revision, i.format",
+         RETURNING i.id, i.lease_id, i.revision",
         &[&id, &lease],
     )?;
     tx.commit()?;
@@ -476,7 +480,6 @@ pub fn claim_one(
         id: row.get(0),
         lease_id: row.get(1),
         revision: row.get(2),
-        format: row.get(3),
     }))
 }
 
@@ -500,9 +503,6 @@ pub fn process_claimed(db: &mut Client, claim: ImportClaim) -> Result<(), ItemIm
 }
 
 fn process_claim_transaction(db: &mut Client, claim: ImportClaim) -> Result<(), ItemImportError> {
-    if claim.format == 1 {
-        return process_snapshot_claim(db, claim);
-    }
     let mut tx = db.transaction()?;
     let row = tx.query_opt(
         "SELECT board_id,owner_id,revision FROM board_item_imports
@@ -528,130 +528,12 @@ fn process_claim_transaction(db: &mut Client, claim: ImportClaim) -> Result<(), 
             "SELECT username FROM accounts WHERE id=$1 AND active AND role='owner' FOR SHARE",
             &[&owner],
         )?
-        .ok_or_else(|| rejected("Only an active Admin can publish a Monday snapshot."))?
+        .ok_or_else(|| rejected("Only an active owner can import a spreadsheet."))?
         .get::<_, String>(0)
     } else {
         "Owner".into()
     };
     apply_now(&mut tx, board, owner, &actor_name, claim.id, revision)?;
-    tx.commit()?;
-    Ok(())
-}
-
-/// Snapshot publication uses the same claim and failure receipt as CSV. The
-/// archive is verified by its captured digest before any board row is created.
-fn process_snapshot_claim(db: &mut Client, claim: ImportClaim) -> Result<(), ItemImportError> {
-    let mut tx = db.transaction()?;
-    let row = tx.query_opt(
-        "SELECT owner_id,revision,source_archive_path,content_hash,workspace_id,board_name,sync_board_id
-         FROM board_item_imports
-         WHERE id=$1 AND state=4 AND lease_id=$2 AND lease_until > now()
-         FOR UPDATE",
-        &[&claim.id, &claim.lease_id],
-    )?;
-    let Some(row) = row else {
-        tx.rollback()?;
-        return Ok(());
-    };
-    let owner: Uuid = row.get(0);
-    let revision: i64 = row.get(1);
-    if revision != claim.revision {
-        tx.rollback()?;
-        return Ok(());
-    }
-    let path: String = row.get(2);
-    let hash: Option<String> = row.get(3);
-    let workspace: Option<Uuid> = row.get(4);
-    let board_name: String = row.get(5);
-    let archive = super::monday::SnapshotArchive::open(std::path::Path::new(&path))?;
-    if let Some(hash) = hash
-        && !hash.eq_ignore_ascii_case(&super::monday::sha256_file(std::path::Path::new(&path))?)
-    {
-        return Err(rejected(
-            "The preserved snapshot ZIP digest changed. Restore the original archive; altered source bytes cannot be imported.",
-        ));
-    }
-    let has_accounts: bool = tx
-        .query_one("SELECT to_regclass('accounts') IS NOT NULL", &[])?
-        .get(0);
-    let actor_name: String = if has_accounts {
-        tx.query_opt(
-            "SELECT username FROM accounts WHERE id=$1 AND active AND role='owner' FOR SHARE",
-            &[&owner],
-        )?
-        .ok_or_else(|| rejected("Only an active Admin can publish a Monday snapshot."))?
-        .get::<_, String>(0)
-    } else {
-        "Owner".into()
-    };
-    let receipt = super::monday::apply_snapshot(&mut tx, claim.id, owner, &archive)?;
-    // The board schema is host-owned; attach the published board to its
-    // destination workspace when that catalog exists. A board-only schema test
-    // still publishes the board itself.
-    let has_policies: bool = tx
-        .query_one("SELECT to_regclass('board_policies') IS NOT NULL", &[])?
-        .get(0);
-    if has_policies && let Some(sync)=row.get::<_,Option<Uuid>>(6) {
-        if receipt.board_id!=sync || tx.query_opt("SELECT FROM board_policies p JOIN workspaces w ON w.id=p.workspace_id WHERE p.board_id=$1 AND p.workspace_id=$2 AND p.active AND w.active FOR SHARE",&[&sync,&workspace])?.is_none(){
-            return Err(rejected("The board moved or is inactive. Start a new sync from the board."));
-        }
-    } else if has_policies && let Some(workspace) = workspace {
-        if tx
-            .query_opt(
-                "SELECT FROM workspaces WHERE id=$1 AND active FOR SHARE",
-                &[&workspace],
-            )?
-            .is_none()
-        {
-            return Err(rejected(
-                "Restore the destination workspace before retrying.",
-            ));
-        }
-        tx.execute(
-            "INSERT INTO board_policies(
-                board_id,workspace_id,name,position,kind,creator_id,active)
-             SELECT $1,$2,$3,
-                    COALESCE((SELECT MAX(position)+1 FROM board_policies WHERE workspace_id=$2),0),
-                    'private',$4,true
-             WHERE EXISTS(SELECT 1 FROM workspaces WHERE id=$2 AND active)
-             ON CONFLICT(board_id) DO NOTHING",
-            &[
-                &receipt.board_id,
-                &workspace,
-                &board_name.chars().take(160).collect::<String>(),
-                &owner,
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO board_owners(board_id,account_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
-            &[&receipt.board_id, &owner],
-        )?;
-    }
-    let stored = ItemImportReceipt {
-        added: receipt.items,
-        updated: receipt.refreshed,
-        skipped: receipt.preserved,
-        updated_item: None,
-    };
-    let stored = serde_json::to_string(&stored)
-        .map_err(|_| rejected("Could not save the import receipt."))?;
-    tx.execute(
-        "UPDATE board_item_imports SET state=5,board_id=$2,revision=revision+1,
-         receipt=$3::text::jsonb,lease_id=NULL,lease_until=NULL,error_text=NULL,
-         progress_stage='Complete',processed_rows=$4,processed_posts=$5,
-         processed_files=$6,updated_at=clock_timestamp()
-         WHERE id=$1 AND state=4 AND lease_id=$7",
-        &[
-            &claim.id,
-            &receipt.board_id,
-            &stored,
-            &(receipt.items as i32),
-            &(receipt.posts as i32),
-            &(receipt.files as i32),
-            &claim.lease_id,
-        ],
-    )?;
-    let _ = actor_name;
     tx.commit()?;
     Ok(())
 }

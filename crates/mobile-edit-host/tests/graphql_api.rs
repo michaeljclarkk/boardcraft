@@ -6090,9 +6090,18 @@ fn item_import_keeps_private_uploads_and_replays_a_browser_apply_receipt() {
     assert_eq!(
         owner_client.upload_item_import(f.board, id, "in.xlsx", b"spreadsheet"),
         Err(ItemImportError::Rejected(
-            "Choose a CSV or TSV spreadsheet.".into()
+            "Cannot read this Excel workbook. Save a new unencrypted XLSX file and retry.".into()
         ))
     );
+    let workbook = boardcraft_board::history::search_workbook(&[(
+        "Tasks".into(),
+        vec![vec!["Name".into()], vec!["Review".into()]],
+    )]).unwrap();
+    let preview = owner_client
+        .upload_item_import(f.board, Uuid::new_v4(), "tasks.xlsx", &workbook)
+        .unwrap().preview.unwrap();
+    assert_eq!(preview.sheet.as_deref(), Some("Tasks"));
+    assert_eq!(preview.rows[0][0], "Review");
 
     let origin = format!("http://127.0.0.1:{}", web.port);
     let login = send(
@@ -6152,6 +6161,7 @@ fn item_import_keeps_private_uploads_and_replays_a_browser_apply_receipt() {
         .unwrap();
     assert_eq!(preview.rows[0][1], "__boardcraft_json__123");
     let config = ItemImportConfig {
+        sheet: None,
         board_revision: owner_client.read_main_table(f.board).unwrap().revision(),
         group_id: None,
         header_row: 1,
@@ -6256,6 +6266,7 @@ fn item_import_adds_and_updates_in_an_existing_group_beyond_the_legacy_grid_limi
         .upload_item_import(f.board, id, "add.csv", b"Item,Approved\nImported,yes")
         .unwrap();
     let config = ItemImportConfig {
+        sheet: None,
         board_revision: before.revision(),
         group_id: Some("main".into()),
         header_row: 1,

@@ -28,17 +28,17 @@ Sign-in, sessions, roles, workspace and board visibility, and permissions. A boa
 - [x] Save notification channels and check local outbound mail and inbound replies
 - [x] Configure My Pal, provider credentials and five per-user permissions
 - [x] Verify authenticated Tuesday MCP requests, GraphQL access and Monday-compatible operations
-- [x] Preview ordinary and grouped CSV, validate existing-board rows and replay captured Monday changes
+- [x] Preview ordinary and grouped CSV and validate existing-board rows
 
 ## Notes
 
-Verified the agreed scope on 2026-12-17. The persistent Windows, Chrome and dedicated Android clients share the Rust settings screens. Chrome permission handling and connected native alerts count here. Background push belongs to Notifications. See the [workflow observations](../docs/workflows.md#2026-12-17--accounts-and-access) for the local mail round trip, authenticated API checks and saved capture replay.
+Verified the agreed scope on 2026-12-17. The persistent Windows, Chrome and dedicated Android clients share the Rust settings screens. Chrome permission handling and connected native alerts count here. Background push belongs to Notifications. See the [workflow observations](../docs/workflows.md#2026-12-17--accounts-and-access) for the local mail round trip and authenticated API checks.
 
 ### Owner clarification, 2026-12-17
 
 This supersedes the pause below. Include My Pal settings, the five saved tool permissions, provider administration and access checks. Verify key handling locally. AI execution, chat tools, undo and thread responses belong to Pal. Sidekick OAuth, Aircall, LiteDB and Admin history remain excluded. Keep the owner-only Default status labels shortcut. Account name and administration defaults remain GraphQL-only.
 
-Cover ordinary and grouped CSV previews and existing-board validation. Workbook decoding and new-board file imports stay in Import and export. Use the saved Monday capture and local records only. Test mail through a local relay. Use Tuesday's unchanged requests with authenticated accounts and all 13 included MCP tools. Do not enable unsigned impersonation. For missing operations in other product areas, verify the underlying access rules here and track the resolvers in their own areas.
+Cover ordinary and grouped CSV previews and existing-board validation. Workbook decoding and new-board file imports stay in Import and export. Test mail through a local relay. Use Tuesday's unchanged requests with authenticated accounts and all 13 included MCP tools. Do not enable unsigned impersonation. For missing operations in other product areas, verify the underlying access rules here and track the resolvers in their own areas.
 
 The Teams and users work already delivered account lifecycle, roles, team membership, effective access, reset requests and session management. Reuse the same directory and current account checks.
 
@@ -50,4 +50,4 @@ Include Windows Credential Manager, browser session restoration after a server r
 
 ### Owner pause on 2026-12-16
 
-85% verified. Personal settings screens and the Chrome notification permission prompt are included. My Sidekick, Sidekick OAuth, Aircall, LiteDB and Admin history are excluded. Account name and defaults are GraphQL only. Test email locally without delivery. Use local records and the saved capture for sync and related boards. Workbook decoding and new-board files stay in Import and export. Open work includes the final three-client personal settings comparison, remaining GraphQL product operations and end-to-end compatibility with unchanged Tuesday MCP clients.
+85% verified. Personal settings screens and the Chrome notification permission prompt are included. My Sidekick, Sidekick OAuth, Aircall, LiteDB and Admin history are excluded. Account name and defaults are GraphQL only. Test email locally without delivery. Workbook decoding and new-board files stay in Import and export. Open work includes the final three-client personal settings comparison, remaining GraphQL product operations and end-to-end compatibility with unchanged Tuesday MCP clients.

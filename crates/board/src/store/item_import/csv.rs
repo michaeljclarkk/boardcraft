@@ -9,6 +9,8 @@ const QUOTING: &str =
     "Malformed CSV quoting. Check the quoted fields near the reported row and save as UTF-8 CSV.";
 
 pub(super) struct Table {
+    pub sheets: Vec<String>,
+    pub sheet: Option<String>,
     pub delimiter: char,
     pub suggested_monday_layout: bool,
     pub excluded_rows: usize,
@@ -62,6 +64,8 @@ impl Table {
             }
         }
         ItemImportPreview {
+            sheets: self.sheets.clone(),
+            sheet: self.sheet.clone(),
             headers: self
                 .headers
                 .iter()
@@ -177,7 +181,7 @@ pub(super) fn parse(
     file_name: &str,
     header_row: u32,
 ) -> Result<Table, ItemImportError> {
-    parse_delimited(bytes, file_name, header_row, None)
+    parse_delimited(bytes, file_name, header_row, None, None)
 }
 
 pub(super) fn parse_delimited(
@@ -185,6 +189,7 @@ pub(super) fn parse_delimited(
     file_name: &str,
     header_row: u32,
     requested: Option<&str>,
+    sheet: Option<&str>,
 ) -> Result<Table, ItemImportError> {
     parse_table(
         bytes,
@@ -193,7 +198,138 @@ pub(super) fn parse_delimited(
         requested,
         false,
         super::MAX_ROWS,
+        sheet,
     )
+}
+
+#[derive(Default)]
+pub(in crate::store) struct Workbook {
+    pub rows: Vec<Vec<String>>,
+    pub numbers: std::collections::HashSet<(usize, usize)>,
+    pub fills: std::collections::HashMap<(usize, usize), u32>,
+    pub fonts: std::collections::HashMap<usize, u32>,
+    pub description_row: bool,
+}
+
+pub(in crate::store) fn workbook_rows(bytes: &[u8]) -> Result<Workbook, ItemImportError> {
+    let mut book = Workbook::default();
+    book.rows = read_sheet(bytes, None, Some(&mut book))?.0;
+    Ok(book)
+}
+
+fn read_sheet(
+    bytes: &[u8],
+    selected: Option<&str>,
+    mut account: Option<&mut Workbook>,
+) -> Result<(Vec<Vec<String>>, Vec<String>, String), ItemImportError> {
+    use calamine::{Data, DataRef, Reader, Xlsx};
+    use std::io::Cursor;
+
+    let invalid =
+        || rejected("Cannot read this Excel workbook. Save a new unencrypted XLSX file and retry.");
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid())?;
+    let mut total = 0u64;
+    for i in 0..zip.len() {
+        total = total.saturating_add(zip.by_index_raw(i).map_err(|_| invalid())?.size());
+        if zip.len() > 20_000 || total > 160 * 1024 * 1024 {
+            return Err(rejected(
+                "The workbook expands beyond the 160 MB processing limit. Export the intended sheet as CSV.",
+            ));
+        }
+    }
+    drop(zip);
+    let mut book = Xlsx::new(Cursor::new(bytes)).map_err(|_| invalid())?;
+    let sheets = book.sheet_names();
+    let sheet = match selected {
+        Some(name) if sheets.iter().any(|s| s == name) => name.to_owned(),
+        Some(_) => return Err(rejected("Choose an existing worksheet.")),
+        None => sheets.first().cloned().ok_or_else(invalid)?,
+    };
+    let mut cells = book.worksheet_cells_reader(&sheet).map_err(|_| invalid())?;
+    let mut rows = Vec::<Vec<String>>::new();
+    let mut remaining = 160usize * 1024 * 1024;
+    while let Some((cell, style)) = cells.next_cell_with_style_id().map_err(|_| invalid())? {
+        let (r, c) = cell.get_position();
+        let (r, c) = (r as usize, c as usize);
+        if r >= MAX_SOURCE_ROWS || c >= MAX_COLUMNS {
+            return Err(rejected(
+                "Split the worksheet into at most 30,000 rows and 100 columns.",
+            ));
+        }
+        if let Some(book) = account.as_deref_mut() {
+            if (r, c) == (1, 0) && style == 5 {
+                book.description_row = true;
+            }
+            if matches!(cell.get_value(), DataRef::Float(_) | DataRef::Int(_)) {
+                book.numbers.insert((r, c));
+            }
+            if let Some(style) = cells.styles().get(style) {
+                if let Some(rgb) = style
+                    .fill
+                    .as_ref()
+                    .and_then(|f| f.foreground_color.as_ref())
+                    .map(|v| v.to_argb() & 0xffffff)
+                {
+                    if rgb != 0xffffff && rgb != 0 {
+                        book.fills.insert((r, c), rgb);
+                    }
+                }
+                if c == 0 {
+                    if let Some(rgb) = style
+                        .font
+                        .as_ref()
+                        .and_then(|f| f.color.as_ref())
+                        .map(|v| v.to_argb() & 0xffffff)
+                    {
+                        if rgb != 0xffffff && rgb != 0 {
+                            book.fonts.insert(r, rgb);
+                        }
+                    }
+                }
+            }
+        }
+        let value = match cell.get_value() {
+            DataRef::DateTime(serial) if !serial.is_duration() => {
+                let date = serial.as_datetime().ok_or_else(invalid)?;
+                if date.time() == Default::default() {
+                    date.date().to_string()
+                } else {
+                    format!("{}T{}", date.date(), date.time())
+                }
+            }
+            DataRef::Error(error) => {
+                return Err(rejected(format!(
+                    "Excel error {error} at row {}, column {}. Correct the cell and retry.",
+                    r + 1,
+                    c + 1
+                )));
+            }
+            other => Data::from(other.clone()).to_string(),
+        };
+        remaining = remaining
+            .checked_sub(value.len())
+            .ok_or_else(|| rejected("The worksheet exceeds 160 MB of cell values."))?;
+        let limit = if account.is_some() {
+            160 * 1024 * 1024
+        } else {
+            MAX_CELL_UNITS
+        };
+        if value.encode_utf16().count() > limit {
+            return Err(rejected(format!(
+                "Row {}, column {} exceeds {limit} characters.",
+                r + 1,
+                c + 1
+            )));
+        }
+        if rows.len() <= r {
+            rows.resize_with(r + 1, Vec::new);
+        }
+        if rows[r].len() <= c {
+            rows[r].resize(c + 1, String::new());
+        }
+        rows[r][c] = value;
+    }
+    Ok((rows, sheets, sheet))
 }
 
 pub(super) fn parse_table(
@@ -203,7 +339,27 @@ pub(super) fn parse_table(
     requested: Option<&str>,
     grouped: bool,
     limit: usize,
+    sheet: Option<&str>,
 ) -> Result<Table, ItemImportError> {
+    if file_name.to_ascii_lowercase().ends_with(".xlsx") {
+        let (rows, sheets, selected) = read_sheet(bytes, sheet, None)?;
+        let mut table = build_table(',', rows, header_row, grouped, limit)?;
+        table.sheets = sheets;
+        table.sheet = Some(selected);
+        return Ok(table);
+    }
+    if sheet.is_some() {
+        return Err(rejected("Worksheet selection requires an Excel file."));
+    }
+    let (separator, rows) = delimited_rows(bytes, file_name, requested)?;
+    build_table(separator, rows, header_row, grouped, limit)
+}
+
+fn delimited_rows(
+    bytes: &[u8],
+    file_name: &str,
+    requested: Option<&str>,
+) -> Result<(char, Vec<Vec<String>>), ItemImportError> {
     let input = std::str::from_utf8(bytes)
         .map_err(|_| rejected("Unsupported text encoding. Save the file as UTF-8 CSV and retry."))?
         .trim_start_matches('\u{feff}');
@@ -226,7 +382,16 @@ pub(super) fn parse_table(
         "|" | "pipe" => '|',
         _ => return Err(rejected("Choose a supported delimiter.")),
     };
-    let mut rows = read_rows(input, separator)?;
+    Ok((separator, read_rows(input, separator)?))
+}
+
+fn build_table(
+    separator: char,
+    mut rows: Vec<Vec<String>>,
+    header_row: u32,
+    grouped: bool,
+    limit: usize,
+) -> Result<Table, ItemImportError> {
     let source_rows = rows.len();
     let suggested_monday_layout = rows.iter().take(20).any(|r| parent_header(r));
     let mut links = std::collections::HashMap::new();
@@ -328,6 +493,8 @@ pub(super) fn parse_table(
         ));
     }
     Ok(Table {
+        sheets: Vec::new(),
+        sheet: None,
         delimiter: separator,
         suggested_monday_layout,
         excluded_rows: source_rows - rows.len(),
@@ -489,4 +656,33 @@ fn group_rows(
     }
     rows[first] = headers;
     Ok(first as u32 + 1)
+}
+
+#[test]
+fn excel_preview_reads_board_export_with_empty_columns() {
+    let bytes = crate::history::search_workbook(&[
+        (
+            "Tasks".into(),
+            vec![
+                vec!["Name".into(), "".into(), "Done".into()],
+                vec!["One, two".into(), "".into(), "true".into()],
+            ],
+        ),
+        (
+            "Backlog".into(),
+            vec![vec!["Task".into()], vec!["Later".into()]],
+        ),
+    ])
+    .unwrap();
+    let preview = parse(&bytes, "Tasks.XLSX", 1).unwrap().preview();
+    assert_eq!(preview.sheets, ["Tasks", "Backlog"]);
+    assert_eq!(preview.sheet.as_deref(), Some("Tasks"));
+    let second = parse_delimited(&bytes, "Tasks.xlsx", 1, None, Some("Backlog"))
+        .unwrap()
+        .preview();
+    assert_eq!(second.rows[0], ["Later"]);
+    assert!(parse_delimited(&bytes, "Tasks.xlsx", 1, None, Some("Missing")).is_err());
+    assert_eq!(preview.headers, ["Name", "Column 2", "Done"]);
+    assert_eq!(preview.rows[0], ["One, two", "", "true"]);
+    assert!(parse(b"not an archive", "Tasks.xlsx", 1).is_err());
 }

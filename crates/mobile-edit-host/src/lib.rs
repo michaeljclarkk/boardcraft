@@ -20,7 +20,6 @@ mod home;
 mod integrations;
 mod item_import;
 mod job_workers;
-mod monday_capture;
 mod my_work;
 pub mod notification_delivery;
 mod notifications;
@@ -398,9 +397,9 @@ impl Host {
                             Header::from_bytes(
                                 "Content-Type",
                                 if selection::export_board(req.method(), &path).is_some() {
-                                    "text/csv; charset=utf-8"
-                                } else if item_import::archive_id(req.method(),&path).is_some() {
-                                    "application/zip"
+                                    if path.ends_with(".xlsx") {
+                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                                    } else { "text/csv; charset=utf-8" }
                                 } else if files::is_content_request(req.method(), &path) {
                                     "application/octet-stream"
                                 } else {
@@ -412,7 +411,9 @@ impl Host {
                         if accepted { response=response.with_status_code(202); }
                         if selection::export_board(req.method(), &path).is_some() {
                             response.add_header(Header::from_bytes("Content-Disposition",
-                                "attachment; filename=Reference-selected-items.csv; filename*=UTF-8''Reference-selected-items.csv")
+                                if path.ends_with(".xlsx") {"attachment; filename=Board.xlsx"}
+                                else if path.ends_with(".csv") {"attachment; filename=Board.csv"}
+                                else {"attachment; filename=Reference-selected-items.csv; filename*=UTF-8''Reference-selected-items.csv"})
                                 .unwrap());
                         }
                         if let Some(ReadMetadata {
@@ -656,14 +657,6 @@ fn dispatch(
         "/session/logout" => logout(config, req)
             .map(|body| (body, None))
             .map_err(ApiError::from),
-        _ if mode != Mode::Scoped && item_import::archive_id(req.method(),&path).is_some() => {
-            let actor=match &session_actor{
-                Some(actor)=>actor.clone(),
-                None=>access::Actor::Session(access::bearer(req)?),
-            };
-            let id=item_import::archive_id(req.method(),&path).ok_or(404u16)?;
-            item_import::download(db,&actor,id).map_err(ApiError::from)
-        }
         _ if mode != Mode::Scoped && item_import::is_upload(req.method(), &path) => {
             let actor = match &session_actor {
                 Some(actor) => actor.clone(),

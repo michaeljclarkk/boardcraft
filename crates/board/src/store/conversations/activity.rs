@@ -376,7 +376,7 @@ pub fn prepare_board_activity(
     db: &mut Transaction<'_>,
     board: BoardId,
 ) -> Result<Option<Uuid>, ConversationError> {
-    let Some(import)=db.query_opt("SELECT id,source_archive_path,content_hash,source_board_id FROM board_item_imports WHERE board_id=$1 AND state=5 AND format=1 ORDER BY updated_at DESC,id DESC LIMIT 1",&[&board.as_uuid()])? else{return Ok(None)};
+    let Some(import)=db.query_opt("SELECT id,source_archive_path,content_hash,source_board_id FROM board_item_imports WHERE board_id=$1 AND state=5 AND format=1 AND configuration->'accountExport' IS NULL ORDER BY updated_at DESC,id DESC LIMIT 1",&[&board.as_uuid()])? else{return Ok(None)};
     let (id, path, hash, source): (Uuid, Option<String>, Option<String>, Option<String>) =
         (import.get(0), import.get(1), import.get(2), import.get(3));
     let (Some(path), Some(hash), Some(source)) = (path, hash, source) else {

@@ -897,6 +897,29 @@ fn team_directory_rechecks_roles_revisions_membership_and_restart() {
             .unwrap()
     };
     assert!(users(&m, None).error.unwrap().contains("ACCESS"));
+    // A roster identity has no login until the owner configures it. Keep its
+    // stable account ID and historical link through activation and renaming.
+    let imported = Uuid::new_v4();
+    db.execute("INSERT INTO accounts(id,username,email,role,active) VALUES($1,'Roster','roster@example.invalid','member',false)", &[&imported]).unwrap();
+    db.execute("INSERT INTO monday_people(source_id,account_id) VALUES('email:roster@example.invalid',$1)", &[&imported]).unwrap();
+    assert!(boardcraft_account::sign_in(&schema.config, "Roster", "password").is_err());
+    let row = users(&a,None).users.into_iter().find(|u|u.id==imported).unwrap();
+    assert!(row.needs_password && !row.active);
+    let setup = SaveUser {
+        id: Some(imported),
+        revision: row.revision,
+        active: true,
+        role: "member".into(),
+        username: "Roster member".into(),
+        email: "roster@example.invalid".into(),
+        password: "password".into(),
+    };
+    assert!(users(&m,Some(setup.clone())).error.is_some());
+    let page = users(&a,Some(setup));
+    assert!(page.error.is_none(), "{:?}", page.error);
+    assert!(page.users.iter().any(|u|u.id==imported && u.active && !u.needs_password));
+    assert!(boardcraft_account::sign_in(&schema.config, "roster@example.invalid", "password").is_ok());
+    assert_eq!(db.query_one("SELECT account_id FROM monday_people WHERE source_id='email:roster@example.invalid'", &[]).unwrap().get::<_,Uuid>(0),imported);
     let save = |id, revision, active, role: &str| {
         Some(SaveUser {
             id,
@@ -1841,11 +1864,18 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     assert_eq!(saved["data"]["saveAccountUserDefaults"]["revision"],2,"{saved}");
     assert!(graph(&session.encoded(),change)["errors"].is_array());
     let member_session=boardcraft_account::sign_in(&schema.config,"member","password").unwrap();
-    let captures="{ mondayImportConfiguration { configured } csvImports { id ownerId format state } }";
-    assert!(graph(&session.encoded(),captures)["data"]["csvImports"].is_array());
-    assert!(graph(&member_session.encoded(),captures)["errors"].is_array());
-    let attempt=format!(r#"mutation{{beginMondayImport(id:"{}",workspaceId:"{workspace}",boardName:"Denied",boardUrl:"https://example.monday.com/boards/1234"){{id}}}}"#,Uuid::new_v4());
-    assert!(graph(&member_session.encoded(),&attempt)["errors"].is_array());
+    let imports="{ csvImports { id ownerId format state } }";
+    assert!(graph(&session.encoded(),imports)["data"]["csvImports"].is_array());
+    assert!(graph(&member_session.encoded(),imports)["errors"].is_array());
+    let attempt = format!(
+        r#"mutation{{importMondayAccount(fileName:"missing-{}.zip",subdomain:"example",skipExisting:false)}}"#,
+        Uuid::new_v4()
+    );
+    let denied = graph(&member_session.encoded(), &attempt);
+    assert_eq!(denied["errors"][0]["extensions"]["http"], 403, "{denied}");
+    let missing = graph(&session.encoded(), &attempt);
+    assert_eq!(missing["errors"][0]["extensions"]["http"], 422, "{missing}");
+    assert_eq!(missing["errors"][0]["message"], "The ZIP is missing from the server import folder.");
     assert_eq!(db.query_one("SELECT count(*) FROM board_item_imports WHERE format=1",&[]).unwrap().get::<_,i64>(0),0);
     assert_eq!(graph(&member_session.encoded(),"{defaultLandingPage}")["data"]["defaultLandingPage"],"MY_WORK");
     assert!(graph(&member_session.encoded(),read)["errors"].is_array());
@@ -2178,91 +2208,4 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     let retried=graph(&session.encoded(),&retry);
     assert_eq!(retried["data"]["retryNotification"],json!({"state":"PENDING","manualRetries":1,"automaticAttempts":0,"error":null}),"{retried}");
     assert!(graph(&session.encoded(),&retry)["errors"].is_array());
-    let capture=Uuid::new_v4();
-    let directory=std::env::temp_dir().join(format!("boardcraft-monday-{capture}"));
-    std::fs::create_dir_all(&directory).unwrap();
-    let original=directory.join("image.txt");
-    std::fs::write(&original,b"test").unwrap();
-    let manifest=json!({
-        "format":"reference.monday-board.v1","coverage":[],"sourceBoardId":"1234","capturedAt":"1797379000","complete":true,
-        "board":{"id":"1234","name":"Source","groups":[{"id":"a","title":"A"}],"columns":[
-            {"id":"a","title":"Progress","type":"status","settings":{"labels":[{"index":1,"hex":"#006699","label":"Review"}]}},
-            {"id":"b","title":"Assigned","type":"people"}]},
-        "items":[{"id":"1","name":"Imported","creator_id":"10","group":{"id":"a"},"column_values":[
-            {"id":"a","text":"Review"},{"id":"b","value":{"personsAndTeams":[{"id":11,"kind":"person"}]}}]}],
-        "people":[{"id":"10","name":"member","email":"other@example.invalid"},{"id":"11","name":"Import person","email":"import@example.invalid"}],
-        "boardUpdates":[{"id":"123","item_id":"1","creator_id":"11","text_body":"File","assets":[{"id":"9","name":"image.txt"}]}],
-        "counts":{"parents":1,"updates":1,"assets":1,"downloadedAssets":1}
-    });
-    let (digest,path)=store::monday::write_archive(&directory.join("source.zip"),&manifest,&[("9".into(),original)]).unwrap();
-    db.execute("INSERT INTO board_item_imports(id,owner_id,file_name,content,state,format,source_archive_path,content_hash,source_board_id,source_board_url)
-        VALUES($1,$2,'source.zip',''::bytea,0,1,$3,$4,'1234','https://example.monday.com/boards/1234')",&[&capture,&owner,&path,&digest]).unwrap();
-    let validate=format!(r#"mutation{{validateSnapshotImport(id:"{capture}",revision:1,workspaceId:"{workspace}",boardName:"Transferred",acceptSourceGaps:false){{state totalRows}}}}"#);
-    assert!(graph(&member_session.encoded(),&validate)["errors"].is_array());
-    let valid=graph(&session.encoded(),&validate);
-    assert_eq!(valid["data"]["validateSnapshotImport"]["state"],"READY","{valid}");
-    assert!(graph(&session.encoded(),&validate)["errors"].is_array());
-    let start=format!(r#"mutation{{startCsvImport(id:"{capture}",revision:2){{state}}}}"#);
-    let queued=graph(&session.encoded(),&start);
-    assert_eq!(queued["data"]["startCsvImport"]["state"],"QUEUED","{queued}");
-    store::item_import::process_one(&mut db,capture).unwrap();
-    let result=db.query_one("SELECT state,error_text,processed_posts,processed_files FROM board_item_imports WHERE id=$1",&[&capture]).unwrap();
-    assert_eq!(result.get::<_,i16>(0),5,"{:?}",result.get::<_,Option<String>>(1));
-    assert_eq!(result.get::<_,i32>(2),1);
-    assert_eq!(result.get::<_,i32>(3),1);
-    assert_eq!(db.query_one("SELECT account_id FROM monday_people WHERE source_id='10'",&[]).unwrap().get::<_,Uuid>(0),member);
-    assert!(db.query_one("SELECT NOT active AND password_verifier IS NULL FROM accounts JOIN monday_people ON accounts.id=account_id WHERE source_id='11'",&[]).unwrap().get::<_,bool>(0));
-    let destination:Uuid=db.query_one("SELECT board_id FROM board_item_imports WHERE id=$1",&[&capture]).unwrap().get(0);
-    let src=format!(r#"{{accountBoardSyncSource(boardId:"{destination}"){{boardId}} importedRelationshipSummary(boardId:"{destination}"){{outgoing}}}}"#);
-    assert!(graph(&member_session.encoded(),&src)["errors"].is_array());
-    assert_eq!(graph(&session.encoded(),&src)["data"]["accountBoardSyncSource"]["boardId"],destination.to_string());
-    let config_id=Uuid::new_v4();
-    let config=format!(r#"mutation{{syncAccountBoardConfiguration(boardId:"{destination}",id:"{config_id}"){{id retainedViews checkedAt}}}}"#);
-    let first=graph(&session.encoded(),&config);
-    assert_eq!(first["data"]["syncAccountBoardConfiguration"]["id"],config_id.to_string(),"{first}");
-    assert_eq!(first,graph(&session.encoded(),&config));
-    for delta in [false,true] {
-        let id=Uuid::new_v4();
-        let operation=if delta{"beginAccountBoardDeltaSync"}else{"beginAccountBoardSync"};
-        let sync=format!(r#"mutation{{{operation}(id:"{id}",boardId:"{destination}"){{id}}}}"#);
-        assert!(graph(&member_session.encoded(),&sync)["errors"].is_array());
-        let accepted=graph(&session.encoded(),&sync);
-        assert_eq!(accepted["data"][operation]["id"],id.to_string(),"{accepted}");
-        assert_eq!(accepted,graph(&session.encoded(),&sync));
-        assert_eq!(db.query_one("SELECT delta_since IS NOT NULL FROM board_item_imports WHERE id=$1",&[&id]).unwrap().get::<_,bool>(0),delta);
-        let mut changed=manifest.clone();
-        changed["items"][0]["name"]=json!("Changed upstream");
-        changed["items"].as_array_mut().unwrap().push(json!({"id":"2","name":"Added","group":{"id":"a"},"column_values":[]}));
-        if delta {
-            db.execute("UPDATE board_items SET title='Local',revision=revision+1 WHERE board_id=$1 AND source_id='1'",&[&destination]).unwrap();
-            changed["items"][1]["state"]=json!("deleted");
-        }
-        let (hash,archive)=store::monday::write_archive(&directory.join(format!("{id}.zip")),&changed,&[]).unwrap();
-        db.execute("UPDATE board_item_imports SET state=3,source_archive_path=$2,content_hash=$3 WHERE id=$1",&[&id,&archive,&hash]).unwrap();
-        store::item_import::process_one(&mut db,id).unwrap();
-        let applied=db.query_one("SELECT state,board_id,error_text FROM board_item_imports WHERE id=$1",&[&id]).unwrap();
-        assert_eq!(applied.get::<_,i16>(0),5,"{:?}",applied.get::<_,Option<String>>(2));
-        assert_eq!(applied.get::<_,Uuid>(1),destination);
-        assert_eq!(db.query_one("SELECT title FROM board_items WHERE board_id=$1 AND source_id='1'",&[&destination]).unwrap().get::<_,String>(0),if delta{"Local"}else{"Changed upstream"});
-        assert_eq!(db.query_one("SELECT count(*) FROM board_items WHERE board_id=$1 AND state=0",&[&destination]).unwrap().get::<_,i64>(0),2);
-        assert_eq!(db.query_one("SELECT count(*) FROM item_updates WHERE board_id=$1",&[&destination]).unwrap().get::<_,i64>(0),1);
-    }
-    let root=Uuid::new_v4();
-    let start=format!(r#"mutation{{beginMondayImportSet(id:"{root}",workspaceId:"{workspace}",boardUrl:"https://example.monday.com/boards/321",boardName:"Root",relatedSourceBoardIds:[]){{id state}}}}"#);
-    assert!(graph(&member_session.encoded(),&start)["errors"].is_array());
-    let accepted=graph(&session.encoded(),&start);
-    assert_eq!(accepted["data"]["beginMondayImportSet"]["id"],root.to_string(),"{accepted}");
-    assert_eq!(accepted,graph(&session.encoded(),&start));
-    for (operation,state) in [("pauseMondayImportSet","Selected captures paused"),("resumeMondayImportSet","Capturing selected boards")]{
-        let edit=format!(r#"mutation{{{operation}(id:"{root}"){{state}}}}"#);
-        let result=graph(&session.encoded(),&edit);
-        assert_eq!(result["data"][operation]["state"],state,"{result}");
-    }
-    let recovery=Uuid::new_v4();
-    db.execute("UPDATE board_item_imports SET state=7,revision=5 WHERE id=$1",&[&root]).unwrap();
-    let edit=format!(r#"mutation{{recoverMondayImport(id:"{recovery}",sourceId:"{root}",revision:5){{id}}}}"#);
-    let result=graph(&session.encoded(),&edit);
-    assert_eq!(result["data"]["recoverMondayImport"]["id"],recovery.to_string(),"{result}");
-    assert_eq!(result,graph(&session.encoded(),&edit));
-    std::fs::remove_dir_all(directory).unwrap();
 }

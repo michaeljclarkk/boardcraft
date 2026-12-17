@@ -33,6 +33,40 @@ use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
+pub(super) async fn monday_account_progress(
+    binding: &str,
+    cancel: bool,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<String, ItemImportError> {
+    item_import_request(
+        binding,
+        "POST",
+        "/navigation/monday-account/progress",
+        Some(serde_json::json!({"cancel": cancel}).to_string()),
+        executor,
+    )
+    .await
+}
+
+pub(super) async fn import_monday_account(
+    binding: &str,
+    file_name: &str,
+    subdomain: &str,
+    skip_existing: bool,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<String, ItemImportError> {
+    item_import_request(
+        binding,
+        "POST",
+        "/navigation/monday-account",
+        Some(serde_json::json!({
+            "fileName": file_name, "subdomain": subdomain, "skipExisting": skip_existing
+        }).to_string()),
+        executor,
+    )
+    .await
+}
+
 pub(super) async fn upload_item_import(
     binding: &str,
     board: Uuid,
@@ -62,12 +96,13 @@ pub(super) async fn read_item_import(
     board: Uuid,
     id: Uuid,
     header_row: u32,
+    sheet: Option<&str>,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ItemImportRecord, ItemImportError> {
     let record: ItemImportRecord = item_import_request(
         binding,
         "GET",
-        &format!("/navigation/item-imports/{board}/{id}?header_row={header_row}"),
+        &boardcraft_mobile_edit_client::gql::item_import_path(board, id, header_row, sheet),
         None,
         executor,
     )
@@ -801,23 +836,29 @@ async fn binary_request_with_decoder<E: From<EditError>>(
     }
 }
 
-pub(super) async fn export_selection(
+pub(super) async fn export_sheet(
     binding: &str,
     board: Uuid,
     ids: &[Uuid],
+    board_excel: Option<bool>,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<Vec<u8>, SelectionExportError> {
+    let (endpoint, content_type) = match board_excel {
+        None => ("export", SELECTION_EXPORT_CONTENT_TYPE),
+        Some(false) => ("export.csv", SELECTION_EXPORT_CONTENT_TYPE),
+        Some(true) => (
+            "export.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+    };
     let body = serde_json::to_vec(&serde_json::json!({"itemIds": ids}))
         .map_err(|_| EditError::Transport)?;
     binary_request_with_decoder(
         binding,
         "POST",
-        &format!("/api/boards/{board}/export"),
+        &format!("/api/boards/{board}/{endpoint}"),
         Some(("application/json", &body)),
-        (
-            SELECTION_EXPORT_CONTENT_TYPE,
-            MAXIMUM_SELECTION_EXPORT_BYTES,
-        ),
+        (content_type, MAXIMUM_SELECTION_EXPORT_BYTES),
         executor,
         |_, body| SelectionExportError::from_body(body),
     )

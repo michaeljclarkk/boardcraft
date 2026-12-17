@@ -19,15 +19,4 @@ CREATE TABLE imported_relationship_edges (
 );
 CREATE INDEX imported_relationship_source ON imported_relationship_edges(source_board_id,source_item_id);
 CREATE INDEX imported_relationship_target ON imported_relationship_edges(target_board_id,target_item_id);
-CREATE TABLE monday_synced_items(
-    item_id uuid PRIMARY KEY REFERENCES board_items(id) ON DELETE CASCADE,
-    revision bigint NOT NULL
-);
-CREATE TABLE monday_configuration_receipts(
-    request_id uuid PRIMARY KEY,
-    board_id uuid NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-    checked_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    result jsonb NOT NULL
-);
-ALTER TABLE board_item_imports ADD COLUMN delta_since timestamptz;
 ALTER TABLE board_item_imports ADD COLUMN csv_delimiter text;
