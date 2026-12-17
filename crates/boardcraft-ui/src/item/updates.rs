@@ -579,6 +579,7 @@ struct ScheduledEdit {
 pub(crate) struct Updates {
     log_root: Option<Uuid>,
     log_path: String,
+    log_clock: Option<crate::activity::ActivityClock>,
     log_expanded: bool,
     log_clipped: bool,
     dont_miss_root: Option<Uuid>,
@@ -1022,6 +1023,7 @@ impl Updates {
             linked_post: None,
             log_root: None,
             log_path: String::new(),
+            log_clock: None,
             log_expanded: false,
             log_clipped: false,
             dont_miss_root: None,
@@ -1968,6 +1970,7 @@ impl Updates {
         cx: &mut Context<Self>,
     ) {
         self.log_root = Some(post.id);
+        self.log_clock = crate::activity::ActivityClock::from_page(page);
         self.log_path = [board_name, entry.group_name.as_str(), entry.item_name.as_str()]
             .into_iter().filter(|name| !name.is_empty()).collect::<Vec<_>>().join("  ›  ");
         self.desktop = true;
@@ -7093,8 +7096,8 @@ impl Updates {
             .filter_map(|part| part.chars().next())
             .collect::<String>()
             .to_uppercase();
-        let time =
-            crate::inbox::relative_time(Some(&post.created_at), crate::inbox::now_millis() / 1000);
+        let now = self.log_clock.map_or_else(crate::inbox::now_millis, |clock| clock.now());
+        let time = crate::inbox::relative_time(Some(&post.created_at), now / 1000);
         let pin = post.pinned;
         let edit_post = post.clone();
         let delete_post = post.clone();

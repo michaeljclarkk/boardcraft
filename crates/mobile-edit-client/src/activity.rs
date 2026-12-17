@@ -162,6 +162,9 @@ pub struct BoardLogEntry {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardLogPage {
+    /// UTC milliseconds at read time, independent of the viewer's system clock.
+    #[serde(default)]
+    pub server_time_ms: Option<i64>,
     pub entries: Vec<BoardLogEntry>,
     pub has_more: bool,
     pub actors: Vec<String>,

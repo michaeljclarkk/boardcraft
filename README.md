@@ -12,7 +12,7 @@ Originally built as an internal tool in C# and React, boardcraft is being rebuil
 <!-- PORT-STATUS:START -->
 ## Port map
 
-**81% ported** · Average across 16 areas · [View chart](docs/port-status.svg)
+**86% ported** · Average across 16 areas · [View chart](docs/port-status.svg)
 
 <details>
 <summary>Progress by area</summary>
@@ -27,7 +27,7 @@ Originally built as an internal tool in C# and React, boardcraft is being rebuil
 | [Views and charts](areas/views.md) | 100% |
 | [Automation engine](areas/automation.md) | 100% |
 | [Notifications](areas/notifications.md) | 100% |
-| [History and activity](areas/history.md) | 10% |
+| [History and activity](areas/history.md) | 100% |
 | [Realtime](areas/realtime.md) | 100% |
 | [Durable jobs](areas/jobs.md) | 100% |
 | [UI components](areas/ui.md) | 57% |

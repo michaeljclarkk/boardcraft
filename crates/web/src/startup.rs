@@ -84,7 +84,7 @@ gpui_kit::assets::icon_assets!(
         Settings,
         Smartphone,
         Activity,
-        List,
+        Rows3,
         SquareCheck,
         Hash,
         SquareKanban,

@@ -1931,7 +1931,10 @@ fn item_activity_only_commits_with_a_changed_rename() {
     .unwrap();
     let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
     assert_eq!(fresh.item_activity(SELECTED, item).unwrap(), entries);
-    assert_eq!(fresh.board_log(SELECTED,&Default::default()).unwrap(),page);
+    let mut reopened = fresh.board_log(SELECTED,&Default::default()).unwrap();
+    assert!(reopened.server_time_ms.unwrap() >= page.server_time_ms.unwrap());
+    reopened.server_time_ms = page.server_time_ms;
+    assert_eq!(reopened,page);
     s.membership(&f, false);
     assert_eq!(fresh.board_log(SELECTED,&Default::default()),Err(EditError::PermissionDenied));
     assert_eq!(fresh.export_board_log(SELECTED,&Default::default()),Err(EditError::PermissionDenied));

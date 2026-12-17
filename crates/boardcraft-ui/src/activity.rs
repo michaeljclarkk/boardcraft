@@ -39,8 +39,30 @@ pub(crate) enum Action {
 
 type Listener = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
+/// Use the server's UTC reading and only measure elapsed time on the device.
+#[derive(Clone, Copy)]
+pub(crate) struct ActivityClock {
+    utc_ms: i64,
+    received: web_time::Instant,
+}
+
+impl ActivityClock {
+    pub(crate) fn from_page(page: &BoardLogPage) -> Option<Self> {
+        Some(Self {
+            utc_ms: page.server_time_ms?,
+            received: web_time::Instant::now(),
+        })
+    }
+
+    pub(crate) fn now(self) -> i64 {
+        self.utc_ms
+            .saturating_add(self.received.elapsed().as_millis() as i64)
+    }
+}
+
 #[derive(Default)]
 pub struct ActivityContent {
+    clock: Option<ActivityClock>,
     pub(crate) page: BoardLogPage,
     pub(crate) updates: HashMap<
         Uuid,
@@ -81,6 +103,7 @@ impl ActivityContent {
             }
             page.entries = entries;
         }
+        self.clock = ActivityClock::from_page(&page);
         self.page = page;
     }
 
@@ -334,7 +357,9 @@ impl ActivityContent {
                 }
             });
         let mut section = "";
-        let now = crate::inbox::now_millis();
+        let now = self
+            .clock
+            .map_or_else(crate::inbox::now_millis, ActivityClock::now);
         for entry in &self.page.entries {
             if let Some(post) = &entry.post
                 && let Some((updates, _)) = self.updates.get(&post.id)
@@ -454,7 +479,7 @@ fn age(stamp: &str, now: i64) -> String {
 
 fn field_icon(kind: &str) -> IconName {
     match kind {
-        "status" | "dropdown" => IconName::List,
+        "status" | "dropdown" => IconName::Rows3,
         "people" => IconName::UserRound,
         "date" | "timeline" | "week" => IconName::Calendar,
         "checkbox" => IconName::SquareCheck,
@@ -695,6 +720,22 @@ fn row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn activity_time_follows_the_database_even_when_the_device_clock_is_wrong() {
+        let stamp = "2026-12-17T05:48:00Z";
+        let start = crate::inbox::instant_millis(stamp).unwrap();
+        let mut log = ActivityContent::default();
+        for (read, minutes, expected) in [(Read::Reset, 0, "now"), (Read::Refresh, 7, "7m")] {
+            log.accept(
+                BoardLogPage {
+                    server_time_ms: Some(start + minutes * 60_000),
+                    ..Default::default()
+                },
+                read,
+            );
+            assert_eq!(age(stamp, log.clock.unwrap().now()), expected);
+        }
+    }
     #[test]
     fn compact_log_time_uses_the_recorded_instant() {
         let stamp = "2026-12-17T00:00:00Z";

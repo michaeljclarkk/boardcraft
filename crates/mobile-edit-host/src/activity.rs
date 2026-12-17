@@ -468,6 +468,14 @@ pub(super) fn board_log(
         .map_err(|_| 500u16)?;
         serde_json::to_vec(&bytes)
     } else {
+        page.server_time_ms = Some(
+            tx.query_one(
+                "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+                &[],
+            )
+            .map_err(|_| 503u16)?
+            .get(0),
+        );
         serde_json::to_vec(&page)
     }
     .map_err(|_| 500u16)?;

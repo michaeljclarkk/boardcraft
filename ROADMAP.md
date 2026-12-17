@@ -32,6 +32,12 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-17 — History and activity, 10% to 100% of agreed scope
+
+Built-in sessions `/root/ui` and `/root/platform` worked on the shared UI and client adapters. The integrated browser rejected subagent access. At the owner's request Terra Medium performed Computer Use in thread `01a28235-6b3b-7ed2-8596-ff420b0fe245`. Compared the running Tuesday CRM panel at the same viewport with the shared GPUI implementation. CRM databases contained different historical changes. All test renames took place on private Review and the original title was restored. Android received the browser rename without refresh. History survived server restarts.
+
+Verified the optimized Windows Docker guest, browser and Android Docker guest on the same persistent pgrust data. The first Windows run exposed an eight-hour clock error. Board activity, Last viewed and inline card ages now use the database time with monotonic elapsed time. Twenty focused checks passed across shared UI, host, database, source projection and workbook output. The owner accepted database verification of isolated Pal receipt Undo pending the future tool writer. [Scope](areas/history.md) and [observations](docs/workflows.md#2026-12-17--history-and-activity).
+
 ### 2026-12-17 — Notifications and Don't Miss, 15% to 100% of agreed scope
 
 Built-in sessions `/root/ui` and `/root/cross_platform` worked concurrently. The integrated browser was unavailable to subagents. With owner approval, Terra Medium performed Computer Use in chat `01a281a1-e016-7972-a57b-5484bee95bdd`. Compared Tuesday and Boardcraft CRM counts, then tested generated Review notifications on the optimized Windows Docker client, the web app and the Android Docker client. Live read changes and settings synchronized. Android kept a draft, sent a reply and opened a linked post from the notification shade. Windows Action Center showed the same fresh alert. The first click dismissed it. After adding Windows activation for the running client, a fresh click restored the minimized window, opened the exact update and marked it read. Android filter chips now slide both ways with a finger. The integrated browser bell worked, and an unanswered permission request returned to retry. The owner accepted bell delivery on web, exempted live SMTP and chose connected delivery without Firebase. The three external GraphQL operations use the owner's Don't Miss naming. See [Notifications](areas/notifications.md) for coverage and SMTP configuration.
