@@ -135,6 +135,8 @@ pub fn transition_group(
     )?;
     if active {
         check_active_group_limit(tx, board)?;
+    } else {
+        disable_group_rules(tx, board, group)?;
     }
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
@@ -185,6 +187,7 @@ pub fn delete_group(
             &[&board.0, &group, &destination],
         )?;
     }
+    disable_group_rules(tx, board, group)?;
     tx.execute(
         "UPDATE board_groups SET active=false,deleted=true,revision=revision+1
          WHERE board_id=$1 AND id=$2",
@@ -209,4 +212,21 @@ pub(super) fn check_active_group_limit(
         return Err(ReorderError::TooLarge);
     }
     Ok(())
+}
+
+fn disable_group_rules(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    group: &str,
+) -> Result<(), ReorderError> {
+    crate::automation::disable_dependencies(
+        tx,
+        board,
+        group,
+        "Group removed or archived; restore it and review this automation before enabling.",
+    )
+    .map_err(|e| match e {
+        crate::automation::StoreError::Database(e) => ReorderError::Database(e),
+        _ => ReorderError::Invalid,
+    })
 }

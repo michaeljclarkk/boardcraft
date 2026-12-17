@@ -219,6 +219,7 @@ fn labels_route(
         },
     )?;
     let wrote = write.is_some();
+    let structure=wrote.then(||crate::activity::Structure::capture(&mut tx,board.as_uuid())).transpose()?;
     let bytes = if let Some((key, patch)) = write {
         let saved = columns::save_status_label(
             &mut tx,
@@ -262,6 +263,7 @@ fn labels_route(
         })
     }
     .map_err(|_| 503u16)?;
+    if let Some(before)=structure {before.record(&mut tx,account.id)?;}
     tx.commit().map_err(|_| 503u16)?;
     if wrote {
         hub.publish_board(

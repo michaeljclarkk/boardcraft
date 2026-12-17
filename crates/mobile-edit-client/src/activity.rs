@@ -117,6 +117,76 @@ pub fn captured_activity_path(board: Uuid, item: Uuid, offset: u32, search: &str
     )
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardLogQuery {
+    pub tab: String,
+    pub search: String,
+    pub actor: String,
+    pub since: String,
+    pub group: String,
+    pub column: String,
+    pub ai_only: bool,
+    pub offset: u32,
+}
+
+impl BoardLogQuery {
+    pub fn path(&self, board: Uuid, export: bool) -> String {
+        let filters = super::encode_query(&serde_json::to_string(self).expect("serializable filters"));
+        format!("/navigation/board-log/{board}?filters={filters}&export={export}")
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardLogEntry {
+    pub id: String,
+    pub item_id: Option<Uuid>,
+    pub item_name: String,
+    pub post: Option<crate::ConversationPost>,
+    pub group_name: String,
+    pub undo_id: Option<Uuid>,
+    pub undo_status: String,
+    pub before_color: String,
+    pub after_color: String,
+    pub actor_name: String,
+    pub occurred_at: String,
+    pub local_date: String,
+    pub local_time: String,
+    pub description: String,
+    pub field: String,
+    #[serde(default)]
+    pub field_kind: String,
+    pub before: String,
+    pub after: String,
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardLogPage {
+    pub entries: Vec<BoardLogEntry>,
+    pub has_more: bool,
+    pub actors: Vec<String>,
+    pub groups: Vec<String>,
+    pub columns: Vec<String>,
+    pub today: String,
+    pub actor_id: Uuid,
+    pub can_write: bool,
+    pub mention_targets: Vec<crate::PostMentionTarget>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl super::EditClient {
+    pub fn undo_board_log(&self,board:Uuid,id:Uuid)->Result<(),super::EditError>{
+        let _: (bool,_) = self.gql_as("POST",&format!("/navigation/board-log/{board}/{id}/undo"),None)?;
+        Ok(())
+    }
+    pub fn board_log(&self, board: Uuid, query: &BoardLogQuery) -> Result<BoardLogPage, super::EditError> {
+        self.gql_as("GET",&query.path(board,false),None).map(|(page,_)|page)
+    }
+    pub fn export_board_log(&self, board: Uuid, query: &BoardLogQuery) -> Result<Vec<u8>, super::EditError> {
+        self.gql_as("GET",&query.path(board,true),None).map(|(bytes,_)|bytes)
+    }
+}
+
 /// One captured item change. `occurred_at` is an ISO timestamp in UTC.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,5 +1,7 @@
 #![cfg(target_os = "android")]
 
+mod notification_alert;
+
 mod clipboard;
 mod connection;
 mod file_opener;
@@ -185,11 +187,12 @@ impl BoardView {
                             && !workspace.read(cx).is_busy(cx)
                             && let Ok(mut pending) = CHAT_LINK.try_lock()
                             && let Some(url) = pending.take()
-                            && let Some(id) = workspace.read(cx).workspace_chat_link_id(&url)
                         {
-                            workspace.update(cx, |view, cx| {
-                                view.open_workspace_chats(Some(id), window, cx);
-                            });
+                            if let Some(id) = url.strip_prefix("boardcraft://notifications/").and_then(|s| uuid::Uuid::parse_str(s).ok()) {
+                                workspace.update(cx, |view, cx| view.activate_notification(id, window, cx));
+                            } else if let Some(id) = workspace.read(cx).workspace_chat_link_id(&url) {
+                                workspace.update(cx, |view, cx| view.open_workspace_chats(Some(id), window, cx));
+                            }
                         }
                     })
                     .is_err()
@@ -211,7 +214,9 @@ impl BoardView {
         let port = client.port();
         let address = client.address();
         let mut transport =
-            NativeSessionTransport::new(client.clone(), cx.background_executor().clone());
+            NativeSessionTransport::new(client.clone(), cx.background_executor().clone())
+                .with_file_saver(|_, download| file_saver::save(download));
+        transport = transport.with_notification_permission(notification_alert::request_permission);
         if let Some(directory) = draft_directory(client.address()) {
             transport = transport.draft_directory(directory);
         }
@@ -275,6 +280,7 @@ impl BoardView {
                     | WorkspaceEvent::OwnershipChanged(_)
                     | WorkspaceEvent::SessionsChanged(_)
                     | WorkspaceEvent::ChatsOpened(_)
+                    | WorkspaceEvent::NotificationsOpened(_)
                     | WorkspaceEvent::OpenWindow(_) => {}
                 }
             },

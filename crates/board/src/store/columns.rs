@@ -1602,7 +1602,18 @@ pub fn create_column(
         }
         if let Some(labels) = &input.labels {
             match input.kind {
-                ColumnKind::Status => write_status_labels(db, input.id, labels, false)?,
+                ColumnKind::Status => {
+                    let active: Vec<_> = labels
+                        .iter()
+                        .filter(|l| l.state == 0)
+                        .map(|l| l.id.as_str())
+                        .collect();
+                    if db.query_one("SELECT EXISTS(SELECT 1 FROM status_labels WHERE column_id=$1 AND key<>'empty' AND state=0 AND NOT(key=ANY($2)))", &[&input.id,&active])?.get::<_,bool>(0) {
+                        disable_column_rules(db, board, input.id,
+                            "A label was removed. Stored values are retained; review this automation before enabling.")?;
+                    }
+                    write_status_labels(db, input.id, labels, false)?;
+                }
                 ColumnKind::Dropdown => {
                     db.execute(
                         "UPDATE dropdown_options SET archived=true WHERE column_id=$1",
@@ -1929,6 +1940,14 @@ pub fn change_column_state(
     }
     if target == ColumnState::Active && column_row.get::<_, bool>(1) {
         require_single_dependency(db, board, column)?;
+    }
+    if target != ColumnState::Active {
+        disable_column_rules(
+            db,
+            board,
+            column,
+            "Column removed or archived. Values are retained; restore the column and review this automation before enabling.",
+        )?;
     }
     db.execute(
         "UPDATE board_columns SET state=$3, revision=revision+1 WHERE board_id=$1 AND id=$2",
@@ -3237,4 +3256,18 @@ mod tests {
             assert!(!number_can_round(source), "{source}");
         }
     }
+}
+
+pub(super) fn disable_column_rules(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    column: Uuid,
+    reason: &str,
+) -> Result<(), ColumnError> {
+    crate::automation::disable_dependencies(db, board, &column.to_string(), reason).map_err(|e| {
+        match e {
+            crate::automation::StoreError::Database(e) => ColumnError::Database(e),
+            _ => ColumnError::HistoryEncoding,
+        }
+    })
 }

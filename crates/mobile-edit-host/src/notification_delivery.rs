@@ -16,11 +16,27 @@ use postgres::{Client, Transaction};
 const MAXIMUM_BATCH: usize = 50;
 const FAILURE_TEXT: &str = "Local inbox delivery failed. Accepted item data is preserved. Automatic retries are bounded; the Owner can retry failed work.";
 
-pub fn deliver_due(db: &mut Client) -> Result<usize, postgres::Error> {
-    deliver_with(db, Relay::configured().as_ref())
+pub(super) fn deliver_connected(
+    db: &mut Client,
+    hub: &crate::realtime::Hub,
+) -> Result<usize, postgres::Error> {
+    deliver(db, Relay::configured().as_ref(), Some(hub))
 }
 
+pub fn deliver_due(db: &mut Client) -> Result<usize, postgres::Error> {
+    deliver(db, Relay::configured().as_ref(), None)
+}
+
+#[cfg(test)]
 fn deliver_with(db: &mut Client, relay: Option<&Relay>) -> Result<usize, postgres::Error> {
+    deliver(db, relay, None)
+}
+
+fn deliver(
+    db: &mut Client,
+    relay: Option<&Relay>,
+    hub: Option<&crate::realtime::Hub>,
+) -> Result<usize, postgres::Error> {
     let inbound = crate::conversations::mail::Addresses::configured()
         .ok()
         .flatten();
@@ -38,7 +54,14 @@ fn deliver_with(db: &mut Client, relay: Option<&Relay>) -> Result<usize, postgre
             break;
         };
         let mut recipient = None;
-        match deliver_one(&mut tx, &delivery, relay.is_some(), &mut recipient) {
+        let mut inserted = false;
+        match deliver_one(
+            &mut tx,
+            &delivery,
+            relay.is_some(),
+            &mut recipient,
+            &mut inserted,
+        ) {
             Ok(()) => {
                 let reply_to =
                     inbound
@@ -52,6 +75,9 @@ fn deliver_with(db: &mut Client, relay: Option<&Relay>) -> Result<usize, postgre
                                 .then(|| addresses.address(delivery.item_id))
                         });
                 tx.commit()?;
+                if inserted && let Some(hub) = hub {
+                    hub.notifications_changed(delivery.recipient_id, Some(delivery.id));
+                }
                 if let (Some(address), Some(relay)) = (recipient, relay) {
                     let status = if relay
                         .submit(&address, &delivery, reply_to.as_deref())
@@ -87,6 +113,7 @@ fn deliver_one(
     delivery: &Delivery,
     configured: bool,
     recipient: &mut Option<String>,
+    inserted: &mut bool,
 ) -> Result<(), postgres::Error> {
     let Some(preferences) = tx.query_opt(
         "SELECT COALESCE(p.email_enabled,false), COALESCE(p.push_enabled,true),
@@ -169,7 +196,7 @@ fn deliver_one(
         DeliveryState::Suppressed
     };
     if state == DeliveryState::Delivered && in_app {
-        tx.execute(
+        *inserted = tx.execute(
             "INSERT INTO inbox_notifications(
                  id,board_id,item_id,automation_id,recipient_id,kind,title,message,
                  delivery_id,email_status,push_eligible)
@@ -187,7 +214,7 @@ fn deliver_one(
                 &email_status,
                 &push,
             ],
-        )?;
+        )? == 1;
     }
     finish(tx, delivery, state, email_status)
 }
@@ -367,6 +394,176 @@ mod tests {
                 .get::<_, i64>(0),
             1
         );
+    }
+
+    #[test]
+    fn inbox_projects_live_threads_and_pages_without_replaying_rows() {
+        let fixture = Fixture::new();
+        let mut db = fixture.client();
+        let post = Uuid::new_v4();
+        db.execute(
+            "INSERT INTO item_updates(id,board_id,item_id,author_id,body,rendered_html)
+            VALUES ($1,$2,$3,$4,'hello','<p>Hello &amp; welcome</p>')",
+            &[&post, &fixture.board, &fixture.item, &fixture.member],
+        )
+        .unwrap();
+        let mut intent = fixture.intent(
+            fixture.owner,
+            &format!("post:{post}:1:mention:{}", fixture.owner),
+        );
+        intent.actor_id = Some(fixture.member);
+        intent.kind = "mention";
+        enqueue_delivery(&mut db, &intent).unwrap();
+        assert_eq!(deliver_due(&mut db).unwrap(), 1);
+        let page = notifications::list(&mut db, fixture.owner, false)
+            .ok()
+            .unwrap();
+        assert_eq!(page.rows[0].sender_name, "member");
+        assert_eq!(page.rows[0].excerpt.as_deref(), Some("Hello & welcome"));
+        assert_eq!(page.rows[0].dont_miss_root, Some(post));
+        let ids = [page.rows[0].id];
+        let mut tx = db.transaction().unwrap();
+        let token = notifications::read_batch(&mut tx, fixture.owner, &ids, None)
+            .ok()
+            .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            notifications::list(&mut db, fixture.owner, false)
+                .ok()
+                .unwrap()
+                .unread,
+            0
+        );
+        let mut tx = db.transaction().unwrap();
+        assert!(notifications::read_batch(&mut tx, fixture.owner, &ids, Some("stale")).is_err());
+        tx.rollback().unwrap();
+        let mut tx = db.transaction().unwrap();
+        notifications::read_batch(&mut tx, fixture.owner, &ids, Some(&token))
+            .ok()
+            .unwrap();
+        tx.commit().unwrap();
+        db.execute("UPDATE item_updates SET deleted=true WHERE id=$1", &[&post])
+            .unwrap();
+        let page = notifications::list(&mut db, fixture.owner, false)
+            .ok()
+            .unwrap();
+        assert_eq!(page.rows[0].excerpt, None);
+        assert_eq!(page.rows[0].dont_miss_root, None);
+        db.execute("INSERT INTO inbox_notifications(id,board_id,item_id,recipient_id,kind,title,message)
+            SELECT md5(i::text)::uuid,$1,$2,$3,'assignment','Assigned','Review' FROM generate_series(1,200) i",
+            &[&fixture.board,&fixture.item,&fixture.owner]).unwrap();
+        let first = notifications::list(&mut db, fixture.owner, false)
+            .ok()
+            .unwrap();
+        assert!(first.has_more);
+        assert_eq!(first.unread, 201);
+        let cursor = first.rows.last().unwrap().id;
+        let second = notifications::list_page(&mut db, fixture.owner, false, Some(cursor))
+            .ok()
+            .unwrap();
+        assert!(!second.has_more);
+        assert_eq!(second.rows, page.rows);
+        assert!(
+            notifications::list_page(&mut db, fixture.member, false, Some(cursor))
+                .ok()
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn dont_miss_graphql_pages_threads_and_guards_captured_receipts() {
+        use serde_json::{Value, json};
+        let f = Fixture::new();
+        let mut db = f.client();
+        let reader = crate::REVIEW_OWNER;
+        db.execute("INSERT INTO accounts(id,username,email,role,active) VALUES($1,'Reader','reader@example.test','owner',true)",&[&reader]).unwrap();
+        let hub = crate::realtime::Hub::new();
+        let query = |document: &str, variables: Value| -> Value {
+            let request =
+                serde_json::from_value(json!({"query":document,"variables":variables})).unwrap();
+            let (body, _) = crate::graphql::compatible_request(
+                &f.config,
+                BoardId::new(f.board).unwrap(),
+                crate::Mode::Navigation,
+                crate::access::Actor::ReviewOwner,
+                &hub,
+                request,
+            )
+            .ok()
+            .unwrap();
+            serde_json::from_slice(&body).unwrap()
+        };
+        let root = Uuid::new_v4();
+        db.execute(
+            "INSERT INTO item_updates(id,board_id,item_id,author_id,body,rendered_html)
+          VALUES($1,$2,$3,$4,'Review','<p>Review</p>')",
+            &[&root, &f.board, &f.item, &f.owner],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO item_updates(id,board_id,item_id,author_id,parent_id,body)
+          SELECT gen_random_uuid(),$1,$2,$3,$4,'Reply '||n FROM generate_series(1,21) n",
+            &[&f.board, &f.item, &f.owner, &root],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO item_update_reactions(post_id,account_id,kind) VALUES($1,$2,'like')",
+            &[&root, &reader],
+        )
+        .unwrap();
+        let mut intent = f.intent(reader, &format!("post:{root}:1:mention:{reader}"));
+        intent.kind = "mention";
+        let id = enqueue_delivery(&mut db, &intent).unwrap();
+        deliver_due(&mut db).unwrap();
+        let page = "{dontMiss{unreadCount cards{postId notificationIds} creators{id} hasMore}}";
+        let response = query(page, json!({}));
+        assert_eq!(
+            response["data"]["dontMiss"]["cards"][0]["notificationIds"],
+            json!([id]),
+            "{response}"
+        );
+        let thread = "query($id:UUID!,$offset:Int!){dontMissThread(postId:$id,offset:$offset){card{postId} posts{id postReactions{reactionType createdAt}} files{id} me{id} hasMore}}";
+        let first = query(thread, json!({"id":root,"offset":0}));
+        let first = &first["data"]["dontMissThread"];
+        assert_eq!(first["hasMore"], true, "{first}");
+        assert_eq!(
+            first["posts"][0]["postReactions"][0]["reactionType"],
+            "like"
+        );
+        assert_eq!(first["posts"].as_array().unwrap().len(), 21);
+        let next = query(thread, json!({"id":root,"offset":20}));
+        assert_eq!(
+            next["data"]["dontMissThread"]["posts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let change = "mutation($post:UUID!,$ids:[UUID!]!,$undo:DateTime){setDontMissRead(postId:$post,ids:$ids,undoReadAt:$undo){ids readAt}}";
+        let wrong = query(change, json!({"post":Uuid::new_v4(),"ids":[id]}));
+        assert!(wrong["errors"].is_array(), "{wrong}");
+        let read = query(change, json!({"post":root,"ids":[id]}));
+        let token = &read["data"]["setDontMissRead"]["readAt"];
+        assert!(token.is_string(), "{read}");
+        assert_eq!(query(page, json!({}))["data"]["dontMiss"]["unreadCount"], 0);
+        let stale = query(
+            change,
+            json!({"post":root,"ids":[id],"undo":"2000-01-01T00:00:00Z"}),
+        );
+        assert_eq!(
+            stale["data"]["setDontMissRead"]["ids"],
+            json!([]),
+            "{stale}"
+        );
+        let undo = query(change, json!({"post":root,"ids":[id],"undo":token}));
+        assert_eq!(
+            undo["data"]["setDontMissRead"]["ids"],
+            json!([id]),
+            "{undo}"
+        );
+        assert_eq!(query(page, json!({}))["data"]["dontMiss"]["unreadCount"], 1);
     }
 
     #[test]

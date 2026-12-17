@@ -2,6 +2,7 @@
     package="dev.boardcraft.kitfixture" android:versionCode="2" android:versionName="0.1-dev2">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -30,6 +31,12 @@
             android:noHistory="true" android:theme="@android:style/Theme.NoDisplay">
             <meta-data android:name="android.app.lib_name" android:value="boardcraft_kit_fixture" />
             <meta-data android:name="android.app.func_name" android:value="boardcraft_chat_link" />
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="boardcraft" android:host="notifications" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

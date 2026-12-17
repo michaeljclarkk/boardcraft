@@ -36,8 +36,28 @@ fn open(client: EditClient) -> (Receiver<Result<ChangeEvent, EditError>>, Change
                         return;
                     }
                     match feed.next() {
-                        Ok(event) => {
+                        Ok(mut event) => {
                             last = Some(event.seq);
+                            // Android suspends GPUI frames when the activity is stopped.
+                            // Post from the connected feed and let the shared UI refresh
+                            // its inbox on resume without issuing a second OS alert.
+                            use boardcraft_mobile_edit_client::ChangeKind;
+                            if let ChangeKind::NotificationDelivered(id) = event.kind {
+                                event.kind = ChangeKind::NotificationsChanged;
+                                if !worker_stop.load(Ordering::Relaxed)
+                                    && crate::notification_alert::backgrounded()
+                                    && let Ok(page) = client.list_notifications(true)
+                                    && let Some(row) =
+                                        page.notifications.iter().find(|row| row.id == id)
+                                    && row.push_eligible
+                                    && row.seen_at.is_none()
+                                    && client.notification_settings().is_ok_and(|s| s.push_enabled)
+                                    && !worker_stop.load(Ordering::Relaxed)
+                                    && crate::notification_alert::backgrounded()
+                                {
+                                    crate::notification_alert::show(row);
+                                }
+                            }
                             if sender.send(Ok(event)).is_err() {
                                 return;
                             }

@@ -154,6 +154,13 @@ pub fn round_trip() {
     winner["name"] = json!("Different");
     winner["colour"] = json!(GREEN);
     assert_eq!(post(&c, &winner).status, 200);
+    let created = db.query(
+        "SELECT actor_id,target_name FROM board_structure_activity WHERE board_id=$1 AND description='Created group'",
+        &[&SELECTED],
+    ).unwrap();
+    assert_eq!(created.len(), 1, "Replays must not record another creation");
+    assert_eq!(created[0].get::<_, Uuid>(0), c.member);
+    assert_eq!(created[0].get::<_, String>(1), name);
     check(&c, &s, true, true);
     let board = BoardId::new(SELECTED).unwrap();
     let (rev, groups) = store::load_group_snapshot(&mut c.f.connect(), board)

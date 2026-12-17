@@ -540,6 +540,27 @@ impl Connected {
     fn mount(&mut self, client: EditClient, w: &mut Window, cx: &mut Context<Self>) {
         let mut transport =
             NativeSessionTransport::new(client.clone(), cx.background_executor().clone());
+        cx.set_app_identity("dev.boardcraft.desktop", "Boardcraft");
+        let app = cx.to_async();
+        let executor = cx.foreground_executor().clone();
+        transport = transport.with_connected_alert(move |row| {
+            let app = app.clone();
+            let notification = gpui_kit::SystemNotification {
+                tag: format!("boardcraft-{}", row.id).into(),
+                title: row.title.clone().into(),
+                body: row
+                    .excerpt
+                    .clone()
+                    .unwrap_or_else(|| row.message.clone())
+                    .into(),
+                actions: Vec::new(),
+            };
+            executor
+                .spawn(async move {
+                    app.update(|cx| cx.show_system_notification(notification));
+                })
+                .detach();
+        });
         if let Some(root) = std::env::var_os("LOCALAPPDATA") {
             transport =
                 transport.draft_directory(std::path::PathBuf::from(root).join("boardcraft").join(
@@ -592,6 +613,23 @@ impl Connected {
                 cx,
             )
         });
+        let weak_workspace = workspace.downgrade();
+        let handle = w.window_handle();
+        cx.on_system_notification_response(move |response, cx| {
+            let Some(id) = response
+                .tag
+                .strip_prefix("boardcraft-")
+                .and_then(|s| Uuid::parse_str(s).ok())
+            else {
+                return;
+            };
+            let _ = handle.update(cx, |_, w, cx| {
+                w.activate_window();
+                let _ = weak_workspace.update(cx, |workspace, cx| {
+                    workspace.activate_notification(id, w, cx)
+                });
+            });
+        });
         self.events.truncate(1);
         self.events
             .push(cx.subscribe_in(&workspace, w, |view, _, event, w, cx| {
@@ -603,7 +641,8 @@ impl Connected {
                     | WorkspaceEvent::PersonalSettingsChanged(_)
                     | WorkspaceEvent::PermissionsChanged(_)
                     | WorkspaceEvent::OwnershipChanged(_)
-                    | WorkspaceEvent::SessionsChanged(_) => {}
+                    | WorkspaceEvent::SessionsChanged(_)
+                    | WorkspaceEvent::NotificationsOpened(_) => {}
                     WorkspaceEvent::SessionRejected => view.signed_out(w, cx),
                     WorkspaceEvent::BoardChanged(destination) => view.destination = *destination,
                     WorkspaceEvent::LinkedItemChanged { destination, .. } => {

@@ -368,7 +368,7 @@ struct PendingAttachment {
     selected: Option<crate::session::SelectedFile>,
 }
 
-pub(super) enum UpdatesEvent {
+pub(crate) enum UpdatesEvent {
     OpenFile(FileEntry),
     OpenPost(Uuid),
     PostAccepted,
@@ -576,7 +576,12 @@ struct ScheduledEdit {
     key: String,
 }
 
-pub(super) struct Updates {
+pub(crate) struct Updates {
+    log_root: Option<Uuid>,
+    log_path: String,
+    log_expanded: bool,
+    log_clipped: bool,
+    dont_miss_root: Option<Uuid>,
     session: Session,
     board: Uuid,
     item: Uuid,
@@ -921,7 +926,7 @@ impl Updates {
         self.link_range = None;
     }
 
-    pub(super) fn new(
+    pub(crate) fn new(
         session: Session,
         board: Uuid,
         item: Uuid,
@@ -1015,6 +1020,11 @@ impl Updates {
             reply_requests: BTreeMap::new(),
             reply_epoch: 0,
             linked_post: None,
+            log_root: None,
+            log_path: String::new(),
+            log_expanded: false,
+            log_clipped: false,
+            dont_miss_root: None,
             linked: None,
             linked_only_ids: Vec::new(),
             linked_request: None,
@@ -1159,6 +1169,12 @@ impl Updates {
                             .unwrap_or_else(|| InputContent::new(""));
                         let key = view.editor.clone();
                         view.activate_control(&key, window, cx);
+                        if view.dont_miss_root.is_some() {
+                            view.input.update(cx, |input, cx| {
+                                input.set_placeholder("Write a reply", window, cx);
+                                input.set_auto_grow(1, 4, cx);
+                            });
+                        }
                         view.input
                             .update(cx, |input, cx| input.set_value(text, window, cx));
                         view.decorate(cx);
@@ -1940,6 +1956,77 @@ impl Updates {
         cx.notify();
     }
 
+    /// Present one board update with the very same rich composer, seen receipts,
+    /// attachments and reaction commands as the item conversation.
+    pub(crate) fn board_log_card(
+        &mut self,
+        post: &ConversationPost,
+        entry: &boardcraft_mobile_edit_client::BoardLogEntry,
+        page: &boardcraft_mobile_edit_client::BoardLogPage,
+        board_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.log_root = Some(post.id);
+        self.log_path = [board_name, entry.group_name.as_str(), entry.item_name.as_str()]
+            .into_iter().filter(|name| !name.is_empty()).collect::<Vec<_>>().join("  ›  ");
+        self.desktop = true;
+        self.item_title = entry.item_name.clone();
+        self.board_title = board_name.to_string();
+        self.set_actor(page.actor_id, window, cx);
+        self.page = Some(ConversationPage {
+            board_id: self.board,
+            item_id: self.item,
+            item_revision: entry.revision,
+            total_count: 1,
+            offset: 0,
+            has_more: false,
+            can_write: page.can_write,
+            mention_targets: page.mention_targets.clone(),
+            posts: vec![post.clone()],
+        });
+        cx.notify();
+    }
+
+    pub(super) fn use_dont_miss_thread(
+        &mut self,
+        root: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dont_miss_root = Some(root);
+        self.thread = Some(root);
+        self.prepare_dont_miss_reply(root, window, cx);
+        if self.actor.is_some() {
+            self.open_linked_update(root, window, cx);
+        }
+    }
+
+    fn prepare_dont_miss_reply(&mut self, root: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let key = format!("reply-{root}");
+        let revision = self.page.as_ref().map_or(0, |page| page.item_revision);
+        self.drafts
+            .entry(key.clone())
+            .or_insert_with(|| Draft::blank(Uuid::new_v4(), Some(root), revision));
+        self.activate_control(&key, window, cx);
+        self.input.update(cx, |input, cx| {
+            input.set_auto_grow(1, 4, cx);
+            input.set_placeholder("Write a reply", window, cx);
+        });
+        self.expanded = true;
+    }
+
+    fn load_initial_replies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(root) = self.dont_miss_root
+            && self
+                .page
+                .as_ref()
+                .is_some_and(|page| !page.posts.iter().any(|post| post.parent_id == Some(root)))
+        {
+            self.load_more_replies(root, window, cx);
+        }
+    }
+
     pub(super) fn open_linked_update(
         &mut self,
         post: Uuid,
@@ -1996,7 +2083,7 @@ impl Updates {
         self.linked_request = Some(cx.spawn_in(window, async move |owner, cx| {
             let result =
                 crate::session::read_linked_update(&session, board, item, post, &executor).await;
-            let _ = owner.update_in(cx, |view, _, cx| {
+            let _ = owner.update_in(cx, |view, window, cx| {
                 if view.linked_epoch != epoch || view.linked_post != Some(post) {
                     return;
                 }
@@ -2025,6 +2112,7 @@ impl Updates {
                         }
                         view.linked = Some(linked);
                         view.merge_linked();
+                        view.load_initial_replies(window, cx);
                         view.linked_reveal = view.linked_automatic_reveal;
                         view.linked_reveal_force = false;
                         view.linked_automatic_reveal = false;
@@ -2113,6 +2201,14 @@ impl Updates {
     }
 
     fn journal_key(&self) -> Option<String> {
+        if let Some(root) = self.log_root {
+            return self.actor.map(|actor| format!("board-log-reply:{actor}:{}:{}:{root}",self.board,self.item));
+        }
+        if let Some(root) = self.dont_miss_root {
+            return self
+                .actor
+                .map(|actor| format!("dont-miss:{actor}:{}:{}:{root}", self.board, self.item));
+        }
         self.actor
             .map(|actor| format!("conversation:{actor}:{}:{}", self.board, self.item))
     }
@@ -2383,6 +2479,7 @@ impl Updates {
                         view.linked_only_ids.clear();
                         view.page = Some(page);
                         view.merge_linked();
+                        view.load_initial_replies(window, cx);
                         if view.linked_post.is_some()
                             && view.linked.as_ref().is_none_or(|linked| {
                                 view.page
@@ -4222,7 +4319,10 @@ impl Updates {
                             }
                         }
                         if view.editor == key {
-                            view.cancel_editor(window, cx);
+                            if let Some(root)=view.dont_miss_root {
+                                view.prepare_dont_miss_reply(root,window,cx);
+                                view.load_linked_update(window,cx);
+                            } else {view.cancel_editor(window, cx);}
                         }
                         view.persist(cx);
                         cx.emit(UpdatesEvent::PostAccepted);
@@ -4322,6 +4422,12 @@ impl Updates {
                         }
                         view.reset_reply_pages();
                         view.page = Some(page);
+                        if view.log_root.is_some() {
+                            cx.emit(UpdatesEvent::PostAccepted);
+                        }
+                        if view.dont_miss_root.is_some() {
+                            view.load_linked_update(window, cx);
+                        }
                         if discarded_current {
                             view.cancel_editor(window, cx);
                         }
@@ -6973,6 +7079,7 @@ impl Updates {
     ) -> AnyElement {
         let id = post.id;
         let is_reply = post.parent_id.is_some();
+        let long_update = self.log_root.is_some() && self.log_clipped;
         let disabled = !self.can_write() || self.writing;
         let liked = post
             .reactions
@@ -7144,8 +7251,13 @@ impl Updates {
                                     .when(post.pinned, |row| row.child(" · Pinned")),
                             ),
                     )
-                    .when(post.can_edit, |header| header.child(options)),
+                    .when(post.can_edit && self.log_root.is_none(), |header| header.child(options)),
             )
+            .when(self.log_root.is_some(), |card| card.child(
+                Button::new(SharedString::from(format!("activity-path-{id}")))
+                    .ghost().small().label(self.log_path.clone()).tooltip("Open update")
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(UpdatesEvent::OpenPost(id))))
+            ))
             .child(
                 if self.rich_presentation()
                     && self.expanded
@@ -7177,16 +7289,47 @@ impl Updates {
                         .when(self.rich_presentation() && is_reply, |content| {
                             content.bg(cx.theme().muted).rounded_b_lg()
                         })
-                        .child(self.accepted_body(
-                            SharedString::from(format!("update-html-{id}")),
-                            post,
-                            !self.rich_presentation(),
-                            cx,
-                        ))
+                        .when(self.log_root.is_some() && !self.log_expanded, |d| d.max_h(px(250.)).overflow_hidden())
+                        .child({
+                            let body = self.accepted_body(
+                                SharedString::from(format!("update-html-{id}")),
+                                post,
+                                !self.rich_presentation(),
+                                cx,
+                            );
+                            if self.log_root.is_some() {
+                                let owner = cx.weak_entity();
+                                let clipped = self.log_clipped;
+                                div().relative().flex_shrink_0().child(body).child(canvas(
+                                    move |bounds, w, _| {
+                                        let needed = bounds.size.height > px(250.);
+                                        if needed != clipped {
+                                            w.on_next_frame(move |_, cx| {
+                                                _ = owner.update(cx, |view, cx| {
+                                                    view.log_clipped = needed;
+                                                    cx.notify();
+                                                });
+                                            });
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                ).absolute().inset_0()).into_any_element()
+                            } else { body }
+                        })
                         .into_any_element()
                 },
             )
+            .when(long_update, |card| card.child(
+                Button::new(SharedString::from(format!("activity-expand-{id}")))
+                    .ghost().small().label(if self.log_expanded { "See less" } else { "… See more" })
+                    .on_click(cx.listener(|view, _, _, cx| { view.log_expanded = !view.log_expanded; cx.notify(); }))
+            ))
             .children(self.post_attachments(post, cx))
+            .when(self.log_root.is_some() && post.reply_count > 0, |card| card.child(
+                Button::new(SharedString::from(format!("activity-replies-{id}")))
+                    .ghost().small().label(format!("{} {}", post.reply_count, if post.reply_count == 1 {"reply"} else {"replies"}))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(UpdatesEvent::OpenPost(id))))
+            ))
             .child(
                 div()
                     .flex()
@@ -7247,9 +7390,9 @@ impl Updates {
                                                   event: &gpui_kit::ClickEvent,
                                                   window,
                                                   cx| {
-                                                if !view.desktop
+                                                if view.log_root.is_none() && (!view.desktop
                                                     || event.is_keyboard()
-                                                    || window.last_input_was_touch()
+                                                    || window.last_input_was_touch())
                                                 {
                                                     view.toggle_reactions(id, window, cx);
                                                 } else {
@@ -7376,10 +7519,206 @@ impl Updates {
     }
 }
 
+impl Updates {
+    // Keep the conversation scroll independent of the fixed composer and the
+    // outer horizontal pager. All writes use the item's accepted revision.
+    fn dont_miss_conversation(
+        &self,
+        root: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut surface = div()
+            .id("dont-miss-thread")
+            .test_support()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .track_focus(&self.focus);
+        let mut messages = div()
+            .id("dont-miss-messages")
+            .test_support()
+            .overflow_y_scroll()
+            .flex_1()
+            .min_h_0()
+            .track_scroll(&self.scroll)
+            .border_t_1()
+            .border_color(cx.theme().border);
+        if let Some(error) = self.error.as_ref().or(self.linked_error.as_ref()) {
+            messages = messages
+                .child(div().text_color(cx.theme().danger).child(error.clone()))
+                .child(
+                    Button::new("dont-miss-retry-thread")
+                        .label("Retry")
+                        .disabled(self.loading || self.writing || self.linked_loading)
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.load(0, window, cx);
+                            view.load_linked_update(window, cx);
+                        })),
+                );
+        }
+        let Some((page, post)) = self.page.as_ref().and_then(|page| {
+            page.posts
+                .iter()
+                .find(|post| post.id == root && post.parent_id.is_none())
+                .map(|post| (page, post))
+        }) else {
+            if self.loading || self.linked_loading {
+                messages = messages.child("Loading conversation…");
+            }
+            return surface.child(messages);
+        };
+        let mut replies: Vec<_> = page
+            .posts
+            .iter()
+            .filter(|reply| reply.parent_id == Some(root))
+            .collect();
+        replies.sort_by_key(|reply| (&reply.created_at, reply.id));
+        let disabled = self.writing || self.loading || !self.can_write();
+        for message in std::iter::once(post).chain(replies.iter().copied()) {
+            let id = message.id;
+            let time = crate::inbox::relative_time(
+                Some(&message.created_at),
+                crate::inbox::now_millis().div_euclid(1000),
+            );
+            let mut entry = div()
+                .id(SharedString::from(format!("dont-miss-post-{id}")))
+                .test_support()
+                .flex()
+                .flex_col()
+                .py_3()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(message.author_name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(time),
+                        ),
+                )
+                .child(self.accepted_body(format!("dont-miss-body-{id}").into(), message, true, cx))
+                .children(self.post_attachments(message, cx))
+                .child(self.reaction_chips(message, window, cx));
+            if !message.historical && self.can_write() {
+                entry = entry.child(
+                    Button::new(SharedString::from(format!("dont-miss-react-{id}")))
+                        .ghost()
+                        .label("React")
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.toggle_reactions(id, window, cx)
+                        })),
+                );
+            }
+            if self.reaction_picker == Some(id) {
+                entry = entry.child(self.reaction_choices(message, cx));
+            }
+            messages = messages.child(entry);
+        }
+        if post.reply_count > replies.len() as u32 {
+            messages = messages.child(
+                Button::new("dont-miss-more-replies")
+                    .ghost()
+                    .label("More replies")
+                    .disabled(
+                        self.loading || self.writing || self.reply_requests.contains_key(&root),
+                    )
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.load_more_replies(root, window, cx)
+                    })),
+            );
+        }
+        surface = surface.child(messages);
+        if !self.can_write() {
+            return surface;
+        }
+        let draft = self.drafts.get(&self.editor);
+        if self.journal.borrow().failed {
+            surface =
+                surface
+                    .child(div().text_xs().text_color(cx.theme().danger).child(
+                        "Your reply is retained here, but could not be saved on this device.",
+                    ))
+                    .child(
+                        Button::new("dont-miss-retry-draft")
+                            .label("Retry draft")
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                if let Some(actor) = view.actor.take() {
+                                    view.set_actor(actor, window, cx);
+                                }
+                            })),
+                    );
+        }
+        if self.mention_query.is_some() {
+            surface = surface.child(self.composer_mentions(disabled, cx));
+        }
+        let disabled = disabled || !self.journal.borrow().loaded;
+        surface.child(
+            div()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_1()
+                .child(self.composer_body(&self.editor, draft, false, false, "Reply", disabled, cx))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(self.composer_mention(&self.editor, false, disabled, cx))
+                        .child(
+                            Button::new("dont-miss-send")
+                                .ghost()
+                                .accessibility_label("Send reply")
+                                .label("Send")
+                                .h(px(44.))
+                                .disabled(disabled || !draft.is_some_and(Draft::has_text))
+                                .on_click(
+                                    cx.listener(|view, _, window, cx| view.submit(window, cx)),
+                                ),
+                        ),
+                ),
+        )
+    }
+}
+
 impl Render for Updates {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drop_targets.borrow_mut().clear();
         self.block_geometries.clear();
+        if let Some(root) = self.log_root {
+            let mut card = div().id(SharedString::from(format!("board-update-{root}")))
+                .flex().flex_col().gap_2().min_w_0().w_full().py_2()
+                .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" && view.dismiss(window, cx) { cx.stop_propagation(); }
+                }));
+            if let Some(post) = self.page.as_ref().and_then(|page| page.posts.iter().find(|p| p.id == root)) {
+                let mut children = Vec::new();
+                if self.can_write() {
+                    children.push(self.composer(&format!("reply-{root}"), window, cx));
+                }
+                card = card.child(self.post_card(post, children, window, cx));
+            }
+            if let Some(error) = &self.error {
+                card = card.child(div().text_color(cx.theme().danger).child(error.clone()));
+            }
+            return card.child(self.retained_document_input(cx)).into_any_element();
+        }
+        if let Some(root) = self.dont_miss_root {
+            return self.dont_miss_conversation(root, window, cx).into_any_element();
+        }
         let mut feed = div().flex().flex_col().gap_4().min_w_0().w_full();
         if self.linked_post.is_some() {
             feed = feed.child(self.linked_status(cx));
@@ -7490,7 +7829,7 @@ impl Render for Updates {
                 )
                 .child(feed)
                 .child(self.composer(&self.editor, window, cx))
-                .child(self.retained_document_input(cx));
+                .child(self.retained_document_input(cx)).into_any_element();
         }
         if self.rich_presentation() && self.can_write() {
             feed = feed.child(self.composer(self.root_editor(), window, cx));
@@ -7742,7 +8081,7 @@ impl Render for Updates {
                     .child("Your draft is retained here, but could not be saved on this device."),
             );
         }
-        surface.child(self.retained_document_input(cx))
+        surface.child(self.retained_document_input(cx)).into_any_element()
     }
 }
 
@@ -7902,6 +8241,75 @@ mod tests {
             mention_targets: Vec::new(),
             posts,
         }
+    }
+
+    #[gpui_kit::test]
+    fn activity_update_card_reuses_reply_like_seen_and_write_permissions(cx: &mut TestAppContext) {
+        let (window, updates) = visit(cx);
+        let post = reply_root(2);
+        let root = post.id;
+        let row = boardcraft_mobile_edit_client::BoardLogEntry {
+            revision: 7, item_name: "Deal".into(), group_name: "Qualified".into(),
+            ..Default::default()
+        };
+        let mut page = boardcraft_mobile_edit_client::BoardLogPage {
+            actor_id: Uuid::from_u128(3), can_write: true, ..Default::default()
+        };
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| view.board_log_card(&post, &row, &page, "CRM", window, cx));
+            window.render_frame(cx);
+            assert!(window.try_find(format!("activity-path-{root}")).is_some());
+            assert!(window.try_find(format!("activity-replies-{root}")).is_some());
+            assert!(window.try_find(format!("seen-{root}")).is_some());
+            assert_ne!(window.find(format!("update-like-{root}")).disabled(), Some(true));
+            window.click(format!("update-reply-{root}"), cx);
+            window.render_frame(cx);
+            let view = updates.read(cx);
+            assert_eq!(view.drafts[&view.editor].parent_id, Some(root));
+            page.can_write = false;
+            updates.update(cx, |view, cx| view.board_log_card(&post, &row, &page, "CRM", window, cx));
+            window.render_frame(cx);
+            assert_eq!(window.find(format!("update-like-{root}")).disabled(), Some(true));
+            assert_eq!(window.find(format!("update-reply-{root}")).disabled(), Some(true));
+        }).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn dont_miss_thread_only_shows_the_selected_conversation_and_reply_control(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, updates) = visit(cx);
+        let root = Uuid::from_u128(REPLY_ROOT);
+        cx.update_window(window, |_, window, cx| {
+            updates.update(cx, |view, cx| {
+                view.desktop = false;
+                view.actor = None;
+                let mut page = reply_page_with(view.board, view.item, 3, 2, 1);
+                page.posts.push(reply_post(444, None, 4));
+                view.page = Some(page);
+                view.journal.borrow_mut().loaded = true;
+                view.use_dont_miss_thread(root, window, cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find(format!("dont-miss-post-{root}")).is_some());
+            assert!(
+                window
+                    .try_find(format!("dont-miss-post-{}", Uuid::from_u128(1000)))
+                    .is_some()
+            );
+            assert!(
+                window
+                    .try_find(format!("dont-miss-post-{}", Uuid::from_u128(444)))
+                    .is_none()
+            );
+            assert!(window.try_find("dont-miss-more-replies").is_some());
+            assert!(window.try_find("dont-miss-send").is_some());
+            assert!(window.try_find("updates-thread-back").is_none());
+            let view = updates.read(cx);
+            assert_eq!(view.drafts[&view.editor].parent_id, Some(root));
+        })
+        .unwrap();
     }
 
     fn reply_slice(

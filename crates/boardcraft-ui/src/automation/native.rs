@@ -50,6 +50,10 @@ impl AutomationTransport for NativeAutomationTransport {
         self.request(move |client| client.save_automation_rule(board, &input))
     }
 
+    fn resolve(&self, board: Uuid, input: boardcraft_mobile_edit_client::ResolveAutomationRule) -> AutomationFuture<AutomationRule> {
+        self.request(move |client| client.resolve_automation_rule(board, &input))
+    }
+
     fn set_enabled(
         &self,
         board: Uuid,

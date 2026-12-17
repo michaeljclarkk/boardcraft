@@ -60,7 +60,7 @@ pub(super) fn route(
     let actor = actor?;
     let mut tx = db.transaction().map_err(unavailable)?;
     let account = actor.resolve(&mut tx)?;
-    let profile_changed = matches!(&action, Action::SaveProfileTitle(_));
+    let profile_changed = matches!(&action, Action::SaveProfileTitle(_) | Action::SaveNotificationSettings(_));
     let body = match action {
         Action::Home(appearance) => {
             let data = home(&mut tx, &account, &appearance)?;

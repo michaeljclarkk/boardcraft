@@ -165,7 +165,12 @@ pub fn configure_connections(
                 "UPDATE board_columns SET kind='connect_boards' WHERE board_id=$1 AND id=$2",
                 &[&board.as_uuid(), &input.id],
             )?;
-            disable_converted_dependencies(db, board, input.id)?;
+            super::columns::disable_column_rules(
+                db,
+                board,
+                input.id,
+                "Column converted to Connect boards. Existing text is retained; review this automation before enabling.",
+            )?;
         }
     }
     super::columns::create_column(db, board, input)?;
@@ -184,43 +189,6 @@ pub fn configure_connections(
     db.execute("UPDATE board_columns SET connected_board_ids=$3,allow_multiple_connections=$4 WHERE board_id=$1 AND id=$2",
         &[&board.as_uuid(), &input.id, &config.board_ids, &config.allow_multiple])?;
     link_retained_matches(db, board, input.id, config)?;
-    Ok(())
-}
-
-fn disable_converted_dependencies(
-    db: &mut Transaction<'_>,
-    board: BoardId,
-    column: Uuid,
-) -> Result<(), ColumnError> {
-    let resource = column.to_string();
-    let rows = db.query(
-        "SELECT id,definition::text FROM automations WHERE board_id=$1 AND NOT archived AND definition IS NOT NULL FOR UPDATE",
-        &[&board.as_uuid()],
-    )?;
-    for row in rows {
-        let definition: crate::automation::Definition = serde_json::from_str(row.get::<_, &str>(1))
-            .map_err(|_| ColumnError::HistoryEncoding)?;
-        if definition.trigger.column_id.as_deref() == Some(&resource)
-            || (definition.trigger.column_id.as_deref() == Some("Group")
-                && (definition.trigger.value.as_deref() == Some(&resource)
-                    || definition.trigger.previous_value.as_deref() == Some(&resource)))
-            || definition.all_conditions().any(|condition| {
-                condition.column_id == resource
-                    || (condition.column_id == "Group"
-                        && condition.value.as_deref() == Some(&resource))
-            })
-            || definition.all_actions().any(|action| {
-                action.column_id.as_deref() == Some(&resource)
-                    || (action.kind == crate::automation::ActionKind::MoveToGroup
-                        && action.value.as_deref() == Some(&resource))
-            })
-        {
-            db.execute(
-                "UPDATE automations SET enabled=false,revision=revision+1,dependency_issue=$2 WHERE id=$1",
-                &[&row.get::<_, Uuid>(0), &"Column converted to Connect boards. Existing text is retained; review this automation before enabling."],
-            )?;
-        }
-    }
     Ok(())
 }
 

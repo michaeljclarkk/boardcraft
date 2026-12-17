@@ -44,6 +44,8 @@ pub(crate) mod accounts;
 mod graphql_teams;
 #[path = "graphql_notifications.rs"]
 mod notices;
+#[path = "graphql_activity.rs"]
+mod activity_api;
 #[path="graphql_personal.rs"]
 mod personal;
 #[path="graphql_pal_settings.rs"]
@@ -841,6 +843,15 @@ impl Query {
     }
     fn mail_dns_setup(context:&GraphqlContext)->FieldResult<accounts::MailDnsSetup> {
         accounts::mail(context)
+    }
+    fn reaction_types() -> Vec<String> {
+        store::conversations::REACTIONS.iter().map(|r| r.0.to_owned()).collect()
+    }
+    fn dont_miss(context: &GraphqlContext, #[graphql(default = 0)] offset: i32) -> FieldResult<notices::DontMissPage> {
+        notices::dont_miss(context, offset)
+    }
+    fn dont_miss_thread(context: &GraphqlContext, post_id: Uuid, #[graphql(default = 0)] offset: i32) -> FieldResult<notices::DontMissThread> {
+        notices::thread(context, post_id, offset)
     }
     fn notification_unread_count(context: &GraphqlContext) -> FieldResult<i32> {
         let inbox: GqlNotificationInbox = payload(context.call(Method::Get,"/navigation/notifications?unread=1".into(),None)?)?;
@@ -1721,17 +1732,13 @@ impl Query {
     fn notification_inbox(
         context: &GraphqlContext,
         unread_only: Option<bool>,
+        before: Option<Uuid>,
     ) -> FieldResult<GqlNotificationInbox> {
-        let suffix = if unread_only.unwrap_or(false) {
-            "?unread=1"
-        } else {
-            ""
-        };
-        payload(context.call(
-            Method::Get,
-            format!("/navigation/notifications{suffix}"),
-            None,
-        )?)
+        let mut params = Vec::new();
+        if unread_only.unwrap_or(false) { params.push("unread=1".to_string()); }
+        if let Some(id) = before { params.push(format!("before={id}")); }
+        let suffix = if params.is_empty() { String::new() } else { format!("?{}", params.join("&")) };
+        payload(context.call(Method::Get, format!("/navigation/notifications{suffix}"), None)?)
     }
 
     fn captured_item_activity(
@@ -1759,7 +1766,39 @@ impl Query {
         )?)
     }
 
-    fn item_activity(
+    fn item_activity(context: &GraphqlContext, board_id: Uuid, item_id: Uuid, offset: Option<i32>, search: Option<String>) -> FieldResult<activity_api::ItemActivityPage> {
+        activity_api::item(context, board_id, item_id, offset, search)
+    }
+
+    fn board_activity(context: &GraphqlContext, offset: Option<i32>, board_id: Option<Uuid>, chat_id: Option<Uuid>, turn_id: Option<Uuid>,
+        actor_id: Option<String>, since: Option<notices::DateTime>, column_name: Option<String>,
+        group_id: Option<String>, ai_only: Option<bool>, search: Option<String>
+    ) -> FieldResult<activity_api::BoardActivityPage> {
+        activity_api::activity(context, activity_api::Filters {
+            board: board_id, chat: chat_id, turn: turn_id, actor: actor_id, since,
+            column: column_name, group: group_id, ai: ai_only, search,
+        }, offset, false)
+    }
+
+    fn export_board_activity(context: &GraphqlContext, board_id: Option<Uuid>, chat_id: Option<Uuid>, turn_id: Option<Uuid>,
+        actor_id: Option<String>, since: Option<notices::DateTime>, column_name: Option<String>,
+        group_id: Option<String>, ai_only: Option<bool>, search: Option<String>
+    ) -> FieldResult<activity_api::GlobalSearchExportFile> {
+        activity_api::export(context, activity_api::Filters {
+            board: board_id, chat: chat_id, turn: turn_id, actor: actor_id, since,
+            column: column_name, group: group_id, ai: ai_only, search,
+        })
+    }
+
+    fn board_last_viewed(context: &GraphqlContext, board_id: Uuid, offset: Option<i32>) -> FieldResult<activity_api::BoardViewerPage> {
+        activity_api::viewers(context, board_id, offset)
+    }
+
+    fn board_activity_updates(context: &GraphqlContext, board_id: Uuid, offset: Option<i32>) -> FieldResult<activity_api::BoardActivityUpdatePage> {
+        activity_api::updates(context, board_id, offset)
+    }
+
+    fn item_revision_entries(
         context: &GraphqlContext,
         board_id: Uuid,
         item_id: Uuid,
@@ -1771,7 +1810,11 @@ impl Query {
         )?)
     }
 
-    fn board_activity(
+    fn board_log(context: &GraphqlContext, board_id: Uuid, filters: String, export: bool) -> FieldResult<String> {
+        context.call(Method::Get,format!("/navigation/board-log/{board_id}?filters={}&export={export}",encode_segment(&filters)),None)
+    }
+
+    fn board_revision_entries(
         context: &GraphqlContext,
         board_id: Uuid,
         offset: Option<i32>,
@@ -2206,6 +2249,40 @@ struct Mutation;
 
 #[graphql_object(context = GraphqlContext)]
 impl Mutation {
+    fn undo_board_log(context:&GraphqlContext,board_id:Uuid,id:Uuid)->FieldResult<bool>{
+        let board=BoardId::new(board_id).ok_or_else(bad_input)?;
+        let mut db=context.db.lock().map_err(|_|internal())?;
+        let mut tx=db.transaction().map_err(|_|internal())?;
+        access::authorize(&mut tx,&context.account,board,access::Operation::SelectedWrite)
+            .map_err(|s|status_error(ApiError::from(s)))?;
+        let row=tx.query_opt("SELECT a.item_id,a.revision,a.before_value,a.after_value,r.undone_by,u.username,t.state,r.tool_receipt_id
+            FROM pal_activity_receipts r JOIN item_activity a ON a.id=r.activity_id
+            JOIN pal_turns t ON t.id=r.turn_id AND t.owner_id=r.owner_id
+            JOIN pal_chats c ON c.id=t.chat_id AND c.owner_id=r.owner_id
+            JOIN accounts u ON u.id=r.owner_id
+            WHERE r.activity_id=$1 AND r.owner_id=$2 AND a.board_id=$3 AND a.field='name' AND a.column_id IS NULL FOR UPDATE OF r FOR SHARE OF t",
+            &[&id,&context.account.id,&board_id]).map_err(|_|internal())?.ok_or_else(||status_error(ApiError::Status(404)))?;
+        if row.get::<_,Option<Uuid>>(4).is_some(){return Ok(true)}
+        tx.query_one("SELECT id FROM boards WHERE id=$1 FOR UPDATE",&[&board_id]).map_err(|_|internal())?;
+        let tool: Uuid=row.get(7);
+        if matches!(row.get::<_,&str>(6),"queued"|"running") ||
+            tx.query_one("SELECT EXISTS(SELECT 1 FROM automations WHERE board_id=$1 AND enabled AND NOT archived)
+                OR EXISTS(SELECT 1 FROM pal_activity_receipts WHERE tool_receipt_id=$2 AND activity_id<>$3)",&[&board_id,&tool,&id])
+                .map_err(|_|internal())?.get::<_,bool>(0) {return Err(status_error(ApiError::Status(409)))}
+        let item=ItemId::new(row.get(0)).ok_or_else(bad_input)?;
+        let revision:i64=row.get(1);
+        let before:String=row.get(2);
+        let after:String=row.get(3);
+        let (saved,changed,current)=history::rename_item(&mut tx,board,item,revision,&before,context.account.id,&row.get::<_,String>(5))
+            .map_err(|e|match e{store::SaveError::Database(_)=>internal(),_=>status_error(ApiError::Status(409))})?;
+        if !changed || current!=after{return Err(status_error(ApiError::Status(409)))}
+        automation::apply(&mut tx,board,item,automation::Event::renamed(context.account.id,&current,&saved.title)).map_err(|_|internal())?;
+        tx.execute("UPDATE pal_activity_receipts SET undone_by=(SELECT id FROM item_activity WHERE board_id=$2 AND item_id=$3 AND revision=$4 AND field='name' AND column_id IS NULL) WHERE activity_id=$1",
+            &[&id,&board_id,&item.as_uuid(),&saved.revision]).map_err(|_|internal())?;
+        tx.commit().map_err(|_|internal())?;
+        context.hub.publish_rename(&mut db,board_id,item.as_uuid());
+        Ok(true)
+    }
     fn save_personal_sidekick(context: &GraphqlContext, input: pal_settings::SavePersonalSidekickInput) -> FieldResult<pal_settings::SidekickSettings> {
         pal_settings::settings(context, pal_settings::Edit::Personal(input))
     }
@@ -2285,6 +2362,9 @@ impl Mutation {
     }
     fn select_view(context: &GraphqlContext, board_id: Uuid, id: Uuid) -> FieldResult<GqlViewCatalog> {
         payload(context.call(Method::Post,format!("/navigation/boards/{board_id}/views/{id}/select"),None)?)
+    }
+    fn set_dont_miss_read(context: &GraphqlContext, post_id: Uuid, ids: Vec<Uuid>, undo_read_at: Option<notices::DateTime>) -> FieldResult<notices::NotificationReadBatch> {
+        notices::set_read(context, post_id, ids, undo_read_at)
     }
     fn set_notification_read(context: &GraphqlContext, id: Uuid, read: bool) -> FieldResult<GqlInboxNotification> {
         payload(context.call(Method::Post,format!("/navigation/notifications/{id}/read"),Some(&serde_json::json!({"read":read})))?)
@@ -3386,6 +3466,19 @@ impl Mutation {
         )?)
     }
 
+    fn resolve_automation_rule(
+        context: &GraphqlContext,
+        board_id: Uuid,
+        id: String,
+        input: String,
+    ) -> FieldResult<GqlAutomationRule> {
+        payload(context.call_text(
+            Method::Post,
+            format!("/navigation/boards/{board_id}/automation/rules/{id}/resolve"),
+            &input,
+        )?)
+    }
+
     fn archive_automation_rule(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -3419,6 +3512,10 @@ impl Mutation {
             format!("/navigation/notifications/{id}/read"),
             &input,
         )?)
+    }
+
+    fn read_notification_batch(context: &GraphqlContext, ids: Vec<Uuid>, undo: Option<String>) -> FieldResult<String> {
+        payload(context.call(Method::Post,"/navigation/notifications/read-batch".into(),Some(&serde_json::json!({"ids":ids,"undo":undo})))?)
     }
 
     fn mark_notifications_seen(context: &GraphqlContext, ids: Vec<Uuid>) -> FieldResult<bool> {
@@ -4493,7 +4590,7 @@ fn guest_request(request:&GraphQLRequest<DefaultScalarValue>,schema:&Schema)->bo
                 "board"|"boardRecord"|"mainTableWindow"|"mainTableItem"|"groupSelection"|"rangeSelection"|
                 "savedViews"|"selectView"|"notificationUnreadCount"|"viewCatalog"|"chartReport"|"mapReport"|"visualReport"|"viewFacets"|"columns"|"statusTable"|"statusLabels"|
                 "itemConversation"|"conversationReplies"|"linkedUpdate"|"itemFiles"|"scheduledPosts"|"boardFileColumn"|
-                "boardActivity"|"itemActivity"|"capturedItemActivity"|"connectionCell"|"connectionPreview"|"postSeen"|"notificationInbox"|
+                "boardLog"|"boardRevisionEntries"|"itemRevisionEntries"|"boardLastViewed"|"boardActivityUpdates"|"exportBoardActivity"|"boardActivity"|"itemActivity"|"capturedItemActivity"|"connectionCell"|"connectionPreview"|"postSeen"|"notificationInbox"|"reactionTypes"|"dontMiss"|"dontMissThread"|"setDontMissRead"|
                 "searchHome"|"globalSearch"|"searchSuggestions"|"quickSearch"|"searchWorkspaceChoices"|
                 "recordQuickSearchVisit"|"recordBoardVisit"|"setBoardFavorite"|"markNotificationsSeen"|"selectBoardView"
     ))

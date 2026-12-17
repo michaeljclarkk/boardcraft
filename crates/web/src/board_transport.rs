@@ -143,6 +143,12 @@ impl AutomationTransport for BrowserSessionTransport {
             session::save_automation_rule(&s.binding, board, &input, &s.executor).await
         })
     }
+    fn resolve(&self, board: Uuid, input: boardcraft_mobile_edit_client::ResolveAutomationRule) -> AutomationFuture<AutomationRule> {
+        let s = self.clone();
+        Box::pin(async move {
+            session::resolve_automation_rule(&s.binding, board, &input, &s.executor).await
+        })
+    }
     fn set_enabled(
         &self,
         board: Uuid,
@@ -1626,11 +1632,16 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             .and_then(|method| method.call0(&api))
             .and_then(|value| value.dyn_into::<Promise>())
             .map(wasm_bindgen_futures::JsFuture::from);
+        // Some embedded browsers expose Notification but never display the
+        // permission dialog. Return control to the existing retry UI.
+        let timeout = self.executor.timer(std::time::Duration::from_secs(30));
         Box::pin(async move {
-            let answer = prompt
-                .map_err(|_| EditError::Transport)?
-                .await
-                .map_err(|_| EditError::Transport)?;
+            let prompt = prompt.map_err(|_| EditError::Transport)?;
+            futures::pin_mut!(prompt, timeout);
+            let answer = match futures::future::select(prompt, timeout).await {
+                futures::future::Either::Left((answer, _)) => answer.map_err(|_| EditError::Transport)?,
+                futures::future::Either::Right(_) => return Err(EditError::Transport),
+            };
             answer
                 .as_string()
                 .filter(|state| matches!(state.as_str(), "granted" | "denied" | "default"))
@@ -1930,6 +1941,43 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             .await
         })
     }
+    fn notifications_before(&self, before: Option<Uuid>) -> boardcraft_ui::workspace::WorkspaceFuture<NotificationInbox> {
+        let s = self.clone();
+        Box::pin(async move {
+            let path = before.map_or_else(|| "/navigation/notifications".to_string(), |id| format!("/navigation/notifications?before={id}"));
+            session::navigation_request(&s.binding, "GET", &path, None, &s.executor).await
+        })
+    }
+    fn read_notification_batch(&self,ids:Vec<Uuid>,undo:Option<String>)->boardcraft_ui::workspace::WorkspaceFuture<String> {
+        let s=self.clone();
+        Box::pin(async move {
+            session::navigation_request(&s.binding,"POST","/navigation/notifications/read-batch",Some(serde_json::json!({"ids":ids,"undo":undo}).to_string()),&s.executor).await
+        })
+    }
+    fn connected_alert(&self, row: &boardcraft_mobile_edit_client::InboxNotification) {
+        use web_sys::js_sys::{Array, Object, Reflect};
+        let Some((api, "granted")) = notification_api() else { return; };
+        let Some(window) = web_sys::window() else { return; };
+        let Some(document) = window.document() else { return; };
+        if !Reflect::get(document.as_ref(), &"hidden".into()).ok().and_then(|v| v.as_bool()).unwrap_or(false) { return; }
+        let options = Object::new();
+        let body = row.excerpt.as_deref().unwrap_or(&row.message);
+        let _ = Reflect::set(&options, &"body".into(), &body.into());
+        let _ = Reflect::set(&options, &"tag".into(), &format!("boardcraft-{}", row.id).into());
+        let args = Array::new();
+        args.push(&row.title.clone().into());
+        args.push(&options);
+        if let Ok(notification) = Reflect::construct(&api, &args) {
+            let path = format!("/web/notifications/{}", row.id);
+            let click = wasm_bindgen::closure::Closure::once_into_js(move |_event: web_sys::Event| {
+                if let Some(window) = web_sys::window() {
+                    let _ = window.focus();
+                    let _ = window.location().set_href(&path);
+                }
+            });
+            let _ = Reflect::set(&notification, &"onclick".into(), &click);
+        }
+    }
     fn notification_action(
         &self,
         action: boardcraft_ui::NotificationAction,
@@ -1985,29 +2033,28 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             .map(drop)
         })
     }
-    fn board_activity(
-        &self,
-        board: Uuid,
-        offset: i64,
-        limit: i64,
-    ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<ActivityEntry>> {
+    fn undo_board_log(&self,board:Uuid,id:Uuid)->boardcraft_ui::workspace::WorkspaceFuture<()> {
+        let s=self.clone();
+        Box::pin(async move {
+            let _:bool=session::navigation_request(&s.binding,"POST",&format!("/navigation/board-log/{board}/{id}/undo"),None,&s.executor).await?;
+            Ok(())
+        })
+    }
+    fn board_log(&self, board: Uuid, query: boardcraft_mobile_edit_client::BoardLogQuery) -> boardcraft_ui::workspace::WorkspaceFuture<boardcraft_mobile_edit_client::BoardLogPage> {
         let s = self.clone();
         Box::pin(async move {
-            let entries: Vec<ActivityEntry> = session::navigation_request(
-                &s.binding,
-                "GET",
-                &format!("/navigation/activity/{board}?offset={offset}&limit={limit}"),
-                None,
-                &s.executor,
-            )
-            .await?;
-            if entries
-                .iter()
-                .any(|entry| entry.id.is_nil() || entry.board_id != board || entry.item_id.is_nil())
-            {
-                return Err(EditError::HostFault);
-            }
-            Ok(entries)
+            session::navigation_request(&s.binding, "GET", &query.path(board, false), None, &s.executor).await
+        })
+    }
+    fn export_board_log(&self, board: Uuid, query: boardcraft_mobile_edit_client::BoardLogQuery, cx: &mut gpui_kit::App) -> boardcraft_ui::workspace::WorkspaceFuture<String> {
+        let s = self.clone();
+        let mut app = cx.to_async();
+        Box::pin(async move {
+            let bytes: Vec<u8> = session::navigation_request(&s.binding, "GET", &query.path(board, true), None, &s.executor).await?;
+            let download = boardcraft_ui::session::FileDownload::new("Boardcraft-activity-log.xlsx".into(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".into(), bytes);
+            let save = app.update(|cx| crate::file_saver::save(cx, download));
+            save.await.map_err(|_| EditError::HostFault)?;
+            Ok("Activity log saved".into())
         })
     }
     fn people(

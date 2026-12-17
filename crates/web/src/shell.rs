@@ -215,6 +215,8 @@ impl Shell {
                             view.update(cx, |view, cx| view.dismiss_directory(cx));
                         }
                         view.update(cx, |view, cx| match address {
+                            BrowserAddress::Notification(id) => view.activate_notification(id, w, cx),
+                            BrowserAddress::Notifications(dont_miss) => view.open_notification_address(dont_miss,w,cx),
                             BrowserAddress::MyWork => view.open_my_work(w, cx),
                             BrowserAddress::Workspace(id) => view.manage_workspace(id, w, cx),
                             BrowserAddress::Teams(id) => view.open_teams(id, w, cx),
@@ -413,6 +415,8 @@ impl Shell {
             | BrowserAddress::Ownership
             | BrowserAddress::ApiKeys
             | BrowserAddress::PersonalSettings(_)
+            | BrowserAddress::Notification(_)
+            | BrowserAddress::Notifications(_)
             | BrowserAddress::MyWork
             | BrowserAddress::Workspace(_)
             | BrowserAddress::Chats(_)
@@ -484,6 +488,7 @@ impl Shell {
                             replace_address(&path);
                         }
                     }
+                    WorkspaceEvent::NotificationsOpened(dont_miss) => push_address(if *dont_miss {"/web/dont-miss"} else {"/web/notifications"}),
                     WorkspaceEvent::MyWorkOpened => push_address(MY_WORK_WEB_PATH),
                     WorkspaceEvent::WorkspaceOpened(id) => push_address(&format!("/web/workspaces/{id}/home")),
                     WorkspaceEvent::TeamsChanged(Some(_)) | WorkspaceEvent::UsersChanged(true)
@@ -573,6 +578,12 @@ impl Shell {
             }
             BrowserAddress::Teams(id) => {
                 workspace.update(cx, |view, cx| view.open_teams(id, w, cx));
+            }
+            BrowserAddress::Notification(id) => {
+                workspace.update(cx, |view, cx| view.activate_notification(id, w, cx));
+            }
+            BrowserAddress::Notifications(dont_miss) => {
+                workspace.update(cx,|view,cx|view.open_notification_address(dont_miss,w,cx));
             }
             BrowserAddress::Chats(id) => {
                 workspace.update(cx, |view, cx| view.open_workspace_chats(id, w, cx));
@@ -694,6 +705,8 @@ enum BrowserAddress {
     Unavailable(BoardDestination),
     MyWork,
     Chats(Option<Uuid>),
+    Notifications(bool),
+    Notification(Uuid),
 }
 
 impl BrowserAddress {
@@ -761,6 +774,12 @@ fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
     }
     if let Some(id) = path.strip_prefix("/web/teams/").and_then(address_uuid) {
         return BrowserAddress::Teams(Some(id));
+    }
+    if let Some(id) = path.strip_prefix("/web/notifications/").and_then(address_uuid) {
+        return BrowserAddress::Notification(id);
+    }
+    if matches!(path, "/web/notifications" | "/web/dont-miss") {
+        return BrowserAddress::Notifications(path!="/web/notifications");
     }
     if path == "/web/chats" {
         return BrowserAddress::Chats(None);

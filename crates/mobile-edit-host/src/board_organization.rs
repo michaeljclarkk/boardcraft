@@ -158,6 +158,7 @@ pub(super) fn route(
     let actor = actor?;
     let mut tx = db.transaction().map_err(unavailable)?;
     let account = actor.resolve(&mut tx)?;
+    let mut structure=None;
     let body = match action {
         Action::Record(board) => {
             let record = load(&mut tx, &account, board, false, false)?.ok_or(404u16)?;
@@ -166,6 +167,7 @@ pub(super) fn route(
         Action::Rename(board, draft) => {
             owner(&account)?;
             let record = load(&mut tx, &account, board, true, true)?.ok_or(404u16)?;
+            structure=Some(crate::activity::Structure::capture(&mut tx,board)?);
             if draft.workspace_id.is_some_and(|id| id != record.workspace_id) {
                 return Err(422);
             }
@@ -183,6 +185,7 @@ pub(super) fn route(
         Action::State(board, draft) => {
             owner(&account)?;
             let record = load(&mut tx, &account, board, true, true)?.ok_or(404u16)?;
+            structure=Some(crate::activity::Structure::capture(&mut tx,board)?);
             conflict(record.revision, draft.revision)?;
             let state = resource_state(&draft.state)?;
             tx.execute(
@@ -198,6 +201,7 @@ pub(super) fn route(
         Action::Folder(board, draft) => {
             owner(&account)?;
             let record = load(&mut tx, &account, board, true, true)?.ok_or(404u16)?;
+            structure=Some(crate::activity::Structure::capture(&mut tx,board)?);
             conflict(record.revision, draft.revision)?;
             let folder = draft.folder.as_deref().map(folder_name).transpose()?;
             tx.execute(
@@ -212,6 +216,7 @@ pub(super) fn route(
         Action::Workspace(board, draft) => {
             owner(&account)?;
             let record = load(&mut tx, &account, board, true, true)?.ok_or(404u16)?;
+            structure=Some(crate::activity::Structure::capture(&mut tx,board)?);
             conflict(record.revision, draft.revision)?;
             if draft.workspace_id.is_nil() {
                 return Err(422);
@@ -236,6 +241,7 @@ pub(super) fn route(
         Action::Template(board, draft) => {
             owner(&account)?;
             let record = load(&mut tx, &account, board, true, true)?.ok_or(404u16)?;
+            structure=Some(crate::activity::Structure::capture(&mut tx,board)?);
             conflict(record.revision, draft.revision)?;
             tx.execute(
                 "UPDATE board_policies SET is_template=$2,modified_at=now() WHERE board_id=$1",
@@ -249,6 +255,7 @@ pub(super) fn route(
         Action::Access(board, draft) => {
             owner(&account)?;
             let record = load(&mut tx, &account, board, true, true)?.ok_or(404u16)?;
+            structure=Some(crate::activity::Structure::capture(&mut tx,board)?);
             conflict(record.revision, draft.revision)?;
             let kind = match draft.access_type.as_str() {
                 "main" => "main",
@@ -388,6 +395,7 @@ pub(super) fn route(
             serde_json::to_vec(&records).map_err(|_| 500u16)?
         }
     };
+    if let Some(before)=structure {before.record(&mut tx,account.id)?;}
     tx.commit().map_err(unavailable)?;
     Ok((body, None))
 }

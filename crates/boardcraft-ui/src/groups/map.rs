@@ -4453,7 +4453,6 @@ impl Table {
                     overlay.into_any_element()
                 }
             }))
-            .children(self.automation_panel.clone())
     }
 }
 

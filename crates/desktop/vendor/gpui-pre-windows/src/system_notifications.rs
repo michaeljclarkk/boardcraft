@@ -21,6 +21,7 @@ type ResponseCallback = Rc<RefCell<Option<Box<dyn FnMut(SystemNotificationRespon
 
 pub(crate) struct SystemNotificationState {
     notifier: Option<ToastNotifier>,
+    activator: Option<RunningActivator>,
     active_toasts: HashMap<SharedString, ToastNotification>,
     response_sender: mpsc::UnboundedSender<SystemNotificationResponse>,
     response_receiver: Option<mpsc::UnboundedReceiver<SystemNotificationResponse>>,
@@ -33,6 +34,7 @@ impl SystemNotificationState {
         let (response_sender, response_receiver) = mpsc::unbounded();
         Self {
             notifier: None,
+            activator: None,
             active_toasts: HashMap::new(),
             response_sender,
             response_receiver: Some(response_receiver),
@@ -146,6 +148,12 @@ impl SystemNotificationState {
                 return Ok(None);
             };
             register_app_user_model_id(app_identifier, app_name);
+            if app_identifier == "dev.boardcraft.desktop" && self.activator.is_none() {
+                match RunningActivator::register(self.response_sender.clone()) {
+                    Ok(active) => self.activator = Some(active),
+                    Err(error) => log::warn!("could not enable Action Center activation: {error}"),
+                }
+            }
             ToastNotificationManager::CreateToastNotifierWithId(&app_identifier.into())?
         };
 
@@ -157,6 +165,7 @@ impl SystemNotificationState {
 fn toast_document(notification: &SystemNotification) -> windows::core::Result<XmlDocument> {
     let document = XmlDocument::new()?;
     let toast = document.CreateElement(h!("toast"))?;
+    toast.SetAttribute(h!("launch"), &notification.tag.as_ref().into())?;
     document.AppendChild(&toast)?;
 
     let visual = document.CreateElement(h!("visual"))?;
@@ -194,5 +203,100 @@ fn register_app_user_model_id(app_identifier: &str, app_name: &str) {
         .and_then(|key| key.set_string("DisplayName", app_name));
     if let Err(error) = result {
         log::warn!("failed to register AppUserModelID; notifications may not display: {error}");
+    }
+}
+
+// A banner's Activated event is not sufficient for a click on a retained
+// Action Center entry. Route COM activation into the same GPUI callback.
+// Only the running application registers a server. There is no cold launch.
+use windows::Win32::System::Com::{
+    CLSCTX_LOCAL_SERVER, CoRegisterClassObject, CoRevokeClassObject, IClassFactory,
+    IClassFactory_Impl, REGCLS_MULTIPLEUSE,
+};
+use windows::Win32::UI::Notifications::{
+    INotificationActivationCallback, INotificationActivationCallback_Impl,
+    NOTIFICATION_USER_INPUT_DATA,
+};
+use windows_core::{BOOL, GUID, IUnknown, PCWSTR, Ref};
+
+const ACTIVATOR: GUID = GUID::from_u128(0x976bfa74_9e8b_4797_b231_20382eb68760);
+struct RunningActivator(u32);
+impl RunningActivator {
+    fn register(
+        sender: mpsc::UnboundedSender<SystemNotificationResponse>,
+    ) -> windows_core::Result<Self> {
+        let factory: IClassFactory = ToastFactory(sender).into();
+        // SAFETY: COM holds a reference to this factory until the cookie is revoked.
+        let registration = Self(unsafe {
+            CoRegisterClassObject(
+                &ACTIVATOR,
+                &factory,
+                CLSCTX_LOCAL_SERVER,
+                REGCLS_MULTIPLEUSE,
+            )?
+        });
+        windows_registry::CURRENT_USER
+            .create(r"Software\Classes\AppUserModelId\dev.boardcraft.desktop")?
+            .set_string("CustomActivator", format!("{{{ACTIVATOR:?}}}"))?;
+        Ok(registration)
+    }
+}
+impl Drop for RunningActivator {
+    fn drop(&mut self) {
+        // SAFETY: this cookie is owned by the GPUI apartment which registered it.
+        let _ = unsafe { CoRevokeClassObject(self.0) };
+    }
+}
+
+#[windows_core::implement(IClassFactory)]
+struct ToastFactory(mpsc::UnboundedSender<SystemNotificationResponse>);
+impl IClassFactory_Impl for ToastFactory_Impl {
+    fn CreateInstance(
+        &self,
+        outer: Ref<IUnknown>,
+        iid: *const GUID,
+        result: *mut *mut core::ffi::c_void,
+    ) -> windows_core::Result<()> {
+        if result.is_null() || iid.is_null() {
+            return Err(windows::Win32::Foundation::E_POINTER.into());
+        }
+        // SAFETY: COM supplies an output slot and interface ID for this call.
+        unsafe { result.write(core::ptr::null_mut()) };
+        if !outer.is_null() {
+            return Err(windows::Win32::Foundation::CLASS_E_NOAGGREGATION.into());
+        }
+        let callback: INotificationActivationCallback = ToastCallback(self.0.clone()).into();
+        unsafe { callback.query(iid, result).ok() }
+    }
+    fn LockServer(&self, _lock: BOOL) -> windows_core::Result<()> {
+        Ok(())
+    }
+}
+
+#[windows_core::implement(INotificationActivationCallback)]
+struct ToastCallback(mpsc::UnboundedSender<SystemNotificationResponse>);
+impl INotificationActivationCallback_Impl for ToastCallback_Impl {
+    fn Activate(
+        &self,
+        app: &PCWSTR,
+        args: &PCWSTR,
+        _data: *const NOTIFICATION_USER_INPUT_DATA,
+        _count: u32,
+    ) -> windows_core::Result<()> {
+        if app.is_null() || args.is_null() {
+            return Ok(());
+        }
+        // SAFETY: Windows supplies both as NUL-terminated strings valid for Activate.
+        let (app, tag) = unsafe { (app.to_string(), args.to_string()) };
+        if matches!(app.as_deref(), Ok("dev.boardcraft.desktop"))
+            && let Ok(tag) = tag
+            && tag.starts_with("boardcraft-")
+        {
+            let _ = self.0.unbounded_send(SystemNotificationResponse {
+                tag: tag.into(),
+                action_id: None,
+            });
+        }
+        Ok(())
     }
 }

@@ -2094,6 +2094,17 @@ pub(super) async fn save_automation_rule(
     .map(|(rule, _)| rule)
 }
 
+pub(super) async fn resolve_automation_rule(
+    binding: &str,
+    board: Uuid,
+    input: &boardcraft_mobile_edit_client::ResolveAutomationRule,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<AutomationRule, EditError> {
+    request(binding, "POST", &format!("/navigation/boards/{board}/automation/rules/{}/resolve", input.id), body(input)?, executor)
+        .await
+        .map(|(rule, _)| rule)
+}
+
 pub(super) async fn set_automation_enabled(
     binding: &str,
     board: Uuid,

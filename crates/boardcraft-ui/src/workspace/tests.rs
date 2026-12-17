@@ -145,8 +145,13 @@ impl WorkspaceTransport for Services {
     fn notifications(&self) -> WorkspaceFuture<NotificationInbox> {
         Box::pin(async {
             Ok(NotificationInbox {
+                has_more: false,
                 unread: 1,
                 notifications: vec![InboxNotification {
+                    sender_name: String::new(),
+                    excerpt: None,
+                    push_eligible: false,
+                    dont_miss_root: None,
                     id: Uuid::from_u128(900),
                     board_id: Uuid::from_u128(201),
                     item_id: Uuid::from_u128(61),
@@ -171,21 +176,16 @@ impl WorkspaceTransport for Services {
     fn mark_seen(&self, _: Vec<Uuid>) -> WorkspaceFuture<()> {
         Box::pin(async { Ok(()) })
     }
-    fn board_activity(&self, _: Uuid, _: i64, _: i64) -> WorkspaceFuture<Vec<ActivityEntry>> {
-        Box::pin(async {
-            Ok(vec![ActivityEntry {
-                id: Uuid::from_u128(950),
-                board_id: Uuid::from_u128(201),
-                item_id: Uuid::from_u128(59),
-                actor_id: Uuid::from_u128(601),
-                actor_name: "Review".into(),
-                occurred_at: "2026-12-04T03:00:00Z".into(),
-                field: "Status".into(),
-                before: "Working on it".into(),
-                after: "Done".into(),
-                revision: 3,
-            }])
-        })
+    fn board_log(&self, _: Uuid, _: BoardLogQuery) -> WorkspaceFuture<BoardLogPage> {
+        Box::pin(async { Ok(BoardLogPage {
+            entries: vec![boardcraft_mobile_edit_client::BoardLogEntry {
+                id: "950".into(), item_id: Some(Uuid::from_u128(59)), item_name: "Review".into(),
+                actor_name: "Review".into(), occurred_at: "2026-12-04T03:00:00Z".into(),
+                description: "Changed Status".into(), field: "Status".into(),
+                before: "Working on it".into(), after: "Done".into(), revision: 3,
+                ..Default::default()
+            }], ..Default::default()
+        }) })
     }
     fn people(&self, _: String) -> WorkspaceFuture<Vec<DirectoryUser>> {
         Box::pin(async { Ok(Vec::new()) })
@@ -359,6 +359,10 @@ impl WorkspaceTransport for AuxiliaryServices {
             }
             let notifications = if state.include_unseen_notifications.get() {
                 vec![InboxNotification {
+                    sender_name: String::new(),
+                    excerpt: None,
+                    push_eligible: false,
+                    dont_miss_root: None,
                     id: Uuid::from_u128(901),
                     board_id: Uuid::from_u128(201),
                     item_id: Uuid::from_u128(61),
@@ -378,6 +382,7 @@ impl WorkspaceTransport for AuxiliaryServices {
                 Vec::new()
             };
             Ok(NotificationInbox {
+                has_more: false,
                 unread: notifications.len() as i64,
                 notifications,
             })
@@ -402,32 +407,22 @@ impl WorkspaceTransport for AuxiliaryServices {
         })
     }
 
-    fn board_activity(
-        &self,
-        _: Uuid,
-        offset: i64,
-        limit: i64,
-    ) -> WorkspaceFuture<Vec<ActivityEntry>> {
+    fn board_log(&self, _: Uuid, query: BoardLogQuery) -> WorkspaceFuture<BoardLogPage> {
         let state = self.state.clone();
         Box::pin(async move {
             state.activity_calls.set(state.activity_calls.get() + 1);
             let total = state.activity_rows.get();
-            let offset = usize::try_from(offset).unwrap_or(usize::MAX).min(total);
-            let limit = usize::try_from(limit).unwrap_or(0);
-            Ok((offset..total.min(offset.saturating_add(limit)))
-                .map(|index| ActivityEntry {
-                    id: Uuid::from_u128(950 + index as u128),
-                    board_id: Uuid::from_u128(201),
-                    item_id: Uuid::from_u128(59),
-                    actor_id: Uuid::from_u128(601),
-                    actor_name: "Review".into(),
-                    occurred_at: "2026-12-04T03:00:00Z".into(),
-                    field: "Status".into(),
-                    before: "Working on it".into(),
-                    after: "Done".into(),
-                    revision: 3,
-                })
-                .collect())
+            let offset = query.offset as usize;
+            let end = total.min(offset + 50);
+            Ok(BoardLogPage {
+                entries: (offset..end).map(|index| boardcraft_mobile_edit_client::BoardLogEntry {
+                    id: index.to_string(), actor_name: "Review".into(),
+                    field: "Status".into(), before: "Working on it".into(), after: "Done".into(),
+                    ..Default::default()
+                }).collect(),
+                has_more: end < total,
+                ..Default::default()
+            })
         })
     }
 
@@ -2239,6 +2234,64 @@ fn auxiliary_session_rejection_emits_event_without_generic_failure_page(cx: &mut
 }
 
 #[gpui_kit::test]
+fn mobile_board_actions_open_automations_directly(cx: &mut TestAppContext) {
+    let (window, _) = visit_with_presentation(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        None,
+        Rc::new(Services),
+        UiPresentation::Mobile,
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.simulate_window_resize(window, size(px(390.), px(844.)));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        tap_home_control(w, "mobile-board-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let actions = w.find_by_label("Board actions").bounds().center();
+        w.dispatch_event(touch(TouchPhase::Started, actions).to_platform_input(), cx);
+        w.dispatch_event(touch(TouchPhase::Ended, actions).to_platform_input(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let button = w.find("mobile-board-actions-automations");
+        assert_eq!(button.label(), Some("Automations"));
+        assert!(button.bounds().center().y < w.find("mobile-board-actions-activity").bounds().center().y);
+        tap_home_control(w, "mobile-board-actions-automations", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("mobile-board-actions-automations").is_none());
+        assert!(w.find("automation-panel").visible());
+        assert!(w.try_find("automation-history").is_none());
+        tap_home_control(w, "automation-tab-history", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("automation-history").visible());
+        tap_home_control(w, "close-automation-panel", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("automation-panel").is_none());
+        assert!(w.find("mobile-board-more").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn mobile_board_actions_open_the_shared_group_editor_first(cx: &mut TestAppContext) {
     let (window, _) = visit_with_presentation(
         cx,
@@ -2301,6 +2354,7 @@ fn board_tools_activity_log_opens_the_shared_board_history(cx: &mut TestAppConte
         Some(BoardDestination::board(Uuid::from_u128(201))),
     );
     cx.update(|cx| cx.set_reduce_motion(true));
+    cx.simulate_window_resize(window, size(px(1920.), px(1032.)));
     let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
@@ -2319,11 +2373,63 @@ fn board_tools_activity_log_opens_the_shared_board_history(cx: &mut TestAppConte
         w.render_frame(cx);
         let view = workspace.read(cx);
         assert!(matches!(view.page, Page::Activity));
-        assert_eq!(view.activity.len(), 1);
+        assert_eq!(view.activity.page.entries.len(), 1);
         assert_eq!(
             view.activity_target.as_ref().map(|(_, item, _)| *item),
             Some(None)
         );
+        let painted = gpui_kit::base::test_support::texts(w);
+        for (slot, value) in [("previous-value", "Working on it"), ("new-value", "Done")] {
+            assert!(painted.iter().any(|text| {
+                text.visible() && text.text() == value
+                    && text.path().contains(&gpui_kit::ElementId::from("activity-950"))
+                    && text.path().contains(&gpui_kit::ElementId::from(slot))
+            }), "Missing {slot} text {value}");
+        }
+        w.click("activity-viewers", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(workspace.read(cx).activity.query.tab, "viewers");
+        assert!(w.try_find("activity-export").is_none());
+        w.click("activity-updates", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(workspace.read(cx).activity.query.tab, "updates");
+        w.click("activity-tab", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("activity-ai", cx);
+        w.render_frame(cx);
+        assert!(workspace.read(cx).activity.query.ai_only);
+        w.click("activity-filter", cx);
+        w.render_frame(cx);
+        w.click("activity-clear", cx);
+        w.render_frame(cx);
+        assert_eq!(workspace.read(cx).activity.query, BoardLogQuery::default());
+        w.click("board-log-automation", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("automation-history").is_some());
+        w.click("close-automation-panel", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("automation-history").is_none());
+        assert!(matches!(workspace.read(cx).page, Page::Activity));
         assert!(workspace.update(cx, |workspace, cx| workspace.back(w, cx)));
     })
     .unwrap();
@@ -4622,7 +4728,7 @@ fn back_cancels_inbox_read_without_populating_the_returned_board(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn notification_opens_its_item_uuid_and_unfolds_the_group(cx: &mut TestAppContext) {
+fn notification_opens_its_item_uuid_in_the_item_pane(cx: &mut TestAppContext) {
     let (window, visit) = visit(cx);
     let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
     cx.update_window(window, |_, window, cx| {
@@ -4640,18 +4746,9 @@ fn notification_opens_its_item_uuid_and_unfolds_the_group(cx: &mut TestAppContex
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(matches!(workspace.read(cx).page, Page::Board));
-        assert_eq!(
-            window
-                .find(format!("item-{}", Uuid::from_u128(61)))
-                .focused(),
-            Some(true)
-        );
-        assert_ne!(
-            window
-                .find(format!("item-{}", Uuid::from_u128(59)))
-                .focused(),
-            Some(true)
-        );
+        let pane = workspace.read(cx).item_screen.as_ref().expect("notification item pane");
+        assert_eq!(pane.read(cx).item_id(), Uuid::from_u128(61));
+        assert!(workspace.read(cx).linked_item_open);
     })
     .unwrap();
 }
@@ -5174,9 +5271,13 @@ fn item_activity_back_returns_to_the_item_before_the_board(cx: &mut TestAppConte
     cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(matches!(workspace.read(cx).page, Page::Activity));
+        assert!(matches!(workspace.read(cx).page, Page::Item));
+        // The snapshot session has no item preview endpoint. The activity tab
+        // opens in the retained rich pane even while that preview needs retry.
+        assert!(window.find("mobile-rich-back").visible());
         window.press("escape", cx);
         window.render_frame(cx);
+        assert!(window.try_find("mobile-rich-back").is_none());
         assert!(matches!(workspace.read(cx).page, Page::Item));
         window.press("escape", cx);
         window.render_frame(cx);
@@ -5644,10 +5745,10 @@ fn board_activity_reads_the_next_page_instead_of_capping_the_log(cx: &mut TestAp
     .unwrap();
     cx.run_until_parked();
     // Page to the end of the first loaded window, then read the next host page.
-    for offset in [50usize, 100, 150, 200] {
+    for _ in 0..4 {
         cx.update_window(window, |_, w, cx| {
             let workspace = visit.read(cx).workspace.clone();
-            workspace.update(cx, |view, cx| view.page_activity(offset, w, cx));
+            workspace.update(cx, |view, cx| view.load_activity(crate::activity::Read::More, w, cx));
         })
         .unwrap();
         cx.run_until_parked();
@@ -5656,24 +5757,15 @@ fn board_activity_reads_the_next_page_instead_of_capping_the_log(cx: &mut TestAp
         w.render_frame(cx);
         let workspace = visit.read(cx).workspace.clone();
         let workspace = workspace.read(cx);
-        assert_eq!(workspace.activity.len(), 230, "the older page was appended");
-        assert!(workspace.activity_complete);
-        assert_eq!(
-            w.find("activity-older").disabled(),
-            Some(true),
-            "the log ends when the host returns the last page"
-        );
-        assert_ne!(
-            w.find("activity-newer").disabled(),
-            Some(true),
-            "older entries stay reachable from the last page"
-        );
+        assert_eq!(workspace.activity.page.entries.len(), 230, "the older page was appended");
+        assert!(!workspace.activity.page.has_more);
+        assert!(w.try_find("activity-older").is_none());
     })
     .unwrap();
     assert_eq!(
         state.activity_calls.get(),
-        2,
-        "only the needed page was read"
+        5,
+        "one read per 50-row page"
     );
 }
 

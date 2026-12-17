@@ -81,7 +81,7 @@ pub struct Context<'a> {
     pub payload: Value,
 }
 
-pub type Handler = fn(&mut Context<'_>) -> Result<(), JobError>;
+pub type Handler = Box<dyn Fn(&mut Context<'_>) -> Result<(), JobError> + Send>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tick {
@@ -120,8 +120,8 @@ impl Worker {
         self
     }
 
-    pub fn register(mut self, name: impl Into<String>, handler: Handler) -> Self {
-        self.handlers.insert(name.into(), handler);
+    pub fn register(mut self, name: impl Into<String>, handler: impl Fn(&mut Context<'_>) -> Result<(), JobError> + Send + 'static) -> Self {
+        self.handlers.insert(name.into(), Box::new(handler));
         self
     }
 
@@ -159,7 +159,7 @@ impl Worker {
     }
 
     fn run_claim(&mut self, claim: ClaimedJob) -> Result<(), Error> {
-        let outcome = match self.handlers.get(&claim.name).copied() {
+        let outcome = match self.handlers.get(&claim.name) {
             Some(handler) => {
                 let mut context = Context {
                     db: &mut self.client,

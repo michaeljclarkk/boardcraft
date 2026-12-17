@@ -2,6 +2,7 @@
 pub mod activity;
 pub mod content;
 mod reactions;
+pub use reactions::REACTIONS;
 use crate::{BoardId, ItemId};
 use postgres::Transaction;
 use std::collections::HashMap;
@@ -274,7 +275,7 @@ fn read_inner(
         .map(|target| (target.id.clone(), target.label.clone()))
         .collect();
     let file_limit = if linked.is_some() { 200_i64 } else { i64::MAX };
-    let mut posts = hydrate_posts(db, board, item, actor, &rows, file_limit, &names)?;
+    let mut posts = hydrate_posts(db, board, Some(item), actor, &rows, file_limit, &names)?;
     for post in &mut posts {
         post.reply_count = if post.parent_id.is_none() {
             reply_counts.get(&post.id).copied().unwrap_or(0)
@@ -308,10 +309,21 @@ fn historical(source: &str) -> bool {
     source != "inbound-email" && !source.starts_with("scheduled:")
 }
 
+/// Hydrate one board log page in bulk, including attachment and reaction metadata.
+pub fn board_updates(db:&mut Transaction<'_>,board:BoardId,actor:Uuid,ids:&[Uuid])->Result<(Vec<Post>,Vec<MentionTarget>),ConversationError>{
+    if ids.len()>50 {return Err(ConversationError::Invalid)}
+    let rows=db.query(&format!("SELECT {POST_COLUMNS},(SELECT count(*) FROM item_updates r WHERE r.parent_id=p.id AND NOT r.deleted) FROM item_updates p WHERE board_id=$1 AND id=ANY($2) AND NOT deleted AND parent_id IS NULL"),&[&board.as_uuid(),&ids])?;
+    let targets=mention_targets(db)?;
+    let names=targets.iter().map(|t|(t.id.clone(),t.label.clone())).collect();
+    let mut posts=hydrate_posts(db,board,None,actor,&rows,i64::MAX,&names)?;
+    for (post,row) in posts.iter_mut().zip(rows) {post.reply_count=row.get::<_,i64>(11) as u32;}
+    Ok((posts,targets))
+}
+
 fn hydrate_posts(
     db: &mut Transaction<'_>,
     board: BoardId,
-    item: ItemId,
+    item: Option<ItemId>,
     actor: Uuid,
     rows: &[postgres::Row],
     file_limit: i64,
@@ -325,7 +337,7 @@ fn hydrate_posts(
         WHERE post_id=ANY($1) GROUP BY post_id,kind ORDER BY kind",
         &[&ids, &actor],
     )?;
-    let files = db.query("SELECT id,name,size,content_type,owner_id,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),post_id FROM column_files WHERE board_id=$1 AND item_id=$2 AND post_id=ANY($3) AND NOT deleted ORDER BY created_at,id LIMIT $4", &[&board.as_uuid(),&item.as_uuid(),&ids,&file_limit])?;
+    let files = db.query("SELECT id,name,size,content_type,owner_id,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),post_id FROM column_files WHERE board_id=$1 AND ($2::uuid IS NULL OR item_id=$2) AND post_id=ANY($3) AND NOT deleted ORDER BY created_at,id LIMIT $4", &[&board.as_uuid(),&item.map(|i|i.as_uuid()),&ids,&file_limit])?;
     let mut posts: Vec<Post> = rows
         .iter()
         .map(|row| {
@@ -444,7 +456,7 @@ pub fn read_replies(
         .iter()
         .map(|target| (target.id.clone(), target.label.clone()))
         .collect();
-    let posts = hydrate_posts(db, board, item, actor, rows, i64::MAX, &names)?;
+    let posts = hydrate_posts(db, board, Some(item), actor, rows, i64::MAX, &names)?;
     Ok(ReplyPage {
         item_revision: revision,
         reply_count: u32::try_from(total).unwrap_or(u32::MAX),
@@ -651,6 +663,7 @@ pub fn save(
         .collect();
     let new_mentions = direct_recipients(db, &new_principals, actor)?;
     advance(db, board, item)?;
+    crate::history::record_item_event(db,board,item,actor,if existing.is_some() {"Changed post"}else{"Created post"},Some(input.id))?;
     let transition = format!("post:{}:{}", input.id.simple(), revision + 1);
     let mut events = Vec::new();
     if !new_mentions.is_empty() {
@@ -659,6 +672,8 @@ pub fn save(
             actor,
             new_mentions.iter().map(ToString::to_string).collect(),
             transition.clone(),
+            input.id,
+            None,
         ));
     }
     if existing.is_none() {
@@ -671,14 +686,12 @@ pub fn save(
             actor,
             vec![actor.to_string()],
             transition,
+            input.id,
+            None,
         ));
     }
-    crate::automation::apply_conversation_post(db, board, item, events).map_err(
-        |error| match error {
-            crate::automation::EngineError::Database(error) => ConversationError::Database(error),
-            crate::automation::EngineError::Rejected(_) => ConversationError::Invalid,
-        },
-    )?;
+    crate::automation::apply_conversation_post(db, board, item, events)
+        .map_err(automation_error)?;
     for recipient in &new_mentions {
         let canonical_prefix = format!(
             "notify:{}:post:{}:{}:%",
@@ -817,6 +830,12 @@ pub fn change(
         return Err(ConversationError::Conflict);
     }
     let mut files = vec![];
+    let mut reaction = None;
+    let post_event = match &change {
+        Change::Delete=>Some("Removed post"),
+        Change::Pin(_)=>Some("Changed post"),
+        _=>None,
+    };
     match change {
         Change::Delete => {
             let ids:Vec<Uuid>=db.query("UPDATE item_updates SET deleted=true,updated_at=clock_timestamp() WHERE (id=$1 OR parent_id=$1) AND NOT deleted RETURNING id", &[&id])?.iter().map(|row| row.get(0)).collect();
@@ -852,7 +871,11 @@ pub fn change(
                 // The item and post are locked. Switching a vote must also clear
                 // any extra votes retained from older multi-reaction clients.
                 let removed=db.execute("DELETE FROM item_update_reactions WHERE post_id=$1 AND account_id=$2 AND kind<>$3",&[&id,&actor,&kind])?;
-                removed + db.execute("INSERT INTO item_update_reactions(post_id,account_id,kind) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", &[&id,&actor,&kind])?
+                let inserted = db.execute("INSERT INTO item_update_reactions(post_id,account_id,kind) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", &[&id,&actor,&kind])?;
+                if inserted != 0 {
+                    reaction = Some(kind);
+                }
+                removed + inserted
             } else {
                 db.execute("DELETE FROM item_update_reactions WHERE post_id=$1 AND account_id=$2 AND kind=$3", &[&id,&actor,&kind])?
             };
@@ -862,6 +885,35 @@ pub fn change(
         }
     }
     advance(db, board, item)?;
+    if let Some(event)=post_event {
+        crate::history::record_item_event(db,board,item,actor,event,Some(id))?;
+    }
+    if let Some(kind) = reaction {
+        let recipient = row.get::<_, Uuid>(0);
+        if recipient != actor && row.get::<_, Option<String>>(2).is_none() {
+            let author: String = db.query_one("SELECT username FROM accounts WHERE id=$1", &[&actor])?.get(0);
+            crate::notifications::enqueue_delivery(db, &crate::notifications::DeliveryIntent {
+                board_id: board.as_uuid(),
+                item_id: item.as_uuid(),
+                automation_id: None,
+                recipient_id: recipient,
+                actor_id: Some(actor),
+                kind: "reaction",
+                title: "New reaction".into(),
+                message: format!("{author} reacted to your update."),
+                idempotency_key: format!("reaction:{id}:{}:{recipient}", accepted + 1),
+            })?;
+        }
+        let event = crate::automation::Event::conversation(
+            crate::automation::TriggerKind::ReactionAdded,
+            actor,
+            vec![actor.to_string()],
+            format!("reaction:{}:{}", id.simple(), accepted + 1),
+            id,
+            Some(kind),
+        );
+        crate::automation::apply(db, board, item, event).map_err(automation_error)?;
+    }
     Ok(files)
 }
 
@@ -875,4 +927,11 @@ fn advance(
         &[&board.as_uuid(), &item.as_uuid()],
     )?;
     Ok(())
+}
+
+fn automation_error(error: crate::automation::EngineError) -> ConversationError {
+    match error {
+        crate::automation::EngineError::Database(error) => ConversationError::Database(error),
+        crate::automation::EngineError::Rejected(_) => ConversationError::Invalid,
+    }
 }

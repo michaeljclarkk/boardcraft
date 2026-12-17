@@ -35,7 +35,7 @@ use uuid::Uuid;
 mod activity;
 mod extraction;
 mod scheduled;
-mod updates;
+pub(crate) mod updates;
 // File previews use the same embedded reference faces, including when opened
 // from a Files column before an item editor has been mounted.
 pub(crate) use updates::composer::{
@@ -525,6 +525,7 @@ struct FileDraftJournal {
 }
 
 pub struct ItemScreen {
+    pub(crate) dont_miss_root: Option<Uuid>,
     session: Session,
     board: Uuid,
     item: Uuid,
@@ -640,6 +641,9 @@ impl ItemScreen {
                         cx.emit(ItemScreenEvent::LocationChanged(focus));
                     }
                     updates::UpdatesEvent::PostAccepted => {
+                        if screen.dont_miss_root.is_some() {
+                            return;
+                        }
                         screen.rich_tab = ItemTab::Updates;
                         screen.select_tab(ItemTab::Updates, window, cx);
                     }
@@ -651,6 +655,7 @@ impl ItemScreen {
                 },
             );
         let mut screen = Self {
+            dont_miss_root: None,
             session,
             board,
             item,
@@ -865,6 +870,19 @@ impl ItemScreen {
         self.item
     }
 
+    pub(crate) fn use_dont_miss_thread(
+        &mut self,
+        root: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dont_miss_root = Some(root);
+        self.updates.update(cx, |updates, cx| {
+            updates.use_dont_miss_thread(root, window, cx)
+        });
+        cx.notify();
+    }
+
     pub(crate) fn open_target(
         &mut self,
         focus: ItemPanelFocus,
@@ -1012,11 +1030,16 @@ impl ItemScreen {
                 cx.notify();
                 return true;
             }
+            let from_activity = self.rich_entry_tab == ItemTab::Activity;
             self.rich_tab = ItemTab::Updates;
             self.rich_entry_tab = ItemTab::Updates;
-            return self
-                .updates
-                .update(cx, |updates, cx| updates.rich_back(window, cx));
+            let handled = self.updates.update(cx, |updates, cx| updates.rich_back(window, cx));
+            // Activity can open from Columns, where the updates editor has no
+            // mounted focus handle. Restore keyboard Back to the item itself.
+            if from_activity && !self.updates.read(cx).rich_composing() && self.tab != ItemTab::Updates {
+                self.focus.focus(window, cx);
+            }
+            return handled;
         }
         (self.tab == ItemTab::Updates || self.updates.read(cx).composing())
             && self
@@ -1652,7 +1675,7 @@ impl ItemScreen {
                 match result {
                     Ok(preview) => {
                         let actor = preview.columns.actor_id;
-                        screen.load_file_draft(actor, window, cx);
+                        if screen.dont_miss_root.is_none() {screen.load_file_draft(actor, window, cx);}
                         screen.updates.update(cx, |updates, cx| {
                             updates.set_actor(actor, window, cx);
                             updates.set_context(preview.item_name.clone(), preview.board_name.clone(), preview.people.clone(), cx);
@@ -1665,6 +1688,11 @@ impl ItemScreen {
                         screen.preview = Some(preview);
                         screen.message = SharedString::default();
                         screen.failed = false;
+                        if let Some(root)=screen.dont_miss_root {
+                            screen.updates.update(cx, |updates,cx|updates.open_linked_update(root,window,cx));
+                            cx.notify();
+                            return;
+                        }
                         if let Some(target) = screen.pending_target.take() {
                             screen.apply_target(target, window, cx);
                         }
@@ -3278,6 +3306,21 @@ impl ItemScreen {
 
 impl Render for ItemScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.dont_miss_root.is_some() {
+            let mut content = div().flex().flex_col().flex_1().min_h_0().min_w_0();
+            if self.failed {
+                content = content.child(self.message.clone()).child(
+                    Button::new("dont-miss-retry-item")
+                        .label("Retry")
+                        .on_click(cx.listener(|view, _, window, cx| view.reload(window, cx))),
+                );
+            } else if self.preview.is_none() {
+                content = content.child("Loading conversation…");
+            } else {
+                content = content.child(self.updates.clone());
+            }
+            return content.into_any_element();
+        }
         if self.desktop {
             let resizable = window.viewport_size().width > px(1000.);
             let title_size = if window.viewport_size().width <= px(600.) {

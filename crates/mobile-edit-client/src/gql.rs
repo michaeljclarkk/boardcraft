@@ -846,8 +846,16 @@ fn build(
             &[("boardId","UUID!"),("itemId","UUID!"),("offset","Int!"),("search","String!")], &[],
             Some(json!({"boardId":board,"itemId":item,"offset":query.int("offset",0)?,"search":query.get("search").unwrap_or_default()})),
         ),
+        ("POST", ["navigation", "board-log", board,id,"undo"]) => call(
+            "undoBoardLog","mutation",&[("boardId","UUID!"),("id","UUID!")],&[],
+            Some(json!({"boardId":board,"id":id})),
+        ),
+        ("GET", ["navigation", "board-log", board]) => call(
+            "boardLog","query",&[("boardId","UUID!"),("filters","String!"),("export","Boolean!")],&[],
+            Some(json!({"boardId":board,"filters":query.get("filters").unwrap_or_default(),"export":query.get("export").as_deref()==Some("true")})),
+        ),
         ("GET", ["navigation", "activity", board]) => call(
-            "boardActivity",
+            "boardRevisionEntries",
             "query",
             &[
                 ("boardId", "UUID!"),
@@ -861,13 +869,13 @@ fn build(
                 "limit": query.int("limit", 200)?,
             })),
         ),
-        ("GET", ["navigation", "activity", board, item]) => item_read(board, item, "itemActivity"),
+        ("GET", ["navigation", "activity", board, item]) => item_read(board, item, "itemRevisionEntries"),
         ("GET", ["navigation", "notifications"]) => call(
             "notificationInbox",
             "query",
-            &[("unreadOnly", "Boolean!")],
+            &[("unreadOnly", "Boolean!"), ("before", "UUID")],
             &[],
-            Some(json!({"unreadOnly": query.bool("unread", false)})),
+            Some(json!({"unreadOnly": query.bool("unread", false), "before": query.get("before")})),
         ),
         ("GET", ["navigation", "connections", board, "preview", item]) => {
             item_read(board, item, "connectionPreview")
@@ -1314,11 +1322,13 @@ fn build(
                 id,
                 action,
             ],
-        ) if matches!(*action, "enabled" | "archived") => call(
+        ) if matches!(*action, "enabled" | "archived" | "resolve") => call(
             if *action == "enabled" {
                 "setAutomationRuleEnabled"
-            } else {
+            } else if *action == "archived" {
                 "archiveAutomationRule"
+            } else {
+                "resolveAutomationRule"
             },
             "mutation",
             &[
@@ -1339,6 +1349,9 @@ fn build(
             Some(
                 json!({"id": id, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
             ),
+        ),
+        ("POST", ["navigation", "notifications", "read-batch"]) => call(
+            "readNotificationBatch","mutation",&[("ids","[UUID!]!"),("undo","String")],&[],body.cloned(),
         ),
         ("POST", ["navigation", "notifications", "seen"]) => {
             let ids = body
@@ -1543,8 +1556,8 @@ fn selection_for(field: &str) -> Option<&'static str> {
     const AUTOMATION_CATALOG: &str = "{boardName columns{id name kind choices{value name}} triggers actions maximumConditions maximumActions maximumRules people{id name canAssign canMention team} items{id name}}";
     const AUTOMATION_RULE: &str = "{id name trigger conditions actions enabled revision disposition dependencyIssue productColumnId assigneeIds sourceRecipes evidence decision canonicalRuleId definition{trigger{kind columnId value previousValue} conditions{columnId operator value} actions{kind columnId value personIds days recipient title message dateBasis} conditionsMode actionGroups{conditions{columnId operator value} actions{kind columnId value personIds days recipient title message dateBasis} mode}} position archived createdBy createdAt}";
     const AUTOMATION_HISTORY: &str = "{runs{id idempotencyKey ruleId ruleName ruleRevision itemId itemRevision actorId outcome triggerSnapshot actionSnapshot createdAt} hasMore}";
-    const NOTIFICATION: &str = "{id boardId itemId automationId kind title message boardName itemName automationName createdAt createdAtIso readAt seenAt}";
-    const INBOX: &str = "{unread notifications{id boardId itemId automationId kind title message boardName itemName automationName createdAt createdAtIso readAt seenAt}}";
+    const NOTIFICATION: &str = "{id boardId itemId automationId kind title message senderName excerpt pushEligible dontMissRoot boardName itemName automationName createdAt createdAtIso readAt seenAt}";
+    const INBOX: &str = "{unread hasMore notifications{id boardId itemId automationId kind title message senderName excerpt pushEligible dontMissRoot boardName itemName automationName createdAt createdAtIso readAt seenAt}}";
     const HOME: &str = "{personName canCreateBoard unread favorites{boardId name workspaceName favorite} recent{boardId name workspaceName favorite} workspaces{id name} theme{mode background homeBackground surface raised foreground secondary accent selected outline link favorites favoriteStar art artPanel artRow artGreen artAmber artRed}}";
     const THEME_STATE: &str = "{preference palette{mode background homeBackground surface raised foreground secondary accent selected outline link favorites favoriteStar art artPanel artRow artGreen artAmber artRed}}";
     const PROFILE: &str = "{id revision name email role title phone mobilePhone location birthday workAnniversary avatarDataUrl}";
@@ -1674,14 +1687,15 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "automationRules"
         | "saveAutomationRule"
         | "setAutomationRuleEnabled"
-        | "archiveAutomationRule" => Some(AUTOMATION_RULE),
+        | "archiveAutomationRule"
+        | "resolveAutomationRule" => Some(AUTOMATION_RULE),
         "automationHistory" => Some(AUTOMATION_HISTORY),
         "notificationInbox" => Some(INBOX),
         "markNotificationRead" => Some(NOTIFICATION),
         "capturedItemActivity" => Some(
             "{boardId itemId offset search hasMore totalCount capturedAt notice entries{id actorName occurredAt localDate localTime description columnName previousValue currentValue}}",
         ),
-        "itemActivity" | "boardActivity" => Some(ACTIVITY),
+        "itemRevisionEntries" | "boardRevisionEntries" => Some(ACTIVITY),
         "connectionPreview" => Some(CONNECTION_PREVIEW),
         "connectionBoards" => Some("{items{id name workspaceName} hasMore}"),
         "mirrorChoices" => Some("{id name columns{id name kind}}"),
@@ -2009,6 +2023,7 @@ pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, 
         "globalSearch"
             | "searchHome"
             | "saveGlobalSearch"
+            | "boardLog"
             | "accountDirectory"
             | "searchWorkspaceChoices"
             | "searchSuggestions"

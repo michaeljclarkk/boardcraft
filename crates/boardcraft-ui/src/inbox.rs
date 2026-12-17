@@ -9,19 +9,19 @@ use boardcraft_mobile_edit_client::{
     InboxNotification, UserDateFormat, UserPresentation, UserTimeFormat,
 };
 use gpui_kit::{
-    AnyElement, App, Bounds, DispatchPhase, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce, Role,
-    ScrollDelta, ScrollEvent, ScrollSource, SharedString, StatefulInteractiveElement, Styled,
-    TestSupportExt, TouchPhase, Window,
+    AnyElement, App, Bounds, DispatchPhase, FontWeight, HighlightStyle, Hsla, InteractiveElement,
+    IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    RenderOnce, Role, ScrollDelta, ScrollEvent, ScrollSource, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, TestSupportExt, TouchPhase, Window,
     assets::IconName,
     base::ElementExt,
     canvas,
     component::{
-        Disableable,
+        Disableable, Sizable,
         button::{Button, ButtonVariants},
         input::{Input, InputState},
-        label::Label,
         menu::{DropdownMenu, PopupMenuItem},
+        switch::Switch,
     },
     div, px, rgb,
 };
@@ -63,8 +63,6 @@ impl NotificationFilter {
     }
 
     /// `NotificationInbox.Matches`: server filters keep their own semantics.
-    /// Boardcraft currently records automation notifications, so the mention
-    /// and assignment filters correctly show the empty state.
     pub fn matches(self, row: &InboxNotification) -> bool {
         match self {
             Self::All => true,
@@ -73,6 +71,455 @@ impl NotificationFilter {
             Self::Assignments => row.kind.eq_ignore_ascii_case("assignment"),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DontMissAction {
+    Open(Uuid),
+    Select(Uuid),
+    Read(Uuid),
+    Undo,
+    Refresh,
+    Close,
+}
+
+#[derive(Default)]
+struct DontMissPosition {
+    drag: Option<(f32, f32)>,
+    horizontal: bool,
+}
+
+impl DontMissPosition {
+    fn start(&mut self) {
+        self.horizontal = false;
+        self.drag = Some((0., 0.));
+    }
+
+    fn advance(&mut self, x: f32, y: f32) {
+        let Some((dx, dy)) = &mut self.drag else {
+            return;
+        };
+        *dx += x;
+        *dy += y;
+        if !self.horizontal && dx.abs().max(dy.abs()) >= 12. {
+            if dy.abs() >= dx.abs() {
+                self.drag = None;
+            } else if dx.abs() >= dy.abs() * 1.5 {
+                self.horizontal = true;
+            }
+        }
+    }
+
+    fn finish(&mut self) -> isize {
+        let horizontal = std::mem::take(&mut self.horizontal);
+        match self.drag.take() {
+            Some((dx, dy)) if horizontal && dx.abs() >= 48. && dx.abs() >= dy.abs() * 1.5 => {
+                if dx < 0. { 1 } else { -1 }
+            }
+            _ => 0,
+        }
+    }
+}
+
+#[derive(IntoElement)]
+struct DontMissPager {
+    roots: Vec<Uuid>,
+    index: usize,
+    card: AnyElement,
+    read: Button,
+    pending: bool,
+    on_action: Rc<dyn Fn(DontMissAction, &mut Window, &mut App)>,
+}
+
+impl RenderOnce for DontMissPager {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state =
+            window.use_keyed_state("dont-miss-position", cx, |_, _| DontMissPosition::default());
+        let Self {
+            roots,
+            index,
+            card,
+            read,
+            pending,
+            on_action,
+        } = self;
+        let mut footer = div().flex().items_center().justify_center().gap_2();
+        for (key, label, direction) in [
+            ("dont-miss-previous", "Previous conversation", -1isize),
+            ("dont-miss-next", "Next conversation", 1isize),
+        ] {
+            if direction == 1 {
+                footer = footer.child(format!("{} / {}", index + 1, roots.len()));
+            }
+            let target = index
+                .checked_add_signed(direction)
+                .and_then(|next| roots.get(next))
+                .copied();
+            let select = on_action.clone();
+            footer = footer.child(
+                Button::new(key)
+                    .ghost()
+                    .size(px(44.))
+                    .label(if direction < 0 { "‹" } else { "›" })
+                    .accessibility_label(label)
+                    .disabled(pending || target.is_none())
+                    .on_click(move |_, window, cx| {
+                        if let Some(root) = target {
+                            select(DontMissAction::Select(root), window, cx)
+                        }
+                    }),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .px_4()
+            .pb_3()
+            .child(
+                div()
+                    .id("dont-miss-conversation")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .on_scroll(move |event, window, cx| {
+                        if pending || event.source != ScrollSource::Touch {
+                            return;
+                        }
+                        let change = state.update(cx, |pos, cx| {
+                            match event.touch_phase {
+                                TouchPhase::Started => pos.start(),
+                                TouchPhase::Moved => {
+                                    if let ScrollDelta::Pixels(delta) = event.delta {
+                                        pos.advance(f32::from(delta.x), f32::from(delta.y));
+                                        if pos.horizontal {
+                                            cx.stop_propagation();
+                                        }
+                                    }
+                                }
+                                TouchPhase::Cancelled => {
+                                    pos.drag = None;
+                                    pos.horizontal = false;
+                                }
+                                TouchPhase::Ended => return pos.finish(),
+                            }
+                            0
+                        });
+                        if change != 0
+                            && let Some(next) = index
+                                .checked_add_signed(change)
+                                .and_then(|next| roots.get(next))
+                        {
+                            on_action(DontMissAction::Select(*next), window, cx);
+                        }
+                    })
+                    .child(card),
+            )
+            .child(footer)
+            .child(read)
+    }
+}
+
+#[derive(IntoElement)]
+struct ConversationPages(Vec<AnyElement>);
+
+impl RenderOnce for ConversationPages {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let depth = window.use_keyed_state("dont-miss-depth", cx, |_, _| 20usize);
+        let limit = *depth.read(cx);
+        let more = limit < self.0.len();
+        let mut list = div().children(self.0.into_iter().take(limit));
+        if more {
+            list = list.child(
+                Button::new("dont-miss-more-conversations")
+                    .label("More conversations")
+                    .on_click(move |_, _, cx| {
+                        depth.update(cx, |limit, cx| {
+                            *limit += 20;
+                            cx.notify()
+                        })
+                    }),
+            );
+        }
+        list
+    }
+}
+
+// Tuesday orders conversations by their oldest outstanding notice, so a fresh
+// reply doesn't move an existing card while the recipient is reading it.
+pub(crate) fn conversations(rows: &[InboxNotification]) -> Vec<(Uuid, Vec<&InboxNotification>)> {
+    let mut threads = std::collections::BTreeMap::<Uuid, Vec<_>>::new();
+    for row in rows {
+        if let Some(root) = row.dont_miss_root
+            && row.read_at.is_none()
+        {
+            threads.entry(root).or_default().push(row);
+        }
+    }
+    let mut cards: Vec<_> = threads.into_iter().collect();
+    for (_, thread) in &mut cards {
+        thread.sort_by_cached_key(|row| instant_millis(&row.created_at_iso));
+    }
+    cards.sort_by_cached_key(|(_, thread)| {
+        std::cmp::Reverse(instant_millis(&thread[0].created_at_iso))
+    });
+    cards
+}
+
+pub(crate) fn dont_miss(
+    rows: &[InboxNotification],
+    touch: bool,
+    pending: bool,
+    message: String,
+    can_undo: bool,
+    thread: Option<gpui_kit::Entity<crate::item::ItemScreen>>,
+    on_action: impl Fn(DontMissAction, &mut Window, &mut App) + 'static,
+    cx: &mut App,
+) -> AnyElement {
+    let p = Palette::from_theme(cx);
+    let cards = conversations(rows);
+    let on_action = Rc::new(on_action);
+    let button = |id: SharedString, label: &'static str, event: DontMissAction| {
+        let run = on_action.clone();
+        let button = Button::new(id)
+            .label(label)
+            .disabled(pending && event != DontMissAction::Close)
+            .on_click(move |_, w, cx| run(event, w, cx));
+        if touch { button.h(px(48.)) } else { button }
+    };
+    let mut header = div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap_2()
+        .px_4()
+        .py_3();
+    if touch {
+        header = header.child(
+            button("dont-miss-close".into(), "←", DontMissAction::Close)
+                .ghost()
+                .accessibility_label("Back from Don't Miss"),
+        );
+    }
+    let title = if pending && cards.is_empty() {
+        "Don't Miss".to_owned()
+    } else {
+        format!("Don't Miss · {} left", cards.len())
+    };
+    header = header.child(
+        div()
+            .flex_1()
+            .min_w(px(110.))
+            .text_lg()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(title),
+    );
+    if can_undo {
+        header = header.child(
+            button(
+                "dont-miss-undo".into(),
+                if touch { "Undo" } else { "Undo mark as read" },
+                DontMissAction::Undo,
+            )
+            .accessibility_label("Undo mark as read"),
+        );
+    }
+    if touch {
+        let refresh = on_action.clone();
+        header = header.child(
+            Button::new("dont-miss-more")
+                .ghost()
+                .icon(IconName::Ellipsis)
+                .size(px(48.))
+                .accessibility_label("Don't Miss actions")
+                .dropdown_menu(move |menu, _, _| {
+                    let run = refresh.clone();
+                    menu.item(
+                        PopupMenuItem::new("Refresh")
+                            .disabled(pending)
+                            .on_click(move |_, w, cx| run(DontMissAction::Refresh, w, cx)),
+                    )
+                }),
+        );
+    } else {
+        header = header
+            .child(button(
+                "dont-miss-refresh".into(),
+                "Refresh",
+                DontMissAction::Refresh,
+            ))
+            .child(button("dont-miss-close".into(), "Close", DontMissAction::Close).ghost());
+    }
+    let mut list = div()
+        .id("dont-miss-list")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .px_4()
+        .pb_4();
+    if !touch {
+        list =
+            list.child(div().text_color(p.secondary).mb_3().child(
+                "Recent unread mentions and replies to your updates, grouped by conversation.",
+            ));
+    }
+    let has_message = !message.is_empty();
+    if has_message {
+        list = list.child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(div().flex_1().child(message))
+                .child(button(
+                    "dont-miss-retry".into(),
+                    "Retry",
+                    DontMissAction::Refresh,
+                )),
+        );
+    } else if cards.is_empty() {
+        if pending {
+            list = list.child("Loading Don't Miss…");
+        } else {
+            let mut empty = div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_3()
+                .py_6()
+                .child(IconName::Check)
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::BOLD)
+                        .child("All caught up!"),
+                )
+                .child(
+                    div()
+                        .text_center()
+                        .child("You’ve read all your messages from the last 30 days."),
+                );
+            if touch {
+                empty = empty.child(
+                    button("dont-miss-back".into(), "Go back", DontMissAction::Close).primary(),
+                );
+            }
+            list = list.child(empty);
+        }
+    }
+    let mut pages = Vec::new();
+    let mut pager = None;
+    let roots = cards.iter().map(|(root, _)| *root).collect::<Vec<_>>();
+    let selected = thread
+        .as_ref()
+        .and_then(|view| view.read(cx).dont_miss_root);
+    let index = roots
+        .iter()
+        .position(|id| Some(*id) == selected)
+        .unwrap_or(0);
+    for (root, notices) in cards {
+        if touch && root != roots[index] {
+            continue;
+        }
+        let row = notices[0];
+        let open = on_action.clone();
+        let mut card = div()
+            .id(SharedString::from(format!("dont-miss-{root}")))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .rounded_lg()
+            .bg(p.surface);
+        let title = div()
+            .text_lg()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(row.item_name.clone());
+        card = if touch {
+            card.flex_1().min_h_0().child(
+                Button::new(SharedString::from(format!("dont-miss-open-{root}")))
+                    .ghost()
+                    .accessibility_label(format!("Open {}", row.item_name))
+                    .justify_start()
+                    .h_auto()
+                    .p_0()
+                    .child(title)
+                    .on_click(move |_, w, cx| open(DontMissAction::Open(root), w, cx)),
+            )
+        } else {
+            card.mb_3().child(title)
+        };
+        card = card.child(
+            div()
+                .text_sm()
+                .truncate()
+                .text_color(p.secondary)
+                .child(row.board_name.clone()),
+        );
+        let read = button(
+            format!("dont-miss-read-{root}").into(),
+            "Mark as read",
+            DontMissAction::Read(root),
+        );
+        if touch {
+            card = if let Some(screen) = thread.as_ref().filter(|_| selected == Some(root)) {
+                card.child(screen.clone())
+            } else {
+                card.child("Loading conversation…")
+            };
+            pager = Some(DontMissPager {
+                roots: roots.clone(),
+                index,
+                card: card.into_any_element(),
+                read: read.primary().w_full().h(px(54.)),
+                pending,
+                on_action: on_action.clone(),
+            });
+        } else {
+            let open = button(
+                format!("dont-miss-open-{root}").into(),
+                "Open conversation · React or reply",
+                DontMissAction::Open(root),
+            )
+            .ghost();
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .child(open)
+                    .child(read),
+            );
+            if notices.len() > 100 {
+                card=card.child("This conversation has more than 100 unread notices. Further notices remain available after this batch.");
+            }
+            pages.push(card.into_any_element());
+        }
+    }
+    let mut page = div()
+        .id("dont-miss")
+        .role(Role::Region)
+        .aria_label("Don't Miss")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .bg(p.background)
+        .text_color(p.foreground)
+        .child(header);
+    if let Some(pager) = pager {
+        if has_message {
+            page = page.child(list.flex_none().max_h(px(100.)).pb_2());
+        }
+        page = page.child(pager);
+    } else {
+        page = page.child(list.child(ConversationPages(pages)));
+    }
+    page.into_any_element()
 }
 
 /// Presentation intents that do not touch the transport.
@@ -84,6 +531,10 @@ pub enum InboxEvent {
     ClearSearch,
     Retry,
     Refresh,
+    Settings,
+    ToggleUnread,
+    LoadMore,
+    Close,
     /// The swipe owner changed; the workspace must repaint.
     SwipeChanged,
 }
@@ -105,6 +556,8 @@ struct SwipeCandidate {
 /// swipe survives a repaint and a stale row cannot keep another row open.
 #[derive(Default)]
 pub struct InboxSwipe {
+    chips: gpui_kit::ScrollHandle,
+    chip_drag: Option<(Point<Pixels>, Point<Pixels>, Pixels, bool)>,
     rows: Vec<(Uuid, Bounds<Pixels>)>,
     candidate: Option<SwipeCandidate>,
     revealed: Option<(Uuid, f32)>,
@@ -142,6 +595,12 @@ impl InboxSwipe {
 
     /// Returns true when a different row's tray was closed.
     pub fn press(&mut self, pointer: Point<Pixels>) -> bool {
+        self.chip_drag = None;
+        if self.chips.bounds().contains(&pointer) && self.chips.max_offset().x > px(0.) {
+            self.candidate = None;
+            self.chip_drag = Some((pointer, pointer, self.chips.offset().x, false));
+            return self.revealed.take().is_some();
+        }
         let Some((id, _)) = self
             .rows
             .iter()
@@ -165,6 +624,22 @@ impl InboxSwipe {
 
     /// Returns true when the horizontal drag is owned by the tray.
     pub fn move_pointer(&mut self, pointer: Point<Pixels>) -> bool {
+        if let Some((origin, last, start, active)) = &mut self.chip_drag {
+            *last = pointer;
+            let delta = pointer - *origin;
+            if !*active && delta.y.abs() > delta.x.abs() && delta.y.abs() >= px(8.) {
+                self.chip_drag = None;
+                return false;
+            }
+            if !*active && delta.x.abs() < px(8.) {
+                return false;
+            }
+            *active = true;
+            let mut offset = self.chips.offset();
+            offset.x = (*start + delta.x).clamp(-self.chips.max_offset().x, px(0.));
+            self.chips.set_offset(offset);
+            return true;
+        }
         let Some(candidate) = &mut self.candidate else {
             return false;
         };
@@ -176,6 +651,9 @@ impl InboxSwipe {
     /// Touch pans arrive as scroll deltas rather than mouse moves. The call
     /// returns true once the pan is horizontal and the tray owns it.
     pub fn scroll_by(&mut self, delta: Point<Pixels>) -> bool {
+        if let Some((_, last, _, _)) = self.chip_drag {
+            return self.move_pointer(last + delta);
+        }
         let Some(candidate) = &mut self.candidate else {
             return false;
         };
@@ -205,6 +683,9 @@ impl InboxSwipe {
 
     /// Returns true when the release belongs to a swipe rather than a tap.
     pub fn release(&mut self) -> bool {
+        if let Some((_, _, _, active)) = self.chip_drag.take() {
+            return active;
+        }
         let Some(candidate) = self.candidate.take() else {
             return false;
         };
@@ -224,6 +705,7 @@ impl InboxSwipe {
     }
 
     pub fn collapse(&mut self) {
+        self.chip_drag = None;
         self.candidate = None;
         self.revealed = None;
     }
@@ -239,6 +721,8 @@ pub struct InboxContent {
     message: SharedString,
     touch: bool,
     action: Option<InboxAction>,
+    unread_only: bool,
+    has_more: bool,
     filter: NotificationFilter,
     search: Option<gpui_kit::Entity<InputState>>,
     search_open: bool,
@@ -262,6 +746,8 @@ impl InboxContent {
             message: SharedString::default(),
             touch: false,
             action: None,
+            unread_only: false,
+            has_more: false,
             filter: NotificationFilter::All,
             search: None,
             search_open: false,
@@ -293,6 +779,14 @@ impl InboxContent {
     }
     pub fn touch(mut self, touch: bool) -> Self {
         self.touch = touch;
+        self
+    }
+    pub fn unread_only(mut self, value: bool) -> Self {
+        self.unread_only = value;
+        self
+    }
+    pub fn has_more(mut self, value: bool) -> Self {
+        self.has_more = value;
         self
     }
     pub fn filter(mut self, filter: NotificationFilter) -> Self {
@@ -472,118 +966,389 @@ impl RenderOnce for InboxContent {
         if self.touch {
             return self.render_mobile(window, cx).into_any_element();
         }
-        let button = |id: SharedString, label: &'static str, action, disabled| {
-            let listener = self.action.clone();
-            let button = Button::new(id)
-                .label(label)
-                .disabled(self.disabled || disabled || listener.is_none())
-                .on_click(move |_, window, cx| {
-                    if let Some(listener) = &listener {
-                        listener(&action, window, cx);
+        let p = self.palette.unwrap_or_else(|| Palette::from_theme(cx));
+        let now = now_epoch();
+        let offset = self.utc_offset_minutes.unwrap_or(0);
+        let term = self
+            .search
+            .as_ref()
+            .map(|state| state.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default();
+        let settings = self.event.clone();
+        let close = self.event.clone();
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_4()
+            .py_3()
+            .child(
+                div()
+                    .flex_1()
+                    .text_lg()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Notifications"),
+            )
+            .child(
+                Button::new("notification-settings")
+                    .ghost()
+                    .icon(IconName::Settings)
+                    .accessibility_label("Change notification settings")
+                    .tooltip("Change notification settings")
+                    .on_click(move |_, w, cx| {
+                        if let Some(listener) = &settings {
+                            listener(&InboxEvent::Settings, w, cx);
+                        }
+                    }),
+            )
+            .child(notification_options(
+                p,
+                false,
+                self.unread,
+                self.disabled,
+                self.action.as_ref(),
+                self.event.as_ref(),
+            ))
+            .child(
+                Button::new("notification-close")
+                    .ghost()
+                    .icon(IconName::Close)
+                    .accessibility_label("Close notifications")
+                    .tooltip("Close notifications")
+                    .on_click(move |_, w, cx| {
+                        if let Some(listener) = &close {
+                            listener(&InboxEvent::Close, w, cx);
+                        }
+                    }),
+            );
+        let mut tabs = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .px_4()
+            .gap_1()
+            .border_b_1()
+            .border_color(p.outline);
+        for (id, label, filter) in [
+            ("notification-all", "All", NotificationFilter::All),
+            (
+                "notification-mentions",
+                "Mentioned",
+                NotificationFilter::Mentions,
+            ),
+            (
+                "notification-assignments",
+                "Assigned to me",
+                NotificationFilter::Assignments,
+            ),
+        ] {
+            let event = self.event.clone();
+            tabs = tabs.child(
+                div()
+                    .border_b_2()
+                    .border_color(if self.filter == filter {
+                        p.accent
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .child(
+                        Button::new(id)
+                            .ghost()
+                            .label(label)
+                            .disabled(self.disabled)
+                            .on_click(move |_, w, cx| {
+                                if let Some(listener) = &event {
+                                    listener(&InboxEvent::Filter(filter), w, cx);
+                                }
+                            }),
+                    ),
+            );
+        }
+        let mut tools = div().flex().items_center().px_4().py_3().gap_3();
+        if let Some(search) = &self.search {
+            tools = tools.child(
+                Input::new(search)
+                    .id("notification-search")
+                    .flex_1()
+                    .min_w_0(),
+            );
+        }
+        let toggle = self.event.clone();
+        tools = tools.child(
+            Switch::new("notification-unread-only")
+                .small()
+                .label("Unread only")
+                .checked(self.unread_only)
+                .disabled(self.disabled)
+                .on_change(move |_, w, cx| {
+                    if let Some(listener) = &toggle {
+                        listener(&InboxEvent::ToggleUnread, w, cx);
                     }
-                });
-            button
-        };
-        let mut inbox = div()
+                }),
+        );
+        let mut list = div()
+            .id("notification-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pb_4();
+        if !self.message.is_empty() {
+            let retry = self.event.clone();
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .px_4()
+                    .gap_2()
+                    .child(div().flex_1().child(self.message.clone()))
+                    .child(
+                        Button::new("notifications-retry")
+                            .label("Retry")
+                            .disabled(self.disabled)
+                            .on_click(move |_, w, cx| {
+                                if let Some(listener) = &retry {
+                                    listener(&InboxEvent::Retry, w, cx);
+                                }
+                            }),
+                    ),
+            );
+        } else if self.loading && !self.loaded {
+            list = list.child(div().px_4().child("Loading notifications…"));
+        }
+        let mut section = None;
+        for row in &self.notifications {
+            if !self.matches(row, &term) {
+                continue;
+            }
+            let next = date_section(Some(&row.created_at_iso), now, offset);
+            if section != Some(next) {
+                section = Some(next);
+                list = list.child(
+                    div()
+                        .px_4()
+                        .py_2()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(next),
+                );
+            }
+            list = list.child(self.desktop_row(p, row, now, &term));
+        }
+        if section.is_none() && self.loaded && !self.loading && self.message.is_empty() {
+            let empty = if !term.is_empty() {
+                "No matching loaded notifications"
+            } else if self.unread_only {
+                "You're all caught up"
+            } else {
+                "No notifications yet"
+            };
+            list = list.child(div().text_center().py_4().child(empty));
+            if !term.is_empty() && self.has_more {
+                list = list.child(
+                    div()
+                        .text_center()
+                        .text_color(p.secondary)
+                        .child("Load more to search older notifications."),
+                );
+            }
+        }
+        if self.has_more {
+            list = list.child(self.load_more());
+        }
+        div()
             .id("notification-inbox")
             .role(Role::Region)
             .aria_label("Notifications")
             .flex()
             .flex_col()
-            .gap_3()
-            .child(Label::new("Notifications").text_lg());
-        if self.loaded {
-            inbox = inbox.child(Label::new(if self.unread == 0 {
-                "You're all caught up".to_owned()
-            } else {
-                format!("{} unread", self.unread)
-            }));
-        }
-        inbox = inbox.child(button(
-            "notifications-read-all".into(),
-            "Mark all as read",
-            NotificationAction::ReadAll,
-            self.unread == 0,
-        ));
-        if self.loading {
-            inbox = inbox.child(Label::new("Loading notifications…"));
-        }
-        if !self.message.is_empty() {
-            inbox = inbox.child(Label::new(self.message.clone()));
-        }
-        for notification in &self.notifications {
-            let id = notification.id;
-            let unread = notification.read_at.is_none();
-            let mut heading = div()
-                .id(SharedString::from(format!("notification-heading-{id}")))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(
-                    Label::new(notification.title.clone())
-                        .id(SharedString::from(format!("notification-title-{id}"))),
-                );
-            if unread {
-                heading = heading.child(
-                    Label::new("Unread")
-                        .id(SharedString::from(format!("notification-unread-{id}"))),
-                );
-            }
-            inbox = inbox.child(
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .text_color(p.foreground)
+            .bg(p.background)
+            .child(header)
+            .child(tabs)
+            .child(tools)
+            .child(list)
+            .into_any_element()
+    }
+}
+
+impl InboxContent {
+    fn matches(&self, row: &InboxNotification, term: &str) -> bool {
+        self.filter.matches(row)
+            && (self.touch || !self.unread_only || row.read_at.is_none())
+            && matches_search(row, term)
+    }
+
+    fn load_more(&self) -> impl IntoElement + use<> {
+        let event = self.event.clone();
+        div().flex().justify_center().py_3().child(
+            Button::new("notification-load-more")
+                .label("Load more notifications")
+                .disabled(self.disabled || self.loading)
+                .on_click(move |_, w, cx| {
+                    if let Some(listener) = &event {
+                        listener(&InboxEvent::LoadMore, w, cx);
+                    }
+                }),
+        )
+    }
+
+    fn desktop_row(&self, p: Palette, row: &InboxNotification, now: i64, term: &str) -> AnyElement {
+        let id = row.id;
+        let unread = row.read_at.is_none();
+        let sender = sender_name(row);
+        let context = [row.board_name.as_str(), row.item_name.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" › ");
+        let avatar = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .size(px(36.))
+            .rounded_full()
+            .bg(p.raised)
+            .text_color(p.foreground);
+        let avatar = if row.automation_id.is_some() {
+            avatar.child(IconName::Bell)
+        } else {
+            avatar.child(crate::home::initials(sender))
+        };
+        let open = NotificationAction::Open {
+            id,
+            board: row.board_id,
+            item: row.item_id,
+        };
+        let command = |key: &str, label: &'static str, action| {
+            let listener = self.action.clone();
+            Button::new(SharedString::from(format!("notification-{key}-{id}")))
+                .ghost()
+                .accessibility_label(label)
+                .tooltip(label)
+                .disabled(self.disabled || listener.is_none())
+                .on_click(move |_, w, cx| {
+                    if let Some(listener) = &listener {
+                        listener(&action, w, cx);
+                    }
+                })
+        };
+        let details = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .flex_1()
+            .gap_1()
+            .text_sm()
+            .child(
                 div()
-                    .id(SharedString::from(format!("notification-{id}")))
                     .flex()
-                    .flex_col()
+                    .items_center()
                     .gap_1()
-                    .child(heading)
                     .child(
-                        Label::new(notification.message.clone())
-                            .id(SharedString::from(format!("notification-message-{id}"))),
-                    )
-                    .child(
-                        Label::new(format!(
-                            "{} — {}",
-                            notification.board_name, notification.item_name
-                        ))
-                        .id(SharedString::from(format!("notification-context-{id}"))),
-                    )
-                    .child(
-                        Label::new(notification.created_at.clone())
-                            .id(SharedString::from(format!("notification-created-{id}"))),
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(highlighted(sender.to_owned(), term, p)),
                     )
                     .child(
                         div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(button(
-                                format!("notification-read-{id}").into(),
-                                if unread { "Mark read" } else { "Mark unread" },
-                                NotificationAction::Read { id, read: unread },
-                                false,
-                            ))
-                            .child(button(
-                                format!("notification-delete-{id}").into(),
-                                "Delete",
-                                NotificationAction::Delete(id),
-                                false,
-                            ))
-                            .child(button(
-                                format!("notification-open-{id}").into(),
-                                "Open",
-                                NotificationAction::Open {
-                                    id,
-                                    board: notification.board_id,
-                                    item: notification.item_id,
-                                },
-                                false,
-                            )),
+                            .text_xs()
+                            .text_color(p.secondary)
+                            .child(relative_time(Some(&row.created_at_iso), now)),
                     ),
+            )
+            .child(
+                div()
+                    .line_clamp(3)
+                    .child(highlighted(preview(row), term, p)),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_color(p.secondary)
+                    .child(highlighted(context, term, p)),
+            );
+        let event = self.event.clone();
+        let mut status = div().w_2().flex_shrink_0();
+        if unread {
+            status = status.child(
+                div()
+                    .id(SharedString::from(format!("notification-unread-{id}")))
+                    .aria_label("Unread")
+                    .rounded_full()
+                    .size_2()
+                    .bg(p.accent),
             );
         }
-        inbox.into_any_element()
+        div()
+            .id(SharedString::from(format!("notification-{id}")))
+            .flex()
+            .items_center()
+            .mx_2()
+            .pr_2()
+            .rounded_md()
+            .bg(if unread { p.selected } else { p.background })
+            .child(
+                command("open", "Open item", open)
+                    .flex_1()
+                    .min_w_0()
+                    .h_auto()
+                    .py_3()
+                    .gap_2()
+                    .child(avatar)
+                    .child(details)
+                    .child(status),
+            )
+            .child(
+                command(
+                    "read",
+                    if unread {
+                        "Mark as read"
+                    } else {
+                        "Mark as unread"
+                    },
+                    NotificationAction::Read { id, read: unread },
+                )
+                .small()
+                .icon(if unread {
+                    IconName::Check
+                } else {
+                    IconName::Mail
+                }),
+            )
+            .child(
+                command(
+                    "delete",
+                    "Delete notification",
+                    NotificationAction::Delete(id),
+                )
+                .small()
+                .icon(IconName::Trash),
+            )
+            .child(
+                Button::new(SharedString::from(format!("notification-options-{id}")))
+                    .ghost()
+                    .small()
+                    .icon(IconName::Ellipsis)
+                    .accessibility_label("More notification options")
+                    .tooltip("More notification options")
+                    .dropdown_menu(move |menu, _, _| {
+                        let event = event.clone();
+                        menu.item(PopupMenuItem::new("Change notification settings").on_click(
+                            move |_, w, cx| {
+                                if let Some(listener) = &event {
+                                    listener(&InboxEvent::Settings, w, cx);
+                                }
+                            },
+                        ))
+                    }),
+            )
+            .into_any_element()
     }
 }
 
@@ -632,12 +1397,20 @@ impl InboxContent {
         ) {
             column = column.child(status);
         }
-        column = column.child(mobile_chips(p, self.filter, self.event.as_ref()));
+        column = column.child(mobile_chips(
+            p,
+            self.filter,
+            self.event.as_ref(),
+            self.swipe
+                .as_ref()
+                .map(|s| s.borrow().chips.clone())
+                .unwrap_or_default(),
+        ));
 
         let mut shown = 0usize;
         let mut section: Option<&'static str> = None;
         for row in &self.notifications {
-            if !self.filter.matches(row) || !matches_search(row, &term) {
+            if !self.matches(row, &term) {
                 continue;
             }
             shown += 1;
@@ -654,6 +1427,7 @@ impl InboxContent {
                 p,
                 row,
                 swipe_offset,
+                &term,
                 now,
                 self.swipe.as_ref(),
                 self.action.as_ref(),
@@ -661,6 +1435,9 @@ impl InboxContent {
             ));
         }
 
+        if self.has_more {
+            column = column.child(self.load_more());
+        }
         if shown == 0
             && let Some(text) = empty_text(self.loaded, self.loading, has_message, &term)
             && !(status_loading && text == "Loading notifications…")
@@ -705,6 +1482,51 @@ impl InboxContent {
     }
 }
 
+fn notification_options(
+    p: Palette,
+    touch: bool,
+    unread: i64,
+    disabled: bool,
+    action: Option<&InboxAction>,
+    event: Option<&InboxEventListener>,
+) -> impl IntoElement + use<> {
+    let read_all = action.cloned();
+    let refresh = event.cloned();
+    let read_all_disabled = unread == 0 || disabled;
+    Button::new(if touch {
+        "mobile-notifications-more"
+    } else {
+        "notifications-more"
+    })
+    .ghost()
+    .accessibility_label("Notification options")
+    .size(px(if touch { 48. } else { 32. }))
+    .flex_shrink_0()
+    .rounded(px(12.))
+    .bg(if touch { p.surface } else { p.background })
+    .child(div().text_size(px(24.)).text_color(p.foreground).child("⋯"))
+    .dropdown_menu(move |menu, _, _| {
+        let read_all = read_all.clone();
+        let refresh = refresh.clone();
+        menu.item(
+            PopupMenuItem::new("Mark all as read")
+                .disabled(read_all_disabled)
+                .on_click(move |_, window, cx| {
+                    if let Some(listener) = &read_all {
+                        listener(&NotificationAction::ReadAll, window, cx);
+                    }
+                }),
+        )
+        .item(
+            PopupMenuItem::new("Refresh").on_click(move |_, window, cx| {
+                if let Some(listener) = &refresh {
+                    listener(&InboxEvent::Refresh, window, cx);
+                }
+            }),
+        )
+    })
+}
+
 /// Fixed normal header: title, search and the overflow menu.
 fn mobile_header(
     p: Palette,
@@ -734,38 +1556,7 @@ fn mobile_header(
             }
         });
 
-    let read_all = action.cloned();
-    let refresh = event.cloned();
-    let read_all_disabled = unread == 0 || disabled;
-    let more = Button::new("mobile-notifications-more")
-        .ghost()
-        .accessibility_label("Notification options")
-        .size(px(48.))
-        .flex_shrink_0()
-        .rounded(px(12.))
-        .bg(p.surface)
-        .child(div().text_size(px(24.)).text_color(p.foreground).child("⋯"))
-        .dropdown_menu(move |menu, _, _| {
-            let read_all = read_all.clone();
-            let refresh = refresh.clone();
-            menu.item(
-                PopupMenuItem::new("Mark all as read")
-                    .disabled(read_all_disabled)
-                    .on_click(move |_, window, cx| {
-                        if let Some(listener) = &read_all {
-                            listener(&NotificationAction::ReadAll, window, cx);
-                        }
-                    }),
-            )
-            .item(
-                PopupMenuItem::new("Refresh").on_click(move |_, window, cx| {
-                    if let Some(listener) = &refresh {
-                        listener(&InboxEvent::Refresh, window, cx);
-                    }
-                }),
-            )
-        });
-
+    let more = notification_options(p, true, unread, disabled, action, event);
     div()
         .id("mobile-notifications-header")
         .test_support()
@@ -952,8 +1743,22 @@ fn mobile_chips(
     p: Palette,
     filter: NotificationFilter,
     event: Option<&InboxEventListener>,
+    scroll: gpui_kit::ScrollHandle,
 ) -> AnyElement {
-    let mut row = div().flex().gap(px(2.));
+    // Direct children give GPUI the true content extent for horizontal pans.
+    let mut row = div()
+        .id("mobile-notifications-chips-scroll")
+        .test_support()
+        .flex()
+        .gap(px(2.))
+        .mx(px(16.))
+        .mt(px(6.))
+        .mb(px(4.))
+        .rounded(px(12.))
+        .bg(p.surface)
+        .px(px(4.))
+        .overflow_x_scroll()
+        .track_scroll(&scroll);
     for option in NotificationFilter::ALL {
         let selected = option == filter;
         let id = match option {
@@ -998,17 +1803,7 @@ fn mobile_chips(
                 }),
         );
     }
-    div()
-        .id("mobile-notifications-chips-scroll")
-        .mx(px(16.))
-        .mt(px(6.))
-        .mb(px(4.))
-        .rounded(px(12.))
-        .bg(p.surface)
-        .px(px(4.))
-        .overflow_x_scroll()
-        .child(row)
-        .into_any_element()
+    row.into_any_element()
 }
 
 fn section_heading(p: Palette, text: &'static str) -> AnyElement {
@@ -1028,6 +1823,7 @@ fn mobile_row(
     p: Palette,
     row: &InboxNotification,
     swipe_offset: f32,
+    term: &str,
     now: i64,
     swipe: Option<&Rc<RefCell<InboxSwipe>>>,
     action: Option<&InboxAction>,
@@ -1037,16 +1833,10 @@ fn mobile_row(
     let board = row.board_id;
     let item = row.item_id;
     let unread = row.read_at.is_none();
-    let automated = row.kind.eq_ignore_ascii_case("automation");
-    let sender = row
-        .automation_name
-        .as_deref()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or(row.title.as_str())
-        .to_owned();
+    let automated = row.automation_id.is_some() || row.kind.eq_ignore_ascii_case("automation");
+    let sender = sender_name(row).to_owned();
     let metadata = metadata(row, now);
-    let body = row.message.clone();
-
+    let body = preview(row);
     let plate = if automated {
         div()
             .size(px(48.))
@@ -1115,14 +1905,14 @@ fn mobile_row(
                 .text_size(px(17.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(p.foreground)
-                .child(sender),
+                .child(highlighted(sender, term, p)),
         )
         .child(
             div()
                 .truncate()
                 .text_size(px(14.))
                 .text_color(p.secondary)
-                .child(metadata),
+                .child(highlighted(metadata, term, p)),
         )
         .child(
             div()
@@ -1130,7 +1920,7 @@ fn mobile_row(
                 .line_clamp(3)
                 .text_size(px(17.))
                 .text_color(p.foreground)
-                .child(body),
+                .child(highlighted(body, term, p)),
         );
 
     let open_swipe = swipe.cloned();
@@ -1431,11 +2221,81 @@ fn empty_text(loaded: bool, loading: bool, has_message: bool, term: &str) -> Opt
     }
 }
 
+fn sender_name(row: &InboxNotification) -> &str {
+    if !row.sender_name.trim().is_empty() {
+        &row.sender_name
+    } else if row.automation_id.is_some() || row.kind == "automation" {
+        "Automations"
+    } else {
+        "Boardcraft"
+    }
+}
+
+fn preview(row: &InboxNotification) -> String {
+    if row.automation_id.is_none() {
+        let lead = match (row.kind.as_str(), row.title.as_str()) {
+            ("mention", "You were mentioned") => Some("Mentioned you in an update"),
+            ("reply", "New reply") => Some("Replied to the conversation"),
+            ("reaction", "New reaction") => return "Reacted to your update.".into(),
+            ("assignment", _) if !row.item_name.is_empty() => {
+                return format!("Assigned you to the item \"{}\"", row.item_name);
+            }
+            _ => None,
+        };
+        if let Some(lead) = lead {
+            return match row.excerpt.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(text) => format!("{lead}: {text}"),
+                None => format!("{lead}."),
+            };
+        }
+    }
+    if row.message.is_empty() || row.message == row.title {
+        row.title.clone()
+    } else if row.title.is_empty() {
+        row.message.clone()
+    } else {
+        format!("{}: {}", row.title, row.message)
+    }
+}
+
+// Lowercasing can change byte counts. StyledText ranges must refer to the original UTF-8.
+fn search_ranges(value: &str, term: &str) -> Vec<std::ops::Range<usize>> {
+    if term.is_empty() {
+        return Vec::new();
+    }
+    let mut folded = String::new();
+    let mut source = Vec::new();
+    for (i, ch) in value.char_indices() {
+        folded.extend(ch.to_lowercase());
+        source.resize(folded.len(), i..i + ch.len_utf8());
+    }
+    folded
+        .match_indices(term)
+        .map(|(i, _)| source[i].start..source[i + term.len() - 1].end)
+        .collect()
+}
+
+fn highlighted(value: String, term: &str, p: Palette) -> StyledText {
+    let ranges = search_ranges(&value, term);
+    StyledText::new(value).with_highlights(ranges.into_iter().map(|range| {
+        (
+            range,
+            HighlightStyle {
+                background_color: Some(p.accent.opacity(0.25)),
+                font_weight: Some(FontWeight::BOLD),
+                ..Default::default()
+            },
+        )
+    }))
+}
+
 fn matches_search(row: &InboxNotification, term: &str) -> bool {
     if term.is_empty() {
         return true;
     }
     [
+        sender_name(row),
+        preview(row).as_str(),
         row.title.as_str(),
         row.message.as_str(),
         row.board_name.as_str(),
@@ -1505,6 +2365,10 @@ mod tests {
             item_id: Uuid::from_u128(2),
             automation_id: None,
             kind: kind.into(),
+            sender_name: "Ada".into(),
+            excerpt: None,
+            push_eligible: false,
+            dont_miss_root: None,
             title: "Automation ran".into(),
             message: "The Luna Button ran for this item.".into(),
             board_name: "Review".into(),
@@ -1515,6 +2379,181 @@ mod tests {
             read_at: read.then(|| "2026-12-02 13:06".into()),
             seen_at: None,
         }
+    }
+
+    #[test]
+    fn dont_miss_swipe_locks_vertical_scroll_and_requires_a_full_horizontal_pan() {
+        let mut position = DontMissPosition::default();
+        position.start();
+        position.advance(1., 18.);
+        position.advance(-90., 0.);
+        assert_eq!(position.finish(), 0);
+        position.start();
+        position.advance(-47., 1.);
+        assert_eq!(position.finish(), 0);
+        position.start();
+        position.advance(-24., 2.);
+        position.advance(-24., 1.);
+        assert_eq!(position.finish(), 1);
+        position.start();
+        position.advance(52., 0.);
+        assert_eq!(position.finish(), -1);
+    }
+
+    #[test]
+    fn dont_miss_groups_only_unread_threads_by_first_pending_notice() {
+        let mut first = row("mention", false);
+        let mut second = row("reply", false);
+        first.dont_miss_root = Some(Uuid::from_u128(1));
+        second.dont_miss_root = Some(Uuid::from_u128(2));
+        first.created_at_iso = "2026-12-01T13:00:00Z".into();
+        let mut latest = first.clone();
+        latest.created_at_iso = "2026-12-03T13:00:00Z".into();
+        let mut read = second.clone();
+        read.read_at = Some("2026-12-03".into());
+        let rows = [latest, read, row("reaction", false), second, first];
+        let cards = conversations(&rows);
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].0, Uuid::from_u128(2));
+        assert_eq!(cards[0].1.len(), 1);
+        assert_eq!(cards[1].1, vec![&rows[4], &rows[0]]);
+    }
+
+    #[test]
+    fn sender_and_preview_search_compose_with_unread_and_category() {
+        let inbox = InboxContent::new(Vec::new(), 1)
+            .filter(NotificationFilter::Mentions)
+            .unread_only(true);
+        let mut mention = row("mention", false);
+        mention.title = "You were mentioned".into();
+        mention.excerpt = Some("Review [A.B]".into());
+        assert!(inbox.matches(&mention, "ada"));
+        assert!(inbox.matches(&mention, "[a.b]"));
+        assert!(!inbox.matches(&mention, "[axb]"));
+        assert!(!inbox.matches(&row("assignment", false), "ada"));
+        assert!(!inbox.matches(&row("mention", true), "ada"));
+        assert_eq!(search_ranges("İÄÄ", "ä"), vec![2..4, 4..6]);
+    }
+
+    #[gpui_kit::test]
+    fn phone_filters_pan_both_ways_without_tapping_a_chip(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{
+            AppContext, Context, Render, WindowBounds, WindowOptions, test::TestWindowExt,
+        };
+        #[derive(Default)]
+        struct View {
+            swipe: Rc<RefCell<InboxSwipe>>,
+        }
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().flex().flex_col().w(px(360.)).child(mobile_chips(
+                    Palette::from_theme(cx),
+                    NotificationFilter::All,
+                    None,
+                    self.swipe.borrow().chips.clone(),
+                ))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (window, view) = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(360.), px(720.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| View::default()),
+            )
+            .unwrap()
+        });
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let mut state = view.read(cx).swipe.borrow_mut();
+            let start = state.chips.bounds().center();
+            let max = state.chips.max_offset().x;
+            assert!(max > px(0.));
+            state.press(start);
+            assert!(state.scroll_by(point(px(-300.), px(4.))));
+            assert!(state.release());
+            assert_eq!(state.chips.offset().x, -max);
+            state.press(start);
+            assert!(state.scroll_by(point(px(300.), px(1.))));
+            assert!(state.release());
+            assert_eq!(state.chips.offset().x, px(0.));
+            state.press(start);
+            assert!(!state.scroll_by(point(px(1.), px(24.))));
+            assert!(!state.release());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn desktop_inbox_keeps_card_and_toolbar_actions_separate(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{
+            AppContext, Context, Render, WindowBounds, WindowOptions, test::TestWindowExt,
+        };
+        #[derive(Default)]
+        struct View {
+            events: Vec<InboxEvent>,
+            actions: Vec<NotificationAction>,
+        }
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().flex().flex_col().size_full().child(
+                    InboxContent::new(vec![row("mention", false)], 1)
+                        .has_more(true)
+                        .on_event(cx.listener(|view, event, _, _| view.events.push(*event)))
+                        .on_action(cx.listener(|view, action, _, _| view.actions.push(*action))),
+                )
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (window, view) = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(600.), px(760.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|_| View::default()),
+            )
+            .unwrap()
+        });
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("notification-mentions", cx);
+            w.click("notification-settings", cx);
+            w.click("notification-load-more", cx);
+            let id = Uuid::from_u128(900);
+            w.click(format!("notification-read-{id}"), cx);
+            w.click(format!("notification-open-{id}"), cx);
+            w.click(format!("notification-delete-{id}"), cx);
+            w.click("notification-close", cx);
+            assert_eq!(
+                view.read(cx).events,
+                vec![
+                    InboxEvent::Filter(NotificationFilter::Mentions),
+                    InboxEvent::Settings,
+                    InboxEvent::LoadMore,
+                    InboxEvent::Close
+                ]
+            );
+            assert!(matches!(
+                view.read(cx).actions.as_slice(),
+                [
+                    NotificationAction::Read { read: true, .. },
+                    NotificationAction::Open { .. },
+                    NotificationAction::Delete(_)
+                ]
+            ));
+        })
+        .unwrap();
     }
 
     #[test]

@@ -38,6 +38,17 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
     store::create_board(&mut db, &seed).unwrap();
     let mut tx = db.transaction().unwrap();
     tx.execute("INSERT INTO accounts(id,username,email,role,active) VALUES($1,'Conversation author','conversation-author@example.test','member',true),($2,'Conversation peer','conversation-peer@example.test','member',true)", &[&author, &peer]).unwrap();
+    let assigned = Uuid::new_v4();
+    tx.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position,width,legacy_field)
+         VALUES($1,$2,'Assigned','people',1,160,'assigned')",
+        &[&board.as_uuid(), &assigned],
+    ).unwrap();
+    tx.execute(
+        "INSERT INTO item_cells(board_id,column_id,item_id,kind,people,revision)
+         VALUES($1,$2,$3,'people',$4,1)",
+        &[&board.as_uuid(), &assigned, &item.as_uuid(), &vec![author.to_string(), peer.to_string()]],
+    ).unwrap();
     let mut input = SavePost {
         id: Uuid::new_v4(),
         parent_id: None,
@@ -194,6 +205,15 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
         posts::read(&mut tx, board, item, author, 1),
         Err(ConversationError::Invalid)
     ));
+    let recipients: Vec<(String, Uuid)> = tx.query(
+        "SELECT kind,recipient_id FROM notification_deliveries WHERE item_id=$1 ORDER BY kind",
+        &[&item.as_uuid()],
+    ).unwrap().into_iter().map(|row| (row.get(0), row.get(1))).collect();
+    assert_eq!(recipients, vec![
+        ("owned_item_update".into(), peer),
+        ("reaction".into(), author),
+        ("reply".into(), author),
+    ]);
     // A delete, its replies and reactions share the item's transaction.
     posts::change(
         &mut tx,
@@ -353,6 +373,16 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
             "Posted",
             "A new update",
         ),
+        (
+            automation::TriggerKind::ReplyPosted,
+            "Reply",
+            "New reply to an update",
+        ),
+        (
+            automation::TriggerKind::ReactionAdded,
+            "Reaction",
+            "{actor.name} {reaction.type} {post.id} {post.url}",
+        ),
     ] {
         let input = automation::SaveInput {
             id: format!("custom-{}", Uuid::new_v4().simple()),
@@ -424,6 +454,48 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
     consequence.body = format!("<p><span data-type=\"\"mention\"\" data-id=\"\"{peer}\"\">@peer</span> <span data-type=\"\"mention\"\" data-id=\"\"{third}\"\">@third</span></p>").replace("\"\"", "\"");
     posts::save(&mut tx, board, item, author, false, &consequence).unwrap();
     assert_eq!(counts(&mut tx), (3, 2, 1));
+    for (revision, kind, value, runs) in [
+        (4, "like", true, 4),
+        (5, "like", true, 4),
+        (5, "heart", true, 5),
+        (6, "heart", false, 5),
+    ] {
+        posts::change(
+            &mut tx,
+            board,
+            item,
+            peer,
+            false,
+            consequence.id,
+            revision,
+            Change::React {
+                kind: kind.into(),
+                value,
+            },
+        )
+        .unwrap();
+        assert_eq!(counts(&mut tx), (runs, 2, 1));
+    }
+    let message = format!(
+        "Conversation peer heart {} /boards/{}/pulses/{}/updates/{}",
+        consequence.id,
+        board.as_uuid(),
+        item.as_uuid(),
+        consequence.id
+    );
+    assert!(tx.query_opt("SELECT 1 FROM notification_deliveries WHERE item_id=$1 AND title='Reaction' AND message=$2", &[&item.as_uuid(),&message]).unwrap().is_some());
+    let reply = SavePost {
+        id: Uuid::new_v4(),
+        parent_id: Some(consequence.id),
+        item_revision: 7,
+        body: "A reply".into(),
+        body_format: "markdown".into(),
+        attachments: vec![],
+    };
+    for _ in 0..2 {
+        posts::save(&mut tx, board, item, author, false, &reply).unwrap();
+        assert_eq!(counts(&mut tx), (6, 2, 1));
+    }
     tx.rollback().unwrap();
     // Pre-renderer source still supplies the one-for-one accepted-token baseline
     // when a now-unavailable team is retained by an explicit edit.
@@ -530,6 +602,7 @@ fn captured_item_activity_indexes_the_owned_archive_filters_and_pages_without_re
         let found = activity::read(&mut tx, board, item, 0, " value 50 ").unwrap();
         assert_eq!(found.total_count, 1);
         assert_eq!(found.entries[0].id, "event-050");
+        assert_eq!(found.entries[0].event, "update_column_value");
         assert_eq!(
             activity::read(&mut tx, board, item, 0, "%")
                 .unwrap()
@@ -8013,6 +8086,140 @@ fn automation_rule_selection_and_run_are_transactional() {
         .unwrap()
         .get(0);
     assert_eq!(inbox, 1);
+
+    let mut tx = db.transaction().unwrap();
+    let column = Uuid::parse_str(&status.id).unwrap();
+    let baseline: i64 = tx
+        .query_one(
+            "SELECT revision FROM boards WHERE id=$1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    store::change_column_state(&mut tx, board, column, baseline, store::ColumnState::Hidden)
+        .unwrap();
+    let id = Uuid::from_u128(10);
+    let disabled = automation::set_enabled(&mut tx, board.as_uuid(), id, 2, false, actor).unwrap();
+    assert!(
+        !disabled.enabled
+            && disabled
+                .dependency_issue
+                .unwrap()
+                .contains("Column removed")
+    );
+    assert!(automation::set_enabled(&mut tx, board.as_uuid(), id, 2, true, actor).is_err());
+    store::change_column_state(
+        &mut tx,
+        board,
+        column,
+        baseline + 1,
+        store::ColumnState::Active,
+    )
+    .unwrap();
+    let restored = automation::set_enabled(&mut tx, board.as_uuid(), id, 2, true, actor).unwrap();
+    assert!(restored.enabled && restored.dependency_issue.is_none());
+    tx.rollback().unwrap();
+
+    // A destination referenced only by a conditional action is still a dependency.
+    let mut tx = db.transaction().unwrap();
+    tx.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active) VALUES($1,'reserve','Reserve',1,true)",
+        &[&board.as_uuid()],
+    ).unwrap();
+    let mut grouped = input.clone();
+    let group_id = Uuid::new_v4();
+    grouped.id = automation::rule_id(group_id);
+    grouped.name = "Conditional move".into();
+    let mut movement = grouped.definition.actions[0].clone();
+    movement.kind = ActionKind::MoveToGroup;
+    movement.value = Some("reserve".into());
+    movement.column_id = Some("Group".into());
+    movement.recipient = None;
+    movement.title = None;
+    movement.message = None;
+    grouped.definition.action_groups.push(automation::ActionGroup {
+        mode: ConditionMode::All,
+        conditions: grouped.definition.conditions.clone(),
+        actions: vec![movement],
+    });
+    automation::save(&mut tx, board.as_uuid(), &grouped, actor).unwrap();
+    store::transition_group(&mut tx, board, "reserve", store::Lifecycle::Archive, baseline).unwrap();
+    let disabled = automation::set_enabled(&mut tx, board.as_uuid(), group_id, 2, false, actor).unwrap();
+    assert!(disabled.dependency_issue.unwrap().contains("Group removed"));
+    assert!(automation::set_enabled(&mut tx, board.as_uuid(), group_id, 2, true, actor).is_err());
+    assert!(automation::set_enabled(&mut tx, board.as_uuid(), id, 1, true, actor).unwrap().enabled);
+    tx.rollback().unwrap();
+
+    // The same imported decision must never create a second executing recipe.
+    let mut tx = db.transaction().unwrap();
+    let assigned = Uuid::new_v4();
+    tx.execute(
+        "INSERT INTO board_columns(id,board_id,title,kind,position,legacy_field)
+         VALUES($1,$2,'Assigned','people',100,'assigned')",
+        &[&assigned, &board.as_uuid()],
+    ).unwrap();
+    tx.execute(
+        "UPDATE status_labels SET label='Required' WHERE column_id=$1 AND key='done'",
+        &[&column],
+    ).unwrap();
+    let mut canonical = None;
+    for name in ["Imported A", "Imported B"] {
+        let mut imported = input.clone();
+        imported.id = automation::rule_id(Uuid::new_v4());
+        imported.name = name.to_owned();
+        imported.enabled = false;
+        automation::save(&mut tx, board.as_uuid(), &imported, actor).unwrap();
+        let id = automation::parse_rule_id(&imported.id).unwrap();
+        tx.execute("UPDATE automations SET disposition='review_required' WHERE id=$1", &[&id]).unwrap();
+        let decision = automation::ResolveInput {
+            id: imported.id, expected_revision: 1, product_column_id: status.id.clone(),
+            assignee_id: actor.to_string(), decision: "  Confirmed the product  ".into(),
+        };
+        let resolved = automation::resolve(&mut tx, board.as_uuid(), &decision, actor).unwrap();
+        assert_eq!(resolved.canonical_rule_id, canonical);
+        assert_eq!(resolved.disposition, if canonical.is_some() {
+            automation::Disposition::Obsolete
+        } else {
+            automation::Disposition::Ready
+        });
+        assert!(!resolved.enabled && resolved.decision.ends_with(": Confirmed the product"));
+        assert!(matches!(automation::resolve(&mut tx, board.as_uuid(), &decision, actor),
+            Err(automation::StoreError::Conflict)));
+        canonical.get_or_insert(resolved.id);
+    }
+    let canonical_id = automation::parse_rule_id(&canonical.unwrap()).unwrap();
+    automation::set_enabled(&mut tx, board.as_uuid(), canonical_id, 2, true, actor).unwrap();
+    let mut assignment = input.clone();
+    assignment.id = automation::rule_id(Uuid::new_v4());
+    assignment.name = "Notify when assigned".into();
+    assignment.definition.conditions.clear();
+    assignment.definition.trigger.kind = TriggerKind::PersonAssigned;
+    assignment.definition.trigger.column_id = Some(assigned.to_string());
+    assignment.definition.actions[0].recipient = Some(Recipient::TriggerPeople);
+    automation::save(&mut tx, board.as_uuid(), &assignment, actor).unwrap();
+    let event = Event::column_changed(
+        actor,
+        &status.id,
+        None,
+        Some("done".into()),
+        Some("product:1".into()),
+    );
+    assert_eq!(automation::apply(&mut tx, board, item, event).unwrap(), 2);
+    let people: Vec<String> = tx
+        .query_one(
+            "SELECT people FROM item_cells WHERE column_id=$1 AND item_id=$2",
+            &[&assigned, &item.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(people, vec![actor.to_string()]);
+    let assignments: i64 = tx.query_one(
+        "SELECT count(*) FROM notification_deliveries
+         WHERE item_id=$1 AND recipient_id=$2 AND kind='assignment'",
+        &[&item.as_uuid(), &actor],
+    ).unwrap().get(0);
+    assert_eq!(assignments, 1);
+    tx.rollback().unwrap();
 
     // Revision conflicts protect concurrent edits; archiving disables the rule.
     assert!(matches!(

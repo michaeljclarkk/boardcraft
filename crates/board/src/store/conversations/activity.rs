@@ -13,6 +13,7 @@ use uuid::Uuid;
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Entry {
+    pub event: String,
     pub id: String,
     pub actor_name: String,
     pub occurred_at: Option<String>,
@@ -120,6 +121,8 @@ fn pick(data: &Value, people: &HashMap<String, String>, keys: &[&str]) -> String
 }
 
 struct Projected {
+    actor: String,
+    target: String,
     item: Option<Uuid>,
     entry: Entry,
     timestamp: String,
@@ -237,9 +240,15 @@ fn project(
         &["textual_value", "value", "name"][..]
     };
     Some(Projected {
+        actor: limited(actor.clone(), 160),
+        target: limited(
+            pick(data, people, &["pulse_name", "item_name", "pulse"]),
+            1024,
+        ),
         item,
         timestamp: text(log, "created_at"),
         entry: Entry {
+            event,
             id,
             actor_name: people.get(&actor).cloned().unwrap_or_else(|| {
                 if actor.is_empty() {
@@ -287,7 +296,7 @@ fn ensure_index(
     source_board: &str,
 ) -> Result<(), ConversationError> {
     let available = Path::new(path).is_file();
-    let indexed = db.query_opt("SELECT 1 FROM imported_activity_indexes WHERE import_id=$1 AND content_hash=$2 AND (projection_version>=2 OR NOT $3)", &[&import, &hash, &available])?;
+    let indexed = db.query_opt("SELECT 1 FROM imported_activity_indexes WHERE import_id=$1 AND content_hash=$2 AND (projection_version>=3 OR NOT $3)", &[&import, &hash, &available])?;
     if indexed.is_some() {
         return Ok(());
     }
@@ -295,7 +304,7 @@ fn ensure_index(
         "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
         &[&format!("activity:{}", import.simple())],
     )?;
-    if db.query_opt("SELECT 1 FROM imported_activity_indexes WHERE import_id=$1 AND content_hash=$2 AND (projection_version>=2 OR NOT $3)", &[&import,&hash,&available])?.is_some() { return Ok(()); }
+    if db.query_opt("SELECT 1 FROM imported_activity_indexes WHERE import_id=$1 AND content_hash=$2 AND (projection_version>=3 OR NOT $3)", &[&import,&hash,&available])?.is_some() { return Ok(()); }
     let root = manifest(path)?;
     if text(&root, "sourceBoardId") != source_board {
         return Err(ConversationError::Invalid);
@@ -346,9 +355,9 @@ fn ensure_index(
         }
         // Monday numeric dates are 100 ns ticks since Unix, not .NET year one.
         // PostgreSQL validates other captured date text before any cast.
-        db.execute("INSERT INTO imported_item_activity(import_id,id,board_id,item_id,actor_name,occurred_at,description,column_name,previous_value,current_value)
-          VALUES($1,$2,$3,$4,$5,CASE WHEN pg_input_is_valid($6,'bigint') THEN CASE WHEN $6::bigint BETWEEN -621355968000000000 AND 2534023007999999999 THEN TIMESTAMPTZ 'epoch' + (($6::bigint/10)::text || ' microseconds')::interval END WHEN pg_input_is_valid($6,'timestamp with time zone') THEN $6::timestamptz END,$7,$8,$9,$10)",
-          &[&import,&row.entry.id,&board.as_uuid(),&row.item,&row.entry.actor_name,&row.timestamp,&row.entry.description,&row.entry.column_name,&row.entry.previous_value,&row.entry.current_value])?;
+        db.execute("INSERT INTO imported_item_activity(import_id,id,board_id,item_id,actor_name,occurred_at,description,column_name,previous_value,current_value,source_event,source_actor,target_name)
+          VALUES($1,$2,$3,$4,$5,CASE WHEN pg_input_is_valid($6,'bigint') THEN CASE WHEN $6::bigint BETWEEN -621355968000000000 AND 2534023007999999999 THEN TIMESTAMPTZ 'epoch' + (($6::bigint/10)::text || ' microseconds')::interval END WHEN pg_input_is_valid($6,'timestamp with time zone') THEN $6::timestamptz END,$7,$8,$9,$10,$11,NULLIF($12,''),NULLIF($13,''))",
+          &[&import,&row.entry.id,&board.as_uuid(),&row.item,&row.entry.actor_name,&row.timestamp,&row.entry.description,&row.entry.column_name,&row.entry.previous_value,&row.entry.current_value,&row.entry.event,&row.actor,&row.target])?;
     }
     let captured = text(&root, "capturedAt");
     let detail = root["coverage"]
@@ -359,8 +368,22 @@ fn ensure_index(
         })
         .map(|value| text(value, "details"))
         .unwrap_or_else(|| "Source retention may omit older activity.".into());
-    db.execute("INSERT INTO imported_activity_indexes(import_id,content_hash,projection_version,captured_at,coverage) VALUES($1,$2,2,CASE WHEN pg_input_is_valid($3,'timestamp with time zone') THEN $3::timestamptz END,$4)", &[&import,&hash,&captured,&detail])?;
+    db.execute("INSERT INTO imported_activity_indexes(import_id,content_hash,projection_version,captured_at,coverage) VALUES($1,$2,3,CASE WHEN pg_input_is_valid($3,'timestamp with time zone') THEN $3::timestamptz END,$4)", &[&import,&hash,&captured,&detail])?;
     Ok(())
+}
+
+pub fn prepare_board_activity(
+    db: &mut Transaction<'_>,
+    board: BoardId,
+) -> Result<Option<Uuid>, ConversationError> {
+    let Some(import)=db.query_opt("SELECT id,source_archive_path,content_hash,source_board_id FROM board_item_imports WHERE board_id=$1 AND state=5 AND format=1 ORDER BY updated_at DESC,id DESC LIMIT 1",&[&board.as_uuid()])? else{return Ok(None)};
+    let (id, path, hash, source): (Uuid, Option<String>, Option<String>, Option<String>) =
+        (import.get(0), import.get(1), import.get(2), import.get(3));
+    let (Some(path), Some(hash), Some(source)) = (path, hash, source) else {
+        return Ok(None);
+    };
+    ensure_index(db, id, board, &path, &hash, &source)?;
+    Ok(Some(id))
 }
 
 pub fn read(
@@ -374,40 +397,35 @@ pub fn read(
         return Err(ConversationError::Invalid);
     }
     context(db, board, item)?;
-    let source_item: Option<String> = db
+    let import = prepare_board_activity(db, board)?;
+    let term = search.trim().to_lowercase();
+    let predicate = " FROM board_activity_log WHERE board_id=$1 AND item_id=$2 AND ($3='' OR strpos(lower(actor_name),$3)>0 OR strpos(lower(description),$3)>0 OR strpos(lower(column_name),$3)>0 OR strpos(lower(before_value),$3)>0 OR strpos(lower(after_value),$3)>0)";
+    let total: i64 = db
         .query_one(
-            "SELECT source_id FROM board_items WHERE board_id=$1 AND id=$2",
-            &[&board.as_uuid(), &item.as_uuid()],
+            &format!("SELECT count(*){predicate}"),
+            &[&board.as_uuid(), &item.as_uuid(), &term],
         )?
         .get(0);
-    if source_item.is_none() {
-        return Ok(empty(
-            "No imported activity history is available for this item.",
-        ));
+    let rows=db.query(&format!("SELECT CASE WHEN activity_id IS NULL THEN substr(event_id,8) ELSE event_id END,actor_name,to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),description,column_name,before_value,after_value,CASE WHEN activity_id IS NULL THEN coalesce((SELECT src.source_event FROM imported_item_activity src WHERE src.import_id=$5 AND src.id=substr(event_id,8)),'') ELSE column_name END{predicate} ORDER BY occurred_at DESC NULLS LAST,event_id LIMIT 51 OFFSET $4"),&[&board.as_uuid(),&item.as_uuid(),&term,&i64::from(offset),&import])?;
+    let mut page = empty(if total == 0 {
+        "No imported activity history is available for this item."
+    } else {
+        ""
+    });
+    if let Some(id) = import {
+        let metadata=db.query_one("SELECT to_char(captured_at AT TIME ZONE 'UTC','YYYY-MM-DD'),to_char(captured_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),coverage FROM imported_activity_indexes WHERE import_id=$1",&[&id])?;
+        page.captured_at = metadata.get(1);
+        page.notice = format!(
+            "Imported history captured {}. Later changes in the reference app are not part of this source log. {}",
+            metadata.get::<_, Option<String>>(0).unwrap_or_default(),
+            metadata.get::<_, String>(2)
+        );
     }
-    let Some(import) = db.query_opt("SELECT id,source_archive_path,content_hash,source_board_id FROM board_item_imports WHERE board_id=$1 AND state=5 AND format=1 ORDER BY updated_at DESC,id DESC LIMIT 1", &[&board.as_uuid()])? else { return Ok(empty("No imported activity history is available for this item.")); };
-    let (id, path, hash, source): (Uuid, Option<String>, Option<String>, Option<String>) =
-        (import.get(0), import.get(1), import.get(2), import.get(3));
-    let (Some(path), Some(hash), Some(source)) = (path, hash, source) else {
-        return Ok(empty(
-            "This import does not contain a captured activity log.",
-        ));
-    };
-    ensure_index(db, id, board, &path, &hash, &source)?;
-    let term = search.trim().to_lowercase();
-    let total: i64 = db.query_one("SELECT count(*) FROM imported_item_activity WHERE import_id=$1 AND board_id=$2 AND item_id=$3 AND ($4='' OR strpos(lower(actor_name),$4)>0 OR strpos(lower(description),$4)>0 OR strpos(lower(column_name),$4)>0 OR strpos(lower(previous_value),$4)>0 OR strpos(lower(current_value),$4)>0)", &[&id,&board.as_uuid(),&item.as_uuid(),&term])?.get(0);
-    let rows = db.query("SELECT id,actor_name,to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),description,column_name,previous_value,current_value FROM imported_item_activity WHERE import_id=$1 AND board_id=$2 AND item_id=$3 AND ($4='' OR strpos(lower(actor_name),$4)>0 OR strpos(lower(description),$4)>0 OR strpos(lower(column_name),$4)>0 OR strpos(lower(previous_value),$4)>0 OR strpos(lower(current_value),$4)>0) ORDER BY occurred_at DESC NULLS LAST,id LIMIT 51 OFFSET $5", &[&id,&board.as_uuid(),&item.as_uuid(),&term,&i64::from(offset)])?;
-    let metadata = db.query_one("SELECT to_char(captured_at AT TIME ZONE 'UTC','YYYY-MM-DD'),to_char(captured_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),coverage FROM imported_activity_indexes WHERE import_id=$1", &[&id])?;
-    let date: Option<String> = metadata.get(0);
     Ok(Page {
         has_more: rows.len() > 50,
         total_count: total as u32,
-        captured_at: metadata.get(1),
-        notice: format!(
-            "Imported history captured {}. Later changes in the reference app are not part of this source log. {}",
-            date.unwrap_or_default(),
-            metadata.get::<_, String>(2)
-        ),
+        captured_at: page.captured_at,
+        notice: page.notice,
         entries: rows
             .iter()
             .take(50)
@@ -419,6 +437,7 @@ pub fn read(
                 column_name: row.get(4),
                 previous_value: row.get(5),
                 current_value: row.get(6),
+                event: row.get(7),
             })
             .collect(),
     })

@@ -57,7 +57,7 @@ mod table_contract;
 mod views;
 mod workspace;
 pub use activity::{
-    ActivityEntry, CapturedActivityEntry, CapturedActivityPage, captured_activity_path,
+    ActivityEntry, BoardLogEntry, BoardLogQuery, BoardLogPage, CapturedActivityEntry, CapturedActivityPage, captured_activity_path,
 };
 pub use archive::{ArchiveRead, ArchivedGroup, ArchivedItem, RecoveryColumn, RecoveryRequest};
 pub use automation::{
@@ -65,7 +65,8 @@ pub use automation::{
     AutomationChoice, AutomationColumn, AutomationCondition, AutomationConditionMode,
     AutomationConditionOperator, AutomationDateBasis, AutomationDefinition, AutomationHistory,
     AutomationItem, AutomationOutcome, AutomationPerson, AutomationRecipient, AutomationRule,
-    AutomationRun, AutomationTrigger, AutomationTriggerKind, RuleDisposition, SaveAutomationRule,
+    AutomationRun, AutomationTrigger, AutomationTriggerKind, ResolveAutomationRule,
+    RuleDisposition, SaveAutomationRule,
 };
 pub use columns::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, ButtonOutcome, CellEdit, CellValue,

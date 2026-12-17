@@ -149,6 +149,21 @@ impl Hub {
         sessions
     }
 
+    pub(super) fn notifications_changed(&self, account: Uuid, delivered: Option<Uuid>) {
+        self.publish(
+            Some(account),
+            delivered.map_or(
+                ChangeKind::NotificationsChanged,
+                ChangeKind::NotificationDelivered,
+            ),
+            Uuid::nil(),
+            Uuid::nil(),
+            None,
+            None,
+            None,
+        );
+    }
+
     pub(super) fn publish_profile_title(&self, account: Uuid) {
         self.publish(
             Some(account),
@@ -207,7 +222,12 @@ impl Hub {
             kind,
             cell: None,
         };
-        state.history.push_back((recipient, event.clone()));
+        // Reconnecting readers refresh receipts but must never alert for history.
+        let mut replay = event.clone();
+        if matches!(kind, ChangeKind::NotificationDelivered(_)) {
+            replay.kind = ChangeKind::NotificationsChanged;
+        }
+        state.history.push_back((recipient, replay));
         // On either authorization lookup failure, publish only a hint.
         if audience.is_some() && live_sessions.is_some() {
             event.cell = cell;
@@ -597,6 +617,33 @@ mod tests {
             None,
         );
         assert_eq!(live.try_recv().unwrap().item_id, Uuid::from_u128(4));
+    }
+
+    #[test]
+    fn notification_delivery_alerts_only_the_live_recipient() {
+        let hub = Hub::new();
+        let owner = Uuid::from_u128(1);
+        let delivery = Uuid::from_u128(9);
+        let (_, live) = hub.subscribe(owner, None, false, None);
+        let (_, other) = hub.subscribe(Uuid::from_u128(2), None, true, None);
+        hub.notifications_changed(owner, Some(delivery));
+        hub.notifications_changed(owner, None);
+        assert_eq!(
+            live.try_recv().unwrap().kind,
+            ChangeKind::NotificationDelivered(delivery)
+        );
+        assert_eq!(
+            live.try_recv().unwrap().kind,
+            ChangeKind::NotificationsChanged
+        );
+        assert!(other.try_recv().is_err());
+        let (history, _) = hub.subscribe(owner, None, false, None);
+        assert_eq!(history.len(), 2);
+        assert!(
+            history
+                .iter()
+                .all(|e| e.kind == ChangeKind::NotificationsChanged)
+        );
     }
 
     #[test]

@@ -878,6 +878,18 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0088_imported_relationships.sql"))?;
         tx.execute("INSERT INTO rustday_migrations VALUES (88)", &[])?;
     }
+    if tx.query_opt("SELECT 1 FROM rustday_migrations WHERE version=89", &[])?.is_none() {
+        tx.batch_execute(include_str!("../migrations/0089_notification_reactions.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (89)", &[])?;
+    }
+    if tx.query_opt("SELECT 1 FROM rustday_migrations WHERE version=90", &[])?.is_none() {
+        tx.batch_execute(include_str!("../migrations/0090_board_activity.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (90)", &[])?;
+    }
+    if tx.query_opt("SELECT 1 FROM rustday_migrations WHERE version=91", &[])?.is_none() {
+        tx.batch_execute(include_str!("../migrations/0091_activity_identity.sql"))?;
+        tx.execute("INSERT INTO rustday_migrations VALUES (91)", &[])?;
+    }
     tx.commit()
 }
 

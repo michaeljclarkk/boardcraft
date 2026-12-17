@@ -44,7 +44,7 @@ pub(super) fn route(
         (&Method::Get, ["automation", "catalog" | "rules"]) => access::Operation::SelectedRead,
         (&Method::Post, ["automation", "history"]) => access::Operation::SelectedRead,
         (&Method::Post, ["automation", "rules"]) => access::Operation::SelectedOwner,
-        (&Method::Post, ["automation", "rules", _, "enabled" | "archived"]) => {
+        (&Method::Post, ["automation", "rules", _, "enabled" | "archived" | "resolve"]) => {
             access::Operation::SelectedOwner
         }
         _ => return Err(404),
@@ -69,6 +69,15 @@ pub(super) fn route(
             let input: automation::SaveInput = crate::read_json(req)?;
             let saved =
                 automation::save(&mut tx, board.as_uuid(), &input, account.id).map_err(store)?;
+            serde_json::to_vec(&saved).map_err(|_| 500u16)?
+        }
+        (&Method::Post, ["automation", "rules", id, "resolve"]) => {
+            let input: automation::ResolveInput = crate::read_json(req)?;
+            if *id != input.id {
+                return Err(400);
+            }
+            let saved =
+                automation::resolve(&mut tx, board.as_uuid(), &input, account.id).map_err(store)?;
             serde_json::to_vec(&saved).map_err(|_| 500u16)?
         }
         (&Method::Post, ["automation", "rules", id, "enabled"]) => {

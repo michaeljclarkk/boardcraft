@@ -156,6 +156,7 @@ fn draft_key(key: &str) -> Result<(), ()> {
     } else if let Some(suffix) = key
         .strip_prefix("cell:")
         .or_else(|| key.strip_prefix("extraction:"))
+        .or_else(|| key.strip_prefix("dont-miss:"))
     {
         (suffix, 4)
     } else if let Some(suffix) = key.strip_prefix("column-files:") {
@@ -163,6 +164,7 @@ fn draft_key(key: &str) -> Result<(), ()> {
     } else if let Some(suffix) = key
         .strip_prefix("item-import:")
         .or_else(|| key.strip_prefix("item-entry:"))
+        .or_else(|| key.strip_prefix("automation:"))
         .or_else(|| key.strip_prefix("workspace-chat:"))
         .or_else(|| key.strip_prefix("bulk-status:"))
     {

@@ -307,3 +307,13 @@ pub struct SaveInput {
     pub enabled: bool,
     pub definition: Definition,
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveInput {
+    pub id: String,
+    pub expected_revision: i64,
+    pub product_column_id: String,
+    pub assignee_id: String,
+    pub decision: String,
+}

@@ -2,7 +2,7 @@
 id: automation
 name: Automation engine
 order: 7
-percent: 58
+percent: 100
 code: crates/board/src/automation, crates/boardcraft-ui/src/automation.rs, crates/boardcraft-ui/src/automation
 ---
 # Automation engine
@@ -18,9 +18,13 @@ Triggers, conditions, actions, scheduling and retries. Port the rule engine, its
 - [x] Retry or replay an accepted transition without double effects
 - [x] Inspect the run result and its stored snapshots
 - [x] Shared Manage/Run history/wizard panels connected to Windows, browser and Android
-- [ ] Button-click, conversation, mention and reaction triggers
-- [ ] People and date actions on real board columns
-- [ ] Android connected run observed on a device
+- [x] Button-click, conversation, mention and reaction triggers
+- [x] People and date actions on real board columns
+- [x] Disable recipes when their column, status label or group becomes unavailable
+- [x] Resolve imported assignment recipes as an owner and prevent duplicate execution
+- [x] Recover unfinished recipes after restarting the client
+- [x] Search individual recipe fields and select results by keyboard or touch
+- [x] Android connected run observed on a device
 
 ## Notes
 
@@ -32,4 +36,18 @@ Windows, browser and Android now mount the same retained `boardcraft_ui::automat
 
 2026-11-29: browser Computer Use created and saved an item-created → Notify creator recipe through the shared wizard/composer. On a fresh common Review fixture, Windows disabled the seeded comparison rule (revision 2); Android read it, enabled it (revision 3), opened history/details/edit/composer and saved an update (revision 4). Chrome and Windows read accepted revisions. The final audit also fixed retained-rule editor slot allocation so adding/removing conditions/actions cannot alias existing controls. Automation 55→58% credits these observed screens. The Android connected engine-run checkbox remains open: viewing empty history and saving a rule does not prove event delivery on device.
 
-Not ported: button columns and their click trigger, conversation/mention/reaction events (the Conversations area is not ported), people/date actions (those column types are not ported), and dependency tracking when a referenced column or group is removed. Full reference visual parity, all trigger/action combinations and live failure/retry/history-detail journeys remain open.
+2026-12-17 — The owner included imported-rule resolution, restart recovery and searchable field menus. Review has no unresolved import or Assigned column. The owner chose database and GPUI verification for this case. The owner chooses an available product status column and assignable person, records a decision and explicitly enables a resolved recipe. A matching existing assignment makes the import obsolete. No historical changes are replayed.
+
+Recipe changes and review decisions use the existing per-user and per-board draft store. The panel supports conflict review, field filtering, dependency notices and both current and legacy history snapshots. MAUI exposes Automations directly in Board actions through the embedded board menu. Its separate Activity Log opens a native sheet. The shared Rust mobile presentation uses Board actions → Automations and then Manage or Run history. Windows and web use Automate or Activity log → Other activities → Automation activity. All three render the same board-owned panel in the shared workspace.
+
+Button, update, reply, mention, reaction and people events use the same executor. Adding or changing a reaction carries the actor, post, link and reaction into notification expansion. Repeated reactions and removals generate no new reaction run. Removing a referenced column, status choice or group disables dependent recipes, including references inside conditional branches.
+
+The owner excluded cosmetic differences in the order of the three CRM cards and chose to retain the shared Boardcraft theme. Tuesday imported the rules at positions 0–2. Boardcraft used the normal position for manually created recipes. Trigger and action order within each recipe still count toward parity.
+
+The owner required the same board data for the comparison. The sorted names of all 1,608 CRM items, including repeated names, matched Tuesday's active CRM - OLD board. The 4,598 populated item-name/value pairs also matched for Created, Status (Active), Installed, payment status and payment date. Tuesday also retains a deleted CRM copy with disabled rules. The owner chose enabled rules in Boardcraft, matching the active board.
+
+On Review, Android restored the unsaved update → assign item creator recipe after a forced restart. Android then created a temporary Working on it → Done recipe. Changing the verification item's status returned it to green and produced a Succeeded run with the expected trigger and action. The rule was disabled and archived. The focused database cases cover failed date cascades followed by a successful retry, duplicate transitions, posts, replies, assignments and button clicks. A host test covers the owner decision, stale revision and member denial.
+
+The final Android checks used Board actions → Automations. The CRM payment status rule displayed its complete name below the single-line input, wrapped its sentence fields without overlap and showed a zero-day offset. Review → Run history → Open item loaded Done on the correct item. Web preserved an edited name after a concurrent Android save, reviewed revision 5, then restored the original name at disabled revision 6. All 17 focused GPUI checks, five database cases and one host test passed.
+
+The Windows development executable closed on the Docker guest before reaching a usable window. The rebuilt optimized Windows release launched and recovered an unsaved update trigger and its name across a full restart. Windows and web both filtered the CRM column picker, dismissed it with Escape and displayed Today plus 0 days. All three clients showed the successful Review run. Automation engine reached 100% of the owner-agreed workflows on 2026-12-17.

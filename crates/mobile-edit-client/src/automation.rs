@@ -259,6 +259,16 @@ pub struct SaveAutomationRule {
     pub definition: AutomationDefinition,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveAutomationRule {
+    pub id: String,
+    pub expected_revision: i64,
+    pub product_column_id: String,
+    pub assignee_id: String,
+    pub decision: String,
+}
+
 #[cfg(not(target_family = "wasm"))]
 #[derive(Serialize)]
 #[serde(deny_unknown_fields)]
@@ -319,6 +329,22 @@ impl super::EditClient {
         let (rule, _): (AutomationRule, _) = self.gql_as(
             "POST",
             &format!("/navigation/boards/{board}/automation/rules"),
+            Some(serde_json::to_value(input).map_err(|_| super::EditError::InvalidDraft)?),
+        )?;
+        Ok(rule)
+    }
+
+    pub fn resolve_automation_rule(
+        &self,
+        board: uuid::Uuid,
+        input: &ResolveAutomationRule,
+    ) -> Result<AutomationRule, super::EditError> {
+        let (rule, _): (AutomationRule, _) = self.gql_as(
+            "POST",
+            &format!(
+                "/navigation/boards/{board}/automation/rules/{}/resolve",
+                input.id
+            ),
             Some(serde_json::to_value(input).map_err(|_| super::EditError::InvalidDraft)?),
         )?;
         Ok(rule)

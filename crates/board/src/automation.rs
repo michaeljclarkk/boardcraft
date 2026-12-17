@@ -9,6 +9,8 @@ pub use engine::{
 };
 pub use model::*;
 pub use store::{
-    HISTORY_PAGE, RULE_PAGE, StoreError, catalog, history, list, parse_rule_id, rule_id, save,
-    set_archived, set_enabled,
+    HISTORY_PAGE, RULE_PAGE, StoreError, catalog, history, list, parse_rule_id, resolve, rule_id,
+    save, set_archived, set_enabled,
 };
+
+pub(crate) use store::disable_dependencies;

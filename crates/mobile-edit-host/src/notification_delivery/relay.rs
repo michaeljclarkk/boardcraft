@@ -72,7 +72,17 @@ impl Relay {
             host,
             port,
             username: setting("BOARDCRAFT_RELAY_USERNAME")?,
-            password: setting("BOARDCRAFT_RELAY_PASSWORD")?,
+            password: match env::var_os("BOARDCRAFT_RELAY_PASSWORD_FILE") {
+                Some(path) => {
+                    let value = std::fs::read_to_string(path).ok()?;
+                    let password = value.trim_end_matches(['\r', '\n']);
+                    if password.trim().is_empty() || password.contains(['\r', '\n', '\0']) {
+                        return None;
+                    }
+                    password.to_owned()
+                }
+                None => setting("BOARDCRAFT_RELAY_PASSWORD")?,
+            },
             from: crate::settings::email(setting("BOARDCRAFT_RELAY_FROM")).ok()??,
             tls: Arc::new(tls),
         })

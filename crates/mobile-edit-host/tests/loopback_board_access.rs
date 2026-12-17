@@ -1739,6 +1739,125 @@ fn tags_conditions_load_exact_accepted_arrays_when_another_column_triggers() {
 }
 
 #[test]
+fn item_activity_only_commits_one_update_on_retry_and_hydrates_the_card() {
+    use boardcraft_mobile_edit_client::{BoardLogQuery, EditClient, SavePost};
+    use selection::{SELECTED,Selection};
+    let f=fixture::Fixture::start();
+    let s=Selection::new(&f);
+    let c=EditClient::with_bearer(s.host.port,s.token.encoded()).unwrap();
+    let item=uuid::Uuid::from_u128(61);
+    let input=SavePost{id:uuid::Uuid::new_v4(),parent_id:None,item_revision:1,
+        body:"Check reply history".into(),body_format:"markdown".into(),attachments:vec![]};
+    let accepted=c.save_post(SELECTED,item,&input).unwrap();
+    c.save_post(SELECTED,item,&input).unwrap();
+    let log=c.board_log(SELECTED,&Default::default()).unwrap();
+    assert_eq!(log.entries.len(),1);
+    assert_eq!(log.entries[0].description,"Created post");
+    assert!(log.entries[0].after.is_empty());
+    let page=c.board_log(SELECTED,&BoardLogQuery{tab:"updates".into(),..Default::default()}).unwrap();
+    assert_eq!(page.entries.len(),1);
+    assert_eq!(page.entries[0].post.as_ref(),Some(&accepted.posts[0]));
+    assert_eq!(page.entries[0].revision,accepted.item_revision);
+    let query = r#"query Activity($boardId:UUID!, $itemId:UUID!, $since:DateTime, $offset:Int=0, $aiOnly:Boolean!=false) {
+        boardActivity(boardId:$boardId,offset:$offset,chatId:null,turnId:null,actorId:null,
+            search:"post",since:$since,columnName:null,groupId:null,aiOnly:$aiOnly) {
+            entries {id boardId boardName itemId postId itemName actorId actorName actorAvatarDataUrl occurredAt
+                description columnName previousValue previousColor currentColor currentValue
+                fields {field label before after truncated} undoChatId undoChangeId canUndo undoStatus undoReason}
+            hasMore
+        }
+        boardLastViewed(boardId:$boardId,offset:$offset){entries{personId name avatarDataUrl viewedAt} hasMore}
+        boardActivityUpdates(boardId:$boardId,offset:$offset){
+            entries{postId itemId itemName groupName post{id authorId createdAt html mentionHtml sourceId
+                sourceLikeCount replyCount postReactions{reactionType personId}} files{id name size contentType}} hasMore
+        }
+        exportBoardActivity(boardId:$boardId,since:$since,aiOnly:$aiOnly){fileName contentType contentBase64 rows}
+        itemActivity(boardId:$boardId,itemId:$itemId,offset:$offset,search:null){
+            entries{id sourceId occurredAt actorName event description columnName previousValue currentValue}
+            hasMore totalCount capturedAt notice
+        }
+    }"#;
+    let read = || browser_transport::send(s.host.port,"POST","/graphql",&format!("127.0.0.1:{}",s.host.port),
+        &[("Authorization",&format!("Bearer {}",s.token.encoded()))],
+        &serde_json::json!({"query":query,"variables":{"boardId":SELECTED,"itemId":item,"since":"2020-01-01T00:00:00Z"}}).to_string());
+    let r=read();
+    assert_eq!(r.status,200,"{}",r.body);
+    let result:serde_json::Value=serde_json::from_str(&r.body).unwrap();
+    assert!(result.get("errors").is_none(),"{result}");
+    let data=&result["data"];
+    assert_eq!(data["boardActivity"]["entries"][0]["actorName"],"reader");
+    assert_eq!(data["boardActivity"]["entries"][0]["postId"],input.id.to_string());
+    assert_eq!(data["boardActivityUpdates"]["entries"][0]["post"]["html"],accepted.posts[0].html.as_deref().unwrap_or("Check reply history"));
+    assert_eq!(data["itemActivity"]["totalCount"],1);
+    assert_eq!(data["exportBoardActivity"]["rows"],1);
+    assert!(data["exportBoardActivity"]["contentBase64"].as_str().unwrap().starts_with("UEs"));
+    s.membership(&f,false);
+    let denied=read();
+    assert!(!denied.body.contains("Check reply history") && !denied.body.contains("UEsDB"));
+}
+
+#[test]
+fn item_activity_only_undoes_owned_unmodified_pal_receipts() {
+    use boardcraft_mobile_edit_client::{BoardLogQuery,EditClient,EditError,NameEdit};
+    use boardcraft_board::{BoardId,ItemId,history};
+    use selection::{SELECTED, Selection};
+    use uuid::Uuid;
+    let f=fixture::Fixture::start();
+    let s=Selection::new(&f);
+    let c=EditClient::with_bearer(s.host.port,s.token.encoded()).unwrap();
+    let board=BoardId::new(SELECTED).unwrap();
+    let item=ItemId::new(Uuid::from_u128(61)).unwrap();
+    let mut db=f.connect();
+    let owner:Uuid=db.query_one("SELECT id FROM accounts WHERE username='reader'",&[]).unwrap().get(0);
+    let chat=Uuid::new_v4();
+    let turn=Uuid::new_v4();
+    db.execute("INSERT INTO pal_chats(id,owner_id) VALUES($1,$2)",&[&chat,&owner]).unwrap();
+    db.execute("INSERT INTO pal_turns(id,chat_id,owner_id,prompt,state) VALUES($1,$2,$3,'Rename Ink','running')",&[&turn,&chat,&owner]).unwrap();
+    let pal_edit=|db:&mut postgres::Client,revision| {
+        let mut tx=db.transaction().unwrap();
+        let tool=Uuid::new_v4();
+        tx.execute("UPDATE pal_turns SET state='running' WHERE id=$1",&[&turn]).unwrap();
+        tx.execute("INSERT INTO pal_messages(id,chat_id,turn_id,role,body) VALUES ($1,$2,$3,'tool','Rename')",&[&tool,&chat,&turn]).unwrap();
+        let (saved,_,_)=history::rename_item(&mut tx,board,item,revision,"From Pal",owner,"reader").unwrap();
+        assert!(history::record_pal_change(&mut tx,tool,owner,board,item,saved.revision,"name").unwrap());
+        tx.commit().unwrap();
+    };
+    pal_edit(&mut db,1);
+    let filters=BoardLogQuery{ai_only:true,..Default::default()};
+    let page=c.board_log(SELECTED,&filters).unwrap();
+    let id=page.entries[0].undo_id.unwrap();
+    assert_eq!(c.undo_board_log(SELECTED,id),Err(EditError::Conflict));
+    db.execute("UPDATE pal_turns SET state='completed' WHERE id=$1",&[&turn]).unwrap();
+    assert_eq!(c.board_log(SELECTED,&filters).unwrap().entries[0].undo_status,"ready");
+    let reply=browser_transport::send(s.host.port,"POST","/graphql",&format!("127.0.0.1:{}",s.host.port),
+        &[("Authorization",&format!("Bearer {}",s.token.encoded()))],
+        &serde_json::json!({
+            "query":"query Receipt($chatId:UUID,$turnId:UUID){boardActivity(chatId:$chatId,turnId:$turnId,aiOnly:true){entries{undoChatId undoChangeId canUndo fields{before after}}}}",
+            "variables":{"chatId":chat,"turnId":turn}
+        }).to_string());
+    assert_eq!(reply.status,200,"{}",reply.body);
+    let result:serde_json::Value=serde_json::from_str(&reply.body).unwrap();
+    let receipt=&result["data"]["boardActivity"]["entries"][0];
+    assert_eq!(receipt["undoChatId"],chat.to_string(),"{result}");
+    assert_eq!(receipt["undoChangeId"],id.to_string());
+    assert_eq!(receipt["canUndo"],true);
+    assert_eq!(receipt["fields"][0]["before"],"Ink");
+    assert_eq!(receipt["fields"][0]["after"],"From Pal");
+    c.undo_board_log(SELECTED,id).unwrap();
+    c.undo_board_log(SELECTED,id).unwrap();
+    assert_eq!(c.read_main_table_item(SELECTED,item.as_uuid()).unwrap().title,"Ink");
+    assert_eq!(c.board_log(SELECTED,&filters).unwrap().entries[0].undo_status,"undone");
+    assert_eq!(c.item_activity(SELECTED,item.as_uuid()).unwrap().len(),2);
+    pal_edit(&mut db,3);
+    db.execute("UPDATE pal_turns SET state='completed' WHERE id=$1",&[&turn]).unwrap();
+    c.rename_main_table_item(SELECTED,item.as_uuid(),&NameEdit{revision:4,title:"Keep mine".into()}).unwrap();
+    let page=c.board_log(SELECTED,&filters).unwrap();
+    assert_eq!(page.entries[0].undo_status,"conflict");
+    assert_eq!(c.undo_board_log(SELECTED,page.entries[0].undo_id.unwrap()),Err(EditError::Conflict));
+    assert_eq!(c.read_main_table_item(SELECTED,item.as_uuid()).unwrap().title,"Keep mine");
+}
+
+#[test]
 fn item_activity_only_commits_with_a_changed_rename() {
     use boardcraft_mobile_edit_client::{EditClient, EditError, NameEdit};
     use selection::{SELECTED, Selection};
@@ -1780,6 +1899,21 @@ fn item_activity_only_commits_with_a_changed_rename() {
             .unwrap()
             .is_empty()
     );
+    let mut filters = boardcraft_mobile_edit_client::BoardLogQuery::default();
+    let page = c.board_log(SELECTED,&filters).unwrap();
+    assert_eq!(page.entries.len(),1);
+    assert_eq!(page.entries[0].item_name,"Ink with wash");
+    assert_eq!(page.entries[0].before, "Ink");
+    assert_eq!(page.entries[0].undo_id,None);
+    assert_eq!(c.captured_item_activity(SELECTED,item,0,"wash").unwrap().total_count,1);
+    filters.search="WASH".into();
+    assert_eq!(c.board_log(SELECTED,&filters).unwrap().entries.len(),1);
+    assert!(c.export_board_log(SELECTED,&filters).unwrap().starts_with(b"PK"));
+    filters.actor="someone else".into();
+    assert!(c.board_log(SELECTED,&filters).unwrap().entries.is_empty());
+    for tab in ["updates","viewers"] {
+        c.board_log(SELECTED,&boardcraft_mobile_edit_client::BoardLogQuery{tab:tab.into(),..Default::default()}).unwrap();
+    }
     // Force a failure at the history insert after the title update has run.
     f.connect()
         .batch_execute("ALTER TABLE item_activity ADD CHECK (after_value <> 'rollback')")
@@ -1797,7 +1931,10 @@ fn item_activity_only_commits_with_a_changed_rename() {
     .unwrap();
     let fresh = EditClient::with_bearer(reopened.port, s.token.encoded()).unwrap();
     assert_eq!(fresh.item_activity(SELECTED, item).unwrap(), entries);
+    assert_eq!(fresh.board_log(SELECTED,&Default::default()).unwrap(),page);
     s.membership(&f, false);
+    assert_eq!(fresh.board_log(SELECTED,&Default::default()),Err(EditError::PermissionDenied));
+    assert_eq!(fresh.export_board_log(SELECTED,&Default::default()),Err(EditError::PermissionDenied));
     assert_eq!(
         fresh.item_activity(SELECTED, item),
         Err(EditError::PermissionDenied)
@@ -9117,6 +9254,49 @@ fn typed_text_and_automation_routes_save_list_toggle_archive_and_record_runs() {
         c.list_automation_rules(f.board, true, 0).unwrap()[0].id,
         saved.id
     );
+    assert_eq!(catalog.board_name, "Review");
+    let mut pending = input.clone();
+    pending.id = format!("custom-{}", uuid::Uuid::new_v4().simple());
+    pending.name = "Imported assignment".into();
+    pending.enabled = false;
+    let imported = c.save_automation_rule(f.board, &pending).unwrap();
+    let decision = boardcraft_mobile_edit_client::ResolveAutomationRule {
+        id: imported.id.clone(),
+        expected_revision: imported.revision,
+        product_column_id: column.to_string(),
+        assignee_id: owner.to_string(),
+        decision: "Confirm the product trigger".into(),
+    };
+    assert_eq!(
+        c.resolve_automation_rule(f.board, &decision),
+        Err(boardcraft_mobile_edit_client::EditError::InvalidDraft)
+    );
+    let mut db = f.connect();
+    let id = boardcraft_board::automation::parse_rule_id(&imported.id).unwrap();
+    db.execute(
+        "UPDATE automations SET disposition='review_required' WHERE id=$1",
+        &[&id],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE status_labels SET label='Required' WHERE column_id=$1 AND key='done'",
+        &[&column],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_columns(id,board_id,title,kind,position,legacy_field)
+         VALUES($1,$2,'Assigned','people',150,'assigned')",
+        &[&uuid::Uuid::new_v4(), &f.board],
+    )
+    .unwrap();
+    let resolved = c.resolve_automation_rule(f.board, &decision).unwrap();
+    assert!(!resolved.enabled);
+    assert_eq!(resolved.revision, 2);
+    assert!(resolved.decision.ends_with(&decision.decision));
+    assert_eq!(
+        c.resolve_automation_rule(f.board, &decision),
+        Err(boardcraft_mobile_edit_client::EditError::Conflict)
+    );
     s_member_cannot_manage(&f, &saved.id);
 }
 
@@ -9160,6 +9340,19 @@ fn s_member_cannot_manage(f: &fixture::Fixture, id: &str) {
     )
     .unwrap();
     let c = EditClient::with_bearer(host.port, token.encoded()).unwrap();
+    assert_eq!(
+        c.resolve_automation_rule(
+            f.board,
+            &boardcraft_mobile_edit_client::ResolveAutomationRule {
+                id: id.into(),
+                expected_revision: 1,
+                product_column_id: String::new(),
+                assignee_id: member.to_string(),
+                decision: "Not authorized".into(),
+            }
+        ),
+        Err(boardcraft_mobile_edit_client::EditError::PermissionDenied)
+    );
     assert!(c.list_automation_rules(f.board, true, 0).is_ok());
     assert_eq!(
         c.set_automation_rule_enabled(f.board, id, 1, true),

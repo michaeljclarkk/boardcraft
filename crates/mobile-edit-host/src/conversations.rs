@@ -340,7 +340,7 @@ pub(super) fn route(
     Ok((body, None))
 }
 
-fn present_posts(
+pub(super) fn present_posts(
     tx: &mut postgres::Transaction<'_>,
     posts: Vec<posts::Post>,
     account: &boardcraft_account::Account,

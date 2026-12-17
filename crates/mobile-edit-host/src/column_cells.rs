@@ -213,6 +213,8 @@ pub(super) fn route(
             | Action::SaveExtraction(..) => access::Operation::SelectedWrite,
         },
     )?;
+    let structure = matches!(change_kind,Some(boardcraft_mobile_edit_client::ChangeKind::BoardChanged))
+        .then(||crate::activity::Structure::capture(&mut tx,board.as_uuid())).transpose()?;
     let mut changed_cell = None;
     let body = match action {
         Action::Read => table(
@@ -495,6 +497,7 @@ pub(super) fn route(
             serde_json::to_vec(&outcome).map_err(|_| ApiError::Status(503))
         }
     }?;
+    if let Some(before)=structure {before.record(&mut tx,account.id)?;}
     tx.commit().map_err(|_| 503u16)?;
     if let Some(saved) = changed_cell {
         hub.publish_cell(db, board.as_uuid(), saved, body.len());

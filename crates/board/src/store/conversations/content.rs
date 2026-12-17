@@ -203,6 +203,10 @@ fn take_children(parent: &Handle) -> Vec<Handle> {
     children
 }
 
+pub(crate) fn excerpt(html: &str) -> String {
+    text(&document(html)).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(320).collect()
+}
+
 fn text(node: &Handle) -> String {
     let mut result = String::new();
     for node in walk(node) {

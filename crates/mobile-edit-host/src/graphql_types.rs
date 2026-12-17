@@ -2136,6 +2136,13 @@ pub(crate) struct GqlInboxNotification {
     pub kind: String,
     pub title: String,
     pub message: String,
+    #[serde(default)]
+    pub sender_name: String,
+    #[serde(default)]
+    pub push_eligible: bool,
+    pub dont_miss_root: Option<Uuid>,
+    #[serde(default)]
+    pub excerpt: Option<String>,
     pub board_name: String,
     pub item_name: String,
     pub automation_name: Option<String>,
@@ -2149,6 +2156,8 @@ pub(crate) struct GqlInboxNotification {
 #[graphql(name = "NotificationInbox")]
 pub(crate) struct GqlNotificationInbox {
     pub unread: i32,
+    #[serde(default)]
+    pub has_more: bool,
     pub notifications: Vec<GqlInboxNotification>,
 }
 

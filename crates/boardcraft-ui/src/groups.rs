@@ -75,6 +75,8 @@ pub struct OpenActivity {
     pub title: String,
 }
 impl EventEmitter<OpenActivity> for Table {}
+pub(crate) struct AutomationVisibilityChanged;
+impl EventEmitter<AutomationVisibilityChanged> for Table {}
 /// A board destination requested by a linked-item preview, not an item-details route.
 pub struct OpenBoard(pub Uuid);
 impl EventEmitter<OpenBoard> for Table {}
@@ -235,7 +237,7 @@ pub struct Table {
     board_name: String,
     view_name: Option<String>,
     map_view: Option<Entity<map::ViewScreen>>,
-    automation_panel: Option<Entity<AutomationPanel>>,
+    pub(crate) automation_panel: Option<Entity<AutomationPanel>>,
     _automation_subscription: Option<Subscription>,
     automation_events: Vec<Subscription>,
     automation_focus: FocusHandle,
@@ -562,7 +564,7 @@ impl Table {
     }
 
     pub(crate) fn focus_item(&mut self, item: Uuid, w: &mut Window, cx: &mut Context<Self>) {
-        self.automation_panel = None;
+        if self.automation_panel.take().is_some() { cx.emit(AutomationVisibilityChanged); }
         self._automation_subscription = None;
         self.automation_events.clear();
         if !self.rows.contains_key(&item) {
@@ -632,7 +634,7 @@ impl Table {
             // columns. This is the SignalR equivalent — no board data is in
             // the event.
             ChangeKind::BoardChanged | ChangeKind::ItemCreated => self.external_board_change(w, cx),
-            ChangeKind::ProfileTitleChanged | ChangeKind::MyWorkPreferences => {}
+            ChangeKind::ProfileTitleChanged | ChangeKind::MyWorkPreferences | ChangeKind::NotificationsChanged | ChangeKind::NotificationDelivered(_) => {}
         }
     }
 
@@ -3387,8 +3389,15 @@ fn status(text: impl Into<SharedString>) -> impl IntoElement {
 }
 
 impl Table {
-    fn open_automation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_automation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.open_automation_for(None, w, cx);
+    }
+
+    pub(crate) fn open_automation_history(&mut self, w:&mut Window, cx:&mut Context<Self>) {
+        self.open_automation(w,cx);
+        if let Some(panel)=&self.automation_panel {
+            panel.update(cx,|panel,cx| panel.open_history(None,w,cx));
+        }
     }
 
     pub(super) fn open_automation_for_button(
@@ -3410,7 +3419,7 @@ impl Table {
             return;
         }
         let panel = cx.new(|cx| {
-            AutomationPanel::new(
+            let mut panel=AutomationPanel::new(
                 Rc::new(self.binding.clone()),
                 self.board,
                 self.board_name.clone(),
@@ -3418,7 +3427,11 @@ impl Table {
                 self.presentation,
                 w,
                 cx,
-            )
+            );
+            if let Some(columns)=&self.columns.accepted {
+                panel.recover_drafts(self.binding.clone(),columns.actor_id,w,cx);
+            }
+            panel
         });
         let close = cx.subscribe_in(&panel, w, |table, _, _: &AutomationClosed, w, cx| {
             if let Some(editor) = &table.columns.editor {
@@ -3427,6 +3440,7 @@ impl Table {
                 });
             }
             table.automation_panel = None;
+            cx.emit(AutomationVisibilityChanged);
             table._automation_subscription = None;
             table.automation_events.clear();
             table.automation_focus.focus(w, cx);
@@ -3438,7 +3452,9 @@ impl Table {
             w,
             |table, _, item: &AutomationItemOpened, w, cx| {
                 if let Ok(item) = Uuid::parse_str(&item.0) {
+                    let title = table.item_title(item,cx).unwrap_or_default();
                     table.focus_item(item, w, cx);
+                    cx.emit(OpenLinkedItem { board: table.board, item, title });
                 }
             },
         ));
@@ -3467,6 +3483,7 @@ impl Table {
                 |table, _, error: &AutomationButtonLookupFailed, _w, cx| {
                     let message = error.0.clone();
                     table.automation_panel = None;
+            cx.emit(AutomationVisibilityChanged);
                     table._automation_subscription = None;
                     if let Some(editor) = &table.columns.editor {
                         editor.update(cx, |editor, cx| {
@@ -3479,6 +3496,7 @@ impl Table {
             ));
         }
         self.automation_panel = Some(panel.clone());
+        cx.emit(AutomationVisibilityChanged);
         self._automation_subscription = Some(close);
         panel.update(cx, |panel, cx| {
             if let Some(column) = button_column {
@@ -3875,7 +3893,6 @@ impl Render for Table {
             )
             .children(show_dock.then(|| self.find_dock(w, cx)))
             .children(self.table_settings_overlay(cx))
-            .children(self.automation_panel.clone())
             .into_any_element()
     }
 }

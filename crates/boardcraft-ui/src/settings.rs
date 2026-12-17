@@ -274,6 +274,7 @@ pub(crate) enum SettingsEvent {
     OpenLanguage,
     OpenPal,
     OpenNotifications,
+    AllowDeviceNotifications,
     OpenPassword,
     OpenStatusDefaults,
     RetryProfile,
@@ -994,7 +995,7 @@ impl SettingsContent {
             ).child(div().text_xs().text_color(theme.muted_foreground).child(if permission=="unavailable"{
                 "This browser needs notification support and a secure context (HTTPS or localhost)."
             }else{
-                "Permission only. Browser alert delivery and closed-app push are not configured. Connected native alerts use the switch below."
+                "Allow notifications in your browser and turn on Desktop notifications below. Keep Boardcraft open in a background tab to receive alerts."
             })));
         }
         if !settings.notifications_message.is_empty() || settings.notifications_loading {
@@ -1030,7 +1031,11 @@ impl SettingsContent {
             .child(desktop_notification_row(
                 theme,
                 "Desktop notifications",
-                Some("Connected native alerts; closed-app push is not configured."),
+                Some(if cfg!(target_arch = "wasm32") {
+                    "Show alerts while this tab is in the background."
+                } else {
+                    "Connected native alerts; closed-app push is not configured."
+                }),
                 Switch::new("desktop-notification-push-enabled")
                     .checked(draft.push_enabled)
                     .disabled(disabled)
@@ -1635,6 +1640,11 @@ impl SettingsContent {
         div()
             .flex()
             .flex_col()
+            .when(cfg!(target_os = "android"), |content| content.child(
+                self.settings_button("allow-android-notifications",SettingsEvent::AllowDeviceNotifications)
+                    .label("Allow Android notifications")
+                    .disabled(disabled)
+            ))
             .child(toggle_row(
                 p,
                 "mobile-notification-email-enabled",

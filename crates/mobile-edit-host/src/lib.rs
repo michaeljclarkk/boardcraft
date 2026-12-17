@@ -290,11 +290,12 @@ impl Host {
             return Err("expected explicit rustday_test database");
         }
         Self::migrate(config)?;
+        let mut hub = realtime::Hub::new();
         let jobs = if run_jobs {
             let client = config
                 .connect(NoTls)
                 .map_err(|_| "job worker database connection failed")?;
-            Some(job_workers::start(client)?)
+            Some(job_workers::start(client,hub.clone())?)
         } else {
             None
         };
@@ -318,7 +319,7 @@ impl Host {
         }
         let server = Arc::new(Server::http(bind).map_err(|_| "configured listener bind failed")?);
         let port = server.server_addr().to_ip().expect("TCP listener").port();
-        let mut hub = realtime::Hub::new();
+
         let mail = if run_jobs {
             conversations::mail::Listener::start(config, &mut hub)?
         } else {
@@ -769,6 +770,9 @@ fn operation(
         _ if navigation && path.starts_with("/navigation/captured-activity/") => {
             activity::read_captured_as(db, req, &path, actor()).map_err(ApiError::from)
         }
+        _ if navigation && path.starts_with("/navigation/board-log/") => {
+            activity::board_log(db, req, &path, actor()).map_err(ApiError::from)
+        }
         _ if navigation && path.starts_with("/navigation/activity/") => {
             activity::read_as(db, req, &path, actor()).map_err(ApiError::from)
         }
@@ -814,7 +818,7 @@ fn operation(
                 .next()
                 .is_some_and(|path| path.starts_with("/navigation/notifications")) =>
         {
-            notifications::route(db, req, &path, actor()).map_err(ApiError::from)
+            notifications::route(db, req, &path, actor(),hub).map_err(ApiError::from)
         }
         _ if navigation
             && (path == "/navigation/search" || path.starts_with("/navigation/search/")) =>
@@ -1234,6 +1238,8 @@ fn handle(
     let can_edit = access::authorize(&mut tx, &account, board, operation)?;
     let owner = account.role == boardcraft_account::Role::Owner;
     let mut revision = None;
+    let structure = matches!(action,Action::GroupOrder(..)|Action::EditGroup(..)|Action::CreateGroup(..)|Action::Group(..))
+        .then(||activity::Structure::capture(&mut tx,requested)).transpose()?;
     let fold = matches!(action, Action::Fold(_));
     // Publish only the changed rename acknowledged by the transaction.
     let mut renamed = None;
@@ -1572,6 +1578,7 @@ fn handle(
             serde_json::to_vec(&wire(saved)).expect("serializable item")
         }
     };
+    if let Some(before)=structure { before.record(&mut tx,account.id)?; }
     tx.commit().map_err(|error| {
         if fold {
             log::error!(

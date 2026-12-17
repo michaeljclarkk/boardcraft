@@ -145,7 +145,7 @@ impl Assets {
 /// Shared destinations are served the app shell so a reload or cold link can
 /// reach the wasm client.
 fn is_app_route(path: &str) -> bool {
-    if path == MY_WORK_WEB_PATH || path == "/web/chats" {
+    if path == MY_WORK_WEB_PATH || matches!(path, "/web/chats" | "/web/notifications" | "/web/dont-miss") {
         return true;
     }
     let valid = |segment: &str| {
@@ -161,6 +161,7 @@ fn is_app_route(path: &str) -> bool {
             .is_some_and(|s| valid(s.strip_suffix("/home").unwrap_or(s)))
         || path == "/web/admin/directory/users"
         || path == "/web/teams"
+        || path.strip_prefix("/web/notifications/").is_some_and(valid)
         || path.strip_prefix("/web/teams/").is_some_and(valid)
     {
         return true;
@@ -218,6 +219,8 @@ mod tests {
         let item = Uuid::from_u128(401);
         assert!(is_app_route(&format!("/web/boards/{board}")));
         assert!(is_app_route(&format!("/web/boards/{board}/views/{view}")));
+        assert!(is_app_route(&format!("/web/notifications/{item}")));
+        assert!(!is_app_route("/web/notifications/invalid"));
         assert!(is_app_route(&format!("/web/boards/{board}/pulses/{item}")));
         assert!(is_app_route(&format!(
             "/web/boards/{board}/views/{view}/pulses/{item}"

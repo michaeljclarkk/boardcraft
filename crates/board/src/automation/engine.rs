@@ -17,6 +17,8 @@ pub struct Event {
     pub recipients: Vec<String>,
     pub actor: Uuid,
     source: Option<String>,
+    post_id: Option<Uuid>,
+    reaction: Option<String>,
 }
 
 impl Event {
@@ -26,6 +28,8 @@ impl Event {
         actor: Uuid,
         recipients: Vec<String>,
         source: String,
+        post_id: Uuid,
+        reaction: Option<String>,
     ) -> Self {
         Self {
             kind,
@@ -35,6 +39,8 @@ impl Event {
             recipients,
             actor,
             source: Some(source),
+            post_id: Some(post_id),
+            reaction,
         }
     }
     pub fn item_created(actor: Uuid) -> Self {
@@ -46,6 +52,8 @@ impl Event {
             recipients: Vec::new(),
             actor,
             source: None,
+            post_id: None,
+            reaction: None,
         }
     }
 
@@ -58,6 +66,8 @@ impl Event {
             recipients: Vec::new(),
             actor,
             source: None,
+            post_id: None,
+            reaction: None,
         }
     }
 
@@ -86,6 +96,8 @@ impl Event {
             recipients: Vec::new(),
             actor,
             source: None,
+            post_id: None,
+            reaction: None,
         }
     }
 
@@ -105,6 +117,8 @@ impl Event {
             recipients: Vec::new(),
             actor,
             source,
+            post_id: None,
+            reaction: None,
         }
     }
 
@@ -460,6 +474,9 @@ pub fn apply(
     item: ItemId,
     event: Event,
 ) -> Result<usize, Error> {
+    if event.kind == TriggerKind::ItemCreated {
+        crate::history::record_item_event(db,board,item,event.actor,"Created item",None)?;
+    }
     let rules = load_rules(db, board)?;
     apply_rules(db, board, item, event, Vec::new(), rules)
 }
@@ -509,6 +526,7 @@ fn apply_rules(
             state.texts.remove(column);
         }
     }
+    let original_group = state.group.clone();
     let original_statuses = state.statuses.clone();
     let original_people = state.people.clone();
     let original_dates = state.dates.clone();
@@ -541,6 +559,8 @@ fn apply_rules(
                     recipients: added,
                     actor: event.actor,
                     source: event.source.clone(),
+                    post_id: None,
+                    reaction: None,
                 });
             }
         }
@@ -583,6 +603,9 @@ fn apply_rules(
                     "columnId": event.column_id,
                     "before": event.before,
                     "after": event.after,
+                    "postId": event.post_id,
+                    "reactionType": event.reaction,
+                    "recipients": event.recipients,
                 },
                 "rule": {
                     "trigger": rule.trigger,
@@ -686,7 +709,12 @@ fn apply_rules(
         .people
         .iter()
         .find(|person| person.id == actor.to_string())
-        .map_or("", |person| person.name.as_str());
+        .map_or("Unknown user", |person| person.name.as_str());
+    if original_group != state.group {
+        db.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value)
+            VALUES($1,$2,$3,$4,$5,'GroupId',$6,$7)",
+            &[&board.as_uuid(),&item.as_uuid(),&state.revision,&actor,&actor_name,&original_group,&state.group])?;
+    }
     for (column, people) in &state.people {
         if original_people.get(column) == Some(people) {
             continue;
@@ -988,13 +1016,14 @@ fn execute(
                         automation_id: Some(automation_id),
                         recipient_id: recipient,
                         actor_id: Some(event.actor),
-                        kind: if event.kind == TriggerKind::PersonMentioned {
-                            "mention"
-                        } else {
-                            "automation"
+                        kind: match event.kind {
+                            TriggerKind::PersonMentioned => "mention",
+                            TriggerKind::PersonAssigned => "assignment",
+                            TriggerKind::ItemCreated => "creation",
+                            _ => "automation",
                         },
-                        title: expand(title, state, event, catalog),
-                        message: expand(message, state, event, catalog),
+                        title: expand(title, state, event, catalog, board),
+                        message: expand(message, state, event, catalog, board),
                         idempotency_key: format!("notify:{idempotency}:{index}:{recipient}"),
                     },
                 )?;
@@ -1105,7 +1134,24 @@ fn date_error(error: crate::store::ColumnError) -> Error {
     }
 }
 
-fn expand(message: &str, state: &ItemState, event: &Event, catalog: &Catalog) -> String {
+fn expand(
+    message: &str,
+    state: &ItemState,
+    event: &Event,
+    catalog: &Catalog,
+    board: BoardId,
+) -> String {
+    let post = event.post_id.map(|id| id.to_string()).unwrap_or_default();
+    let path = event
+        .post_id
+        .map(|id| {
+            format!(
+                "/boards/{}/pulses/{}/updates/{id}",
+                board.as_uuid(),
+                state.id
+            )
+        })
+        .unwrap_or_default();
     let actor = catalog
         .people
         .iter()
@@ -1116,11 +1162,14 @@ fn expand(message: &str, state: &ItemState, event: &Event, catalog: &Catalog) ->
         .replace("{item.name}", &state.title)
         .replace("{board.name}", &catalog.board_name)
         .replace("{item.id}", &state.id)
-        .replace("{post.id}", "")
-        .replace("{post.url}", "")
+        .replace("{post.id}", &post)
+        .replace("{post.url}", &path)
         .replace("{actor.id}", &event.actor.to_string())
         .replace("{actor.name}", actor)
-        .replace("{reaction.type}", "")
+        .replace(
+            "{reaction.type}",
+            event.reaction.as_deref().unwrap_or_default(),
+        )
 }
 
 fn enqueue_changes(
@@ -1152,6 +1201,8 @@ fn enqueue_changes(
                 recipients: Vec::new(),
                 actor: source.actor,
                 source: source_key.clone(),
+                post_id: None,
+                reaction: None,
             });
         }
     }

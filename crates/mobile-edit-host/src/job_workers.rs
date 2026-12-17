@@ -18,11 +18,11 @@ const PUBLISH_SCHEDULED_UPDATES: &str = "publish-scheduled-updates";
 const RUN_PAL_TURNS: &str = "run-pal-turns";
 const PAL_TURN: &str = "pal-turn";
 
-pub(super) fn start(client: Client) -> Result<Runner, &'static str> {
+pub(super) fn start(client: Client, hub: crate::realtime::Hub) -> Result<Runner, &'static str> {
     let worker = Worker::new(client)
         .register(PURGE_FILE, purge_file)
         .register(PURGE_DELETED_FILES, purge_file)
-        .register(DELIVER_LOCAL_NOTIFICATIONS, deliver_local_notifications)
+        .register(DELIVER_LOCAL_NOTIFICATIONS, move |ctx| deliver_local_notifications(ctx,&hub))
         .register(RUN_BOARD_IMPORTS, run_board_imports)
         .register(CAPTURE_MONDAY_BOARDS, capture_monday_boards)
         .register(
@@ -137,8 +137,8 @@ fn run_board_imports(context: &mut Context<'_>) -> Result<(), JobError> {
     Ok(())
 }
 
-fn deliver_local_notifications(context: &mut Context<'_>) -> Result<(), JobError> {
-    crate::notification_delivery::deliver_due(context.db).map_err(|error| {
+fn deliver_local_notifications(context: &mut Context<'_>,hub:&crate::realtime::Hub) -> Result<(), JobError> {
+    crate::notification_delivery::deliver_connected(context.db,hub).map_err(|error| {
         log::error!(
             "notification delivery sweep failed sqlstate={:?}",
             error.code()

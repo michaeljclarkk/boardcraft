@@ -329,7 +329,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let initials = home::initials(self.account_name());
-        let unread = self.home.as_ref().map_or(0, |home| home.unread);
+        let unread = self.inbox.as_ref().map_or_else(|| self.home.as_ref().map_or(0, |home| home.unread), |inbox| inbox.unread);
         let weak = cx.weak_entity();
         let content = weak.clone();
         let popup = Popover::new("desktop-account-menu")
@@ -575,7 +575,12 @@ impl Workspace {
                                 ),
                             )
                             .child(
-                                row("desktop-catch-up", "Catch up", IconName::Inbox).disabled(true),
+                                row("desktop-dont-miss", "Don't Miss", IconName::Inbox).on_click(
+                                    cx.listener(|view, _, w, cx| {
+                                        view.desktop.account_open = false;
+                                        view.open_dont_miss(w, cx);
+                                    }),
+                                ),
                             )
                             .child(notifications)
                             .child(theme)

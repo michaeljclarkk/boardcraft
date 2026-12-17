@@ -214,7 +214,7 @@ impl Snapshot {
             .find(|b| b["id"] == json!(SELECTED))
             .unwrap();
         board["revision"] = json!(board["revision"].as_i64().unwrap() + 1);
-        expected.groups.push(json!({"id":id,"board_id":SELECTED,"name":name,"position":position,"active":true,"deleted":false,"revision":1,"colour":colour}));
+        expected.groups.push(json!({"id":id,"board_id":SELECTED,"name":name,"position":position,"active":true,"deleted":false,"revision":1,"colour":colour,"monday_source_key":null}));
         expected.groups.sort_by(|a, b| {
             (a["board_id"].as_str(), a["id"].as_str())
                 .cmp(&(b["board_id"].as_str(), b["id"].as_str()))

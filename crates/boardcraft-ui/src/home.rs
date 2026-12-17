@@ -1,4 +1,4 @@
-//! The reference mobile app's Home (Rise and shine): greeting, Catch Up, favorites,
+//! The reference mobile app's Home (Rise and shine): greeting, Don't Miss, favorites,
 //! recently visited and workspaces. Presented only by the mobile shell.
 use boardcraft_mobile_edit_client::{EditError, HomeData, HomeDestination, ThemePalette};
 use gpui_kit::{
@@ -107,6 +107,7 @@ impl Palette {
 /// Home's decisions the shell can raise without a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HomeAction {
+    DontMiss,
     OpenBoard(Uuid),
     OpenWorkspace(Uuid),
     BrowseWorkspaces,
@@ -273,7 +274,7 @@ impl RenderOnce for HomeContent {
                 &self.action,
             ));
         }
-        column = column.child(catch_up(p, &unread));
+        column = column.child(dont_miss(p, &unread, &self.action));
         column = column.child(section_card(
             p,
             "mobile-home-favorites",
@@ -487,37 +488,42 @@ fn feedback(
     row.child(retry)
 }
 
-fn catch_up(p: Palette, unread: &str) -> impl IntoElement {
-    div()
-        .id("mobile-home-catch-up")
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .rounded(px(24.))
-        .bg(p.surface)
-        .px(px(20.))
-        .py(px(16.))
-        .child(
-            div()
-                .text_size(px(23.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(p.foreground)
-                .child("Catch Up"),
-        )
-        .child(
-            div()
-                .flex()
-                .rounded(px(8.))
-                .bg(p.selected)
-                .px(px(7.))
-                .py(px(4.))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .text_color(p.link)
-                        .child(unread.to_owned()),
-                ),
-        )
+fn dont_miss(p: Palette, unread: &str, action: &Option<HomeActionFn>) -> impl IntoElement + use<> {
+    home_button(
+        "mobile-home-dont-miss".into(),
+        format!("Don't Miss, {unread}"),
+        HomeAction::DontMiss,
+        action,
+    )
+    .justify_start()
+    .h_auto()
+    .w_full()
+    .gap(px(10.))
+    .rounded(px(24.))
+    .bg(p.surface)
+    .px(px(20.))
+    .py(px(16.))
+    .child(
+        div()
+            .text_size(px(23.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(p.foreground)
+            .child("Don't Miss"),
+    )
+    .child(
+        div()
+            .flex()
+            .rounded(px(8.))
+            .bg(p.selected)
+            .px(px(7.))
+            .py(px(4.))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .text_color(p.link)
+                    .child(unread.to_owned()),
+            ),
+    )
 }
 
 fn section_card(

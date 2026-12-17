@@ -279,6 +279,7 @@ pub(super) fn personal(c: &GraphqlContext, edit: Option<Edit>) -> FieldResult<Tu
         .actor
         .resolve(&mut tx)
         .map_err(|s| status_error(s.into()))?;
+    let notify = matches!(&edit, Some(Edit::Preferences(_) | Edit::Channels(_)));
     let id = actor.id;
     tx.execute(
         "INSERT INTO personal_profiles(account_id) VALUES($1) ON CONFLICT DO NOTHING",
@@ -468,5 +469,6 @@ pub(super) fn personal(c: &GraphqlContext, edit: Option<Edit>) -> FieldResult<Tu
     }
     let u = load(&mut tx, id)?;
     tx.commit().map_err(|_| internal())?;
+    if notify { c.hub.publish_profile_title(id); }
     Ok(u)
 }

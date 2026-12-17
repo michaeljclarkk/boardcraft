@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
 struct Responses {
+    resolutions: RefCell<Vec<ResolveAutomationRule>>,
     enabled: RefCell<Vec<bool>>,
     saves: RefCell<Vec<SaveAutomationRule>>,
 }
@@ -35,6 +36,10 @@ fn button_rule(id: &str, column: Uuid) -> AutomationRule {
 }
 
 impl AutomationTransport for Responses {
+    fn resolve(&self, _: Uuid, input: ResolveAutomationRule) -> AutomationFuture<AutomationRule> {
+        self.resolutions.borrow_mut().push(input);
+        Box::pin(async { Err(EditError::Conflict) })
+    }
     fn catalog(&self, _: Uuid) -> AutomationFuture<AutomationCatalog> {
         Box::pin(async {
             Ok(AutomationCatalog {
@@ -51,7 +56,11 @@ impl AutomationTransport for Responses {
         })
     }
     fn rules(&self, _: Uuid, archived: bool, _: i64) -> AutomationFuture<Vec<AutomationRule>> {
-        Box::pin(async move { Ok(if archived { vec![] } else { vec![rule()] }) })
+        let mut saved = rule();
+        if !self.saves.borrow().is_empty() {
+            saved.revision = 2;
+        }
+        Box::pin(async move { Ok(if archived { vec![] } else { vec![saved] }) })
     }
     fn history(&self, _: Uuid, _: Option<String>, _: i64) -> AutomationFuture<AutomationHistory> {
         Box::pin(async {
@@ -249,6 +258,101 @@ fn visit_with_button_transport(
     })
 }
 
+#[test]
+fn history_reads_saved_rule_descriptions_and_legacy_snapshots() {
+    assert_eq!(
+        snapshot_text(
+            r#"{"rule":{"trigger":"When created"},"trigger":{"kind":"item_created"}}"#,
+            "Trigger",
+            "fallback"
+        ),
+        ["When created"]
+    );
+    for snapshot in [
+        r#"{"actions":["Notify","Assign"]}"#,
+        r#"{"Actions":["Notify","Assign"]}"#,
+    ] {
+        assert_eq!(
+            snapshot_text(snapshot, "Actions", "fallback"),
+            ["Notify", "Assign"]
+        );
+    }
+    assert_eq!(
+        snapshot_text("invalid", "Trigger", "fallback"),
+        ["fallback"]
+    );
+}
+
+#[gpui_kit::test]
+fn review_decision_retains_text_after_revision_conflict(cx: &mut TestAppContext) {
+    let (window, panel, responses) = visit(cx, AutomationLayout::Desktop);
+    cx.update_window(window, |_, w, cx| {
+        panel.update(cx, |panel, cx| {
+            let mut pending = rule();
+            pending.disposition = RuleDisposition::ReviewRequired;
+            pending.enabled = false;
+            pending.product_column_id = Some("product".into());
+            pending.assignee_ids = vec!["person".into()];
+            let catalog = panel.catalog.as_mut().unwrap();
+            catalog.columns.push(
+                serde_json::from_value(serde_json::json!({
+                    "kind":"status", "id":"product", "name":"Product",
+                    "choices":[{"value":"required","name":"Required"}]
+                }))
+                .unwrap(),
+            );
+            catalog.people.push(
+                serde_json::from_value(serde_json::json!({
+                    "id":"person","name":"Pal","can_assign":true,"can_mention":true,"team":false
+                }))
+                .unwrap(),
+            );
+            panel.prepare_resolution(&pending, w, cx);
+            panel.accept_rule(pending);
+            panel.resolutions["rule"].decision.update(cx, |input, cx| {
+                input.set_value("  Follow the product status  ", w, cx);
+            });
+            cx.notify();
+        });
+        w.render_frame(cx);
+        w.click("resolution-save-rule", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let sent = responses.resolutions.borrow();
+    assert_eq!(sent[0].decision, "Follow the product status");
+    assert_eq!(sent[0].expected_revision, 1);
+    cx.update(|cx| {
+        let draft = &panel.read(cx).resolutions["rule"];
+        assert!(draft.error.contains("retained"));
+        assert_eq!(draft.decision.read(cx).value().trim(), sent[0].decision);
+    });
+}
+
+#[gpui_kit::test]
+fn filtered_empty_history_returns_to_all_rules(cx: &mut TestAppContext) {
+    let (window, panel, _) = visit(cx, AutomationLayout::Desktop);
+    cx.update_window(window, |_, w, cx| {
+        w.click("automation-evidence-rule", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("automation-evidence-rule").label(),
+            Some("Hide evidence")
+        );
+        w.click("automation-history-rule", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("history-rule-filter").label(), Some("Welcome"));
+        w.click("automation-show-all-rules", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert!(panel.read(cx).history_rule.is_none()));
+}
+
 #[gpui_kit::test]
 fn shared_manage_search_toggle_and_history_use_the_screen(cx: &mut TestAppContext) {
     let (window, panel, responses) = visit(cx, AutomationLayout::Desktop);
@@ -280,6 +384,52 @@ fn shared_manage_search_toggle_and_history_use_the_screen(cx: &mut TestAppContex
     .unwrap();
     assert_eq!(*responses.enabled.borrow(), vec![false]);
     cx.update(|cx| assert_eq!(panel.read(cx).tab, Tab::History));
+}
+
+#[gpui_kit::test]
+fn searchable_trigger_picker_reopens_unfiltered_and_accepts_keyboard_choice(
+    cx: &mut TestAppContext,
+) {
+    let (window, panel, _) = visit(cx, AutomationLayout::Desktop);
+    cx.update_window(window, |_, w, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.catalog.as_mut().unwrap().triggers.extend([
+                AutomationTriggerKind::ReplyPosted,
+                AutomationTriggerKind::UpdatePosted,
+            ]);
+            cx.notify();
+        });
+        w.click("automation-edit-rule", cx);
+        w.click("automation-trigger-kind", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.input("POSTED", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("automation-option-item_created").is_none());
+        assert!(w.find("automation-option-reply_posted").visible());
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("automation-picker-search").is_none());
+        w.click("automation-trigger-kind", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("automation-option-item_created").visible());
+        w.press("down", cx);
+        w.press("enter", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            panel.read(cx).active_draft().unwrap().trigger.kind,
+            AutomationTriggerKind::ReplyPosted
+        );
+        assert!(w.try_find("automation-picker-search").is_none());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -394,8 +544,24 @@ fn mobile_shared_wizard_retains_composer_and_conflict_draft(cx: &mut TestAppCont
         assert!(w.try_find("automation-editor").is_some());
         assert!(panel.read(cx).wizard_error.contains("changed"));
         assert!(!panel.read(cx).wizard_saving);
+        w.click("review-latest-automation", cx);
     })
     .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(panel.read(cx).active_draft().unwrap().expected_revision, 1);
+        w.click("keep-automation-draft", cx);
+        assert!(panel.read(cx).wizard_error.is_empty());
+        w.click("save-automation", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(responses.saves.borrow()[1].expected_revision, 2);
+    assert_eq!(
+        responses.saves.borrow()[1].definition,
+        responses.saves.borrow()[0].definition
+    );
     assert_eq!(
         responses.saves.borrow()[0].definition.actions[0]
             .title
@@ -412,7 +578,8 @@ fn adding_to_an_existing_rule_keeps_distinct_controls_and_removes_only_the_new_a
     cx.update_window(window, |_, window, cx| {
         window.click("automation-edit-rule", cx);
         window.click("add-automation-action", cx);
-        window.within("popup-menu").click(0usize, cx);
+        window.render_frame(cx);
+        window.click("automation-option-notify", cx);
         let draft = panel.read(cx).active_draft().unwrap();
         assert_eq!(draft.actions.len(), 2);
         assert_eq!(draft.actions[0].slot, 1);
@@ -543,4 +710,34 @@ fn button_lookup_keeps_unrelated_new_draft(cx: &mut TestAppContext) {
             AutomationTriggerKind::ButtonClicked
         );
     });
+}
+
+#[test]
+fn clearing_status_is_distinct_from_any_transition() {
+    assert_eq!(trigger_choice(ANY_TRIGGER_VALUE), None);
+    assert_eq!(trigger_choice(""), Some(String::new()));
+    let choices = vec![
+        (ANY_TRIGGER_VALUE.into(), "Anything".into()),
+        (String::new(), "Empty".into()),
+    ];
+    assert_eq!(choice_name(&choices, Some("")), "Empty");
+    assert_eq!(choice_name(&choices, None), "Anything");
+}
+
+#[gpui_kit::test]
+fn mobile_date_offset_is_readable_in_a_wrapped_sentence(cx: &mut TestAppContext) {
+    let (window, panel, _) = visit(cx, AutomationLayout::Mobile);
+    cx.simulate_window_resize(window, gpui_kit::size(px(390.), px(844.)));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("automation-edit-rule", cx);
+        panel.update(cx, |panel, cx| {
+            panel.pick(Pick::ActionKind(1), "set_date", w, cx);
+        });
+        w.render_frame(cx);
+        let offset = w.find("action-days-1");
+        assert_eq!(offset.value(), Some("0"));
+        assert!(offset.bounds().size.width >= px(80.));
+    })
+    .unwrap();
 }

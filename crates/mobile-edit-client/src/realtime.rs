@@ -19,6 +19,8 @@ pub enum ChangeKind {
     BoardChanged,
     ProfileTitleChanged,
     MyWorkPreferences,
+    NotificationsChanged,
+    NotificationDelivered(Uuid),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

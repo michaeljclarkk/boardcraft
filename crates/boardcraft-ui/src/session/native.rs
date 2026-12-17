@@ -9,7 +9,7 @@ use crate::{
     workspace::{WorkspaceFuture, WorkspaceTransport},
 };
 use boardcraft_mobile_edit_client::{
-    ActivityEntry, ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule,
+    ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule,
     BoardIntegration, BoardRecord, BoardSummary, ButtonOutcome, CellEdit, ChangeBoardState,
     ChartReport, ColumnTable, CopyBoardStructure, CreateBoard, CreateColumn, CreateKanbanItem,
     CreateMyWorkItem, CreatedMyWorkItem, DirectoryUser, EditClient, EditError, FileEntry, FilePage,
@@ -544,6 +544,9 @@ pub struct NativeSessionTransport {
     executor: BackgroundExecutor,
     automation: NativeAutomationTransport,
     drafts: Option<PathBuf>,
+    notification_permission: Option<fn()>,
+    connected_alert: Option<std::rc::Rc<dyn Fn(&boardcraft_mobile_edit_client::InboxNotification)>>,
+    file_saver: fn(&mut gpui_kit::App, FileDownload) -> FileSaveFuture,
 }
 
 impl NativeSessionTransport {
@@ -553,7 +556,25 @@ impl NativeSessionTransport {
             client,
             executor,
             drafts: None,
+            notification_permission: None,
+            connected_alert: None,
+            file_saver: native_file_saver,
         }
+    }
+
+    pub fn with_file_saver(mut self, save: fn(&mut gpui_kit::App, FileDownload) -> FileSaveFuture) -> Self {
+        self.file_saver = save;
+        self
+    }
+
+    pub fn with_notification_permission(mut self, request: fn()) -> Self {
+        self.notification_permission = Some(request);
+        self
+    }
+
+    pub fn with_connected_alert(mut self, alert: impl Fn(&boardcraft_mobile_edit_client::InboxNotification) + 'static) -> Self {
+        self.connected_alert = Some(std::rc::Rc::new(alert));
+        self
     }
 
     /// Supply an app-private directory already scoped to this connection's origin.
@@ -591,6 +612,7 @@ impl NativeSessionTransport {
         } else if let Some(suffix) = key
             .strip_prefix("cell:")
             .or_else(|| key.strip_prefix("extraction:"))
+            .or_else(|| key.strip_prefix("dont-miss:"))
         {
             (suffix, 4)
         } else if let Some(suffix) = key.strip_prefix("column-files:") {
@@ -598,6 +620,7 @@ impl NativeSessionTransport {
         } else if let Some(suffix) = key
             .strip_prefix("item-import:")
             .or_else(|| key.strip_prefix("item-entry:"))
+            .or_else(|| key.strip_prefix("automation:"))
             .or_else(|| key.strip_prefix("workspace-chat:"))
             .or_else(|| key.strip_prefix("bulk-status:"))
         {
@@ -676,6 +699,9 @@ impl AutomationTransport for NativeSessionTransport {
         input: SaveAutomationRule,
     ) -> crate::automation::AutomationFuture<AutomationRule> {
         self.automation.save(board, input)
+    }
+    fn resolve(&self, board: Uuid, input: boardcraft_mobile_edit_client::ResolveAutomationRule) -> crate::automation::AutomationFuture<AutomationRule> {
+        self.automation.resolve(board, input)
     }
     fn set_enabled(
         &self,
@@ -1609,6 +1635,15 @@ impl WorkspaceTransport for NativeSessionTransport {
     fn notifications(&self) -> WorkspaceFuture<NotificationInbox> {
         self.request(|client| client.list_notifications(false))
     }
+    fn notifications_before(&self, before: Option<Uuid>) -> WorkspaceFuture<NotificationInbox> {
+        self.request(move |client| client.list_notifications_before(false, before))
+    }
+    fn request_device_notification_permission(&self) {
+        if let Some(request)=self.notification_permission { request(); }
+    }
+    fn connected_alert(&self, row: &boardcraft_mobile_edit_client::InboxNotification) {
+        if let Some(alert) = &self.connected_alert { alert(row); }
+    }
     fn notification_action(&self, action: NotificationAction) -> WorkspaceFuture<()> {
         self.request(move |client| match action {
             NotificationAction::Read { id, read } => {
@@ -1619,6 +1654,9 @@ impl WorkspaceTransport for NativeSessionTransport {
             NotificationAction::Open { id, .. } => client.set_notification_read(id, true).map(drop),
         })
     }
+    fn read_notification_batch(&self,ids:Vec<Uuid>,undo:Option<String>)->WorkspaceFuture<String> {
+        self.request(move |client|client.read_notification_batch(ids,undo))
+    }
     fn mark_seen(&self, ids: Vec<Uuid>) -> WorkspaceFuture<()> {
         self.request(move |client| {
             for batch in ids.chunks(100) {
@@ -1627,13 +1665,23 @@ impl WorkspaceTransport for NativeSessionTransport {
             Ok(())
         })
     }
-    fn board_activity(
-        &self,
-        board: Uuid,
-        offset: i64,
-        limit: i64,
-    ) -> WorkspaceFuture<Vec<ActivityEntry>> {
-        self.request(move |client| client.board_activity(board, offset, limit))
+    fn undo_board_log(&self,board:Uuid,id:Uuid)->WorkspaceFuture<()> {
+        self.request(move |client|client.undo_board_log(board,id))
+    }
+    fn board_log(&self, board: Uuid, query: boardcraft_mobile_edit_client::BoardLogQuery) -> WorkspaceFuture<boardcraft_mobile_edit_client::BoardLogPage> {
+        self.request(move |client| client.board_log(board, &query))
+    }
+    fn export_board_log(&self, board: Uuid, query: boardcraft_mobile_edit_client::BoardLogQuery, cx: &mut gpui_kit::App) -> WorkspaceFuture<String> {
+        let request = self.request(move |client| client.export_board_log(board, &query));
+        let app = cx.to_async();
+        let saver = self.file_saver;
+        Box::pin(async move {
+            let bytes = request.await?;
+            let download = FileDownload::new("Boardcraft-activity-log.xlsx".into(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".into(), bytes);
+            let save = app.update(|cx| saver(cx, download));
+            save.await.map_err(|_| EditError::HostFault)?;
+            Ok("Activity log saved".into())
+        })
     }
     fn people(&self, query: String) -> WorkspaceFuture<Vec<DirectoryUser>> {
         self.request(move |client| client.list_users(&query))

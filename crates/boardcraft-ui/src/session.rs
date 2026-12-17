@@ -1679,6 +1679,9 @@ impl AutomationTransport for Session {
     fn save(&self, board: Uuid, input: SaveAutomationRule) -> AutomationFuture<AutomationRule> {
         self.transport.save(board, input)
     }
+    fn resolve(&self, board: Uuid, input: boardcraft_mobile_edit_client::ResolveAutomationRule) -> AutomationFuture<AutomationRule> {
+        self.transport.resolve(board, input)
+    }
     fn set_enabled(
         &self,
         board: Uuid,
@@ -2505,6 +2508,9 @@ impl AutomationTransport for FileFixtureTransport {
     }
     fn save(&self, b: Uuid, i: SaveAutomationRule) -> AutomationFuture<AutomationRule> {
         self.fallback.save(b, i)
+    }
+    fn resolve(&self, board: Uuid, input: boardcraft_mobile_edit_client::ResolveAutomationRule) -> AutomationFuture<AutomationRule> {
+        self.fallback.resolve(board, input)
     }
     fn set_enabled(&self, b: Uuid, i: String, r: i64, e: bool) -> AutomationFuture<AutomationRule> {
         self.fallback.set_enabled(b, i, r, e)

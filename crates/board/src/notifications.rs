@@ -185,6 +185,10 @@ pub struct Notification {
     pub kind: String,
     pub title: String,
     pub message: String,
+    pub sender_name: String,
+    pub excerpt: Option<String>,
+    pub push_eligible: bool,
+    pub dont_miss_root: Option<Uuid>,
     pub item_name: String,
     pub automation_name: Option<String>,
     pub created_at: String,
@@ -199,6 +203,7 @@ pub struct Notification {
 pub struct Inbox {
     pub unread: i64,
     pub rows: Vec<Notification>,
+    pub has_more: bool,
 }
 
 pub enum NotificationError {
@@ -213,6 +218,15 @@ pub fn list(
     recipient: Uuid,
     unread_only: bool,
 ) -> Result<Inbox, NotificationError> {
+    list_page(db, recipient, unread_only, None)
+}
+
+pub fn list_page(
+    db: &mut impl GenericClient,
+    recipient: Uuid,
+    unread_only: bool,
+    before: Option<Uuid>,
+) -> Result<Inbox, NotificationError> {
     let unread = db
         .query_one(
             "SELECT count(*) FROM inbox_notifications
@@ -221,21 +235,30 @@ pub fn list(
         )
         .map_err(NotificationError::Database)?
         .get(0);
-    let rows = db
+    let mut rows = db
         .query(
             &format!(
-                "{SELECT} WHERE n.recipient_id = $1 AND n.deleted_at IS NULL
+                "{SELECT} {RECEIPT_FROM} WHERE n.recipient_id = $1 AND n.deleted_at IS NULL
                       AND (NOT $2 OR n.read_at IS NULL)
+                      AND ($4::uuid IS NULL OR (n.created_at,n.id) < (
+                          SELECT cursor_row.created_at,cursor_row.id FROM inbox_notifications cursor_row
+                          WHERE cursor_row.recipient_id=$1 AND cursor_row.id=$4))
                       ORDER BY n.created_at DESC, n.id DESC LIMIT $3"
             ),
-            &[&recipient, &unread_only, &INBOX_LIMIT],
+            &[&recipient, &unread_only, &(INBOX_LIMIT+1), &before],
         )
         .map_err(NotificationError::Database)?
         .into_iter()
         .map(read_row)
         .collect::<Result<Vec<_>, _>>()
         .map_err(NotificationError::Database)?;
-    Ok(Inbox { unread, rows })
+    let has_more = rows.len() > INBOX_LIMIT as usize;
+    rows.truncate(INBOX_LIMIT as usize);
+    Ok(Inbox {
+        unread,
+        rows,
+        has_more,
+    })
 }
 
 pub fn set_read(
@@ -253,6 +276,30 @@ pub fn set_read(
     )
     .map_err(NotificationError::Database)?;
     fetch(db, recipient, id)
+}
+
+/// Use the exact database timestamp as an undo token so that a later read
+/// on another client cannot be undone by an old Don't Miss card.
+pub fn read_batch(
+    db: &mut postgres::Transaction<'_>,
+    recipient: Uuid,
+    ids: &[Uuid],
+    undo: Option<&str>,
+) -> Result<String, NotificationError> {
+    if ids.is_empty() || ids.len() > 100 || ids.contains(&Uuid::nil()) {
+        return Err(NotificationError::Invalid);
+    }
+    let changed = db.query(
+        "UPDATE inbox_notifications SET read_at=CASE WHEN $3::text IS NULL THEN now() ELSE NULL END
+         WHERE recipient_id=$1 AND id=ANY($2) AND deleted_at IS NULL
+         AND to_char(read_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') IS NOT DISTINCT FROM $3
+         RETURNING coalesce(to_char(read_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),'undone')",
+        &[&recipient,&ids,&undo],
+    ).map_err(NotificationError::Database)?;
+    if changed.len() != ids.len() {
+        return Err(NotificationError::Missing);
+    }
+    Ok(changed[0].get(0))
 }
 
 pub fn mark_all_read(
@@ -315,7 +362,7 @@ fn fetch(
     id: Uuid,
 ) -> Result<Notification, NotificationError> {
     db.query_opt(
-        &format!("{SELECT} WHERE n.id = $2 AND n.recipient_id = $1 AND n.deleted_at IS NULL"),
+        &format!("{SELECT} {RECEIPT_FROM} WHERE n.id = $2 AND n.recipient_id = $1 AND n.deleted_at IS NULL"),
         &[&recipient, &id],
     )
     .map_err(NotificationError::Database)?
@@ -330,10 +377,37 @@ const SELECT: &str = "SELECT n.id, n.board_id, n.item_id, n.automation_id, n.kin
         to_char(n.created_at, 'YYYY-MM-DD HH24:MI'),
         to_char(n.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         to_char(n.read_at, 'YYYY-MM-DD HH24:MI'),
-        to_char(n.seen_at, 'YYYY-MM-DD HH24:MI')
- FROM inbox_notifications n
+        to_char(n.seen_at, 'YYYY-MM-DD HH24:MI'),
+        coalesce(nullif(trim(profile.display_name),''),actor.username,a.name,'Boardcraft'),
+        CASE WHEN n.automation_id IS NULL OR (n.title='You were mentioned' AND n.message='You were mentioned in a local item update or reply.') THEN post.rendered_html END,n.push_eligible,
+        CASE WHEN n.created_at >= now() - interval '30 days'
+             AND (n.kind='mention' OR (n.kind='reply' AND thread.author_id=n.recipient_id))
+             AND NOT EXISTS (SELECT 1 FROM item_updates answered
+                 WHERE answered.parent_id=thread.id AND answered.item_id=n.item_id
+                   AND NOT answered.deleted AND answered.author_id=n.recipient_id
+                   AND answered.created_at>=n.created_at)
+        THEN thread.id END";
+
+/// The recipient and board-access predicates are supplied by the caller.
+pub const RECEIPT_FROM: &str = "FROM inbox_notifications n
  LEFT JOIN board_items i ON i.id = n.item_id AND i.board_id = n.board_id
- LEFT JOIN automations a ON a.id = n.automation_id";
+ LEFT JOIN automations a ON a.id = n.automation_id
+ LEFT JOIN notification_deliveries d ON d.id=n.delivery_id
+ LEFT JOIN accounts actor ON actor.id=d.actor_id
+ LEFT JOIN personal_profiles profile ON profile.account_id=actor.id
+ LEFT JOIN item_updates post ON post.board_id=n.board_id AND post.item_id=n.item_id
+    AND n.kind IN ('mention','reply','owned_item_update')
+    AND post.author_id=d.actor_id AND NOT post.deleted AND i.state=0
+    AND post.id = CASE
+      WHEN d.idempotency_key ~ '^post:([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):'
+        THEN split_part(d.idempotency_key,':',2)::uuid
+      WHEN d.idempotency_key ~ '^notify:[0-9a-f]{32}:post:[0-9a-f]{32}:'
+        THEN split_part(d.idempotency_key,':',4)::uuid END
+    AND (post.parent_id IS NULL OR EXISTS (SELECT 1 FROM item_updates root
+        WHERE root.id=post.parent_id AND root.item_id=post.item_id AND NOT root.deleted))
+    AND EXISTS (SELECT 1 FROM board_groups g WHERE g.board_id=i.board_id AND g.id=i.group_id AND g.active)
+ LEFT JOIN item_updates thread ON thread.id=coalesce(post.parent_id,post.id)
+    AND thread.item_id=n.item_id AND thread.parent_id IS NULL AND NOT thread.deleted";
 
 fn read_row(row: postgres::Row) -> Result<Notification, postgres::Error> {
     Ok(Notification {
@@ -350,5 +424,12 @@ fn read_row(row: postgres::Row) -> Result<Notification, postgres::Error> {
         created_at_iso: row.try_get(10)?,
         read_at: row.try_get(11)?,
         seen_at: row.try_get(12)?,
+        sender_name: row.try_get(13)?,
+        excerpt: row
+            .try_get::<_, Option<String>>(14)?
+            .map(|html| crate::store::conversations::content::excerpt(&html))
+            .filter(|s| !s.is_empty()),
+        push_eligible: row.try_get(15)?,
+        dont_miss_root: row.try_get(16)?,
     })
 }

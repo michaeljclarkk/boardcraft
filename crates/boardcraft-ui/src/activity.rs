@@ -1,500 +1,714 @@
-//! One activity-log surface for sheets, full pages and touch presentations.
-use boardcraft_mobile_edit_client::ActivityEntry;
+//! Retained board log shared by the desktop panel and mobile sheet.
+use boardcraft_mobile_edit_client::{BoardLogEntry, BoardLogPage, BoardLogQuery};
 use gpui_kit::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    App, Entity, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window,
+    assets::IconName,
     component::{
-        ActiveTheme, Disableable, Sizable,
-        button::Button,
+        ActiveTheme, Disableable, Icon, Sizable,
+        button::{Button, ButtonVariants},
         input::{Input, InputState},
         label::Label,
+        menu::{DropdownMenu, PopupMenuItem},
     },
     div,
+    prelude::FluentBuilder,
 };
-use std::rc::Rc;
+use gpui_kit::{ScrollDelta, ScrollHandle, ScrollSource, TouchPhase, px};
+use std::{cell::Cell, collections::HashMap, rc::Rc};
+use uuid::Uuid;
 
-pub(crate) const PAGE_SIZE: usize = 50;
-type PageChange = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
-
-enum ActivityRead {
-    Loading,
-    Failed(SharedString),
-    Ready(Vec<ActivityEntry>),
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Read {
+    Reset,
+    Refresh,
+    More,
 }
 
-#[derive(IntoElement)]
+#[derive(Clone)]
+pub(crate) enum Action {
+    Read(Read),
+    Filter(BoardLogQuery),
+    Controls(&'static str),
+    Search,
+    Close,
+    Export,
+    Undo(Uuid),
+    Item(Uuid, String),
+}
+
+type Listener = Rc<dyn Fn(Action, &mut Window, &mut App)>;
+
+#[derive(Default)]
 pub struct ActivityContent {
-    search: Entity<InputState>,
-    title: Option<SharedString>,
-    read: ActivityRead,
-    offset: usize,
-    page: Option<PageChange>,
-    retry: Option<Button>,
-    disabled: bool,
-    touch: bool,
-    board: bool,
-    has_more: bool,
+    pub(crate) page: BoardLogPage,
+    pub(crate) updates: HashMap<
+        Uuid,
+        (
+            Entity<crate::item::updates::Updates>,
+            gpui_kit::Subscription,
+        ),
+    >,
+    pub(crate) preview: Option<Entity<crate::groups::files::FilesCell>>,
+    pub(crate) query: BoardLogQuery,
+    pub(crate) controls: &'static str,
+    pub(crate) search_open: bool,
+    pub(crate) error: Option<Read>,
+    pub(crate) request: Option<Task<()>>,
+    pub(crate) debounce: Option<Task<()>>,
+    pub(crate) exporting: bool,
+    pub(crate) undoing: Option<Uuid>,
+    pub(crate) notice: String,
+    pull: Rc<Cell<Option<f32>>>,
 }
 
 impl ActivityContent {
-    pub fn new(search: &Entity<InputState>) -> Self {
-        Self {
-            search: search.clone(),
-            title: None,
-            read: ActivityRead::Loading,
-            offset: 0,
-            page: None,
-            retry: None,
-            disabled: false,
-            touch: false,
-            board: false,
-            has_more: false,
+    pub(crate) fn accept(&mut self, mut page: BoardLogPage, read: Read) {
+        if read == Read::More {
+            let mut entries = std::mem::take(&mut self.page.entries);
+            let mut positions: HashMap<_, _> = entries
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (e.id.clone(), i))
+                .collect();
+            for entry in page.entries {
+                let slot = *positions.entry(entry.id.clone()).or_insert(entries.len());
+                if slot == entries.len() {
+                    entries.push(entry);
+                } else {
+                    entries[slot] = entry;
+                }
+            }
+            page.entries = entries;
         }
+        self.page = page;
     }
 
-    /// The host has older entries than the loaded window. The board log reads
-    /// its next page when the reader asks for it, so the list is never capped
-    /// by the first read.
-    pub fn has_more(mut self, has_more: bool) -> Self {
-        self.has_more = has_more;
-        self
-    }
-
-    pub fn board(mut self, board: bool) -> Self {
-        self.board = board;
-        self
-    }
-
-    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title = Some(title.into());
-        self
-    }
-
-    pub fn entries(mut self, entries: Vec<ActivityEntry>) -> Self {
-        self.read = ActivityRead::Ready(entries);
-        self
-    }
-
-    pub fn error(mut self, error: impl Into<SharedString>, retry: Button) -> Self {
-        self.read = ActivityRead::Failed(error.into());
-        self.retry = Some(retry);
-        self
-    }
-
-    pub fn offset(mut self, offset: usize) -> Self {
-        self.offset = offset;
-        self
-    }
-
-    pub fn on_page(mut self, listener: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
-        self.page = Some(Rc::new(listener));
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
-    pub fn touch(mut self, touch: bool) -> Self {
-        self.touch = touch;
-        self
-    }
-}
-
-impl RenderOnce for ActivityContent {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let input = Input::new(&self.search)
-            .id("activity-search")
-            .aria_label("Search activity")
-            .disabled(self.disabled);
+    pub(crate) fn panel<A: IntoElement, F: Fn(Action, &mut Window, &mut App) + 'static>(
+        &self,
+        title: &str,
+        touch: bool,
+        search: &Entity<InputState>,
+        scroll: &ScrollHandle,
+        automation: Option<A>,
+        on_action: F,
+        cx: &App,
+    ) -> impl IntoElement + use<A, F> {
+        let send: Listener = Rc::new(on_action);
+        let button = |id: &'static str, label: &'static str, action: Action| {
+            let send = send.clone();
+            let button = Button::new(id)
+                .accessibility_label(label)
+                .ghost()
+                .on_click(move |_, w, cx| send(action.clone(), w, cx));
+            if touch {
+                button.label(label).large()
+            } else {
+                let button = button.small().min_h(px(32.));
+                match id {
+                    "activity-export" => button.icon(IconName::Download).tooltip(label),
+                    "activity-search-toggle" => button
+                        .icon(IconName::Search)
+                        .tooltip("Search / Filter Board"),
+                    "activity-refresh" => button.icon(IconName::RefreshCw).tooltip(label),
+                    "activity-close" => button.icon(IconName::X).tooltip("Close activity log"),
+                    "activity-filter" => button.icon(IconName::Funnel).label(label),
+                    "activity-person" => button.icon(IconName::UserRound).label(label),
+                    "activity-ai" => button.label(label),
+                    "activity-tab" | "activity-viewers" | "activity-updates" => {
+                        button.label(label).h(px(40.)).px_4().text_base()
+                    }
+                    _ => button.label(label),
+                }
+            }
+        };
+        let q = &self.query;
+        let heading = match q.tab.as_str() {
+            _ if touch => "Activity Log".to_string(),
+            "viewers" => title.into(),
+            "updates" => format!("{title} Updates"),
+            _ => format!("{title} Log"),
+        };
+        let close =
+            button("activity-close", "×", Action::Close).accessibility_label("Close activity log");
+        let refresh = button("activity-refresh", "Refresh", Action::Read(Read::Refresh))
+            .accessibility_label("Refresh activity log");
         let mut body = div()
             .id("activity-log")
+            .h_full()
             .role(Role::Region)
             .aria_label("Activity Log")
             .flex()
             .flex_col()
-            .gap_3()
-            .py_3()
-            .child(Label::new("Activity Log").text_lg());
-        if let Some(title) = self.title {
-            body = body.child(Label::new(title));
-        }
-        body = body.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(Label::new("Search activity").text_sm())
-                .child(if self.touch { input.large() } else { input }),
-        );
-        let entries = match self.read {
-            ActivityRead::Loading => {
-                return body.child(
-                    div()
-                        .id("activity-loading")
-                        .role(Role::Status)
-                        .child(Label::new("Loading captured activity…")),
-                );
-            }
-            ActivityRead::Failed(message) => {
-                body = body.child(
-                    div()
-                        .id("activity-error")
-                        .role(Role::Alert)
-                        .child(Label::new(message)),
-                );
-                if let Some(retry) = self.retry {
-                    let retry = retry.label("Retry activity").disabled(self.disabled);
-                    body = body.child(if self.touch { retry.large() } else { retry });
-                }
-                return body;
-            }
-            ActivityRead::Ready(entries) => entries,
-        };
-        let query = self.search.read(cx).value().trim().to_lowercase();
-        let filtered: Vec<_> = entries
-            .iter()
-            .filter(|entry| {
-                query.is_empty()
-                    || [&entry.actor_name, &entry.field, &entry.before, &entry.after]
-                        .into_iter()
-                        .any(|value| value.to_lowercase().contains(&query))
-            })
-            .collect();
-        let count = filtered.len();
-        body = body.child(
-            Label::new(format!("{count} changes"))
-                .text_sm()
-                .text_color(cx.theme().muted_foreground),
-        );
-        if count == 0 {
-            return body
-                .child(Label::new(if query.is_empty() {
-                    if self.board {
-                        "No captured activity on this board"
-                    } else {
-                        "No captured activity for this item"
-                    }
-                } else {
-                    "No matching activity"
-                }))
-                .child(
-                    Label::new(if query.is_empty() {
-                        if self.board {
-                            "Board changes appear here after an item is edited."
-                        } else {
-                            "The imported source history may cover only a limited period."
-                        }
-                    } else {
-                        "Try another person, change or value."
-                    })
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground),
-                );
-        }
-        let offset = self.offset.min((count - 1) / PAGE_SIZE * PAGE_SIZE);
-        let mut list = div()
-            .id("activity-entries")
-            .role(Role::List)
-            .flex()
-            .flex_col();
-        for entry in filtered.into_iter().skip(offset).take(PAGE_SIZE) {
-            list = list.child(activity_entry(entry, cx));
-        }
-        body = body.child(list);
-        if count > PAGE_SIZE || (self.has_more && count > 0) {
-            let end = (offset + PAGE_SIZE).min(count);
-            let page_button = |id, label, next, disabled| {
-                let listener = self.page.clone();
-                let button = Button::new(id)
-                    .label(label)
-                    .disabled(self.disabled || disabled || listener.is_none())
-                    .on_click(move |_, window, cx| {
-                        if let Some(listener) = &listener {
-                            listener(&next, window, cx);
-                        }
-                    });
-                if self.touch {
-                    button.large()
-                } else {
-                    button.small()
-                }
-            };
-            body = body.child(
+            .when(touch, |d| d.gap_3())
+            .min_w_0()
+            .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(page_button(
-                        "activity-newer",
-                        "Newer changes",
-                        offset.saturating_sub(PAGE_SIZE),
-                        offset == 0,
-                    ))
-                    .child(Label::new(if self.has_more && end == count {
-                        format!("{}–{end}", offset + 1)
-                    } else {
-                        format!("{}–{end} of {count}", offset + 1)
+                    .when(!touch, |d| {
+                        d.min_h(px(58.)).pt(px(16.)).pl(px(8.)).pb(px(4.))
+                    })
+                    .child(Label::new(heading).text_lg().when(!touch, |d| {
+                        d.text_size(px(20.))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     }))
-                    .child(page_button(
-                        "activity-older",
-                        "Older changes",
-                        end,
-                        end == count && !self.has_more,
-                    )),
+                    .child(close),
             );
-        }
-        body
-    }
-}
-
-fn activity_entry(entry: &ActivityEntry, cx: &App) -> impl IntoElement {
-    let value = |value: &str| {
-        Label::new(if value.is_empty() { "Empty" } else { value }.to_owned())
-            .bg(cx.theme().muted)
-            .px_2()
-            .py_1()
-            .min_w_0()
-    };
-    let time = entry
-        .occurred_at
-        .strip_suffix('Z')
-        .map(|iso| format!("{} UTC", iso.replace('T', " ")))
-        .unwrap_or_else(|| entry.occurred_at.clone());
-    div()
-        .id(SharedString::from(format!("activity-{}", entry.id)))
-        .role(Role::ListItem)
-        .flex()
-        .gap_3()
-        .py_4()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .size_8()
-                .flex_none()
+        if touch {
+            if !self.notice.is_empty() {
+                body = body.child(Label::new(self.notice.clone()));
+            }
+        } else {
+            let mut tabs = div()
                 .flex()
                 .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(cx.theme().accent)
-                .text_color(cx.theme().accent_foreground)
-                .child(
-                    entry
-                        .actor_name
-                        .chars()
-                        .next()
-                        .map(|c| c.to_uppercase().to_string())
-                        .unwrap_or_default(),
-                ),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
+                .mx_1()
+                .h(px(40.))
+                .flex_none()
+                .border_b_1()
+                .border_color(cx.theme().border);
+            for (id, tab, label) in [
+                ("activity-tab", "", "Activity"),
+                ("activity-viewers", "viewers", "Last viewed"),
+                ("activity-updates", "updates", "Updates"),
+            ] {
+                let active = q.tab == tab;
+                tabs = tabs.child(
+                    button(
+                        id,
+                        label,
+                        Action::Filter(BoardLogQuery {
+                            tab: tab.into(),
+                            ..Default::default()
+                        }),
+                    )
+                    .when(active, |b| b.border_b_2().border_color(cx.theme().primary)),
+                );
+            }
+            body = body.child(tabs);
+            if q.tab.is_empty() {
+                let mut ai = q.clone();
+                ai.ai_only = !ai.ai_only;
+                body = body.children(automation).child(
                     div()
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .justify_between()
                         .gap_2()
-                        .child(Label::new(entry.actor_name.clone()))
+                        .py(px(14.))
+                        .pl(px(2.))
+                        .pr(px(6.))
                         .child(
-                            Label::new(time)
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground),
+                            button("activity-filter", "Filter log", Action::Controls("log")).when(
+                                !q.group.is_empty() || !q.column.is_empty() || !q.since.is_empty(),
+                                |b| b.bg(cx.theme().accent),
+                            ),
+                        )
+                        .child(
+                            button("activity-search-toggle", "Search", Action::Search)
+                                .accessibility_label("Search / Filter Board")
+                                .when(!q.search.is_empty(), |b| b.bg(cx.theme().accent)),
+                        )
+                        .child(
+                            button("activity-person", "Person", Action::Controls("person"))
+                                .when(!q.actor.is_empty(), |b| b.bg(cx.theme().accent)),
+                        )
+                        .child(
+                            button("activity-ai", "AI Powered", Action::Filter(ai))
+                                .when(q.ai_only, |b| b.bg(cx.theme().accent)),
+                        )
+                        .child(div().flex_1())
+                        .child(refresh)
+                        .child(
+                            button(
+                                "activity-export",
+                                if self.exporting {
+                                    "Exporting…"
+                                } else {
+                                    "Export to Excel"
+                                },
+                                Action::Export,
+                            )
+                            .disabled(self.exporting),
                         ),
-                )
-                .child(Label::new(format!("Changed {}", entry.field)).id("activity-change"))
-                .child(
+                );
+                if self.search_open {
+                    body = body.child(
+                        Input::new(search)
+                            .id("activity-search")
+                            .aria_label("Search activity"),
+                    );
+                }
+                if !self.notice.is_empty() {
+                    body = body.child(
+                        div()
+                            .id("activity-notice")
+                            .role(Role::Status)
+                            .child(Label::new(self.notice.clone())),
+                    );
+                }
+                if !self.controls.is_empty() {
+                    let mut filters = div().flex().flex_wrap().items_center().gap_2();
+                    if self.controls == "person" {
+                        filters = filters.child(self.choices(
+                            "Person",
+                            "All people",
+                            &q.actor,
+                            &self.page.actors,
+                            &send,
+                        ));
+                    } else {
+                        filters = filters
+                            .child(self.choices("Time", "All time", &q.since, &[], &send))
+                            .child(self.choices(
+                                "Group",
+                                "All groups",
+                                &q.group,
+                                &self.page.groups,
+                                &send,
+                            ))
+                            .child(self.choices(
+                                "Column",
+                                "All columns",
+                                &q.column,
+                                &self.page.columns,
+                                &send,
+                            ));
+                    }
+                    body = body.child(
+                        filters
+                            .child(button(
+                                "activity-clear",
+                                "Clear",
+                                Action::Filter(Default::default()),
+                            ))
+                            .child(button("activity-done", "Done", Action::Controls(""))),
+                    );
+                }
+            } else if q.tab == "viewers" {
+                body = body.child(
                     div()
                         .flex()
-                        .flex_wrap()
-                        .items_start()
-                        .gap_2()
-                        .child(value(&entry.before).id("previous-value"))
-                        .child("→")
-                        .child(value(&entry.after).id("new-value")),
-                ),
-        )
+                        .justify_between()
+                        .child("Name")
+                        .child("Last viewed"),
+                );
+            }
+        }
+        let pull = self.pull.clone();
+        let allow_more = self.page.has_more && self.error.is_none() && self.request.is_none();
+        let handle = scroll.clone();
+        let listen = send.clone();
+        let mut feed = div()
+            .id("workspace-scroll")
+            .flex_1()
+            .min_h_0()
+            .track_scroll(scroll)
+            .overflow_y_scroll()
+            .on_scroll(move |event, window, cx| {
+                let offset = handle.offset().y;
+                if allow_more && offset < px(0.) && handle.max_offset().y + offset < px(225.) {
+                    listen(Action::Read(Read::More), window, cx);
+                }
+                if touch && event.source == ScrollSource::Touch {
+                    match event.touch_phase {
+                        TouchPhase::Started => pull.set((offset >= px(0.)).then_some(0.)),
+                        TouchPhase::Moved => {
+                            if let Some(distance) = pull.get()
+                                && let ScrollDelta::Pixels(delta) = event.delta
+                            {
+                                let d = distance + f32::from(delta.y);
+                                pull.set((d >= -10.).then_some(d));
+                            }
+                        }
+                        TouchPhase::Cancelled => pull.set(None),
+                        TouchPhase::Ended => {
+                            if pull.take().is_some_and(|d| d >= 64.) {
+                                listen(Action::Read(Read::Refresh), window, cx);
+                            }
+                        }
+                    }
+                }
+            });
+        let mut section = "";
+        let now = crate::inbox::now_millis();
+        for entry in &self.page.entries {
+            if let Some(post) = &entry.post
+                && let Some((updates, _)) = self.updates.get(&post.id)
+            {
+                feed = feed.child(updates.clone());
+                continue;
+            }
+            if touch && section != entry.local_date {
+                section = &entry.local_date;
+                feed = feed.child(
+                    Label::new(if section == self.page.today {
+                        "Today".to_string()
+                    } else {
+                        section.to_string()
+                    })
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground),
+                );
+            }
+            feed = feed.child(row(entry, &q.tab, touch, now, self.undoing, &send, cx));
+        }
+        if let Some(read) = self.error {
+            feed = feed.child(
+                div()
+                    .id("activity-error")
+                    .role(Role::Alert)
+                    .child("Could not load activity. ")
+                    .child(button("activity-retry", "Retry", Action::Read(read))),
+            );
+        } else if self.request.is_some() {
+            feed = feed.child(
+                div()
+                    .id("activity-loading")
+                    .role(Role::Status)
+                    .child("Loading…"),
+            );
+        } else if self.page.entries.is_empty() {
+            feed = feed.child(Label::new(match q.tab.as_str() {
+                "viewers" => "No board visits recorded yet",
+                "updates" => "No updates yet",
+                _ if q != &BoardLogQuery::default() => "No matching activity",
+                _ => "No activity recorded yet",
+            }));
+        } else if self.page.has_more {
+            feed = feed.child(button(
+                "activity-older",
+                "Load more",
+                Action::Read(Read::More),
+            ));
+        }
+        body.child(feed)
+    }
+
+    fn choices(
+        &self,
+        key: &'static str,
+        all: &'static str,
+        current: &str,
+        values: &[String],
+        send: &Listener,
+    ) -> impl IntoElement + use<> {
+        let mut options = vec![(all.to_string(), String::new())];
+        let today = &self.page.today;
+        if key == "Time" && today.len() == 10 && today.is_ascii() {
+            options.extend([
+                ("Today".into(), today.clone()),
+                ("This month".into(), format!("{}-01", &today[..7])),
+                ("This year".into(), format!("{}-01-01", &today[..4])),
+            ]);
+        } else {
+            options.extend(values.iter().map(|v| (v.clone(), v.clone())));
+        }
+        let label = options
+            .iter()
+            .find(|(_, v)| v == current)
+            .map(|(l, _)| l.as_str())
+            .unwrap_or(current);
+        let query = self.query.clone();
+        let send = send.clone();
+        Button::new(key)
+            .small()
+            .label(format!("{key} · {label}"))
+            .child(Icon::new(IconName::ChevronDown).small())
+            .dropdown_menu(move |mut menu, _, _| {
+                for (label, value) in &options {
+                    let mut next = query.clone();
+                    match key {
+                        "Time" => next.since = value.clone(),
+                        "Person" => next.actor = value.clone(),
+                        "Group" => next.group = value.clone(),
+                        _ => next.column = value.clone(),
+                    }
+                    let send = send.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .on_click(move |_, w, cx| send(Action::Filter(next.clone()), w, cx)),
+                    );
+                }
+                menu
+            })
+    }
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
-mod tests {
-    use super::*;
-    use gpui_kit::test::TestQueryExt;
-    use gpui_kit::{
-        AppContext, Context, InputEvent as NativeInputEvent, Render, ScrollDelta, ScrollEvent,
-        ScrollSource, Subscription, TestAppContext, TouchPhase, WindowOptions,
-        component::input::InputEvent, point, px, test::TestWindowExt,
+fn age(stamp: &str, now: i64) -> String {
+    let Some(at) = crate::inbox::instant_millis(stamp) else {
+        return "—".into();
     };
-    use uuid::Uuid;
-
-    struct Log {
-        search: Entity<InputState>,
-        entries: Vec<ActivityEntry>,
-        offset: usize,
-        scroll: gpui_kit::ScrollHandle,
-        _search: Subscription,
+    match now.saturating_sub(at).max(0) / 60_000 {
+        0 => "now".into(),
+        m @ 1..60 => format!("{m}m"),
+        m @ 60..1440 => format!("{}h", m / 60),
+        m @ 1440..43200 => format!("{}d", m / 1440),
+        m @ 43200..525600 => format!("{}M", m / 43200),
+        m => format!("{}y", m / 525600),
     }
+}
 
-    impl Render for Log {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+fn field_icon(kind: &str) -> IconName {
+    match kind {
+        "status" | "dropdown" => IconName::List,
+        "people" => IconName::UserRound,
+        "date" | "timeline" | "week" => IconName::Calendar,
+        "checkbox" => IconName::SquareCheck,
+        "number" | "formula" | "auto_number" | "item_id" => IconName::Hash,
+        "connect_boards" | "mirror" => IconName::SquareKanban,
+        "files" | "doc" => IconName::File,
+        "button" | "extract_info" => IconName::Zap,
+        "email" => IconName::Mail,
+        "rating" | "vote" => IconName::Heart,
+        "text" | "long_text" => IconName::FileText,
+        "tags" => IconName::Tag,
+        "time_tracking" | "hour" => IconName::Clock,
+        "link" => IconName::ExternalLink,
+        "location" => IconName::Map,
+        "country" | "world_clock" => IconName::Globe,
+        _ => IconName::Activity,
+    }
+}
+
+fn row(
+    e: &BoardLogEntry,
+    tab: &str,
+    touch: bool,
+    now: i64,
+    undoing: Option<Uuid>,
+    send: &Listener,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let muted = cx.theme().muted_foreground;
+    let stamp = format!("{} {}", e.local_date, e.local_time);
+    let actor = e.actor_name.clone();
+    let avatar = div()
+        .id("log-actor")
+        .tooltip(move |w, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(actor.clone()).build(w, cx)
+        })
+        .size(px(30.))
+        .aria_label(e.actor_name.clone())
+        .flex_none()
+        .rounded_full()
+        .bg(gpui_kit::rgb(0x6655a5))
+        .text_color(gpui_kit::white())
+        .text_xs()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            e.actor_name
+                .split_whitespace()
+                .filter_map(|s| s.chars().next())
+                .take(2)
+                .collect::<String>()
+                .to_uppercase(),
+        );
+    let time = Label::new(age(&e.occurred_at, now))
+        .text_sm()
+        .text_color(muted);
+    let mut row = div()
+        .id(SharedString::from(format!("activity-{}", e.id)))
+        .role(Role::ListItem)
+        .flex()
+        .items_center()
+        .gap_2()
+        .when(touch, |d| d.py_3())
+        .when(!touch, |d| {
+            d.py_2()
+                .min_h(px(if tab == "viewers" { 41. } else { 56. }))
+                .gap(px(6.))
+        })
+        .border_b_1()
+        .border_color(cx.theme().border);
+    if tab == "viewers" {
+        return row
+            .child(avatar)
+            .child(Label::new(e.actor_name.clone()))
+            .child(div().flex_1())
+            .child(time)
+            .child(Label::new(stamp).text_sm().text_color(muted));
+    }
+    let mut target = div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap_1()
+        .when(touch, |d| d.flex_1())
+        .when(!touch, |d| d.w(gpui_kit::relative(0.28)).overflow_hidden());
+    if let Some(item) = e.item_id {
+        let send = send.clone();
+        let title = e.item_name.clone();
+        target = target.child(
+            Button::new(SharedString::from(format!("activity-open-{}", e.id)))
+                .label(title.clone())
+                .tooltip(title.clone())
+                .justify_start()
+                .w_full()
+                .overflow_hidden()
+                .small()
+                .ghost()
+                .on_click(move |_, w, cx| send(Action::Item(item, title.clone()), w, cx)),
+        );
+    } else if !e.item_name.is_empty() {
+        target = target.child(Label::new(e.item_name.clone()));
+    }
+    if touch {
+        target = target.child(Label::new(e.actor_name.clone()).text_sm());
+        row = row
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .child(avatar)
+                    .child(time),
+            )
+            .child(target);
+    } else {
+        row = row
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .w(px(52.))
+                    .gap(px(2.))
+                    .flex_none()
+                    .id("log-instant")
+                    .aria_label(stamp.clone())
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(stamp.clone()).build(w, cx)
+                    })
+                    .child(Icon::new(IconName::Clock).small().text_color(muted))
+                    .child(time),
+            )
+            .child(avatar)
+            .child(target);
+    }
+    let label = if !touch && !e.field.is_empty() {
+        &e.field
+    } else {
+        &e.description
+    };
+    let mut detail = div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .gap_2()
+        .when(touch, |d| d.flex_col())
+        .when(!touch, |d| d.items_center())
+        .child(
             div()
-                .id("activity-test-scroll")
-                .size_full()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
+                .flex()
+                .items_center()
+                .gap_1()
+                .min_w_0()
+                .overflow_hidden()
+                .when(!touch, |d| {
+                    d.w(gpui_kit::relative(0.38)).child(
+                        Icon::new(field_icon(&e.field_kind))
+                            .small()
+                            .text_color(muted),
+                    )
+                })
                 .child(
-                    ActivityContent::new(&self.search)
-                        .touch(true)
-                        .entries(self.entries.clone())
-                        .offset(self.offset)
-                        .on_page(cx.listener(|log, offset: &usize, _, cx| {
-                            log.offset = *offset;
-                            log.scroll.set_offset(Default::default());
-                            cx.notify();
-                        })),
-                )
+                    Label::new(label.clone())
+                        .id("activity-change")
+                        .text_sm()
+                        .truncate(),
+                ),
+        );
+    if !e.before.is_empty() || !e.after.is_empty() {
+        let value = |id: &'static str, v: &str, color: &str| {
+            let full = if v.is_empty() { "Empty" } else { v }.to_owned();
+            let label = Label::new(if v.is_empty() { "–" } else { v }.to_owned())
+                .when(touch || e.field_kind == "status", |d| {
+                    d.bg(cx.theme().muted).rounded(px(2.))
+                })
+                .px(px(3.))
+                .py_1()
+                .min_w_0()
+                .when(!touch, |d| d.w_full().truncate().text_center())
+                .text_sm();
+            let label = match color.trim_start_matches('#') {
+                code if code.len() == 6
+                    && let Ok(rgb) = u32::from_str_radix(code, 16) =>
+                {
+                    label.bg(gpui_kit::rgb(rgb)).text_color(gpui_kit::white())
+                }
+                _ => label,
+            };
+            div()
+                .id(id)
+                .min_w_0()
+                .when(!touch, |d| d.flex_1())
+                .tooltip(move |w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(w, cx)
+                })
+                .child(label)
+        };
+        detail = detail.child(
+            div()
+                .flex()
+                .when(touch, |d| d.flex_wrap())
+                .when(!touch, |d| d.flex_1().min_w_0().overflow_hidden())
+                .items_center()
+                .gap_1()
+                .child(value("previous-value", &e.before, &e.before_color))
+                .child(Icon::new(IconName::ChevronRight).small().text_color(muted))
+                .child(value("new-value", &e.after, &e.after_color)),
+        );
+    }
+    if let Some(id) = e.undo_id {
+        let send = send.clone();
+        let caption = if undoing == Some(id) {
+            "Undoing…"
+        } else if e.undo_status == "undone" {
+            "Undone"
+        } else {
+            "Undo"
+        };
+        detail = detail.child(
+            Button::new(SharedString::from(format!("activity-undo-{id}")))
+                .label(caption)
+                .small()
+                .disabled(undoing.is_some() || e.undo_status != "ready")
+                .on_click(move |_, w, cx| send(Action::Undo(id), w, cx)),
+        );
+        if e.undo_status == "conflict" {
+            detail = detail.child(
+                Label::new("Changed since this edit")
+                    .text_sm()
+                    .text_color(muted),
+            );
         }
     }
+    row.child(detail)
+}
 
-    #[gpui_kit::test]
-    fn shared_activity_shows_status_changes_and_filters_pages_with_touch_controls(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(gpui_kit::init);
-        let (window, log) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let search = cx.new(|cx| InputState::new(window, cx));
-                    let events = cx.subscribe(&search, |log: &mut Log, _, event, cx| {
-                        if matches!(event, InputEvent::Change) {
-                            log.offset = 0;
-                            cx.notify();
-                        }
-                    });
-                    let entries = (1..=51)
-                        .rev()
-                        .map(|revision| ActivityEntry {
-                            id: Uuid::from_u128(revision as u128),
-                            board_id: Uuid::from_u128(8),
-                            item_id: Uuid::from_u128(42),
-                            actor_id: Uuid::from_u128(9),
-                            actor_name: if revision == 51 { "Casey" } else { "Jess" }.into(),
-                            occurred_at: "2026-11-28T11:00:00Z".into(),
-                            field: if revision >= 50 { "Status" } else { "name" }.into(),
-                            before: if revision == 51 {
-                                "Working on it"
-                            } else {
-                                "Review"
-                            }
-                            .into(),
-                            after: if revision == 51 { "" } else { "Ready" }.into(),
-                            revision: if revision == 50 { 51 } else { revision },
-                        })
-                        .collect();
-                    Log {
-                        search,
-                        entries,
-                        offset: 0,
-                        scroll: gpui_kit::ScrollHandle::new(),
-                        _search: events,
-                    }
-                })
-            })
-            .unwrap()
-        });
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            assert_eq!(
-                window
-                    .within("activity-00000000-0000-0000-0000-000000000033")
-                    .find("previous-value")
-                    .value(),
-                Some("Working on it")
-            );
-            assert_eq!(
-                window
-                    .within("activity-00000000-0000-0000-0000-000000000033")
-                    .find("activity-change")
-                    .value(),
-                Some("Changed Status")
-            );
-            assert_eq!(
-                window
-                    .within("activity-00000000-0000-0000-0000-000000000033")
-                    .find("new-value")
-                    .value(),
-                Some("Empty")
-            );
-            assert_eq!(
-                window
-                    .within("activity-00000000-0000-0000-0000-000000000032")
-                    .find("activity-change")
-                    .value(),
-                Some("Changed Status")
-            );
-            window.dispatch_event(
-                ScrollEvent {
-                    position: point(px(200.), px(200.)),
-                    delta: ScrollDelta::Pixels(point(px(0.), px(-10000.))),
-                    modifiers: Default::default(),
-                    touch_phase: TouchPhase::Moved,
-                    source: ScrollSource::Pointer,
-                }
-                .to_platform_input(),
-                cx,
-            );
-            window.render_frame(cx);
-            window.click("activity-older", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            assert_eq!(log.read(cx).offset, 50);
-            assert!(
-                window
-                    .within("activity-00000000-0000-0000-0000-000000000001")
-                    .try_find("previous-value")
-                    .is_some()
-            );
-            assert!(
-                !window
-                    .elements()
-                    .iter()
-                    .any(|element| element.value() == Some("Casey"))
-            );
-            window.click("activity-search", cx);
-            window.input("casey", cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            assert_eq!(log.read(cx).offset, 0);
-            assert!(
-                window
-                    .within("activity-00000000-0000-0000-0000-000000000033")
-                    .try_find("previous-value")
-                    .is_some()
-            );
-            assert!(
-                !window
-                    .elements()
-                    .iter()
-                    .any(|element| element.value() == Some("Jess"))
-            );
-            assert!(window.try_find("activity-older").is_none());
-        })
-        .unwrap();
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn compact_log_time_uses_the_recorded_instant() {
+        let stamp = "2026-12-17T00:00:00Z";
+        let start = crate::inbox::instant_millis(stamp).unwrap();
+        for (minutes, expected) in [
+            (0, "now"),
+            (59, "59m"),
+            (60, "1h"),
+            (1440, "1d"),
+            (43200, "1M"),
+            (525600, "1y"),
+        ] {
+            assert_eq!(age(stamp, start + minutes * 60_000), expected);
+        }
+        assert_eq!(age("", start), "—");
     }
 }
