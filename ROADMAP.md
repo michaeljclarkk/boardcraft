@@ -32,6 +32,14 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-18 — Account export files and Android Quick find
+
+Terra Medium sessions `/root/ui` and `/root/platform` implemented shared account import controls and client adapters respectively. The parent connected the owner-only inbox, bounded chunk uploads and run history, fixed Android's document lifetime and keyboard clearance, and tested all three clients against the persistent server. [Workflow observations](docs/workflows.md#2026-12-18--account-zip-upload-and-mobile-quick-find).
+
+All 27 focused GPUI Kit checks and the focused transport and host tests passed. Each client uploaded a sample in two chunks with a matching checksum. The Owner expanded the previously inbox-only scope. UI estimate increased from 87% to 88% for the observed upload, recovery and keyboard behavior. Import verification remains open under the expanded scope.
+
+The Owner authorized one invalid sample and one retry. The browser and Android attempts left two failed rows with the same workbook error and one retained sample ZIP. Windows read the retry from the same server. Import and export moved from 100% under the earlier scope to 99% pending the successful history path.
+
 ### 2026-12-18 — Board header commands and shared clipboard feedback
 
 Compared Tuesday's Software Development board and Share dialog with the persistent application in the integrated browser, Docker Windows and Docker Android. Moved desktop Automate into the heading alongside Integrate, viewer activity and Share. Both link rows share one pending write and one result. Android's keyboard covered the view link on opening the dialog. After changing initial focus for touch, both Copy buttons stayed visible and one Back returned to the table. [Workflow observations](docs/workflows.md#2026-12-18--board-header-and-share-dialog).

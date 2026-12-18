@@ -2,6 +2,22 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+### 2026-12-18 — Account ZIP upload and mobile Quick find
+
+The Owner added device ZIP upload, the server inbox dropdown and account import history to the target. Live Monday API import and sync remain excluded. Tuesday's account export screen was the reference. The same Rust Import items dialog now offers Choose ZIP, Upload ZIP, cancellation, inbox selection, subdomain, existing-board handling, progress refresh and retry of failed runs. Uploading a file leaves publication of boards as a separate action. Owners share the server inbox. The history query returns the signed-in owner's latest 100 attempts recorded since the migration. Earlier board imports are not backfilled.
+
+On Software Development, the integrated browser, Docker Windows and Docker Android each selected a synthetic 1,100,118-byte ZIP and sent it in two chunks. The SHA-256 digest matched the original after each upload. Windows selected the browser upload from the inbox, then rejected the same filename on upload and retained the device selection. Removing the test duplicate allowed a successful retry. Android initially lost access after document selection. The final APK opens a file descriptor while the grant is valid, reads by offset and releases it with the selection. Android displayed both filenames and switched from its own upload to the browser upload. Providers without a known length or random access may require a local copy. The supplied account archive was not uploaded or imported.
+
+Android Quick find now reserves the greater of keyboard occlusion and bottom safe area. Typing “tues” left the query, clear control and Cancel above the keyboard. Clear allowed another query and Cancel restored the board dock. Only the requested Docker guests and integrated browser were used for these live checks.
+
+The isolated host test covered member rejection, invalid paths, hidden partial uploads, bad offsets, cancellation, complete publication, duplicate protection and two missing-file failures with the original rejection reason. The client test checked both GraphQL decoders.
+
+With Owner approval, the browser submitted a sample containing only a text file. The server rejected it before board creation with “The ZIP has no recognized board workbooks.” Android's history Retry import restored the test subdomain and ZIP, displayed Pause and Cancel while running and produced the same failure. The browser listed both attempts at 02:02:32 and 02:02:03 UTC. Android and Windows showed the later failure after refresh. The two failed records and one retained sample archive remain. Temporary device and inbox copies were removed. The first build required manual refresh after retry and showed the wrong plural for one entry.
+
+The final rebuilds showed the two saved failures with “1 ZIP entry”, “Upload this ZIP again to retry.” and disabled Retry import when the sample was removed from the inbox. Android preserved the scrolled position on reopen. The shared completion handler now requests fresh history after each run and supersedes an older catalog request. No third import was submitted to exercise that automatic refresh.
+
+A full account import, populated success history, large transfers and interrupted-process recovery remain unverified in this UI pass. Tuesday's completed runs also expose archive browsing and team controls. These have not been ported in this pass.
+
 ### 2026-12-18 — Board header and Share dialog
 
 Tuesday's Software Development header placed Integrate, Automate, two overlapping viewers with an overflow count, then Share beside the title. The shared desktop header now uses that order. The viewers query uses the account ID projected by the host to select the table's cached People photo, with initials when unavailable and an activity icon if the preview is empty. The phone retains its overflow menu. The Share dialog selects the board URL, disables both Copy buttons during a write, clears previous feedback and selects the failed URL for manual copy. Short windows can scroll the dialog body.
@@ -1378,7 +1394,7 @@ Renames publish `ItemRenamed`; cell, Status, connection, time-session and extrac
 
 Monday data comes exclusively from an offline account ZIP. Owners place the archive in the server's `.local/account-inbox`, open Import items on a board, select Import a Monday account export and enter its filename and subdomain. The host keeps a separate copy in `.local/account-archives`. New users start disabled. The owner includes team membership, account administration and login setup.
 
-The owner confirmed the server inbox is sufficient. Direct ZIP upload from clients is outside the target. Keep empty and unlinked assets in the original archive and report the counts. The owner's workbook references accounted for 15,198 nonempty attachments with the same total bytes as the stored files. One referenced file was empty and 1,074 assets had no workbook destination. A repeat run verified the saved copy, skipped 96 existing boards and created none.
+The original inbox-only scope was expanded on 2026-12-18 to include device uploads. Keep empty and unlinked assets in the original archive and report the counts. The owner's workbook references accounted for 15,198 nonempty attachments with the same total bytes as the stored files. One referenced file was empty and 1,074 assets had no workbook destination. A repeat run verified the saved copy, skipped 96 existing boards and created none.
 
 Terra opened the shared account form on Windows and the dedicated Pixel. Both showed the two conflict choices, disabled blank submission, spreadsheet upload and export controls, and the imported member password, role and activation controls. The Windows directory search placeholder was clipped. In the integrated browser the dummy ZIP published one board. Repeating the import stopped for review and retrying with Skip kept the board. The database contained one matching account, two items, two posts and one attachment.
 

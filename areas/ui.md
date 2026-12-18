@@ -2,10 +2,12 @@
 id: ui
 name: UI components
 order: 12
-percent: 87
+percent: 88
 code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
+
+2026-12-18 — **87% → 88% estimated.** Verified device upload and inbox selection on all three clients, duplicate recovery on Windows and Android Quick find above the keyboard. The Owner includes server-backed file upload, inbox and run history. Live Monday API import and sync remain excluded. [Checks and remaining work](../docs/workflows.md#2026-12-18--account-zip-upload-and-mobile-quick-find).
 
 2026-12-18 — **86% → 87% estimated.** The desktop board heading and the shared two-link Share dialog now work in the integrated browser and Docker clients. Android opens both Copy actions above the dock without raising the keyboard. Windows and Android showed the team photo and accepted selection by label. [Checks and remaining work](../docs/workflows.md#2026-12-18--board-header-and-share-dialog). The Owner removed Monday API import. Keep account exports, CSV and supported file imports in scope and exclude live Monday API import and sync.
 
