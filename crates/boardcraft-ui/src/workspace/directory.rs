@@ -184,6 +184,14 @@ pub(super) struct Directory {
     body_scroll: gpui_kit::ScrollHandle,
     session_scroll: VirtualListScrollHandle,
     session_header_height: Option<f32>,
+    users_scroll: VirtualListScrollHandle,
+    users_header_height: Option<f32>,
+    users_footer_height: Option<f32>,
+    people_scroll: VirtualListScrollHandle,
+    teams_scroll: VirtualListScrollHandle,
+    teams_header_height: Option<f32>,
+    teams_footer_height: Option<f32>,
+    teams_detail_scroll: gpui_kit::ScrollHandle,
     name: Entity<InputState>,
     email: Entity<InputState>,
     password: Entity<InputState>,
@@ -249,6 +257,73 @@ enum SessionRow {
     Header,
     Row(usize),
     Footer,
+}
+
+#[derive(Clone, Copy)]
+enum UsersRow {
+    Header,
+    Row(usize),
+    Footer,
+}
+
+#[derive(Clone, Copy)]
+enum PeopleRow {
+    Create(usize),
+    Add(usize),
+    Empty,
+}
+
+#[derive(Clone, Copy)]
+enum TeamNavRow {
+    Header,
+    Team(usize),
+    Footer,
+}
+
+fn directory_text_width(window: &Window, text: &str, font_size: f32, weight: FontWeight) -> f32 {
+    if text.is_empty() {
+        return 0.;
+    }
+    let mut style = window.text_style().clone();
+    style.font_size = px(font_size).into();
+    style.font_weight = weight;
+    let run = style.to_run(text.len());
+    f32::from(
+        window
+            .text_system()
+            .shape_line(
+                SharedString::from(text.to_owned()),
+                px(font_size),
+                &[run],
+                None,
+            )
+            .width,
+    )
+}
+
+fn directory_flow_height(items: &[(f32, f32)], width: f32, gap: f32) -> f32 {
+    let mut lines: Vec<f32> = Vec::new();
+    let mut current_width = 0f32;
+    let mut current_height = 0f32;
+    let mut any = false;
+    for (item_width, item_height) in items {
+        if any && current_width + gap + item_width > width {
+            lines.push(current_height);
+            current_width = *item_width;
+            current_height = *item_height;
+        } else {
+            if any {
+                current_width += gap;
+            }
+            current_width += item_width;
+            current_height = current_height.max(*item_height);
+        }
+        any = true;
+    }
+    if any {
+        lines.push(current_height);
+    }
+    lines.iter().sum::<f32>() + gap * lines.len().saturating_sub(1) as f32
 }
 
 fn directory_text_lines(
@@ -381,6 +456,14 @@ impl Directory {
             body_scroll: gpui_kit::ScrollHandle::new(),
             session_scroll: VirtualListScrollHandle::new(),
             session_header_height: None,
+            users_scroll: VirtualListScrollHandle::new(),
+            users_header_height: None,
+            users_footer_height: None,
+            people_scroll: VirtualListScrollHandle::new(),
+            teams_scroll: VirtualListScrollHandle::new(),
+            teams_header_height: None,
+            teams_footer_height: None,
+            teams_detail_scroll: gpui_kit::ScrollHandle::new(),
             name,
             email,
             password,
@@ -408,6 +491,9 @@ impl Directory {
     }
     fn search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.body_scroll.set_offset(Default::default());
+        self.users_scroll.set_offset(Default::default());
+        self.session_scroll.set_offset(Default::default());
+        self.teams_scroll.set_offset(Default::default());
         self.query.search = self.search.read(cx).value().to_string();
         self.query.offset = 0;
         self.load(None, w, cx);
@@ -678,6 +764,7 @@ impl Directory {
     }
     fn select(&mut self, id: Option<Uuid>, w: &mut Window, cx: &mut Context<Self>) {
         self.query.team = id;
+        self.teams_detail_scroll.set_offset(Default::default());
         self.menu = false;
         self.content = false;
         self.filter.update(cx, |s, cx| s.set_value("", w, cx));
@@ -919,6 +1006,9 @@ impl Directory {
                 button(cx, "previous", "Previous", |d, w, cx| {
                     d.query.offset = d.query.offset.saturating_sub(50);
                     d.body_scroll.set_offset(Default::default());
+                    d.users_scroll.set_offset(Default::default());
+                    d.session_scroll.set_offset(Default::default());
+                    d.teams_scroll.set_offset(Default::default());
                     d.load(None, w, cx)
                 })
                 .ghost()
@@ -928,6 +1018,9 @@ impl Directory {
                 button(cx, "next", "Next", |d, w, cx| {
                     d.query.offset += 50;
                     d.body_scroll.set_offset(Default::default());
+                    d.users_scroll.set_offset(Default::default());
+                    d.session_scroll.set_offset(Default::default());
+                    d.teams_scroll.set_offset(Default::default());
                     d.load(None, w, cx)
                 })
                 .ghost()
@@ -1045,17 +1138,17 @@ impl Directory {
             if user.active { "" } else { " · Disabled" }
         );
         let mut max_cell =
-            directory_text_lines(window, &account, 16., FontWeight::NORMAL, cell_width) as f32
-                * 26.;
+            directory_text_lines(window, &account, 14., FontWeight::NORMAL, cell_width) as f32
+                * 23.;
         let sessions = user.session_count.to_string();
         max_cell = max_cell.max(
-            directory_text_lines(window, &sessions, 16., FontWeight::NORMAL, cell_width) as f32
-                * 26.,
+            directory_text_lines(window, &sessions, 14., FontWeight::NORMAL, cell_width) as f32
+                * 23.,
         );
         if user.id != self.page.current && user.session_count != 0 {
             max_cell = max_cell.max(32.);
         } else {
-            max_cell = max_cell.max(26.);
+            max_cell = max_cell.max(23.);
         }
         max_cell + 16. + 1.
     }
@@ -1075,13 +1168,13 @@ impl Directory {
         let mut rows: Vec<(SessionRow, f32)> = Vec::new();
         rows.push((
             SessionRow::Header,
-            self.session_header_height.unwrap_or(260.),
+            self.session_header_height.unwrap_or(260.) + if has_rows { 12. } else { 0. },
         ));
         if has_rows {
             for (index, user) in self.page.users.iter().enumerate() {
                 rows.push((
                     SessionRow::Row(index),
-                    self.session_row_height(window, content_width, user),
+                    self.session_row_height(window, content_width, user) + 12.,
                 ));
             }
             rows.push((SessionRow::Footer, 32.));
@@ -1113,6 +1206,417 @@ impl Directory {
             },
         )
         .track_scroll(&self.session_scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .size_full();
+        div()
+            .id("directory-body")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(list)
+    }
+
+    fn users_virtual(&self) -> bool {
+        self.page.role == "owner"
+            && !self.query.ownership
+            && self.permissions.is_none()
+            && !self.sessions
+    }
+
+    fn users_header(&self, cx: &Context<Self>) -> AnyElement {
+        let p = &self.page;
+        let mut header = col().p_4().gap_3().w_full();
+        if p.active_admins == 1 {
+            header = header.child(div().p_3().border_l_4().border_color(cx.theme().warning).bg(cx.theme().muted).child("Only one active admin can sign in. Set up a second admin so someone else can manage users and password resets if access is lost."));
+        }
+        header = header.child(
+            row()
+                .child(
+                    div()
+                        .min_w(px(160.))
+                        .when(self.mobile, |v| v.flex_1())
+                        .when(!self.mobile, |v| v.w(px(174.)))
+                        .child(Input::new(&self.search)),
+                )
+                .child(button(cx, "user-search", "Search", |d, w, cx| {
+                    d.search(w, cx)
+                }))
+                .child(self.roles(false, false, cx))
+                .when(
+                    !self.query.role.is_empty() || !self.query.search.is_empty(),
+                    |r| {
+                        r.child(
+                            button(cx, "clear-filters", "Clear filters", |d, w, cx| {
+                                d.search.update(cx, |s, cx| s.set_value("", w, cx));
+                                d.query.role.clear();
+                                d.search(w, cx);
+                            })
+                            .ghost(),
+                        )
+                    },
+                )
+                .when(!self.mobile, |r| r.child(div().flex_1()))
+                .child(
+                    button(cx, "user-create", "Create user", |d, w, cx| {
+                        d.edit_user(None, w, cx)
+                    })
+                    .primary()
+                    .disabled(p.role != "owner"),
+                ),
+        );
+        let range = if p.users.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{}–{} of ",
+                self.query.offset + 1,
+                self.query.offset + p.users.len()
+            )
+        };
+        header = header.child(format!("{range}{} users", p.total));
+        if !self.mobile {
+            header = header.child(
+                row()
+                    .bg(cx.theme().muted)
+                    .py_2()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded_md()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .children(
+                        ["Username", "Login email", "Status", "Role"]
+                            .map(|v| div().flex_1().child(v)),
+                    )
+                    .child(div().w(px(257.)).child("Actions")),
+            );
+        }
+        let weak = cx.weak_entity();
+        let measured = self.users_header_height;
+        header
+            .on_prepaint(move |bounds, _, cx| {
+                let height = f32::from(bounds.size.height);
+                if measured.is_none_or(|current| (current - height).abs() > 0.5) {
+                    let _ = weak.update(cx, |view, cx| {
+                        if view
+                            .users_header_height
+                            .is_none_or(|current| (current - height).abs() > 0.5)
+                        {
+                            view.users_header_height = Some(height);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .into_any_element()
+    }
+
+    fn users_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+        let p = &self.page;
+        let Some(user) = p.users.get(index) else {
+            return div().into_any_element();
+        };
+        let id = user.id;
+        let edit = user.clone();
+        let name = user.username.clone();
+        let inspect = name.clone();
+        let revision = user.revision;
+        let status = if !user.active {
+            "Disabled"
+        } else if user.needs_password {
+            "Imported · awaiting sign-in setup"
+        } else {
+            "Active"
+        };
+        let status = if user.reset_requested {
+            format!("{status} · Password reset requested")
+        } else {
+            status.into()
+        };
+        let mut entry = row().border_t_1().border_color(cx.theme().border).py_2();
+        for text in [
+            if id == p.current {
+                format!("{} (you)", user.username)
+            } else {
+                user.username.clone()
+            },
+            if user.email.is_empty() {
+                "—".into()
+            } else {
+                user.email.clone()
+            },
+            status,
+            role_name(&user.role).into(),
+        ] {
+            entry = entry.child(
+                div()
+                    .when(self.mobile, |c| c.min_w(px(114.)))
+                    .when(!self.mobile, |c| c.flex_1().min_w_0())
+                    .child(text),
+            );
+        }
+        entry
+            .child(
+                row()
+                    .child(
+                        button(cx, format!("user-edit-{id}"), "Edit", move |d, w, cx| {
+                            d.edit_user(Some(edit.clone()), w, cx)
+                        })
+                        .ghost(),
+                    )
+                    .child(
+                        button(cx, format!("user-remove-{id}"), "Delete", move |d, _, _| {
+                            d.editor = Some(Editor::Confirm(
+                                name.clone(),
+                                Action::DeleteUser { id, revision },
+                            ));
+                            d.error.clear();
+                        })
+                        .ghost()
+                        .disabled(id == p.current),
+                    )
+                    .child(
+                        button(
+                            cx,
+                            format!("user-access-{id}"),
+                            "Effective access",
+                            move |d, w, cx| {
+                                d.query.inspect = Some(id);
+                                d.editor = Some(Editor::Access(inspect.clone()));
+                                d.load(None, w, cx);
+                            },
+                        )
+                        .ghost(),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn users_footer(&self, cx: &Context<Self>) -> AnyElement {
+        let p = &self.page;
+        let mut footer = col().gap_3();
+        if p.users.is_empty() {
+            footer =
+                footer.child("No users match these filters. Try another username, email or role.");
+        }
+        footer = footer.child(self.pages(cx)).child(
+            button(cx, "email-setup", "Email setup", |d, _, _| d.mail = !d.mail)
+                .icon(if self.mail {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .ghost(),
+        );
+        if self.mail {
+            let m = &p.mail;
+            let state = |configured: bool| {
+                if configured {
+                    "Configured"
+                } else {
+                    "Not configured"
+                }
+            };
+            footer = footer
+                .child(heading(format!(
+                    "Inbound updates · {}",
+                    state(m.inbound_domain.is_some() && m.inbound_mx_host.is_some())
+                )))
+                .child(format!("Add MX {} 10 {}. The target needs a DNS-only A record and inbound TCP port 25. This is for item replies, not mailboxes for the parent domain.", m.inbound_domain.as_deref().unwrap_or("updates.<hostname>"), m.inbound_mx_host.as_deref().unwrap_or("<DNS-only hostname>")))
+                .child(heading(format!(
+                    "Outbound notifications · {}",
+                    state(m.outbound_domain.is_some())
+                )))
+                .child(format!("Sending does not require an MX record. Use your SMTP relay’s exact SPF (TXT), DKIM (TXT or CNAME), and DMARC (TXT at _dmarc.{}) records. Do not add a second SPF record if one exists.", m.outbound_domain.as_deref().unwrap_or("<sending domain>")))
+                .child("Use the email address assigned in Users for notification delivery and replies.");
+        }
+        let weak = cx.weak_entity();
+        let measured = self.users_footer_height;
+        div()
+            .w_full()
+            .px(px(16.))
+            .pb(px(16.))
+            .child(footer)
+            .on_prepaint(move |bounds, _, cx| {
+                let height = f32::from(bounds.size.height);
+                if measured.is_none_or(|current| (current - height).abs() > 0.5) {
+                    let _ = weak.update(cx, |view, cx| {
+                        if view
+                            .users_footer_height
+                            .is_none_or(|current| (current - height).abs() > 0.5)
+                        {
+                            view.users_footer_height = Some(height);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .into_any_element()
+    }
+
+    fn users_row_height(&self, window: &Window, content_width: f32, user: &ManagedUser) -> f32 {
+        let id = user.id;
+        let p = &self.page;
+        let status = if !user.active {
+            "Disabled".to_string()
+        } else if user.needs_password {
+            "Imported · awaiting sign-in setup".to_string()
+        } else {
+            "Active".to_string()
+        };
+        let status = if user.reset_requested {
+            format!("{status} · Password reset requested")
+        } else {
+            status
+        };
+        let texts = [
+            if id == p.current {
+                format!("{} (you)", user.username)
+            } else {
+                user.username.clone()
+            },
+            if user.email.is_empty() {
+                "—".to_string()
+            } else {
+                user.email.clone()
+            },
+            status,
+            role_name(&user.role).to_string(),
+        ];
+        let labels = ["Edit", "Delete", "Effective access"];
+        let buttons: Vec<f32> = labels
+            .iter()
+            .map(|label| 20. + directory_text_width(window, label, 14., FontWeight::NORMAL))
+            .collect();
+        let buttons_intrinsic: f32 = buttons.iter().sum::<f32>() + 8. * 2.;
+        let gap = 8f32;
+        let line = 23f32;
+        let content_height = if !self.mobile {
+            if buttons_intrinsic + gap * 4. <= content_width {
+                let cell_width = ((content_width - buttons_intrinsic - gap * 4.) / 4.).max(1.);
+                let mut max_cell = 32f32;
+                for text in &texts {
+                    let lines =
+                        directory_text_lines(window, text, 14., FontWeight::NORMAL, cell_width)
+                            as f32;
+                    max_cell = max_cell.max(lines * line);
+                }
+                max_cell
+            } else {
+                let cell_width = ((content_width - gap * 3.) / 4.).max(1.);
+                let mut max_cell = line;
+                for text in &texts {
+                    let lines =
+                        directory_text_lines(window, text, 14., FontWeight::NORMAL, cell_width)
+                            as f32;
+                    max_cell = max_cell.max(lines * line);
+                }
+                let actions: Vec<(f32, f32)> = buttons.iter().map(|width| (*width, 32.)).collect();
+                max_cell + gap + directory_flow_height(&actions, content_width, gap)
+            }
+        } else {
+            let mut items: Vec<(f32, f32)> = Vec::new();
+            for text in &texts {
+                let natural =
+                    (114f32).max(directory_text_width(window, text, 14., FontWeight::NORMAL));
+                if natural > content_width {
+                    let lines =
+                        directory_text_lines(window, text, 14., FontWeight::NORMAL, content_width)
+                            as f32;
+                    items.push((content_width, lines * line));
+                } else {
+                    items.push((natural, line));
+                }
+            }
+            if buttons_intrinsic > content_width {
+                let actions: Vec<(f32, f32)> = buttons.iter().map(|width| (*width, 32.)).collect();
+                items.push((
+                    content_width,
+                    directory_flow_height(&actions, content_width, gap),
+                ));
+            } else {
+                items.push((buttons_intrinsic, 32.));
+            }
+            let mut lines: Vec<f32> = Vec::new();
+            let mut current_width = 0f32;
+            let mut current_height = 0f32;
+            let mut any = false;
+            for (width, height) in items {
+                if any && current_width + gap + width > content_width {
+                    lines.push(current_height);
+                    current_width = width;
+                    current_height = height;
+                } else {
+                    if any {
+                        current_width += gap;
+                    }
+                    current_width += width;
+                    current_height = current_height.max(height);
+                }
+                any = true;
+            }
+            if any {
+                lines.push(current_height);
+            }
+            lines.iter().sum::<f32>() + gap * lines.len().saturating_sub(1) as f32
+        };
+        content_height + 16. + 1. + 12.
+    }
+
+    fn users_list(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bounds_width = f32::from(self.users_scroll.bounds().size.width);
+        let mut content_width = if bounds_width > 32. {
+            bounds_width - 32.
+        } else {
+            0.
+        };
+        if content_width <= 0. {
+            content_width = (f32::from(window.viewport_size().width) - 200.).max(160.);
+            cx.notify();
+        }
+        let mut rows: Vec<(UsersRow, f32)> = Vec::new();
+        rows.push((
+            UsersRow::Header,
+            self.users_header_height.unwrap_or(260.) + 12.,
+        ));
+        for (index, user) in self.page.users.iter().enumerate() {
+            rows.push((
+                UsersRow::Row(index),
+                self.users_row_height(window, content_width, user),
+            ));
+        }
+        rows.push((UsersRow::Footer, self.users_footer_height.unwrap_or(160.)));
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            rows.iter()
+                .map(|(_, height)| size(px(0.), px(*height)))
+                .collect(),
+        );
+        let row_sizes = sizes.clone();
+        let kinds: Rc<Vec<UsersRow>> = Rc::new(rows.iter().map(|(kind, _)| *kind).collect());
+        let list = v_virtual_list(
+            cx.entity(),
+            "directory-users-list",
+            sizes,
+            move |this, visible, _window, cx| {
+                visible
+                    .filter_map(|index| {
+                        let kind = *kinds.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        let content: AnyElement = match kind {
+                            UsersRow::Header => this.users_header(cx),
+                            UsersRow::Row(index) => div()
+                                .w_full()
+                                .px(px(16.))
+                                .child(this.users_row(index, cx))
+                                .into_any_element(),
+                            UsersRow::Footer => this.users_footer(cx),
+                        };
+                        Some(div().w_full().h(height).child(content).into_any_element())
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.users_scroll)
         .with_sizing_behavior(ListSizingBehavior::Auto)
         .size_full();
         div()
@@ -1340,14 +1844,23 @@ impl Directory {
     fn can_write(&self) -> bool {
         matches!(self.page.role.as_str(), "owner" | "member")
     }
-    fn teams(&self, narrow: bool, cx: &Context<Self>) -> Div {
+    fn teams_page(&self, narrow: bool, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .id("directory-body")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(self.teams(narrow, cx))
+    }
+
+    fn teams_header(&self, cx: &Context<Self>) -> AnyElement {
         let p = &self.page;
-        let mut nav = col()
+        let header = col()
             .p_4()
             .gap_3()
-            .bg(cx.theme().muted)
-            .when(!narrow, |c| c.w(px(324.)).flex_shrink_0())
-            .when(narrow, |c| c.w_full())
+            .w_full()
             .child(
                 button(cx, "new-team", "+ New team", |d, w, cx| {
                     d.load(None, w, cx);
@@ -1391,24 +1904,31 @@ impl Directory {
                 )
                 .ghost(),
             );
-        for team in &p.teams {
-            let id = team.id;
-            nav = nav.child(
-                button(
-                    cx,
-                    format!("team-{id}"),
-                    format!("{}   {}", team.name, team.count),
-                    move |d, w, cx| d.select(Some(id), w, cx),
-                )
-                .child(avatar(team.avatar.as_deref(), 28.))
-                .when(self.query.team == Some(id), |b| b.primary())
-                .when(self.query.team != Some(id), |b| b.ghost())
-                .w_full(),
-            );
-        }
-        nav = nav.child(self.pages(cx));
-        if p.role == "owner" {
-            nav = nav.child(
+        let weak = cx.weak_entity();
+        let measured = self.teams_header_height;
+        header
+            .on_prepaint(move |bounds, _, cx| {
+                let height = f32::from(bounds.size.height);
+                if measured.is_none_or(|current| (current - height).abs() > 0.5) {
+                    let _ = weak.update(cx, |view, cx| {
+                        if view
+                            .teams_header_height
+                            .is_none_or(|current| (current - height).abs() > 0.5)
+                        {
+                            view.teams_header_height = Some(height);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .into_any_element()
+    }
+
+    fn teams_footer(&self, cx: &Context<Self>) -> AnyElement {
+        let mut footer = col().gap_3();
+        footer = footer.child(self.pages(cx));
+        if self.page.role == "owner" {
+            footer = footer.child(
                 button(
                     cx,
                     "deleted-teams",
@@ -1427,7 +1947,103 @@ impl Directory {
                 .ghost(),
             );
         }
-        let mut panel = col().flex_1().p_4();
+        let weak = cx.weak_entity();
+        let measured = self.teams_footer_height;
+        div()
+            .w_full()
+            .px(px(16.))
+            .pb(px(16.))
+            .child(footer)
+            .on_prepaint(move |bounds, _, cx| {
+                let height = f32::from(bounds.size.height);
+                if measured.is_none_or(|current| (current - height).abs() > 0.5) {
+                    let _ = weak.update(cx, |view, cx| {
+                        if view
+                            .teams_footer_height
+                            .is_none_or(|current| (current - height).abs() > 0.5)
+                        {
+                            view.teams_footer_height = Some(height);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .into_any_element()
+    }
+
+    fn teams_nav(&self, cx: &Context<Self>) -> AnyElement {
+        let mut rows: Vec<(TeamNavRow, f32)> = Vec::new();
+        rows.push((
+            TeamNavRow::Header,
+            self.teams_header_height.unwrap_or(220.) + 12.,
+        ));
+        for index in 0..self.page.teams.len() {
+            rows.push((TeamNavRow::Team(index), 32. + 12.));
+        }
+        rows.push((TeamNavRow::Footer, self.teams_footer_height.unwrap_or(90.)));
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            rows.iter()
+                .map(|(_, height)| size(px(0.), px(*height)))
+                .collect(),
+        );
+        let row_sizes = sizes.clone();
+        let kinds: Rc<Vec<TeamNavRow>> = Rc::new(rows.iter().map(|(kind, _)| *kind).collect());
+        v_virtual_list(
+            cx.entity(),
+            "directory-teams-nav-list",
+            sizes,
+            move |this, visible, _window, cx| {
+                visible
+                    .filter_map(|index| {
+                        let kind = *kinds.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        let content: AnyElement = match kind {
+                            TeamNavRow::Header => this.teams_header(cx),
+                            TeamNavRow::Footer => this.teams_footer(cx),
+                            TeamNavRow::Team(index) => {
+                                let team = this.page.teams.get(index)?;
+                                let id = team.id;
+                                div()
+                                    .w_full()
+                                    .px(px(16.))
+                                    .child(
+                                        button(
+                                            cx,
+                                            format!("team-{id}"),
+                                            format!("{}   {}", team.name, team.count),
+                                            move |d, w, cx| d.select(Some(id), w, cx),
+                                        )
+                                        .child(avatar(team.avatar.as_deref(), 28.))
+                                        .when(this.query.team == Some(id), |b| b.primary())
+                                        .when(this.query.team != Some(id), |b| b.ghost())
+                                        .w_full(),
+                                    )
+                                    .into_any_element()
+                            }
+                        };
+                        Some(div().w_full().h(height).child(content).into_any_element())
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.teams_scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .size_full()
+        .into_any_element()
+    }
+
+    fn teams(&self, narrow: bool, cx: &Context<Self>) -> Div {
+        let p = &self.page;
+        let nav = div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .h_full()
+            .bg(cx.theme().muted)
+            .when(!narrow, |c| c.w(px(324.)).flex_shrink_0())
+            .when(narrow, |c| c.w_full())
+            .child(self.teams_nav(cx));
+        let mut panel = col().p_4().min_w_0();
         if let Some(id) = self.query.team {
             panel = panel.child(
                 button(cx, "teams-back", "← All teams", |d, w, cx| {
@@ -1446,15 +2062,25 @@ impl Directory {
                 .child(heading("Your account teams"))
                 .child("Select a team to see its users and content, or create a new team.");
         }
+        let detail = div()
+            .id("teams-detail-scroll")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.teams_detail_scroll)
+            .child(panel);
         div()
             .flex()
             .w_full()
-            .min_h_full()
+            .flex_1()
+            .min_h_0()
             .when(!narrow || self.query.team.is_none(), |body| body.child(nav))
             .when(!narrow || self.query.team.is_some(), |body| {
-                body.child(panel)
+                body.child(detail)
             })
     }
+
     fn detail(&self, detail: &TeamDetail, narrow: bool, cx: &Context<Self>) -> Div {
         let t = &detail.team;
         let id = t.id;
@@ -2013,7 +2639,7 @@ impl Directory {
         })
         .detach();
     }
-    fn people(&self, create: bool, cx: &Context<Self>) -> Div {
+    fn people(&self, create: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let search = if create {
             &self.filter
         } else {
@@ -2035,88 +2661,202 @@ impl Directory {
             }
         }
         let query = search.read(cx).value().trim().to_lowercase();
-        let mut list = col()
-            .id("directory-people-list")
-            .max_h(px(320.))
-            .overflow_y_scroll();
-        let mut found = false;
-        for p in self.page.people.iter().filter(|p| {
-            p.name.to_lowercase().contains(&query) || p.email.to_lowercase().contains(&query)
-        }) {
-            let uid = p.id;
+        let mut visible: Vec<usize> = Vec::new();
+        for (index, person) in self.page.people.iter().enumerate() {
+            if !(person.name.to_lowercase().contains(&query)
+                || person.email.to_lowercase().contains(&query))
+            {
+                continue;
+            }
             if create {
-                let mut label = format!("{}   {}", p.name, p.email);
-                let actor = uid == self.page.current;
-                if actor {
+                visible.push(index);
+            } else if let Some(detail) = &self.page.detail
+                && !detail.members.iter().any(|member| member.id == person.id)
+            {
+                visible.push(index);
+            }
+        }
+        let bounds_width = f32::from(self.people_scroll.bounds().size.width);
+        let mut width = if bounds_width > 0. { bounds_width } else { 0. };
+        if width <= 0. {
+            width = (f32::from(window.viewport_size().width).min(540.) - 32.).max(120.);
+            cx.notify();
+        }
+        let mut kinds: Vec<PeopleRow> = Vec::new();
+        let mut heights: Vec<f32> = Vec::new();
+        for (position, index) in visible.iter().enumerate() {
+            let person = &self.page.people[*index];
+            let last = position + 1 == visible.len();
+            let gap = if last { 0. } else { 8. };
+            if create {
+                let mut label = format!("{}   {}", person.name, person.email);
+                if person.id == self.page.current {
                     label.push_str(" (you, team owner)");
                 }
-                let checked = actor
-                    || matches!(&self.draft,Some(Action::CreateTeam{members,..}) if members.contains(&uid));
-                list = list.child(
-                    Checkbox::new(SharedString::from(format!("new-member-{uid}")))
-                        .label(label)
-                        .checked(checked)
-                        .on_click(cx.listener(move |d, checked: &bool, _, cx| {
-                            if let Some(Action::CreateTeam { members, .. }) = &mut d.draft {
-                                members.retain(|m| *m != uid);
-                                if *checked {
-                                    members.push(uid);
-                                }
-                                d.persist(cx);
-                                cx.notify();
-                            }
-                        }))
-                        .disabled(actor || self.submitted || self.busy),
+                let lines = directory_text_lines(
+                    window,
+                    &label,
+                    14.,
+                    FontWeight::NORMAL,
+                    (width - 24.).max(20.),
                 );
-            } else if let Some(detail) = &self.page.detail {
-                if detail.members.iter().any(|m| m.id == uid) {
-                    continue;
-                }
-                let id = detail.team.id;
-                let revision = detail.team.revision;
-                list = list.child(
-                    row()
-                        .flex_shrink_0()
-                        .py_2()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            col().flex_1().gap_0().child(p.name.clone()).child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(role_name(&p.role)),
-                            ),
-                        )
-                        .child(
-                            button(cx, format!("add-member-{uid}"), "Add", move |d, w, cx| {
-                                d.edit_team(
-                                    Action::ChangeTeam {
-                                        id,
-                                        revision,
-                                        change: Change::Add(uid),
-                                    },
-                                    w,
-                                    cx,
-                                )
-                            })
-                            .accessibility_label(format!("Add {}", p.name))
-                            .ghost(),
-                        ),
+                kinds.push(PeopleRow::Create(*index));
+                heights.push((18f32).max(lines as f32 * 17.5) + gap);
+            } else {
+                let button_width =
+                    20. + directory_text_width(window, "Add", 14., FontWeight::NORMAL);
+                let col_width = (width - button_width - 8.).max(20.);
+                let name_lines =
+                    directory_text_lines(window, &person.name, 14., FontWeight::NORMAL, col_width);
+                let role_lines = directory_text_lines(
+                    window,
+                    role_name(&person.role),
+                    12.,
+                    FontWeight::NORMAL,
+                    col_width,
                 );
+                let content =
+                    (name_lines as f32 * 23. + role_lines as f32 * 19.).max(32.) + 16. + 1.;
+                kinds.push(PeopleRow::Add(*index));
+                heights.push(content + gap);
             }
-            found = true;
         }
-        if !found {
-            list = list.child(if create {
+        if visible.is_empty() {
+            let note = if create {
                 "No users match this search."
             } else {
                 "No eligible users match."
-            });
+            };
+            let lines = directory_text_lines(window, note, 14., FontWeight::NORMAL, width);
+            kinds.push(PeopleRow::Empty);
+            heights.push(lines as f32 * 23.);
         }
-        body.child(list)
+        let total: f32 = heights.iter().sum();
+        let list_height = total.min(320.);
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            heights
+                .iter()
+                .map(|height| size(px(0.), px(*height)))
+                .collect(),
+        );
+        let row_sizes = sizes.clone();
+        let rows = Rc::new(kinds);
+        let list = v_virtual_list(
+            cx.entity(),
+            "directory-people-virtual-list",
+            sizes,
+            move |this, visible_range, _window, cx| {
+                visible_range
+                    .filter_map(|index| {
+                        let people_row = rows.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        let content: AnyElement = match people_row {
+                            PeopleRow::Empty => div()
+                                .child(if create {
+                                    "No users match this search."
+                                } else {
+                                    "No eligible users match."
+                                })
+                                .into_any_element(),
+                            PeopleRow::Create(index) => {
+                                let person = this.page.people.get(*index)?;
+                                let uid = person.id;
+                                let actor = uid == this.page.current;
+                                let mut label = format!("{}   {}", person.name, person.email);
+                                if actor {
+                                    label.push_str(" (you, team owner)");
+                                }
+                                let checked = actor
+                                    || matches!(&this.draft, Some(Action::CreateTeam { members, .. }) if members.contains(&uid));
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        Checkbox::new(SharedString::from(format!(
+                                            "new-member-{uid}"
+                                        )))
+                                        .label(label)
+                                        .checked(checked)
+                                        .on_click(cx.listener(move |d, checked: &bool, _, cx| {
+                                            if let Some(Action::CreateTeam { members, .. }) =
+                                                &mut d.draft
+                                            {
+                                                members.retain(|m| *m != uid);
+                                                if *checked {
+                                                    members.push(uid);
+                                                }
+                                                d.persist(cx);
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .disabled(actor || this.submitted || this.busy),
+                                    )
+                                    .into_any_element()
+                            }
+                            PeopleRow::Add(index) => {
+                                let person = this.page.people.get(*index)?;
+                                let uid = person.id;
+                                let Some(detail) = &this.page.detail else {
+                                    return Some(div().into_any_element());
+                                };
+                                let id = detail.team.id;
+                                let revision = detail.team.revision;
+                                let border = cx.theme().border;
+                                row()
+                                    .flex_shrink_0()
+                                    .py_2()
+                                    .border_b_1()
+                                    .border_color(border)
+                                    .child(
+                                        col().flex_1().gap_0().child(person.name.clone()).child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(role_name(&person.role)),
+                                        ),
+                                    )
+                                    .child(
+                                        button(
+                                            cx,
+                                            format!("add-member-{uid}"),
+                                            "Add",
+                                            move |d, w, cx| {
+                                                d.edit_team(
+                                                    Action::ChangeTeam {
+                                                        id,
+                                                        revision,
+                                                        change: Change::Add(uid),
+                                                    },
+                                                    w,
+                                                    cx,
+                                                )
+                                            },
+                                        )
+                                        .accessibility_label(format!("Add {}", person.name))
+                                        .ghost(),
+                                    )
+                                    .into_any_element()
+                            }
+                        };
+                        Some(div().w_full().h(height).child(content).into_any_element())
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.people_scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .w_full()
+        .h(px(list_height));
+        body.child(
+            div()
+                .id("directory-people-list")
+                .max_h(px(320.))
+                .child(list),
+        )
     }
-    fn dialog(&self, editor: &Editor, cx: &Context<Self>) -> Div {
+
+    fn dialog(&self, editor: &Editor, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut body = col().p_4().gap_3();
         let mut submit = Some("Save");
         match editor {
@@ -2210,14 +2950,14 @@ impl Directory {
                     }
                     body = body
                         .child("You will be the first team owner.")
-                        .child(self.people(true, cx));
+                        .child(self.people(true, window, cx));
                 }
             }
             Editor::Add => {
                 submit = None;
                 body = body
                     .child(heading("Add users"))
-                    .child(self.people(false, cx));
+                    .child(self.people(false, window, cx));
             }
             Editor::Share(link) => {
                 let copy = link.clone();
@@ -2634,6 +3374,10 @@ impl Render for Directory {
         }
         if users && self.sessions {
             panel = panel.child(self.session_list(w, cx));
+        } else if users && self.users_virtual() {
+            panel = panel.child(self.users_list(w, cx));
+        } else if !users {
+            panel = panel.child(self.teams_page(narrow, cx));
         } else {
             panel = panel.child(
                 div()
@@ -2642,11 +3386,7 @@ impl Render for Directory {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(if users {
-                        self.users(cx)
-                    } else {
-                        self.teams(narrow, cx)
-                    }),
+                    .child(self.users(cx)),
             );
         }
         let mut layer = div()
@@ -2693,7 +3433,7 @@ impl Render for Directory {
                             .text_color(cx.theme().foreground)
                             .text_sm()
                             .overflow_y_scroll()
-                            .child(self.dialog(editor, cx)),
+                            .child(self.dialog(editor, w, cx)),
                     ),
             );
         }
