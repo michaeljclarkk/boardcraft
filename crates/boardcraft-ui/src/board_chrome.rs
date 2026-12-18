@@ -604,7 +604,6 @@ pub struct BoardToolbar {
     filters: Option<AnyElement>,
     settings: Option<AnyElement>,
     tools: Option<AnyElement>,
-    trailing: Vec<Button>,
     busy: bool,
     presentation: UiPresentation,
 }
@@ -635,10 +634,6 @@ impl BoardToolbar {
     }
     pub fn tools(mut self, button: impl IntoElement) -> Self {
         self.tools = Some(button.into_any_element());
-        self
-    }
-    pub fn action(mut self, button: Button) -> Self {
-        self.trailing.push(button.ghost());
         self
     }
     pub fn presentation(mut self, presentation: UiPresentation) -> Self {
@@ -712,13 +707,6 @@ impl RenderOnce for BoardToolbar {
         tools
             .children(self.filters)
             .children(self.settings)
-            .children(self.trailing.into_iter().map(|button| {
-                if self.presentation.is_touch() {
-                    button.large().min_h(rems(2.75))
-                } else {
-                    button.small()
-                }
-            }))
             .children(self.tools)
     }
 }

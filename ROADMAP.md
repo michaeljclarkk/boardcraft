@@ -32,6 +32,14 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-18 — Board header commands and shared clipboard feedback
+
+Compared Tuesday's Software Development board and Share dialog with the persistent application in the integrated browser, Docker Windows and Docker Android. Moved desktop Automate into the heading alongside Integrate, viewer activity and Share. Both link rows share one pending write and one result. Android's keyboard covered the view link on opening the dialog. After changing initial focus for touch, both Copy buttons stayed visible and one Back returned to the table. [Workflow observations](docs/workflows.md#2026-12-18--board-header-and-share-dialog).
+
+All 25 focused GPUI Kit checks passed. UI estimate moved from 86% to 87%. Verified Enter on the focused Share action and saved and restored a test assignment across browser and Windows. Checked the file import forms in all three clients. The Owner confirmed the removal of Monday API import. File imports remain in scope.
+
+Terra Medium sessions `/root/ui` and `/root/platform` reviewed the reference, focus handling and transports. The UI agent's first edit failed on Windows text encoding and the platform agent had no integrated browser surface. The parent implemented the changes and operated both guest viewers.
+
 ### 2026-12-18 — Shared table scrolling, People and workspace import
 
 Owner-requested stop for a PC change. Shared UI estimate moved from the Owner's 84% baseline to 86%. All 45 focused checks passed. The latest web client ran against the persistent host. Windows and Android observations span earlier builds. Rebuild and exercise both from the pushed tree before closing those workflows.

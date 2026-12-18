@@ -2,6 +2,26 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+### 2026-12-18 — Board header and Share dialog
+
+Tuesday's Software Development header placed Integrate, Automate, two overlapping viewers with an overflow count, then Share beside the title. The shared desktop header now uses that order. The viewers query uses the account ID projected by the host to select the table's cached People photo, with initials when unavailable and an activity icon if the preview is empty. The phone retains its overflow menu. The Share dialog selects the board URL, disables both Copy buttons during a write, clears previous feedback and selects the failed URL for manual copy. Short windows can scroll the dialog body.
+
+The browser copied distinct board and view paths on Software Development. Docker Windows ran the release executable after the debug renderer failed to load shaders from the build machine's path. Both desktop clients opened the four header actions. Windows offered Open in new window and the browser offered Open in new tab. Windows kept the toolbar and frozen names visible through horizontal and vertical scrolling. The local board had only one viewer, so the live overlap and count remain unverified.
+
+On Docker Android, focusing the board URL on open brought up the keyboard over the view link. The rebuilt APK leaves the fields unfocused until tapped. Both Copy buttons were visible immediately. Copying Main table then Board moved the success message and one system Back restored Main table. The phone showed Person initials and a changed count on selection. Discard draft restored the board. Windows and Android showed the Sales West team photo in the People picker and accepted label selection. Cancel left the cell unchanged. No assignment was saved. These Android observations are from the Docker guest only.
+
+The hosted board and the persistent local board have different records. Tuesday shows “Monday account export · source board” with a source URL and Sync from original board. The Owner removed Monday API import from Boardcraft. Exclude live Monday API import and sync from parity. Account exports, CSV and other supported files remain in scope. The supplied ZIP directory contains a matching Software Development workbook. No archive data was imported or synced. File source details, multi-viewer pictures, saving by touch and the full menu and keyboard audit remain open.
+
+With the Owner's approval, opened the empty People cell immediately before Status on the single Tuesday Test item under Proposed Fixes & Features. Applied admin alone in the browser. The rebuilt Windows client showed the avatar and only admin checked. Clear value on Windows restored the empty cell in both clients. The save and restore may leave activity entries.
+
+On the updated Android app, typing “due” on the soft keyboard narrowed Views to Due Tasks. Selecting it dismissed the keyboard, loaded the saved filters and changed the second Share label to Due Tasks. Reopening Views cleared the search and allowed a return to Main table.
+
+In the integrated browser, Tab focused Copy link but Enter dismissed the dialog and left the previous URL on the clipboard. Space worked. After routing dialog confirmation to the focused action, Tab and Enter copied each distinct URL, moved the success message and kept the dialog open. Enter on Open in new tab rendered the same saved view. Escape dismissed the original dialog. The final Windows release also showed Link copied after Tab and Enter and returned to the board on Escape.
+
+All three clients opened Import items, showed CSV, XLSX, TSV and the account export form, and returned to the same board on cancellation. Windows also offered drag and drop. The browser allowed switching to Skip existing boards and back to pasted CSV. All clients required a server inbox filename and a subdomain. Tuesday also provides device ZIP upload, an inbox list and import history. The Boardcraft host reads files already in the server inbox.
+
+All 25 focused GPUI Kit checks passed after the keyboard change. They covered touch and desktop focus, header actions and compact layout, activity paging, menus, frozen names, People, clipboard failure, retry and shared feedback. Keyboard checks covered tabs, automation choices, status selection, checkboxes and text editing. Import tests covered mapping validation and reopening a completed receipt.
+
 ### 2026-12-18 — Shared table and workspace menu
 
 **Checkpoint at the Owner's stop request.** 45 focused GPUI Kit tests passed. The final integrated browser build selected the board URL on open. One clipboard write failed, selected the view URL for manual copy and displayed the error. Retry succeeded. Both clipboard values matched and Open in new tab returned to the correct view. The earlier Windows build exposed the toolbar problem and verified profile editing and picker photos. The Pixel observations below predate the last Share, photo and icon changes. Rebuild Windows and install the latest APK on the dedicated Pixel, then check the toolbar through the full scroll range, mobile Share and Back, profile and filter pictures, touch assignment and remaining menus. No full button audit or cross-platform completion claim.

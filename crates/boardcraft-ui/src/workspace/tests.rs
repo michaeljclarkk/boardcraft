@@ -410,7 +410,9 @@ impl WorkspaceTransport for AuxiliaryServices {
     fn board_log(&self, _: Uuid, query: BoardLogQuery) -> WorkspaceFuture<BoardLogPage> {
         let state = self.state.clone();
         Box::pin(async move {
-            state.activity_calls.set(state.activity_calls.get() + 1);
+            if query.tab != "viewers" {
+                state.activity_calls.set(state.activity_calls.get() + 1);
+            }
             let total = state.activity_rows.get();
             let offset = query.offset as usize;
             let end = total.min(offset + 50);
@@ -2457,6 +2459,146 @@ fn mobile_board_actions_open_the_shared_group_editor_first(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn board_header_compact_desktop_keeps_activity_and_share(cx: &mut TestAppContext) {
+    let (window, _) = visit_with(cx, Session::with_snapshot_for_tests(read()), None);
+    cx.simulate_window_resize(window, size(px(700.), px(720.)));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("board-automate").is_none());
+        assert!(w.try_find("board-integrate").is_none());
+        assert!(w.try_find("mobile-board-more").is_none());
+        assert!(w.find("board-activity").visible());
+        assert!(w.find("share").visible());
+    }).unwrap();
+}
+
+#[gpui_kit::test]
+fn board_header_actions_open_automation_and_activity(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, visit) = visit_with(cx, Session::with_snapshot_for_tests(read()), None);
+    cx.simulate_window_resize(window, size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let centers = ["board-integrate", "board-automate", "board-activity", "share"]
+            .map(|id| w.within("board-header").find(id).bounds().center().x);
+        assert!(centers.windows(2).all(|pair| pair[0] < pair[1]));
+        w.click("board-automate", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("automation-panel").visible());
+        w.click("close-automation-panel", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("board-automate").focused(), Some(true));
+        w.click("board-activity", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let workspace = visit.read(cx).workspace.read(cx);
+        assert!(matches!(workspace.page, Page::Activity));
+        assert_eq!(workspace.activity.page.entries.len(), 1);
+    }).unwrap();
+}
+
+#[gpui_kit::test]
+fn mobile_board_share_dismisses_before_navigating_back(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let destination = BoardDestination::view(Uuid::from_u128(201), Some(Uuid::from_u128(701)));
+    let (window, visit) = visit_with_presentation(
+        cx,
+        Session::with_snapshot_and_views_for_tests(read_open(), saved_view_deletion_views()),
+        Some(destination),
+        Rc::new(Services),
+        UiPresentation::Mobile,
+    );
+    cx.simulate_window_resize(window, size(px(390.), px(844.)));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        tap_home_control(w, "mobile-board-more", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let share = w.within("popup-menu").find_by_label("Share").bounds().center();
+        w.dispatch_event(touch(TouchPhase::Started, share).to_platform_input(), cx);
+        w.dispatch_event(touch(TouchPhase::Ended, share).to_platform_input(), cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.has_active_dialog(cx));
+        assert!(w.find("copy-link").visible());
+        assert!(w.find("copy-current-view").visible());
+        assert_eq!(w.find("board-share-url").focused(), Some(false));
+        let workspace = visit.read(cx).workspace.clone();
+        assert!(workspace.update(cx, |s, cx| s.back(w, cx)));
+        w.render_frame(cx);
+        assert!(!w.has_active_dialog(cx));
+        assert_eq!(workspace.read(cx).destination, Some(destination));
+        assert!(w.find("mobile-board-more").visible());
+    }).unwrap();
+}
+
+#[gpui_kit::test]
+fn board_share_serializes_copy_and_moves_feedback_between_links(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (finish, pending) = futures::channel::oneshot::channel::<bool>();
+    let pending = std::cell::RefCell::new(Some(pending));
+    let session = Session::with_snapshot_and_views_for_tests(read_open(), saved_view_deletion_views())
+        .with_async_text_clipboard_writer(move |_| {
+            let result = pending.borrow_mut().take();
+            Box::pin(async move {
+                match result {
+                    Some(result) => result.await.unwrap(),
+                    None => true,
+                }
+            })
+        });
+    let (window, _) = visit_with(
+        cx,
+        session,
+        Some(BoardDestination::view(Uuid::from_u128(201), Some(Uuid::from_u128(701)))),
+    );
+    cx.simulate_window_resize(window, size(px(1280.), px(900.)));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("share", cx);
+        w.render_frame(cx);
+        w.click("copy-current-view", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("copy-link").disabled(), Some(true));
+        assert_eq!(w.find("copy-current-view").disabled(), Some(true));
+    }).unwrap();
+    finish.send(false).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("copy-current-view-error").visible());
+        assert_eq!(w.find("current-view-url").focused(), Some(true));
+        w.click("copy-link", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("copy-current-view-error").is_none());
+        assert!(w.find("copy-link-status").visible());
+        w.click("copy-current-view", cx);
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("copy-link-status").is_none());
+        assert!(w.find("copy-current-view-status").visible());
+    }).unwrap();
+}
+
+#[gpui_kit::test]
 fn board_tools_activity_log_opens_the_shared_board_history(cx: &mut TestAppContext) {
     let (window, visit) = visit_with(
         cx,
@@ -2761,6 +2903,7 @@ fn mobile_board_chrome_keeps_back_title_overflow_and_omits_desktop_tools(cx: &mu
         assert!(window.try_find("new-item").is_none());
         assert!(window.try_find("board-filter").is_none());
         assert!(window.try_find("board-automate").is_none());
+        assert!(window.try_find("board-header-actions").is_none());
         assert_eq!(
             window.find("mobile-quick-find").placeholder(),
             Some("Quick find")
@@ -4870,15 +5013,31 @@ fn board_share_copies_distinct_links_and_returns_to_current_view(cx: &mut TestAp
         w.click("share", cx);
         w.render_frame(cx);
         assert!(w.has_active_dialog(cx));
-        for (button, target) in [
-            ("copy-link", BoardDestination::board(board)),
-            ("copy-current-view", destination),
-        ] {
+        assert_eq!(w.find("board-share-url").focused(), Some(true));
+        w.key_down("tab", false, cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("copy-link").focused(), Some(true));
+        w.key_down("enter", false, cx);
+        w.render_frame(cx);
+        assert!(w.has_active_dialog(cx));
+        let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+        assert!(copied.ends_with(&BoardDestination::board(board).web_path()));
+    }).unwrap();
+    cx.run_until_parked();
+    for (button, target) in [
+        ("copy-link", BoardDestination::board(board)),
+        ("copy-current-view", destination),
+    ] {
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
             w.click(button, cx);
             w.render_frame(cx);
             let url = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
             assert!(url.ends_with(&target.web_path()), "{url}");
-        }
+        }).unwrap();
+        cx.run_until_parked();
+    }
+    cx.update_window(window, |_, w, cx| {
         assert!(workspace.update(cx, |s, cx| s.back(w, cx)));
         w.render_frame(cx);
         assert!(!w.has_active_dialog(cx));

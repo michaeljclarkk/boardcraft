@@ -190,13 +190,21 @@ pub(crate) enum ItemScreenEvent {
 impl EventEmitter<ItemScreenEvent> for ItemScreen {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ShareTarget {
+pub(crate) enum ShareTarget {
     Board,
     CurrentView,
     Item,
     Chat,
     Search,
     RelatedItems,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShareCopy {
+    Idle,
+    Writing(ShareTarget),
+    Copied(ShareTarget),
+    Failed(ShareTarget),
 }
 
 /// Shared read-only link, clipboard feedback and manual copy fallback.
@@ -207,9 +215,10 @@ pub(crate) struct ShareLink {
     title: String,
     address: String,
     input: Entity<InputState>,
-    copied: bool,
-    copying: bool,
-    copy_failed: bool,
+    feedback: Entity<ShareCopy>,
+    copy_focus: FocusHandle,
+    open_focus: FocusHandle,
+    _feedback_subscription: Subscription,
     copy_request: Option<Task<()>>,
     _input_subscription: Subscription,
 }
@@ -220,13 +229,14 @@ impl ShareLink {
         label: String,
         address: String,
         current_view: bool,
+        feedback: Entity<ShareCopy>,
         open: Option<Rc<dyn Fn(&mut gpui_kit::App)>>,
         window: &mut Window,
         cx: &mut gpui_kit::App,
     ) -> Entity<Self> {
         let target = if current_view { ShareTarget::CurrentView } else { ShareTarget::Board };
         cx.new(|cx| {
-            let mut link = Self::new(session, label, address, target, window, cx);
+            let mut link = Self::new(session, label, address, target, Some(feedback), window, cx);
             link.open_board = open;
             link
         })
@@ -240,7 +250,7 @@ impl ShareLink {
     }
 
     pub(crate) fn related_items(session: Session, address: String, window: &mut Window, cx: &mut gpui_kit::App) -> Entity<Self> {
-        cx.new(|cx| Self::new(session, String::new(), address, ShareTarget::RelatedItems, window, cx))
+        cx.new(|cx| Self::new(session, String::new(), address, ShareTarget::RelatedItems, None, window, cx))
     }
 
     pub(crate) fn search(session: Session, title: String, address: String, window: &mut Window, cx: &mut gpui_kit::App) {
@@ -259,7 +269,7 @@ impl ShareLink {
     }
 
     fn show(session: Session, title: String, address: String, target: ShareTarget, window: &mut Window, cx: &mut gpui_kit::App) {
-        let share = cx.new(|cx| Self::new(session, title, address, target, window, cx));
+        let share = cx.new(|cx| Self::new(session, title, address, target, None, window, cx));
         let width = (window.viewport_size().width - px(24.)).clamp(px(0.), px(620.));
         let input = share.read(cx).input.clone();
         window.open_dialog(cx, move |dialog, _, _| {
@@ -279,6 +289,7 @@ impl ShareLink {
         title: String,
         address: String,
         target: ShareTarget,
+        feedback: Option<Entity<ShareCopy>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -288,6 +299,8 @@ impl ShareLink {
                 input.update(cx, |input, cx| input.select_all(window, cx));
             }
         });
+        let feedback = feedback.unwrap_or_else(|| cx.new(|_| ShareCopy::Idle));
+        let feedback_subscription = cx.observe(&feedback, |_, _, cx| cx.notify());
         Self {
             session,
             title,
@@ -295,21 +308,37 @@ impl ShareLink {
             target,
             open_board: None,
             input,
-            copied: false,
-            copying: false,
-            copy_failed: false,
+            feedback,
+            _feedback_subscription: feedback_subscription,
+            copy_focus: cx.focus_handle().tab_stop(true),
+            open_focus: cx.focus_handle().tab_stop(true),
             copy_request: None,
             _input_subscription: subscription,
         }
     }
 
+    // The dialog consumes Enter before GPUI dispatches the button's keyboard click.
+    pub(crate) fn confirm_board_action(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.copy_focus.is_focused(window) {
+            self.copy(window, cx);
+        } else if self.open_focus.is_focused(window) {
+            if let Some(open) = &self.open_board {
+                open(cx);
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
     fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.copying {
+        if matches!(self.feedback.read(cx), ShareCopy::Writing(_)) {
             return;
         }
-        self.copying = true;
-        self.copied = false;
-        self.copy_failed = false;
+        self.feedback.update(cx, |state, cx| {
+            *state = ShareCopy::Writing(self.target);
+            cx.notify();
+        });
         let written = self
             .session
             .copy_text_to_clipboard(self.address.clone(), cx);
@@ -317,9 +346,14 @@ impl ShareLink {
             let written = written.await;
             let _ = owner.update_in(cx, |view, window, cx| {
                 view.copy_request = None;
-                view.copying = false;
-                view.copied = written;
-                view.copy_failed = !written;
+                view.feedback.update(cx, |state, cx| {
+                    *state = if written {
+                        ShareCopy::Copied(view.target)
+                    } else {
+                        ShareCopy::Failed(view.target)
+                    };
+                    cx.notify();
+                });
                 if !written {
                     view.select_address(window, cx);
                 }
@@ -332,6 +366,11 @@ impl ShareLink {
 
 impl Render for ShareLink {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let feedback = *self.feedback.read(cx);
+        let busy = matches!(feedback, ShareCopy::Writing(_));
+        let copying = feedback == ShareCopy::Writing(self.target);
+        let copied = feedback == ShareCopy::Copied(self.target);
+        let failed = feedback == ShareCopy::Failed(self.target);
         let board = matches!(self.target, ShareTarget::Board | ShareTarget::CurrentView);
         let (label, input_id, copy_id, open_id) = match self.target {
             ShareTarget::Board => ("Board", "board-share-url", "copy-link", "new-window"),
@@ -341,19 +380,20 @@ impl Render for ShareLink {
             ShareTarget::Search => ("Search", "search-share-url", "search-share-copy", "search-share-open"),
             ShareTarget::RelatedItems => return div().flex().flex_col().gap_2()
                 .child(Button::new("copy-related-items-link")
-                    .label(if self.copying { "Copying…" } else { "Copy related items link" })
-                    .disabled(self.copying)
+                    .label(if copying { "Copying…" } else { "Copy related items link" })
+                    .disabled(busy)
                     .on_click(cx.listener(|view, _, window, cx| view.copy(window, cx))))
-                .children(self.copied.then(|| div().id("related-link-status").role(Role::Status)
+                .children(copied.then(|| div().id("related-link-status").role(Role::Status)
                     .child("Link copied. It does not grant access.")))
-                .children(self.copy_failed.then(|| div().id("related-link-error").role(Role::Alert)
+                .children(failed.then(|| div().id("related-link-error").role(Role::Alert)
                     .child("The link could not be copied. Select the address below to copy it.")
                     .child(Input::new(&self.input).readonly(true).aria_label("Related items link").w_full()))),
         };
         div()
             .flex()
             .flex_col()
-            .gap_3()
+            .flex_shrink_0()
+            .gap(px(8.))
             .line_height(gpui_kit::relative(1.5))
             .when(!board, |body| body.child(div().font_weight(FontWeight::SEMIBOLD).child(self.title.clone()))
             .child(if self.target == ShareTarget::Chat {
@@ -367,6 +407,7 @@ impl Render for ShareLink {
                     view.input.update(cx, |input, cx| input.select_all(window, cx));
                 })).child(Input::new(&self.input)
                     .id(input_id)
+                    .when(board, |input| input.large())
                     .aria_label(format!("{label} URL"))
                     .readonly(true)
                     .w_full()),
@@ -375,17 +416,20 @@ impl Render for ShareLink {
                 div()
                     .flex()
                     .gap(px(16.))
+                    .items_center()
                     .flex_wrap()
                     .child(
                         Button::new(copy_id)
-                            .label(if self.copying { "Copying…" } else { "Copy link" })
-                            .disabled(self.copying)
+                            .when(board, |button| button.h(px(37.)).track_focus(&self.copy_focus))
+                            .label(if copying { "Copying…" } else { "Copy link" })
+                            .disabled(busy)
                             .accessibility_label(format!("Copy {} link", label.to_lowercase()))
                             .on_click(cx.listener(|view, _, window, cx| view.copy(window, cx))),
                     )
                     .when(!board || self.open_board.is_some(), |row| row.child(
                         Button::new(open_id)
-                            .ghost()
+                            .when(board, |button| button.track_focus(&self.open_focus))
+                            .link()
                             .label(if board && !cfg!(target_arch = "wasm32") { "Open in new window" } else { "Open in new tab" })
                             .on_click(cx.listener(|view, _, window, cx| {
                                 if let Some(open) = &view.open_board {
@@ -400,15 +444,17 @@ impl Render for ShareLink {
                             })),
                     )),
             )
-            .children(self.copied.then(|| {
+            .children(copied.then(|| {
                 div()
                     .id(if board { format!("{copy_id}-status") } else { "item-share-status".into() })
                     .test_support()
                     .role(Role::Status)
+                    .text_size(px(13.))
+                    .text_color(cx.theme().muted_foreground)
                     .aria_label("Link copied.")
                     .child("Link copied.")
             }))
-            .children(self.copy_failed.then(|| {
+            .children(failed.then(|| {
                 div().id(if board { format!("{copy_id}-error") } else { "item-share-error".into() }).test_support().role(Role::Alert)
                     .text_size(px(13.)).text_color(cx.theme().danger)
                     .child("The link could not be copied automatically. Select the address above and copy it manually.")
@@ -2036,7 +2082,7 @@ impl ItemScreen {
         let address = self.session.item_link(self.board, None, self.item);
         let title = self.current_title();
         let share =
-            cx.new(|cx| ShareLink::new(self.session.clone(), title, address, ShareTarget::Item, window, cx));
+            cx.new(|cx| ShareLink::new(self.session.clone(), title, address, ShareTarget::Item, None, window, cx));
         let width = (window.viewport_size().width - px(24.))
             .min(px(620.))
             .max(px(0.));

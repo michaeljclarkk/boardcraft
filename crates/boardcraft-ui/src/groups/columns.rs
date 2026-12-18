@@ -412,6 +412,16 @@ impl ColumnViewport {
 }
 
 impl Table {
+    pub(crate) fn viewer_badge(&self, id: &str, name: &str) -> AnyElement {
+        if let Some(person) = self.columns.people.iter().find(|person| person.id == id) {
+            return super::text_cell::person_badge(id, Some(person));
+        }
+        div().size(rems(1.5625)).rounded_full().flex().items_center().justify_center()
+            .bg(crate::theme::view_person_tint(id))
+            .text_color(crate::theme::view_lane_foreground())
+            .text_xs().child(crate::home::initials(name)).into_any_element()
+    }
+
     pub(super) fn load_columns(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.columns.generation += 1;
         let generation = self.columns.generation;

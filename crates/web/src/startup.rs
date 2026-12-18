@@ -84,6 +84,7 @@ gpui_kit::assets::icon_assets!(
         Settings,
         Smartphone,
         Activity,
+        Unplug,
         Rows3,
         SquareCheck,
         Hash,

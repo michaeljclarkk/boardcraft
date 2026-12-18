@@ -540,6 +540,9 @@ pub struct Workspace {
     desktop: desktop::Desktop,
     activity_query: Entity<InputState>,
     activity: ActivityContent,
+    board_viewers: Vec<(String, String)>,
+    viewer_overflow: String,
+    viewer_request: Option<Task<()>>,
     activity_target: Option<(Uuid, Option<Uuid>, String)>,
     item_screen: Option<Entity<ItemScreen>>,
     item_events: Vec<Subscription>,
@@ -813,6 +816,9 @@ impl Workspace {
             desktop: desktop::Desktop::new(presentation, window, cx),
             activity_query,
             activity: ActivityContent::default(),
+            board_viewers: Vec::new(),
+            viewer_overflow: String::new(),
+            viewer_request: None,
             activity_target: None,
             item_screen: None,
             item_events: Vec::new(),
@@ -1004,6 +1010,37 @@ impl Workspace {
     }
 
     fn attach_table(&mut self, table: &Entity<Table>, w: &mut Window, cx: &mut Context<Self>) {
+        self.viewer_request = None;
+        self.board_viewers.clear();
+        self.viewer_overflow.clear();
+        if !self.presentation.is_touch() && !table.read(cx).is_name_only()
+            && let Some(board) = self.destination.map(|d| d.board_id)
+        {
+            let request = self.services.board_log(board, BoardLogQuery {
+                tab: "viewers".into(),
+                ..Default::default()
+            });
+            self.viewer_request = Some(cx.spawn(async move |owner, cx| {
+                let Ok(page) = request.await else { return };
+                let _ = owner.update(cx, |view, cx| {
+                    if view.destination.map(|d| d.board_id) != Some(board) {
+                        return;
+                    }
+                    let extra = page.entries.len().saturating_sub(2);
+                    if extra > 0 {
+                        view.viewer_overflow = if page.has_more {
+                            format!("{extra}+")
+                        } else {
+                            format!("+{extra}")
+                        };
+                    }
+                    // The viewers tab projects account IDs as event IDs.
+                    view.board_viewers = page.entries.into_iter().take(2)
+                        .map(|entry| (entry.id, entry.actor_name)).collect();
+                    cx.notify();
+                });
+            }));
+        }
         table.update(cx, |table, cx| table.set_safe_bottom(self.safe_bottom, cx));
         self.set_table_selection_boards(table, cx);
         if self.presentation.is_touch() {
@@ -4256,6 +4293,49 @@ impl Workspace {
         }
     }
 
+    fn board_header_actions(&self, table: &Entity<Table>, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use gpui_kit::assets::IconName;
+        use board_organization::BoardHeadingAction;
+        let board = self.destination.map(|d| d.board_id);
+        let activity = Button::new("board-activity")
+            .ghost()
+            .accessibility_label("View activity log")
+            .tooltip("View activity log")
+            .disabled(self.is_busy(cx))
+            .when(self.board_viewers.is_empty(), |button| button.icon(IconName::Activity))
+            .when(!self.board_viewers.is_empty(), |button| {
+                button.child(div().flex().items_center()
+                    .children(self.board_viewers.iter().enumerate().map(|(index, (id, name))| {
+                        div().size(px(26.)).rounded_full().overflow_hidden()
+                            .border_1().border_color(cx.theme().background)
+                            .when(index > 0, |badge| badge.ml(px(-7.)))
+                            .child(table.read(cx).viewer_badge(id, name))
+                    }))
+                    .when(!self.viewer_overflow.is_empty(), |row| row.child(
+                        div().size(px(26.)).ml(px(-7.)).rounded_full()
+                            .border_1().border_color(cx.theme().background).bg(cx.theme().muted)
+                            .flex().items_center().justify_center().text_size(px(11.))
+                            .child(self.viewer_overflow.clone())
+                    )))
+            })
+            .on_click(cx.listener(move |v, _, w, cx| {
+                v.run_board_heading_action(BoardHeadingAction::ActivityLog, board, w, cx)
+            }));
+        div().id("board-header-actions").flex().flex_wrap().min_w_0().items_center().gap_2()
+            .when(!compact, |actions| {
+                actions
+                    .child(Button::new("board-integrate").label("Integrate").icon(IconName::Unplug).ghost()
+                        .disabled(self.is_busy(cx))
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            v.run_board_heading_action(BoardHeadingAction::Integrate, board, w, cx)
+                        })))
+                    .child(table.update(cx, |table, cx| table.automation_button(cx)).ghost())
+            })
+            .child(activity)
+            .child(Button::new("share").label("Share").disabled(self.is_busy(cx))
+                .on_click(cx.listener(|v, _, w, cx| v.share_board(w, cx))))
+    }
+
     fn share_board(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(destination) = self.destination else { return };
         let board = destination.board_id;
@@ -4268,6 +4348,7 @@ impl Workspace {
             links.push((label.to_owned(), self.session.view_link(board, Some(view))));
         }
         let windows = self.services.has_secondary_windows();
+        let feedback = cx.new(|_| crate::item::ShareCopy::Idle);
         let fields = links.into_iter().enumerate().map(|(index, (label, url))| {
             let owner = cx.weak_entity();
             let target = if index == 0 { BoardDestination::board(board) } else { destination };
@@ -4275,7 +4356,7 @@ impl Workspace {
                 let _ = owner.update(cx, |_, cx| cx.emit(WorkspaceEvent::OpenWindow(target)));
             });
             crate::item::ShareLink::board(
-                self.session.clone(), label, url, index != 0, windows.then_some(open), w, cx,
+                self.session.clone(), label, url, index != 0, feedback.clone(), windows.then_some(open), w, cx,
             )
         }).collect::<Vec<_>>();
         let first = fields[0].clone();
@@ -4284,20 +4365,36 @@ impl Workspace {
         w.open_dialog(cx, move |dialog, window, cx| {
             let close = owner.clone();
             let width = (window.viewport_size().width - px(24.)).clamp(px(0.), px(620.));
-            dialog.title("Share board").centered().w(width)
+            let actions = fields.clone();
+            dialog.title(div().w_full().text_size(px(20.)).font_weight(FontWeight::BOLD)
+                .pb(px(20.)).border_b_1().border_color(cx.theme().border).child("Share board"))
+                .centered().w(width).p_6()
+                .on_ok(move |_, window, cx| {
+                    for link in &actions {
+                        if link.update(cx, |link, cx| link.confirm_board_action(window, cx)) {
+                            break;
+                        }
+                    }
+                    false
+                })
                 .on_close(move |_, _, cx| {
                     let _ = close.update(cx, |s, cx| {
                         s.share = false;
                         cx.notify();
                     });
                 })
-                .child(div().flex().flex_col().gap_3().min_w_0()
+                .child(div().id("board-share-body").flex().flex_col().gap_4().min_w_0()
+                    .text_size(px(14.)).line_height(gpui_kit::relative(1.5)).pt_2()
+                    .max_h((window.viewport_size().height - px(160.)).max(px(80.)))
+                    .overflow_y_scroll()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
-                    .child(div().text_color(cx.theme().muted_foreground)
-                        .child("Recipients need existing access to this board."))
+                    .child(div().pb_4().child("Recipients need access to this resource in Boardcraft to open the link."))
                     .children(fields.iter().cloned()))
         });
-        first.update(cx, |link, cx| link.select_address(w, cx));
+        // Focusing a read-only input still raises Android's keyboard over the view link.
+        if !self.presentation.is_touch() {
+            first.update(cx, |link, cx| link.select_address(w, cx));
+        }
     }
 
     /// The reference mobile app's board bar: back, title, overflow. Search moves to the dock.
@@ -4526,12 +4623,9 @@ impl Render for Workspace {
                     content = content.children(self.table.clone());
                 } else {
                     let mut header = BoardHeader::new(title.to_owned());
-                    if !name_only {
-                        header = header.title_action(self.board_actions_menu(cx)).actions(
-                            self.button("share", "Share", cx).on_click(cx.listener(
-                                |v, _, w, cx| v.share_board(w, cx),
-                            )),
-                        );
+                    if !name_only && let Some(table) = &self.table {
+                        header = header.title_action(self.board_actions_menu(cx))
+                            .actions(self.board_header_actions(table, window.viewport_size().width <= px(700.), cx));
                     }
                     let (left, _) = crate::board_chrome::board_content_insets(self.presentation);
                     let mut heading = div()
@@ -4539,7 +4633,7 @@ impl Render for Workspace {
                         .flex_col()
                         .min_w_0()
                         .pl(rems(left))
-                        .child(header);
+                        .child(div().pr(rems(left)).child(header));
                     if !name_only && let Some(table) = &self.table {
                         heading = heading.child(
                             table.update(cx, |table, cx| table.desktop_view_navigation(window, cx)),

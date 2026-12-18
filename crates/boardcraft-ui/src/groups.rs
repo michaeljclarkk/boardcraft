@@ -1263,6 +1263,15 @@ impl Table {
         }
     }
 
+    pub(crate) fn automation_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("board-automate")
+            .icon(IconName::Zap)
+            .label("Automate")
+            .track_focus(&self.automation_focus)
+            .disabled(self.busy())
+            .on_click(cx.listener(|table, _, w, cx| table.open_automation(w, cx)))
+    }
+
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let group = cx.weak_entity();
         let tools = cx.weak_entity();
@@ -1317,13 +1326,6 @@ impl Table {
                 toolbar.search(&self.search, "board-search-input")
             })
             .filters(self.filter_trigger(view_blocked, cx))
-            .action(
-                Button::new("board-automate")
-                    .label("Automate")
-                    .track_focus(&self.automation_focus)
-                    .disabled(busy)
-                    .on_click(cx.listener(|table, _, w, cx| table.open_automation(w, cx))),
-            )
             .tools(
                 BoardToolbar::tools_trigger("board-tools-menu")
                     .disabled(self.pending || self.editor.is_some())

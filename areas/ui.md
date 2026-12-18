@@ -2,10 +2,12 @@
 id: ui
 name: UI components
 order: 12
-percent: 86
+percent: 87
 code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
+
+2026-12-18 — **86% → 87% estimated.** The desktop board heading and the shared two-link Share dialog now work in the integrated browser and Docker clients. Android opens both Copy actions above the dock without raising the keyboard. Windows and Android showed the team photo and accepted selection by label. [Checks and remaining work](../docs/workflows.md#2026-12-18--board-header-and-share-dialog). The Owner removed Monday API import. Keep account exports, CSV and supported file imports in scope and exclude live Monday API import and sync.
 
 2026-12-18 — **84% → 86% estimated.** The Owner reassessed the previous 57% entry at 84%. The two additional points reflect observed gutter clipping fixes, frozen rows and touch scrolling, desktop People picker pictures and the browser's fixed toolbar, import and sharing flows. [Verification and outstanding checks](../docs/workflows.md#2026-12-18--shared-table-and-workspace-menu). Repeat the latest Share and photo checks on Windows and the dedicated Tuesday_Test_Pixel_16G on emulator-5556. Continue the menu audit, including mobile assignment, keyboard and touch behavior. The Owner includes existing workflows and Tuesday's unavailable states. Track missing services such as account-wide Trash and Archive separately from board recovery.
 
