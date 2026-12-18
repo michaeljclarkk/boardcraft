@@ -9,7 +9,7 @@ use boardcraft_mobile_edit_client::{
     UploadItemFile,
 };
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    AnyElement, App, AppContext, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     FontWeight, InteractiveElement, IntoElement, ListSizingBehavior, ParentElement, Pixels, Render,
     Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     TestSupportExt, Window,
@@ -785,6 +785,8 @@ pub struct ItemScreen {
     scroll: ScrollHandle,
     columns_scroll: VirtualListScrollHandle,
     columns_row_heights: Rc<RefCell<HashMap<u64, f32>>>,
+    files_scroll: VirtualListScrollHandle,
+    files_row_heights: Rc<RefCell<HashMap<u64, f32>>>,
     updates: Entity<updates::Updates>,
     activity: Entity<activity::Activity>,
     scheduled: Entity<scheduled::Scheduled>,
@@ -926,6 +928,8 @@ impl ItemScreen {
             scroll: ScrollHandle::new(),
             columns_scroll: VirtualListScrollHandle::new(),
             columns_row_heights: Rc::new(RefCell::new(HashMap::new())),
+            files_scroll: VirtualListScrollHandle::new(),
+            files_row_heights: Rc::new(RefCell::new(HashMap::new())),
             updates,
             activity,
             scheduled,
@@ -3107,206 +3111,357 @@ impl ItemScreen {
         if !self.desktop && !self.updates.read(cx).rich_composing() {
             return self.native_files_body(cx);
         }
-        let mut body = div()
+        return self.files_virtual_body(cx);
+    }
+
+    fn files_list_direct(&self, cx: &App) -> bool {
+        if self.preview.is_none() {
+            return false;
+        }
+        let total: u64 = self
+            .files
+            .iter()
+            .filter_map(|group| group.page.as_ref().map(|page| page.total_count))
+            .sum();
+        if self.files_loaded && total == 0 && self.files.iter().all(|group| group.error.is_none()) {
+            return false;
+        }
+        self.desktop || self.updates.read(cx).rich_composing()
+    }
+
+    fn files_virtual_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(_preview) = &self.preview else {
+            return div().into_any_element();
+        };
+        let mut rows: Vec<ItemFilesRow> = vec![ItemFilesRow::Header];
+        for (group_index, group) in self.files.iter().enumerate() {
+            if group.error.is_some() {
+                rows.push(ItemFilesRow::GroupError(group_index));
+            }
+            let Some(page) = group.page.as_ref() else {
+                if group.error.is_none() {
+                    rows.push(ItemFilesRow::GroupLoading(group_index));
+                }
+                continue;
+            };
+            for file_index in 0..page.files.len() {
+                rows.push(ItemFilesRow::File {
+                    group: group_index,
+                    file: file_index,
+                });
+            }
+            if page.has_more && group.error.is_none() {
+                rows.push(ItemFilesRow::LoadMore(group_index));
+            }
+        }
+        let cache = self.files_row_heights.clone();
+        let heights: Vec<f32> = rows
+            .iter()
+            .map(|row| {
+                cache
+                    .borrow()
+                    .get(&row.code())
+                    .copied()
+                    .unwrap_or_else(|| row.fallback())
+            })
+            .collect();
+        let sizes: Rc<Vec<gpui_kit::Size<Pixels>>> = Rc::new(
+            heights
+                .iter()
+                .map(|height| size(px(0.), px(*height)))
+                .collect(),
+        );
+        let row_sizes = sizes.clone();
+        let rows = Rc::new(rows);
+        let cache_in = cache.clone();
+        let list = v_virtual_list(
+            cx.entity(),
+            "item-files-virtual-list",
+            sizes,
+            move |this, visible, _window, cx| {
+                let can_edit = this
+                    .preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.can_edit);
+                visible
+                    .filter_map(|index| {
+                        let row = *rows.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        let content: AnyElement = match row {
+                            ItemFilesRow::Header => {
+                                let mut header = div()
+                                    .flex()
+                                    .flex_col()
+                                    .children(this.pending_file_controls(can_edit, cx))
+                                    .child(
+                                        div().flex().mt(px(10.)).mb(px(16.)).child(
+                                            Button::new("item-files-upload")
+                                                .primary()
+                                                .small()
+                                                .h(px(32.))
+                                                .icon(gpui_kit::assets::IconName::Paperclip)
+                                                .label("Upload file")
+                                                .disabled(!can_edit || this.uploading)
+                                                .on_click(cx.listener(|screen, _, window, cx| {
+                                                    screen.upload_to_item(window, cx)
+                                                })),
+                                        ),
+                                    );
+                                if let Some(error) = &this.file_error {
+                                    header = header.child(
+                                        div()
+                                            .id("mobile-item-files-error")
+                                            .role(Role::Alert)
+                                            .test_support()
+                                            .aria_label(error.clone())
+                                            .text_size(px(13.))
+                                            .text_color(cx.theme().danger)
+                                            .child(error.clone()),
+                                    );
+                                }
+                                header.into_any_element()
+                            }
+                            ItemFilesRow::GroupError(group_index) => {
+                                let Some(group) = this.files.get(group_index) else {
+                                    return None;
+                                };
+                                let Some(error) = group.error.as_ref() else {
+                                    return None;
+                                };
+                                div()
+                                    .id("item-files-page-error")
+                                    .role(Role::Alert)
+                                    .test_support()
+                                    .aria_label(error.clone())
+                                    .text_size(px(13.))
+                                    .text_color(cx.theme().danger)
+                                    .child(error.clone())
+                                    .child(
+                                        Button::new("mobile-item-files-retry")
+                                            .text()
+                                            .label("Retry")
+                                            .disabled(this.files_request.is_some())
+                                            .on_click(cx.listener(|screen, _, window, cx| {
+                                                screen.load_files_page(
+                                                    screen.files_failed_offset.unwrap_or(0),
+                                                    window,
+                                                    cx,
+                                                )
+                                            })),
+                                    )
+                                    .into_any_element()
+                            }
+                            ItemFilesRow::GroupLoading(group_index) => {
+                                let Some(group) = this.files.get(group_index) else {
+                                    return None;
+                                };
+                                if group.page.is_some() || group.error.is_some() {
+                                    return None;
+                                }
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Loading files…")
+                                    .into_any_element()
+                            }
+                            ItemFilesRow::File { group, file } => {
+                                let group = this.files.get(group)?;
+                                let page = group.page.as_ref()?;
+                                let file = page.files.get(file)?;
+                                let id = file.id;
+                                let file_for_open = file.clone();
+                                let file_for_remove = file.clone();
+                                let name = file.name.clone();
+                                let source = if file.post_id.is_some() {
+                                    "Update source"
+                                } else {
+                                    "Files gallery"
+                                };
+                                div()
+                                    .id(SharedString::from(format!("mobile-item-file-entry-{id}")))
+                                    .test_support()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(16.))
+                                    .p(px(14.))
+                                    .my(px(10.))
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .rounded(px(6.))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("item-file-icon-{id}")))
+                                            .test_support()
+                                            .size(px(28.))
+                                            .flex_shrink_0()
+                                            .text_color(cx.theme().link)
+                                            .child(
+                                                Icon::new(gpui_kit::assets::IconName::File)
+                                                    .size(px(28.)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "mobile-item-file-open-{id}"
+                                                )))
+                                                .text()
+                                                .h_auto()
+                                                .min_h_0()
+                                                .min_w_0()
+                                                .p_0()
+                                                .justify_start()
+                                                .text_size(px(14.))
+                                                .line_height(px(20.))
+                                                .text_color(gpui_kit::rgb(0x1565c0))
+                                                .accessibility_label(name.clone())
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .whitespace_normal()
+                                                        .text_left()
+                                                        .child(name),
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |screen, _, window, cx| {
+                                                        screen.open_file_preview(
+                                                            &file_for_open,
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    },
+                                                )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "item-file-detail-{id}"
+                                                    )))
+                                                    .test_support()
+                                                    .mt(px(6.))
+                                                    .text_size(px(12.))
+                                                    .line_height(px(12.))
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(format!(
+                                                        "{} · {source} · V1",
+                                                        crate::groups::files::format_file_size(
+                                                            file.size
+                                                        )
+                                                    )),
+                                            ),
+                                    )
+                                    .when_some(file.post_id, |row, post| {
+                                        row.child(
+                                            Button::new(SharedString::from(format!(
+                                                "item-file-go-update-{id}"
+                                            )))
+                                            .text()
+                                            .h_auto()
+                                            .min_h_0()
+                                            .p_0()
+                                            .text_color(gpui_kit::rgb(0x1565c0))
+                                            .label("Go to update")
+                                            .on_click(cx.listener(move |screen, _, window, cx| {
+                                                screen.go_to_file_update(post, window, cx)
+                                            })),
+                                        )
+                                    })
+                                    .when(
+                                        file.post_id.is_none() && file.can_remove && can_edit,
+                                        |row| {
+                                            row.child(
+                                                Button::new(SharedString::from(format!(
+                                                    "item-file-delete-{id}"
+                                                )))
+                                                .text()
+                                                .size(px(18.))
+                                                .p_0()
+                                                .text_color(gpui_kit::rgb(0x1565c0))
+                                                .icon(gpui_kit::assets::IconName::Close)
+                                                .accessibility_label(format!(
+                                                    "Delete {}",
+                                                    file.name
+                                                ))
+                                                .tooltip(format!("Delete {}", file.name))
+                                                .on_click(cx.listener(
+                                                    move |screen, _, window, cx| {
+                                                        screen.confirm_remove_file(
+                                                            file_for_remove.clone(),
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    },
+                                                )),
+                                            )
+                                        },
+                                    )
+                                    .into_any_element()
+                            }
+                            ItemFilesRow::LoadMore(group_index) => {
+                                let group = this.files.get(group_index)?;
+                                let page = group.page.as_ref()?;
+                                if !page.has_more || group.error.is_some() {
+                                    return None;
+                                }
+                                let offset =
+                                    page.offset + boardcraft_mobile_edit_client::FILE_PAGE_SIZE;
+                                Button::new("item-files-more")
+                                    .text()
+                                    .label("Load more files")
+                                    .disabled(this.files_request.is_some())
+                                    .on_click(cx.listener(move |screen, _, window, cx| {
+                                        screen.load_files_page(offset, window, cx)
+                                    }))
+                                    .into_any_element()
+                            }
+                        };
+                        let key = row.code();
+                        let weak = cx.weak_entity();
+                        let cache = cache_in.clone();
+                        let content =
+                            div()
+                                .w_full()
+                                .child(content)
+                                .on_prepaint(move |bounds, _, cx| {
+                                    let measured = f32::from(bounds.size.height);
+                                    let changed = {
+                                        let mut map = cache.borrow_mut();
+                                        match map.get(&key) {
+                                            Some(old) if (*old - measured).abs() <= 0.5 => false,
+                                            _ => {
+                                                map.insert(key, measured);
+                                                true
+                                            }
+                                        }
+                                    };
+                                    if changed {
+                                        let _ = weak.update(cx, |_, cx| cx.notify());
+                                    }
+                                });
+                        Some(div().w_full().h(height).child(content).into_any_element())
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.files_scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .flex_1()
+        .min_h_0()
+        .w_full();
+        div()
             .id("mobile-item-files")
             .test_support()
             .flex()
             .flex_col()
-            .children(self.pending_file_controls(can_edit, cx))
-            .child(
-                div().flex().mt(px(10.)).mb(px(16.)).child(
-                    Button::new("item-files-upload")
-                        .primary()
-                        .small()
-                        .h(px(32.))
-                        .icon(gpui_kit::assets::IconName::Paperclip)
-                        .label("Upload file")
-                        .disabled(!can_edit || self.uploading)
-                        .on_click(
-                            cx.listener(|screen, _, window, cx| screen.upload_to_item(window, cx)),
-                        ),
-                ),
-            );
-        if let Some(error) = &self.file_error {
-            body = body.child(
-                div()
-                    .id("mobile-item-files-error")
-                    .role(Role::Alert)
-                    .test_support()
-                    .aria_label(error.clone())
-                    .text_size(px(13.))
-                    .text_color(cx.theme().danger)
-                    .child(error.clone()),
-            );
-        }
-        for group in &self.files {
-            let page = group.page.as_ref();
-            if let Some(error) = &group.error {
-                body = body.child(
-                    div()
-                        .id("item-files-page-error")
-                        .role(Role::Alert)
-                        .test_support()
-                        .aria_label(error.clone())
-                        .text_size(px(13.))
-                        .text_color(cx.theme().danger)
-                        .child(error.clone())
-                        .child(
-                            Button::new("mobile-item-files-retry")
-                                .text()
-                                .label("Retry")
-                                .disabled(self.files_request.is_some())
-                                .on_click(cx.listener(|screen, _, window, cx| {
-                                    screen.load_files_page(
-                                        screen.files_failed_offset.unwrap_or(0),
-                                        window,
-                                        cx,
-                                    )
-                                })),
-                        ),
-                );
-            }
-            let Some(page) = page else {
-                if group.error.is_none() {
-                    body = body.child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Loading files…"),
-                    );
-                }
-                continue;
-            };
-            for file in &page.files {
-                let id = file.id;
-                let file_for_open = file.clone();
-                let file_for_remove = file.clone();
-                let name = file.name.clone();
-                let source = if file.post_id.is_some() {
-                    "Update source"
-                } else {
-                    "Files gallery"
-                };
-                body = body.child(
-                    div()
-                        .id(SharedString::from(format!("mobile-item-file-entry-{id}")))
-                        .test_support()
-                        .flex()
-                        .items_center()
-                        .gap(px(16.))
-                        .p(px(14.))
-                        .my(px(10.))
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .rounded(px(6.))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("item-file-icon-{id}")))
-                                .test_support()
-                                .size(px(28.))
-                                .flex_shrink_0()
-                                .text_color(cx.theme().link)
-                                .child(Icon::new(gpui_kit::assets::IconName::File).size(px(28.))),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "mobile-item-file-open-{id}"
-                                    )))
-                                    .text()
-                                    .h_auto()
-                                    .min_h_0()
-                                    .min_w_0()
-                                    .p_0()
-                                    .justify_start()
-                                    .text_size(px(14.))
-                                    .line_height(px(20.))
-                                    .text_color(gpui_kit::rgb(0x1565c0))
-                                    .accessibility_label(name.clone())
-                                    .child(
-                                        div().min_w_0().whitespace_normal().text_left().child(name),
-                                    )
-                                    .on_click(cx.listener(move |screen, _, window, cx| {
-                                        screen.open_file_preview(&file_for_open, window, cx)
-                                    })),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("item-file-detail-{id}")))
-                                        .test_support()
-                                        .mt(px(6.))
-                                        .text_size(px(12.))
-                                        .line_height(px(12.))
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(format!(
-                                            "{} · {source} · V1",
-                                            crate::groups::files::format_file_size(file.size)
-                                        )),
-                                ),
-                        )
-                        .when_some(file.post_id, |row, post| {
-                            row.child(
-                                Button::new(SharedString::from(format!(
-                                    "item-file-go-update-{id}"
-                                )))
-                                .text()
-                                .h_auto()
-                                .min_h_0()
-                                .p_0()
-                                .text_color(gpui_kit::rgb(0x1565c0))
-                                .label("Go to update")
-                                .on_click(cx.listener(
-                                    move |screen, _, window, cx| {
-                                        screen.go_to_file_update(post, window, cx)
-                                    },
-                                )),
-                            )
-                        })
-                        .when(
-                            file.post_id.is_none() && file.can_remove && can_edit,
-                            |row| {
-                                row.child(
-                                    Button::new(SharedString::from(format!(
-                                        "item-file-delete-{id}"
-                                    )))
-                                    .text()
-                                    .size(px(18.))
-                                    .p_0()
-                                    .text_color(gpui_kit::rgb(0x1565c0))
-                                    .icon(gpui_kit::assets::IconName::Close)
-                                    .accessibility_label(format!("Delete {}", file.name))
-                                    .tooltip(format!("Delete {}", file.name))
-                                    .on_click(cx.listener(move |screen, _, window, cx| {
-                                        screen.confirm_remove_file(
-                                            file_for_remove.clone(),
-                                            window,
-                                            cx,
-                                        )
-                                    })),
-                                )
-                            },
-                        ),
-                );
-            }
-            if page.has_more && group.error.is_none() {
-                let offset = page.offset + boardcraft_mobile_edit_client::FILE_PAGE_SIZE;
-                body = body.child(
-                    Button::new("item-files-more")
-                        .text()
-                        .label("Load more files")
-                        .disabled(self.files_request.is_some())
-                        .on_click(cx.listener(move |screen, _, window, cx| {
-                            screen.load_files_page(offset, window, cx)
-                        })),
-                );
-            }
-        }
-        body.into_any_element()
+            .flex_1()
+            .min_h_0()
+            .child(list)
+            .into_any_element()
     }
 
     fn item_card_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3358,6 +3513,13 @@ impl ItemScreen {
             self.tab == ItemTab::Updates
         };
         let columns_direct = !rich_mobile && self.tab == ItemTab::Columns;
+        let files_selected = if rich_mobile {
+            self.rich_tab == ItemTab::Files
+        } else {
+            self.tab == ItemTab::Files
+        };
+        let files_direct = files_selected && self.files_list_direct(cx);
+        let list_direct = columns_direct || files_direct;
         let body = if self.preview.is_none() {
             self.state_layer(cx).into_any_element()
         } else if rich_mobile {
@@ -3429,6 +3591,7 @@ impl ItemScreen {
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.scroll.set_offset(Default::default());
                     view.columns_scroll.set_offset(Default::default());
+                    view.files_scroll.set_offset(Default::default());
                     view.choose_panel_tab(kind, window, cx);
                 }));
             div()
@@ -3556,12 +3719,12 @@ impl ItemScreen {
                     .flex_1()
                     .min_h_0()
                     .when(updates_selected, |body| body.flex().flex_col())
-                    .when(columns_direct, |body| body.flex().flex_col())
+                    .when(list_direct, |body| body.flex().flex_col())
                     .pt(px(6.))
                     .px(px(16.))
                     .pb(px(60.))
-                    .when(!columns_direct, |body| body.track_scroll(&self.scroll))
-                    .when(!updates_selected && !columns_direct, |body| {
+                    .when(!list_direct, |body| body.track_scroll(&self.scroll))
+                    .when(!updates_selected && !list_direct, |body| {
                         body.overflow_y_scroll()
                     })
                     .child(body),
@@ -3859,6 +4022,7 @@ impl Render for ItemScreen {
                         if screen.tab != tab {
                             screen.scroll.set_offset(Default::default());
                             screen.columns_scroll.set_offset(Default::default());
+                            screen.files_scroll.set_offset(Default::default());
                             screen.choose_panel_tab(tab, window, cx);
                         }
                     })),
@@ -3869,6 +4033,12 @@ impl Render for ItemScreen {
             && self.preview.is_some()
             && !state_loading
             && !state_error;
+        let files_direct = self.tab == ItemTab::Files
+            && self.preview.is_some()
+            && !state_loading
+            && !state_error
+            && self.files_list_direct(cx);
+        let list_direct = columns_direct || files_direct;
         let body = if self.tab == ItemTab::ItemCard {
             self.item_card_body(cx).into_any_element()
         } else if state_loading || state_error {
@@ -3948,11 +4118,11 @@ impl Render for ItemScreen {
                     .flex_1()
                     .min_h_0()
                     .when(self.tab == ItemTab::Updates, |body| body.flex().flex_col())
-                    .when(columns_direct, |body| body.flex().flex_col())
-                    .when(!columns_direct && self.tab != ItemTab::Updates, |body| {
+                    .when(list_direct, |body| body.flex().flex_col())
+                    .when(!list_direct && self.tab != ItemTab::Updates, |body| {
                         body.overflow_y_scroll()
                     })
-                    .when(!columns_direct, |body| body.track_scroll(&self.scroll))
+                    .when(!list_direct, |body| body.track_scroll(&self.scroll))
                     .px(px(16.))
                     .pt(px(8.))
                     .pb(px(if show_dock { 102. } else { 24. }))
@@ -5405,19 +5575,33 @@ mod tests {
             .file_page_results
             .borrow_mut()
             .push_back(Err(boardcraft_mobile_edit_client::EditError::Transport));
+        for _ in 0..12 {
+            let found = cx
+                .update_window(window, |_, window, cx| {
+                    screen.update(cx, |screen, _| {
+                        screen
+                            .files_scroll
+                            .scroll_to_item(51, gpui_kit::ScrollStrategy::Top);
+                    });
+                    window.render_frame(cx);
+                    window.try_find("item-files-more").is_some()
+                })
+                .unwrap();
+            if found {
+                break;
+            }
+            cx.run_until_parked();
+        }
         cx.update_window(window, |_, window, cx| {
-            screen.update(cx, |screen, _| {
-                screen
-                    .scroll
-                    .set_offset(gpui_kit::point(px(0.), px(-100000.)))
-            });
             window.render_frame(cx);
             window.click("item-files-more", cx);
         })
         .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
-            screen.update(cx, |screen, _| screen.scroll.set_offset(Default::default()));
+            screen.update(cx, |screen, _| {
+                screen.files_scroll.set_offset(Default::default())
+            });
             window.render_frame(cx);
             assert_eq!(
                 screen.read(cx).files[0].page.as_ref().unwrap().files.len(),
@@ -8205,4 +8389,36 @@ mod tests {
 fn column_row_key(id: Uuid) -> u64 {
     let raw = id.as_u128();
     (raw as u64) ^ ((raw >> 64) as u64)
+}
+
+#[derive(Clone, Copy)]
+enum ItemFilesRow {
+    Header,
+    GroupError(usize),
+    GroupLoading(usize),
+    File { group: usize, file: usize },
+    LoadMore(usize),
+}
+
+impl ItemFilesRow {
+    fn code(self) -> u64 {
+        let (kind, index): (u64, u64) = match self {
+            ItemFilesRow::Header => (0, 0),
+            ItemFilesRow::GroupError(group) => (1, group as u64),
+            ItemFilesRow::GroupLoading(group) => (2, group as u64),
+            ItemFilesRow::File { group, file } => (3, group as u64 * 1_000_000 + file as u64),
+            ItemFilesRow::LoadMore(group) => (4, group as u64),
+        };
+        (kind << 56) | (index & 0x00FF_FFFF_FFFF_FFFF)
+    }
+
+    fn fallback(self) -> f32 {
+        match self {
+            ItemFilesRow::Header => 72.,
+            ItemFilesRow::GroupError(_) => 68.,
+            ItemFilesRow::GroupLoading(_) => 24.,
+            ItemFilesRow::File { .. } => 86.,
+            ItemFilesRow::LoadMore(_) => 36.,
+        }
+    }
 }
