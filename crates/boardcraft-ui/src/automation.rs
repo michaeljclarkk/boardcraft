@@ -10,20 +10,22 @@ use boardcraft_mobile_edit_client::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window,
-    base::{Disableable, Selectable},
+    InteractiveElement, IntoElement, KeyDownEvent, ListSizingBehavior, ParentElement, Pixels,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt,
+    Window,
+    base::{Disableable, ElementExt as _, Selectable},
     component::{
-        ActiveTheme, Sizable, Size,
+        ActiveTheme, Sizable, Size, VirtualListScrollHandle,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
         menu::{DropdownMenu, PopupMenuItem},
         popover::Popover,
+        v_virtual_list,
     },
     div,
     prelude::FluentBuilder,
-    px,
+    px, size,
 };
 use std::{collections::HashMap, future::Future, pin::Pin, rc::Rc};
 use uuid::Uuid;
@@ -106,6 +108,53 @@ impl EventEmitter<AutomationButtonLookupFailed> for AutomationPanel {}
 enum Tab {
     Manage,
     History,
+}
+
+#[derive(Clone, Copy)]
+enum AutomationManageRow {
+    Header,
+    Rule(usize),
+    LoadMore,
+}
+
+impl AutomationManageRow {
+    fn code(self) -> u64 {
+        match self {
+            AutomationManageRow::Header => u64::MAX - 1,
+            AutomationManageRow::Rule(index) => index as u64,
+            AutomationManageRow::LoadMore => u64::MAX,
+        }
+    }
+
+    fn fallback(self) -> f32 {
+        match self {
+            AutomationManageRow::Header => 48.,
+            AutomationManageRow::Rule(_) => 900.,
+            AutomationManageRow::LoadMore => 32.,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum AutomationHistoryRow {
+    Run(usize),
+    LoadMore,
+}
+
+impl AutomationHistoryRow {
+    fn code(self) -> u64 {
+        match self {
+            AutomationHistoryRow::Run(index) => index as u64,
+            AutomationHistoryRow::LoadMore => u64::MAX,
+        }
+    }
+
+    fn fallback(self) -> f32 {
+        match self {
+            AutomationHistoryRow::Run(_) => 140.,
+            AutomationHistoryRow::LoadMore => 32.,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -564,6 +613,10 @@ pub struct AutomationPanel {
     picker_search: Entity<InputState>,
     picker_cursor: usize,
     picker_scroll: gpui_kit::ScrollHandle,
+    rules_scroll: VirtualListScrollHandle,
+    rules_row_heights: Rc<std::cell::RefCell<HashMap<(u64, u64), f32>>>,
+    history_scroll: VirtualListScrollHandle,
+    history_row_heights: Rc<std::cell::RefCell<HashMap<(u64, u64), f32>>>,
     rules: Option<Vec<AutomationRule>>,
     rules_archived: bool,
     rules_loading: bool,
@@ -715,6 +768,10 @@ impl AutomationPanel {
             picker_search,
             picker_cursor: 0,
             picker_scroll: gpui_kit::ScrollHandle::new(),
+            rules_scroll: VirtualListScrollHandle::new(),
+            rules_row_heights: Rc::new(std::cell::RefCell::new(HashMap::new())),
+            history_scroll: VirtualListScrollHandle::new(),
+            history_row_heights: Rc::new(std::cell::RefCell::new(HashMap::new())),
             rules: None,
             rules_archived: false,
             rules_loading: true,
@@ -1325,9 +1382,13 @@ fn column_choices(
 ) -> Vec<(String, String)> {
     column
         .and_then(|id| catalog?.columns.iter().find(|column| column.id == id))
-        .map(|column| column.choices.iter()
-            .map(|choice| (choice.value.clone(), choice.name.clone()))
-            .collect())
+        .map(|column| {
+            column
+                .choices
+                .iter()
+                .map(|choice| (choice.value.clone(), choice.name.clone()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -1487,9 +1548,9 @@ impl AutomationPanel {
         let label = label.into();
         let people = id.starts_with("action-people-");
         let recipe = id.starts_with("automation-trigger-")
-                || id.starts_with("trigger-")
-                || id.starts_with("action-")
-                || id.starts_with("add-automation-action");
+            || id.starts_with("trigger-")
+            || id.starts_with("action-")
+            || id.starts_with("add-automation-action");
         let sentence = self.layout == AutomationLayout::Desktop && recipe;
         let mobile = self.layout == AutomationLayout::Mobile;
         let search_label = if people {
@@ -1509,9 +1570,14 @@ impl AutomationPanel {
                 control_size(self.layout)
             })
             .when(sentence, |b| {
-                b.ghost()
-                    .accessibility_label(label.clone())
-                    .child(div().text_size(px(30.)).border_b_1().border_dashed().border_color(cx.theme().muted_foreground).child(label.clone()))
+                b.ghost().accessibility_label(label.clone()).child(
+                    div()
+                        .text_size(px(30.))
+                        .border_b_1()
+                        .border_dashed()
+                        .border_color(cx.theme().muted_foreground)
+                        .child(label.clone()),
+                )
             })
             .when(mobile, |b| {
                 mobile_recipe_field(b, label.clone(), if recipe { 23. } else { 18. }, cx)
@@ -1578,10 +1644,18 @@ impl AutomationPanel {
                                         b.label(name.clone())
                                     })
                                     .when(panel.layout == AutomationLayout::Mobile, |b| {
-                                        b.h_auto().min_h(px(44.)).py_1()
+                                        b.h_auto()
+                                            .min_h(px(44.))
+                                            .py_1()
                                             .accessibility_label(name.clone())
-                                            .child(div().min_w_0().w_full().whitespace_normal()
-                                                .text_left().child(name.clone()))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .w_full()
+                                                    .whitespace_normal()
+                                                    .text_left()
+                                                    .child(name.clone()),
+                                            )
                                     })
                                     .when(index == panel.picker_cursor, |b| b.bg(cx.theme().accent))
                                     .on_click(cx.listener(move |panel, _, w, cx| {
@@ -2304,8 +2378,8 @@ impl Render for AutomationPanel {
             return overlay.child(panel.child("Loading saved automation drafts…"));
         }
         panel = panel.child(match self.tab {
-            Tab::Manage => self.render_manage(cx),
-            Tab::History => self.render_history(cx),
+            Tab::Manage => self.render_manage(_w, cx),
+            Tab::History => self.render_history(_w, cx),
         });
         let mut root = overlay.child(panel);
         if self.wizard_open {
@@ -2316,7 +2390,110 @@ impl Render for AutomationPanel {
 }
 
 impl AutomationPanel {
-    fn render_manage(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn automation_manage_signature(&self, window: &Window, cx: &App) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.layout == AutomationLayout::Desktop).hash(&mut h);
+        self.search_query.hash(&mut h);
+        self.rules_archived.hash(&mut h);
+        self.owner.hash(&mut h);
+        self.rules_loading.hash(&mut h);
+        self.rules_has_more.hash(&mut h);
+        self.rules_error.hash(&mut h);
+        self.catalog_error.hash(&mut h);
+        self.catalog.is_none().hash(&mut h);
+        self.rule_busy.hash(&mut h);
+        self.rules_generation.hash(&mut h);
+        f32::from(window.viewport_size().width)
+            .to_bits()
+            .hash(&mut h);
+        if let Some(rules) = self.rules.as_ref() {
+            rules.len().hash(&mut h);
+            let needle = self.search_query.trim().to_lowercase();
+            for rule in rules {
+                rule.id.hash(&mut h);
+                rule.revision.hash(&mut h);
+                rule.enabled.hash(&mut h);
+                rule.archived.hash(&mut h);
+                rule.name.hash(&mut h);
+                rule.trigger.hash(&mut h);
+                rule.conditions.len().hash(&mut h);
+                rule.actions.len().hash(&mut h);
+                disposition_phrase(rule.disposition).hash(&mut h);
+                rule.dependency_issue.hash(&mut h);
+                rule.canonical_rule_id.hash(&mut h);
+                rule.decision.hash(&mut h);
+                rule.source_recipes.len().hash(&mut h);
+                rule.evidence.len().hash(&mut h);
+                rule.definition
+                    .as_ref()
+                    .map_or(0, |definition| definition.action_groups.len())
+                    .hash(&mut h);
+                let visible = needle.is_empty()
+                    || format!("{} {} {}", rule.name, rule.trigger, rule.actions.join(" "))
+                        .to_lowercase()
+                        .contains(&needle);
+                visible.hash(&mut h);
+                self.recipe_open
+                    .get(&rule.id)
+                    .copied()
+                    .unwrap_or(false)
+                    .hash(&mut h);
+                self.evidence_open
+                    .get(&rule.id)
+                    .copied()
+                    .unwrap_or(false)
+                    .hash(&mut h);
+                if let Some(resolution) = self.resolutions.get(&rule.id) {
+                    resolution.error.hash(&mut h);
+                    resolution.decision.read(cx).value().len().hash(&mut h);
+                    resolution.column.hash(&mut h);
+                    resolution.assignee.hash(&mut h);
+                } else {
+                    0u8.hash(&mut h);
+                }
+            }
+        } else {
+            0usize.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    fn automation_history_signature(&self, window: &Window) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.layout == AutomationLayout::Desktop).hash(&mut h);
+        self.history_rule.hash(&mut h);
+        self.history_loading.hash(&mut h);
+        self.history_has_more.hash(&mut h);
+        self.history_error.hash(&mut h);
+        self.history_generation.hash(&mut h);
+        self.catalog.is_some().hash(&mut h);
+        f32::from(window.viewport_size().width)
+            .to_bits()
+            .hash(&mut h);
+        self.history.len().hash(&mut h);
+        for run in &self.history {
+            run.id.hash(&mut h);
+            run.rule_name.hash(&mut h);
+            run.rule_revision.hash(&mut h);
+            outcome_phrase(run.outcome).hash(&mut h);
+            run.item_id.hash(&mut h);
+            run.item_revision.hash(&mut h);
+            run.actor_id.hash(&mut h);
+            run.created_at.hash(&mut h);
+            run.trigger_snapshot.hash(&mut h);
+            run.action_snapshot.hash(&mut h);
+            self.run_details_open
+                .get(&run.id)
+                .copied()
+                .unwrap_or(false)
+                .hash(&mut h);
+        }
+        h.finish()
+    }
+
+    fn render_manage(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let mut body = div()
             .id("automation-manage")
             .test_support()
@@ -2326,14 +2503,119 @@ impl AutomationPanel {
             .flex()
             .flex_col()
             .gap_2()
-            .p_4()
-            .when(self.layout == AutomationLayout::Desktop, |body| {
-                body.px(px(64.))
-                    .pt(px(26.))
-                    .pb(px(48.))
-                    .bg(cx.theme().muted)
+            .overflow_hidden();
+        let needle = self.search_query.trim().to_lowercase();
+        let visible: Vec<usize> = self.rules.as_ref().map_or_else(Vec::new, |rules| {
+            rules
+                .iter()
+                .enumerate()
+                .filter(|(_, rule)| {
+                    needle.is_empty()
+                        || format!("{} {} {}", rule.name, rule.trigger, rule.actions.join(" "))
+                            .to_lowercase()
+                            .contains(&needle)
+                })
+                .map(|(index, _)| index)
+                .collect()
+        });
+        let mut rows: Vec<AutomationManageRow> = vec![AutomationManageRow::Header];
+        rows.extend(visible.into_iter().map(AutomationManageRow::Rule));
+        if self.rules_has_more {
+            rows.push(AutomationManageRow::LoadMore);
+        }
+        let signature = self.automation_manage_signature(window, cx);
+        let cache = self.rules_row_heights.clone();
+        cache
+            .borrow_mut()
+            .retain(|(cached, _), _| *cached == signature);
+        let heights: Vec<f32> = rows
+            .iter()
+            .map(|row| {
+                cache
+                    .borrow()
+                    .get(&(signature, row.code()))
+                    .copied()
+                    .unwrap_or_else(|| row.fallback())
+                    + 8.
             })
-            .overflow_y_scroll();
+            .collect();
+        let sizes: Rc<Vec<gpui_kit::Size<Pixels>>> = Rc::new(
+            heights
+                .iter()
+                .map(|height| size(px(0.), px(*height)))
+                .collect(),
+        );
+        let row_sizes = sizes.clone();
+        let rows = Rc::new(rows);
+        let cache_in = cache.clone();
+        let list = v_virtual_list(
+            cx.entity(),
+            "automation-manage-list",
+            sizes,
+            move |this, visible_range, _window, cx| {
+                visible_range
+                    .filter_map(|index| {
+                        let row = *rows.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        let content: AnyElement = match row {
+                            AutomationManageRow::Header => this.render_manage_header(cx),
+                            AutomationManageRow::Rule(index) => {
+                                let rule = this.rules.as_ref()?.get(index)?;
+                                this.render_rule(rule, cx)
+                            }
+                            AutomationManageRow::LoadMore => Button::new("load-more-automations")
+                                .with_size(control_size(this.layout))
+                                .label("Load more automations")
+                                .disabled(this.rules_loading)
+                                .on_click(
+                                    cx.listener(|panel, _, w, cx| panel.load_rules(true, w, cx)),
+                                )
+                                .into_any_element(),
+                        };
+                        let key = (signature, row.code());
+                        let weak = cx.weak_entity();
+                        let cache = cache_in.clone();
+                        let content =
+                            div()
+                                .w_full()
+                                .child(content)
+                                .on_prepaint(move |bounds, _, cx| {
+                                    let measured = f32::from(bounds.size.height);
+                                    let changed = {
+                                        let mut map = cache.borrow_mut();
+                                        match map.get(&key) {
+                                            Some(old) if (*old - measured).abs() <= 0.5 => false,
+                                            _ => {
+                                                map.insert(key, measured);
+                                                true
+                                            }
+                                        }
+                                    };
+                                    if changed {
+                                        let _ = weak.update(cx, |_, cx| cx.notify());
+                                    }
+                                });
+                        Some(div().w_full().h(height).child(content).into_any_element())
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.rules_scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .size_full()
+        .p_4()
+        .when(self.layout == AutomationLayout::Desktop, |list| {
+            list.px(px(64.))
+                .pt(px(26.))
+                .pb(px(48.))
+                .bg(cx.theme().muted)
+        });
+        body = body.child(div().flex().flex_col().flex_1().min_h_0().child(list));
+        body.into_any_element()
+    }
+
+    fn render_manage_header(&self, cx: &Context<Self>) -> AnyElement {
+        let mut body = div().flex().flex_col().gap_2();
         let mut tools = self.form_row();
         if self.owner {
             tools = tools.child(
@@ -2432,18 +2714,19 @@ impl AutomationPanel {
             body = body.child("Loading rules…");
         }
         let needle = self.search_query.trim().to_lowercase();
-        let visible: Vec<AutomationRule> = self
-            .rules
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|rule| {
-                needle.is_empty()
-                    || format!("{} {} {}", rule.name, rule.trigger, rule.actions.join(" "))
-                        .to_lowercase()
-                        .contains(&needle)
-            })
-            .collect();
+        let visible: Vec<usize> = self.rules.as_ref().map_or_else(Vec::new, |rules| {
+            rules
+                .iter()
+                .enumerate()
+                .filter(|(_, rule)| {
+                    needle.is_empty()
+                        || format!("{} {} {}", rule.name, rule.trigger, rule.actions.join(" "))
+                            .to_lowercase()
+                            .contains(&needle)
+                })
+                .map(|(index, _)| index)
+                .collect()
+        });
         if !self.rules_loading
             && self.rules_error.is_empty()
             && self.rules.as_ref().is_some_and(Vec::is_empty)
@@ -2477,18 +2760,6 @@ impl AutomationPanel {
                                 cx.notify();
                             })),
                     ),
-            );
-        }
-        for rule in &visible {
-            body = body.child(self.render_rule(rule, cx));
-        }
-        if self.rules_has_more {
-            body = body.child(
-                Button::new("load-more-automations")
-                    .with_size(control_size(self.layout))
-                    .label("Load more automations")
-                    .disabled(self.rules_loading)
-                    .on_click(cx.listener(|panel, _, w, cx| panel.load_rules(true, w, cx))),
             );
         }
         body.into_any_element()
@@ -2916,7 +3187,7 @@ impl AutomationPanel {
 }
 
 impl AutomationPanel {
-    fn render_history(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_history(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let mut body = div()
             .id("automation-history")
             .test_support()
@@ -2926,8 +3197,7 @@ impl AutomationPanel {
             .flex()
             .flex_col()
             .gap_2()
-            .p_4()
-            .overflow_y_scroll();
+            .overflow_hidden();
         let rules = self.rules.clone().unwrap_or_default();
         let current = self
             .history_rule
@@ -3015,114 +3285,186 @@ impl AutomationPanel {
                 );
             }
         }
-        for run in &self.history {
-            let details = self.run_details_open.get(&run.id).copied().unwrap_or(false);
-            let mut card = div()
-                .id(ui_key(format!("automation-run-{}", run.id)))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .p_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(run.rule_name.clone())
-                        .child(div().text_xs().child(outcome_phrase(run.outcome))),
-                )
-                .child(div().text_xs().child(format!(
-                    "{} · {} · rule revision {}",
-                    format_timestamp(&run.created_at),
-                    person_name(self.catalog.as_ref(), &run.actor_id),
-                    run.rule_revision
-                )))
-                .child(
-                    self.form_row()
-                        .text_sm()
-                        .child(format!(
-                            "Item: {}",
-                            item_name(self.catalog.as_ref(), &run.item_id)
-                        ))
-                        .child(
-                            Button::new(ui_key(format!("automation-run-item-{}", run.id)))
-                                .with_size(control_size(self.layout))
-                                .label("Open item")
-                                .on_click(cx.listener({
-                                    let item = run.item_id.clone();
-                                    move |_panel, _, _, cx| {
-                                        cx.emit(AutomationItemOpened(item.clone()))
+        let mut rows: Vec<AutomationHistoryRow> = (0..self.history.len())
+            .map(AutomationHistoryRow::Run)
+            .collect();
+        if self.history_has_more {
+            rows.push(AutomationHistoryRow::LoadMore);
+        }
+        let signature = self.automation_history_signature(window);
+        let cache = self.history_row_heights.clone();
+        cache
+            .borrow_mut()
+            .retain(|(cached, _), _| *cached == signature);
+        let heights: Vec<f32> = rows
+            .iter()
+            .map(|row| {
+                cache
+                    .borrow()
+                    .get(&(signature, row.code()))
+                    .copied()
+                    .unwrap_or_else(|| row.fallback())
+                    + 8.
+            })
+            .collect();
+        let sizes: Rc<Vec<gpui_kit::Size<Pixels>>> = Rc::new(
+            heights
+                .iter()
+                .map(|height| size(px(0.), px(*height)))
+                .collect(),
+        );
+        let row_sizes = sizes.clone();
+        let rows = Rc::new(rows);
+        let cache_in = cache.clone();
+        let list = v_virtual_list(
+            cx.entity(),
+            "automation-history-list",
+            sizes,
+            move |this, visible_range, _window, cx| {
+                visible_range
+                    .filter_map(|index| {
+                        let row = *rows.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        let content: AnyElement = match row {
+                            AutomationHistoryRow::Run(index) => {
+                                let run = this.history.get(index)?;
+                                this.render_run(run, cx)
+                            }
+                            AutomationHistoryRow::LoadMore => Button::new("load-more-history")
+                                .with_size(control_size(this.layout))
+                                .label("Load more runs")
+                                .disabled(this.history_loading)
+                                .on_click(
+                                    cx.listener(|panel, _, w, cx| panel.load_history(true, w, cx)),
+                                )
+                                .into_any_element(),
+                        };
+                        let key = (signature, row.code());
+                        let weak = cx.weak_entity();
+                        let cache = cache_in.clone();
+                        let content =
+                            div()
+                                .w_full()
+                                .child(content)
+                                .on_prepaint(move |bounds, _, cx| {
+                                    let measured = f32::from(bounds.size.height);
+                                    let changed = {
+                                        let mut map = cache.borrow_mut();
+                                        match map.get(&key) {
+                                            Some(old) if (*old - measured).abs() <= 0.5 => false,
+                                            _ => {
+                                                map.insert(key, measured);
+                                                true
+                                            }
+                                        }
+                                    };
+                                    if changed {
+                                        let _ = weak.update(cx, |_, cx| cx.notify());
                                     }
-                                })),
-                        ),
-                )
-                .child(div().text_xs().child(format!(
+                                });
+                        Some(div().w_full().h(height).child(content).into_any_element())
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.history_scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .size_full()
+        .p_4();
+        body = body.child(div().flex().flex_col().flex_1().min_h_0().child(list));
+        body.into_any_element()
+    }
+    fn render_run(&self, run: &AutomationRun, cx: &mut Context<Self>) -> AnyElement {
+        let details = self.run_details_open.get(&run.id).copied().unwrap_or(false);
+        let mut card = div()
+            .id(ui_key(format!("automation-run-{}", run.id)))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
+            .p_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(run.rule_name.clone())
+                    .child(div().text_xs().child(outcome_phrase(run.outcome))),
+            )
+            .child(div().text_xs().child(format!(
+                "{} · {} · rule revision {}",
+                format_timestamp(&run.created_at),
+                person_name(self.catalog.as_ref(), &run.actor_id),
+                run.rule_revision
+            )))
+            .child(
+                self.form_row()
+                    .text_sm()
+                    .child(format!(
+                        "Item: {}",
+                        item_name(self.catalog.as_ref(), &run.item_id)
+                    ))
+                    .child(
+                        Button::new(ui_key(format!("automation-run-item-{}", run.id)))
+                            .with_size(control_size(self.layout))
+                            .label("Open item")
+                            .on_click(cx.listener({
+                                let item = run.item_id.clone();
+                                move |_panel, _, _, cx| cx.emit(AutomationItemOpened(item.clone()))
+                            })),
+                    ),
+            )
+            .child(div().text_xs().child(format!(
                     "Trigger: {}",
                     snapshot_text(&run.trigger_snapshot, "Trigger", "Recorded item transition")
                         .join(" · ")
                 )))
-                .child(
-                    div()
-                        .text_xs()
-                        .child(if run.outcome == AutomationOutcome::Succeeded {
-                            format!(
-                                "Actions: {}",
-                                snapshot_text(
-                                    &run.action_snapshot,
-                                    "Actions",
-                                    "Recorded local action"
-                                )
+            .child(
+                div()
+                    .text_xs()
+                    .child(if run.outcome == AutomationOutcome::Succeeded {
+                        format!(
+                            "Actions: {}",
+                            snapshot_text(&run.action_snapshot, "Actions", "Recorded local action")
                                 .join(" · ")
-                            )
-                        } else {
-                            "Actions: No actions applied.".to_owned()
-                        }),
-                )
-                .child(
-                    Button::new(ui_key(format!("automation-run-details-{}", run.id)))
-                        .with_size(control_size(self.layout))
-                        .label(if details {
-                            "Hide run details"
-                        } else {
-                            "Run details"
-                        })
-                        .on_click(cx.listener({
-                            let id = run.id.clone();
-                            move |panel, _, _, cx| panel.toggle_run(&id, cx)
-                        })),
-                );
-            if details {
-                card = card.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .text_xs()
-                        .child(format!(
-                            "Item: {} · revision {}",
-                            run.item_id, run.item_revision
-                        ))
-                        .child(format!("Run: {}", run.id))
-                        .child(format!("Rule: {}", run.rule_id))
-                        .child(format!("Stored trigger: {}", run.trigger_snapshot))
-                        .child(format!("Stored result: {}", run.action_snapshot)),
-                );
-            }
-            body = body.child(card);
-        }
-        if self.history_has_more {
-            body = body.child(
-                Button::new("load-more-history")
+                        )
+                    } else {
+                        "Actions: No actions applied.".to_owned()
+                    }),
+            )
+            .child(
+                Button::new(ui_key(format!("automation-run-details-{}", run.id)))
                     .with_size(control_size(self.layout))
-                    .label("Load more runs")
-                    .disabled(self.history_loading)
-                    .on_click(cx.listener(|panel, _, w, cx| panel.load_history(true, w, cx))),
+                    .label(if details {
+                        "Hide run details"
+                    } else {
+                        "Run details"
+                    })
+                    .on_click(cx.listener({
+                        let id = run.id.clone();
+                        move |panel, _, _, cx| panel.toggle_run(&id, cx)
+                    })),
+            );
+        if details {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .text_xs()
+                    .child(format!(
+                        "Item: {} · revision {}",
+                        run.item_id, run.item_revision
+                    ))
+                    .child(format!("Run: {}", run.id))
+                    .child(format!("Rule: {}", run.rule_id))
+                    .child(format!("Stored trigger: {}", run.trigger_snapshot))
+                    .child(format!("Stored result: {}", run.action_snapshot)),
             );
         }
-        body.into_any_element()
+        card.into_any_element()
     }
 }
 
@@ -3262,17 +3604,24 @@ impl AutomationPanel {
                     .disabled(saving),
             );
         if self.layout == AutomationLayout::Mobile && !draft.name.is_empty() {
-            let width = w.text_system().shape_line(
-                draft.name.clone().into(),
-                px(20.),
-                &[w.text_style().to_run(draft.name.len())],
-                None,
-            ).width;
+            let width = w
+                .text_system()
+                .shape_line(
+                    draft.name.clone().into(),
+                    px(20.),
+                    &[w.text_style().to_run(draft.name.len())],
+                    None,
+                )
+                .width;
             // Allow for the sheet, scroll gutter and input padding.
             if width > w.viewport_size().width - px(68.) {
                 body = body.child(
-                    div().w_full().min_w_0().whitespace_normal()
-                        .text_sm().text_color(cx.theme().muted_foreground)
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
                         .child(draft.name.clone()),
                 );
             }
@@ -3637,7 +3986,9 @@ impl AutomationPanel {
                 .with_size(control_size(self.layout))
                 .label("Add conditional actions")
                 .disabled(
-                    saving || draft.groups.len() >= MAXIMUM_ACTION_GROUPS || total_actions >= maximum_actions,
+                    saving
+                        || draft.groups.len() >= MAXIMUM_ACTION_GROUPS
+                        || total_actions >= maximum_actions,
                 )
                 .on_click(cx.listener(|panel, _, w, cx| panel.add_group(w, cx))),
         );
@@ -3666,7 +4017,11 @@ impl AutomationPanel {
                         panel.set_enabled(*checked, cx);
                     })),
             )
-            .child(div().text_sm().child("Applies to future changes. Your draft is kept when you go back."))
+            .child(
+                div()
+                    .text_sm()
+                    .child("Applies to future changes. Your draft is kept when you go back."),
+            )
             .child(
                 Button::new("save-automation")
                     .with_size(control_size(self.layout))
@@ -3677,7 +4032,12 @@ impl AutomationPanel {
                     } else {
                         "Create automation"
                     })
-                    .disabled(saving || catalog.is_none() || !draft.trigger_chosen || draft.total_actions() == 0)
+                    .disabled(
+                        saving
+                            || catalog.is_none()
+                            || !draft.trigger_chosen
+                            || draft.total_actions() == 0,
+                    )
                     .on_click(cx.listener(|panel, _, w, cx| panel.save_draft(w, cx))),
             );
         sheet = sheet.child(body).child(footer);
@@ -3866,16 +4226,13 @@ impl AutomationPanel {
                 });
                 if let Some(input) = self.action_inputs.get(&slot) {
                     line = line.child(
-                        div()
-                            .w(px(96.))
-                            .flex_none()
-                            .child(
-                                Input::new(input)
-                                    .disabled(self.wizard_saving)
-                                    .id(ui_key(format!("action-days-{slot}")))
-                                    .aria_label("Day offset")
-                                    .with_size(control_size(self.layout)),
-                            ),
+                        div().w(px(96.)).flex_none().child(
+                            Input::new(input)
+                                .disabled(self.wizard_saving)
+                                .id(ui_key(format!("action-days-{slot}")))
+                                .aria_label("Day offset")
+                                .with_size(control_size(self.layout)),
+                        ),
                     );
                 }
                 line = line.child("days");

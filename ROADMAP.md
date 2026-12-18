@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-19 — Multi-viewer and file-source live leftovers
+
+Closed the two Owner-requested live leftovers: two temporary Viewer accounts visited `Software Errors (OLD)` through the browser and the header showed overlapping avatars with `+1`; an existing imported item showed `Update source · V1` metadata for its files. Temporary accounts, memberships, subscriptions and visits were removed. UI remains 98%. [Evidence and cleanup](docs/workflows.md#2026-12-19--multi-viewer-overlap-and-file-source-details-live-checks).
+
 ### 2026-12-18 — Shared data-display virtualization checkpoint
 
 Added the shared desktop working-status chip and virtualized the shared search, quick search, My Work, Notifications, workspace navigation, mobile browse, linked-item preview, desktop workspace directory/manage-workspace, recovery dialogs and directory sessions. Rebuilt browser and Windows checks confirmed the chip route, long result scrolling, My Work/Notifications states and Manage workspace row alignment; fixed a live My Work redraw loop (persistent virtual scroll handles) and Cross Boards hover auto-scroll. UI moves from 95% to 98%. Remaining: admin directory users/teams/people, automation/history, item fields, file manager, Release performance measurement, theme/menu/state audit and the two requested live leftovers. [Verification and remaining scope](docs/workflows.md#2026-12-18--shared-data-display-virtualization-checkpoint).
