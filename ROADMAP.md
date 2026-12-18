@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-18 — Desktop account imports
+
+Import returned to 100% for the Owner's agreed scope. Terra Medium sessions `/root/ui` and `/root/platform` restricted account imports to desktop owners and connected the Windows save prompt and streaming client. The parent added authenticated ZIP entry streaming and verified mobile and browser visibility. All five focused checks passed. [Verification and limits](docs/workflows.md#2026-12-18--desktop-account-imports).
+
 ### 2026-12-18 — Completed account imports and recovery search
 
 Terra Medium sessions `/root/ui` and `/root/platform` reviewed recovery keyboard handling, then implemented the completed-import controls and transport. The parent adjusted mobile recovery layout and added owner-scoped ZIP and roster queries. [Checks and gaps](docs/workflows.md#2026-12-18--completed-account-imports-and-recovery-search).

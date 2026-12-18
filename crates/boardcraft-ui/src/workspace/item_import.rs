@@ -27,6 +27,8 @@ use serde::{Deserialize, Serialize};
 use std::{cell::Cell, collections::HashSet, future::Future, rc::Rc};
 use uuid::Uuid;
 
+fn account_import_available(touch: bool, owner: bool) -> bool { !touch && owner }
+
 const NO_ITEM_COLUMN: u32 = u32::MAX;
 const STEPS: [(Step, &str); 3] = [
     (Step::Upload, "Upload"),
@@ -1717,6 +1719,13 @@ impl ItemImport {
         let name: String = basename.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
         let name = name.trim_matches(|c| c == '.' || c == ' ').to_owned();
         let name = if name.is_empty() { "download.bin".to_owned() } else { name };
+        #[cfg(target_os = "windows")]
+        {
+            let task = self.binding.save_account_entry(cx, run_id, path, name);
+            self.request("Saving export file", task, |_, _, _, _| {}, w, cx);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
         let task = self.binding.monday_account_file(run_id, path);
         self.request("Downloading export file", async move {
             let encoded = task.await?;
@@ -1725,6 +1734,7 @@ impl ItemImport {
             let save = view.binding.save_download(cx, FileDownload::new(name, "application/octet-stream".into(), bytes));
             view.request("Saving export file", async move { save.await.map_err(ItemImportError::Rejected) }, |_, _, _, _| {}, w, cx);
         }, w, cx);
+        }
     }
 
     fn export_board(&mut self, excel: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -1763,10 +1773,10 @@ impl ItemImport {
     }
 
     fn upload_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let account_owner = self
+        let account_owner = account_import_available(self.touch, self
             .owner
             .upgrade()
-            .is_some_and(|owner| owner.read(cx).is_owner());
+            .is_some_and(|owner| owner.read(cx).is_owner()));
         if account_owner && self.account_open {
             return self.account_view(cx).into_any_element();
         }
@@ -2791,6 +2801,13 @@ mod tests {
     use gpui_kit::{
         Bounds, TestAppContext, WindowBounds, WindowOptions, size, test::TestWindowExt,
     };
+
+    #[gpui_kit::test]
+    fn account_import_is_desktop_owner_only(_cx: &mut TestAppContext) {
+        assert!(account_import_available(false, true));
+        assert!(!account_import_available(true, true));
+        assert!(!account_import_available(false, false));
+    }
 
     #[gpui_kit::test]
     fn item_import_validates_mapping_and_keeps_completed_receipt(cx: &mut TestAppContext) {

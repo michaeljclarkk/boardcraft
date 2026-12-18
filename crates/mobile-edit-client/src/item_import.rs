@@ -216,6 +216,31 @@ impl crate::EditClient {
     pub fn monday_account_file(&self, run_id: String, path: String) -> Result<String, ItemImportError> {
         self.gql_with_decoder("POST", "/navigation/monday-account/file", Some(serde_json::json!({"runId":run_id,"path":path})), crate::gql::decode_item_import).map(|(v, _)| v)
     }
+    #[cfg(windows)]
+    pub fn save_account_entry(&self, run_id: String, path: String, destination: std::path::PathBuf) -> Result<(), ItemImportError> {
+        use std::io::Write;
+        let err = || ItemImportError::Request(EditError::Transport);
+        let request = self.http.post(format!("{}/api/imports/account-file", self.origin())).config().timeout_global(None).http_status_as_error(false).build();
+        let mut response = self.authorize(request).send_json(serde_json::json!({"runId":run_id,"path":path})).map_err(|_| err())?;
+        if response.status().as_u16() != 200 { return Err(err()); }
+        let headers = response.headers();
+        let content_type = headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
+        let length = headers.get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).filter(|v| *v <= 4 * 1024 * 1024 * 1024).ok_or_else(err)?;
+        if !content_type.split(';').next().is_some_and(|v| v.trim().eq_ignore_ascii_case("application/octet-stream")) { return Err(err()); }
+        let temporary = destination.with_file_name(format!(".boardcraft-{}.part", Uuid::new_v4()));
+        let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary).map_err(|_| err())?;
+        let result = (|| {
+            let mut reader = response.body_mut().with_config().limit(4 * 1024 * 1024 * 1024 + 1).reader();
+            let copied = std::io::copy(&mut reader, &mut output).map_err(|_| err())?;
+            if copied != length { return Err(err()); }
+            output.flush().map_err(|_| err())?;
+            drop(output);
+            std::fs::rename(&temporary, &destination).map_err(|_| err())?;
+            Ok(())
+        })();
+        if result.is_err() { let _ = std::fs::remove_file(&temporary); }
+        result
+    }
     pub fn monday_account_catalog(&self) -> Result<AccountImportCatalog, ItemImportError> {
         self.gql_with_decoder("GET", "/navigation/monday-account/catalog", None, crate::gql::decode_item_import).map(|(v, _)| v)
     }

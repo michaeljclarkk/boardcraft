@@ -2,6 +2,14 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+### 2026-12-18 — Desktop account imports
+
+With the rebuilt clients on Software Development, the browser owner saw “Import a Monday account export” below the export buttons. On Docker Android the same owner saw CSV, XLSX and TSV support, board export and “Or paste CSV text” with no account option. Native Windows launched and connected to the persistent server. The save path was exercised through the Windows transport test, without repeating the interactive Save As check.
+
+The Owner confirmed the account export screen is absent from Tuesday Android. This supersedes earlier Android account ZIP checks. Only desktop owners see the account entry and screen. Android keeps ordinary spreadsheet imports. This exclusion concerns account exports only, independent of board recovery and item attachments.
+
+Windows prompts for a destination and streams one entry from the owner's retained ZIP into a temporary sibling file, then renames after checking the length. The server enforces the 4 GiB ZIP entry limit. Browser downloads retain the 50 MiB limit. Three shared import tests passed, as did a 60 MiB decompression test and a host test that denied a member and saved an XML entry through the Windows client. The full 4 GiB boundary and a process interruption were not exercised.
+
 ### 2026-12-18 — Completed account imports and recovery search
 
 The Owner includes browsing archived files and reviewing the exported team from completed imports. The shared dialog opens one panel at a time, searches after 180 ms, pages through 100 results and expands profile fields. The server checks the signed-in owner's completed run and uses its digest to read ZIP metadata and the saved roster. Older completed account receipts with a digest are grouped by workspace.

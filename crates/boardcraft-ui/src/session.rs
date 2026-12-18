@@ -231,6 +231,8 @@ pub trait BoardTransport: AutomationTransport {
 
     fn monday_account_details(&self, _: String, _: bool, _: String, _: i32) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportDetails> { Box::pin(async { Err(boardcraft_mobile_edit_client::ItemImportError::Request(boardcraft_mobile_edit_client::EditError::Transport)) }) }
     fn monday_account_file(&self, _: String, _: String) -> ItemImportFuture<String> { Box::pin(async { Err(boardcraft_mobile_edit_client::ItemImportError::Request(boardcraft_mobile_edit_client::EditError::Transport)) }) }
+    #[cfg(windows)]
+    fn save_account_entry(&self, _: &mut gpui_kit::App, _: String, _: String, _: String) -> ItemImportFuture<bool> { Box::pin(async { Err(boardcraft_mobile_edit_client::EditError::Transport.into()) }) }
     fn monday_account_catalog(&self) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportCatalog> { Box::pin(async { Err(boardcraft_mobile_edit_client::ItemImportError::Request(boardcraft_mobile_edit_client::EditError::Transport)) }) }
     fn upload_monday_account_chunk(&self, _: Uuid, _: String, _: u64, _: u64, _: Vec<u8>, _: bool) -> ItemImportFuture<String> { Box::pin(async { Err(boardcraft_mobile_edit_client::ItemImportError::Request(boardcraft_mobile_edit_client::EditError::Transport)) }) }
     fn monday_account_progress(&self, _: bool, _: Option<bool>) -> ItemImportFuture<String> {
@@ -967,6 +969,8 @@ impl Session {
     }
     pub fn monday_account_details(&self, run_id: String, team: bool, search: String, offset: i32) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportDetails> { self.transport.monday_account_details(run_id, team, search, offset) }
     pub fn monday_account_file(&self, run_id: String, path: String) -> ItemImportFuture<String> { self.transport.monday_account_file(run_id, path) }
+    #[cfg(windows)]
+    pub fn save_account_entry(&self, cx: &mut gpui_kit::App, run_id: String, path: String, name: String) -> ItemImportFuture<bool> { self.transport.save_account_entry(cx, run_id, path, name) }
     pub fn monday_account_catalog(&self) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportCatalog> { self.transport.monday_account_catalog() }
     pub fn upload_monday_account_chunk(&self, upload_id: Uuid, file_name: String, offset: u64, total: u64, bytes: Vec<u8>, cancel: bool) -> ItemImportFuture<String> { self.transport.upload_monday_account_chunk(upload_id, file_name, offset, total, bytes, cancel) }
     pub fn monday_account_progress(&self, cancel: bool, paused: Option<bool>) -> ItemImportFuture<String> {

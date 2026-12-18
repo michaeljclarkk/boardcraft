@@ -32,7 +32,7 @@ Originally built as an internal tool in C# and React, boardcraft is being rebuil
 | [Durable jobs](areas/jobs.md) | 100% |
 | [UI components](areas/ui.md) | 89% |
 | [Files and conversations](areas/files.md) | 100% |
-| [Import and export](areas/import.md) | 99% |
+| [Import and export](areas/import.md) | 100% |
 | [Search](areas/search.md) | 100% |
 | [Android](areas/android.md) | 48% |
 

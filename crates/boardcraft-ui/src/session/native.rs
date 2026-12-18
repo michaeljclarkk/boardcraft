@@ -742,6 +742,17 @@ impl BoardTransport for NativeSessionTransport {
     }
     fn monday_account_details(&self, run_id: String, team: bool, search: String, offset: i32) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportDetails> { self.request(move |client| client.monday_account_details(run_id, team, search, offset)) }
     fn monday_account_file(&self, run_id: String, path: String) -> ItemImportFuture<String> { self.request(move |client| client.monday_account_file(run_id, path)) }
+    #[cfg(windows)]
+    fn save_account_entry(&self, cx: &mut gpui_kit::App, run_id: String, path: String, name: String) -> ItemImportFuture<bool> {
+        let selected = cx.prompt_for_new_path(&download_directory(), Some(&name));
+        let client = self.client.clone();
+        let executor = self.executor.clone();
+        Box::pin(async move {
+            let destination = selected.await.map_err(|_| boardcraft_mobile_edit_client::EditError::Transport)?.map_err(|_| boardcraft_mobile_edit_client::EditError::Transport)?;
+            let Some(destination) = destination else { return Ok(false); };
+            executor.spawn(async move { client.save_account_entry(run_id, path, destination).map(|_| true) }).await
+        })
+    }
     fn monday_account_catalog(&self) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportCatalog> { self.request(move |client| client.monday_account_catalog()) }
     fn upload_monday_account_chunk(&self, upload_id: Uuid, file_name: String, offset: u64, total: u64, bytes: Vec<u8>, cancel: bool) -> ItemImportFuture<String> { self.request(move |client| client.upload_monday_account_chunk(upload_id, file_name, offset, total, bytes, cancel)) }
     fn monday_account_progress(&self, cancel: bool, paused: Option<bool>) -> ItemImportFuture<String> {

@@ -6293,6 +6293,31 @@ fn account_zip_inbox_publishes_only_complete_owner_uploads() {
     assert_eq!(last.rows[0].title, "Reviewer 101");
     assert_eq!(last.rows[0].fields, ["Team: QA"]);
     assert_eq!(details(&admin, 0, "REVIEWER 101").unwrap().rows.len(), 1);
+    #[cfg(windows)]
+    {
+        // XLSX is itself a ZIP, with a predictable XML member.
+        let bytes = boardcraft_board::history::search_workbook(&[
+            ("QA".into(), vec![vec!["Streamed sample".into()]])
+        ]).unwrap();
+        let digest = id.simple().to_string().to_uppercase().repeat(2);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/account-archives");
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join(format!("{digest}.zip"));
+        std::fs::write(&archive, bytes).unwrap();
+        db.execute("UPDATE account_import_runs SET archive_digest=$1 WHERE id::text=$2",
+            &[&digest,&retried[0].id]).unwrap();
+        let target = std::env::temp_dir().join(format!("{id}.xml"));
+        let fetch = |client: &EditClient| client.save_account_entry(
+            retried[0].id.clone(), "xl/worksheets/sheet1.xml".into(), target.clone());
+        let denied = fetch(&member);
+        let saved = fetch(&admin);
+        std::fs::remove_file(archive).unwrap();
+        assert!(denied.is_err());
+        saved.unwrap();
+        let xml = std::fs::read_to_string(&target).unwrap();
+        std::fs::remove_file(target).unwrap();
+        assert!(xml.contains("Streamed sample"));
+    }
 }
 
 #[test]

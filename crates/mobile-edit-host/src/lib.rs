@@ -382,6 +382,9 @@ impl Host {
                         || (h.field.equiv("Sec-Fetch-Mode") && path == "/session")
                 }) {
                     Err(ApiError::Status(403))
+                } else if navigation && path == "/api/imports/account-file" && req.method() == &Method::Post {
+                    item_import::stream_account_file(&mut db, req);
+                    continue;
                 } else if navigation && path.split('?').next() == Some("/navigation/events") {
                     let actor = access::bearer(&req).map(access::Actor::Session);
                     realtime::route(&mut db, req, &path, actor, &hub, true);

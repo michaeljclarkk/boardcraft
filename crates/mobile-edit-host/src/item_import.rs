@@ -505,6 +505,45 @@ struct MondayAccountDetail {
     fields: Vec<String>,
 }
 
+pub(super) fn stream_account_file(db: &mut Client, mut req: tiny_http::Request) {
+    use boardcraft_board::store::monday::account::AccountArchive;
+    use tiny_http::{Header, Response, StatusCode};
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Entry {
+        run_id: String,
+        path: String,
+    }
+
+    let lookup = (|| -> Result<_, ApiError> {
+        let actor = access::Actor::Session(access::bearer(&req)?);
+        let entry: Entry = crate::read_json_limit(&mut req, 32 * 1024)?;
+        let mut tx = db.transaction().map_err(|_| 503u16)?;
+        let account = actor.resolve(&mut tx)?;
+        if account.role != boardcraft_account::Role::Owner {
+            return Err(ApiError::Status(403));
+        }
+        tx.commit().map_err(|_| 503u16)?;
+        let digest = completed_digest(db, account.id, &entry.run_id)?;
+        Ok((archive_path(&digest), entry.path))
+    })();
+    let mut pending = Some(req);
+    let result = lookup.and_then(|(archive, path)| {
+        AccountArchive::stream_entry(&archive, &path, |reader, size| {
+            let response = Response::new(StatusCode(200), vec![
+                Header::from_bytes("Content-Type", "application/octet-stream").unwrap(),
+                Header::from_bytes("Cache-Control", "no-store").unwrap(),
+            ], reader, usize::try_from(size).ok(), None)
+                .with_chunked_threshold(usize::MAX);
+            let _ = pending.take().unwrap().respond(response);
+        }).map_err(import_error)
+    });
+    if let (Err(error), Some(req)) = (result, pending) {
+        let _ = req.respond(Response::empty(error.wire().0));
+    }
+}
+
 pub(super) fn completed_digest(db: &mut Client, owner: Uuid, run: &str) -> Result<String, ApiError> {
     let unavailable = || zip_error("The completed account import is unavailable.");
     let id = Uuid::parse_str(run).map_err(|_| unavailable())?;

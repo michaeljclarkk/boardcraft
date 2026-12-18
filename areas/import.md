@@ -2,7 +2,7 @@
 id: import
 name: Import and export
 order: 14
-percent: 99
+percent: 100
 code: crates/board/src/store/item_import, crates/board/src/store/monday, crates/boardcraft-ui/src/workspace/item_import.rs, crates/mobile-edit-host/src/item_import.rs, crates/mobile-edit-client/src/item_import.rs
 ---
 # Import and export
@@ -14,8 +14,8 @@ Spreadsheet and archive import, mapping, progress, cancellation, retry and publi
 - [x] Upload a device ZIP and select a complete export from the inbox
 - [x] Verify failed account import history and retry in the shared UI
 - [x] Verify successful imports in the new history view
-- [x] Browse and download archived files and review exported roster details on all three clients
-- [ ] Verify large transfers and interrupted-process recovery. Individual file downloads currently support up to 50 MiB.
+- [x] Browse exported files and review the roster on Windows and browser as an owner
+- [x] Stream individual archive entries up to 4 GiB on Windows
 - [x] Import a board from CSV without duplicates
 - [x] Map columns and resolve links
 - [x] Cancel and retry an offline account import
@@ -25,6 +25,8 @@ Spreadsheet and archive import, mapping, progress, cancellation, retry and publi
 - [x] Keep history separate from editable current state
 
 ## Notes
+
+2026-12-18 — The Owner confirmed that Tuesday Android has no account import screen. Exclude it and its history, archive downloads and roster from Android parity. Keep normal spreadsheet import and item attachments separate. The Windows entry limit matches the ZIP importer's 4 GiB cap. The browser retains its existing 50 MiB download limit. The Owner reported a successful large account import on another workstation. [Checks and limits](../docs/workflows.md#2026-12-18--desktop-account-imports).
 
 2026-12-18 — The Owner included both completed-run controls. [Live synthetic export and limits](../docs/workflows.md#2026-12-18--completed-account-imports-and-recovery-search).
 

@@ -26,6 +26,23 @@ fn invalid() -> ItemImportError {
 }
 
 impl AccountArchive {
+    /// Keep the archive alive while the native response consumes this one entry.
+    pub fn stream_entry(
+        path: &Path,
+        name: &str,
+        send: impl FnOnce(&mut dyn Read, u64),
+    ) -> Result<(), ItemImportError> {
+        let mut archive = ZipArchive::new(File::open(path).map_err(|_| invalid())?)
+            .map_err(|_| invalid())?;
+        let entry = archive.by_name(name).map_err(|_| rejected("The exported file is unavailable."))?;
+        let size = entry.size();
+        if !entry.is_file() || entry.name() != name || size > 4 * GIB {
+            return Err(rejected("Choose an exported file up to 4 GiB."));
+        }
+        send(&mut entry.take(size), size);
+        Ok(())
+    }
+
     /// Read a single original entry by its exact ZIP name. Never extract to disk.
     pub fn download(path: &Path, name: &str) -> Result<Vec<u8>, ItemImportError> {
         const LIMIT: u64 = 50 * MIB;
@@ -1028,6 +1045,22 @@ mod tests {
     use super::*;
     use std::io::Write;
     use zip::{ZipWriter, write::SimpleFileOptions};
+
+    #[test]
+    fn streams_large_account_entry_without_buffering_the_file() {
+        let file = std::env::temp_dir().join(format!("{}.zip", Uuid::new_v4()));
+        let mut zip = ZipWriter::new(File::create_new(&file).unwrap());
+        zip.start_file("assets/60.bin", SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)).unwrap();
+        let length = 60 * MIB;
+        io::copy(&mut io::repeat(0).take(length), &mut zip).unwrap();
+        drop(zip.finish().unwrap());
+        AccountArchive::stream_entry(&file, "assets/60.bin", |reader, size| {
+            assert_eq!(size, length);
+            assert_eq!(io::copy(reader, &mut io::sink()).unwrap(), length);
+        }).unwrap();
+        std::fs::remove_file(file).unwrap();
+    }
 
     #[test]
     fn excel_preview_account_zip() {
