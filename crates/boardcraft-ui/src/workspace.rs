@@ -911,7 +911,7 @@ impl Workspace {
         self.safe_top = gpui_kit::px(top.max(0.));
         self.safe_bottom = gpui_kit::px(bottom.max(0.));
         if let Some(table) = &self.table {
-            table.update(cx, |table, cx| table.set_safe_bottom(self.safe_bottom, cx));
+            table.update(cx, |table, cx| table.set_safe_bottom(self.safe_bottom.max(self.keyboard_occlusion), cx));
         }
         let safe_top = self.safe_top;
         let safe_bottom = self.safe_bottom;
@@ -931,7 +931,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// OS keyboard coverage in the current window. Product layout stays in the shared item screen.
+    /// Keyboard and system bars both cover the bottom edge of the drawable area.
     pub fn set_keyboard_occlusion(&mut self, bottom: f32, cx: &mut Context<Self>) {
         let bottom = px(if bottom.is_finite() {
             bottom.max(0.)
@@ -942,6 +942,9 @@ impl Workspace {
             return;
         }
         self.keyboard_occlusion = bottom;
+        if let Some(table) = &self.table {
+            table.update(cx, |table, cx| table.set_safe_bottom(self.safe_bottom.max(bottom), cx));
+        }
         if let Some((_,thread))=&self.inbox_thread {thread.update(cx,|screen,cx|screen.set_keyboard_occlusion(bottom,cx));}
         if let Some(screen) = &self.item_screen {
             screen.update(cx, |screen, cx| screen.set_keyboard_occlusion(bottom, cx));
@@ -1041,7 +1044,7 @@ impl Workspace {
                 });
             }));
         }
-        table.update(cx, |table, cx| table.set_safe_bottom(self.safe_bottom, cx));
+        table.update(cx, |table, cx| table.set_safe_bottom(self.safe_bottom.max(self.keyboard_occlusion), cx));
         self.set_table_selection_boards(table, cx);
         if self.presentation.is_touch() {
             // The phone dock is the board search surface, labelled as the reference.

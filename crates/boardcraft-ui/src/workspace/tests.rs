@@ -2908,6 +2908,22 @@ fn mobile_board_chrome_keeps_back_title_overflow_and_omits_desktop_tools(cx: &mu
             window.find("mobile-quick-find").placeholder(),
             Some("Quick find")
         );
+        window.click("mobile-quick-find", cx);
+        window.input("tues", cx);
+        let original = window.find("mobile-quick-find").bounds().bottom();
+        workspace.update(cx, |s, cx| {
+            s.set_keyboard_occlusion(245., cx);
+            s.set_safe_area(0., 24., cx);
+        });
+        window.render_frame(cx);
+        let raised = window.find("mobile-quick-find").bounds().bottom();
+        assert_eq!(raised, original - px(245.));
+        assert_eq!(window.find("mobile-quick-find").focused(), Some(true));
+        assert!(window.find("mobile-find-cancel").bounds().bottom() <= window.viewport_size().height - px(245.));
+        workspace.update(cx, |s, cx| s.set_keyboard_occlusion(0., cx));
+        window.render_frame(cx);
+        assert_eq!(window.find("mobile-quick-find").bounds().bottom(), original - px(24.));
+        assert_eq!(window.find("mobile-quick-find").value(), Some("tues"));
     })
     .unwrap();
 }

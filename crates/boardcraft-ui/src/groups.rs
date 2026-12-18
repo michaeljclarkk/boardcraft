@@ -3762,6 +3762,7 @@ impl Render for Table {
             .flex_col()
             .size_full()
             .min_h_0()
+            .when(self.presentation.is_touch() && show_dock, |body| body.pb(self.safe_bottom))
             // Keep commands in the available workspace width. The grid can
             // pan independently without carrying the toolbar off screen.
             .children((!self.presentation.is_touch()).then(|| {
@@ -3885,7 +3886,7 @@ impl Render for Table {
                         .bottom_0()
                         .when(self.presentation.is_touch() && show_dock, |footer| {
                             footer
-                                .bottom(gpui_kit::rems(crate::board_chrome::BOARD_FIND_DOCK_HEIGHT))
+                                .bottom(w.rem_size() * crate::board_chrome::BOARD_FIND_DOCK_HEIGHT + self.safe_bottom)
                         })
                         .flex()
                         .px_3()
