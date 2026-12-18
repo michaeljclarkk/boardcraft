@@ -419,6 +419,9 @@ impl Table {
         let bottom = bottom.max(gpui_kit::px(0.));
         if self.safe_bottom != bottom {
             self.safe_bottom = bottom;
+            if let Some(dialog) = &self.recovery {
+                dialog.update(cx, |_, cx| cx.notify());
+            }
             cx.notify();
         }
     }

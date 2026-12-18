@@ -73,16 +73,22 @@ impl Table {
             dialog.target = item;
             dialog.load(None, w, cx);
         });
-        let initial = std::cell::Cell::new(true);
+        let touch = self.presentation.is_touch();
+        let initial = std::cell::Cell::new(!touch);
         w.open_dialog(cx, move |shell, w, cx| {
             if initial.replace(false) {
                 let input = dialog.read(cx).search.clone();
                 input.update(cx, |input, cx| input.focus(w, cx));
             }
             let owner = owner.clone();
+            let shell = if touch {
+                // Keep the search field stationary when results shrink to zero.
+                shell.margin_top(w.rem_size() * 2.5)
+            } else {
+                shell.centered()
+            };
             shell
                 .title(TITLE)
-                .centered()
                 .width(w.rem_size() * 35.)
                 .child(dialog.clone())
                 .on_close(move |_, _, cx| {
@@ -379,8 +385,13 @@ impl Render for RecoveryDialog {
         let busy = self.restoring.is_some();
         let blocked = self.loading || self.read_error.is_some() || busy;
         let deleted = self.query.trash;
+        let inset = if self.touch {
+            self.owner.upgrade().map(|table| table.read(cx).safe_bottom).unwrap_or_default()
+        } else {
+            gpui_kit::px(0.)
+        };
         let mut content = div().id("recovery-content").test_support().min_h_0()
-            .max_h(w.viewport_size().height - w.rem_size() * 9.)
+            .max_h((w.viewport_size().height - w.rem_size() * 9. - inset).max(gpui_kit::px(0.)))
             .overflow_y_scrollbar().flex().flex_col().gap_3().text_sm()
             .child("Restored groups include their retained items. Restored columns include their retained values. Review affected automations before enabling them again.");
 

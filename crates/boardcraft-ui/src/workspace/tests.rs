@@ -2767,6 +2767,12 @@ fn mobile_board_actions_open_the_existing_archived_items_inventory(cx: &mut Test
             Some("Search archived or deleted items")
         );
         assert!(w.try_find("mobile-board-actions-archived").is_none());
+        let top = w.find("recovery-search").bounds().top();
+        workspace.update(cx, |workspace, cx| workspace.set_keyboard_occlusion(300., cx));
+        w.render_frame(cx);
+        assert_eq!(w.find("recovery-search").bounds().top(), top);
+        assert!(w.find(format!("restore-{item}")).bounds().bottom() <= w.viewport_size().height - px(300.));
+        workspace.update(cx, |workspace, cx| workspace.set_keyboard_occlusion(0., cx));
         workspace.update(cx, |workspace, cx| assert!(workspace.back(w, cx)));
     })
     .unwrap();
