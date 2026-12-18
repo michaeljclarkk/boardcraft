@@ -6269,6 +6269,28 @@ fn account_zip_inbox_publishes_only_complete_owner_uploads() {
     let retried = admin.monday_account_catalog().unwrap().imports;
     assert_eq!(retried.len(), 2);
     assert!(retried.iter().all(|run| run.state == "Failed" && run.subdomain == "demo"));
+    let details = |client: &EditClient, offset, search: &str| {
+        client.monday_account_details(retried[0].id.clone(), true, search.into(), offset)
+    };
+    assert!(details(&admin, 0, "").is_err());
+    let digest = "A".repeat(64);
+    let workspace = boardcraft_board::store::monday::account::AccountArchive::workspace_id(&digest);
+    let mut db = f.connect();
+    db.execute("INSERT INTO workspaces(id,creator_id,name,position,active,is_open)
+        VALUES($1,$2,'Imported',0,true,false)", &[&workspace,&owner]).unwrap();
+    db.execute("INSERT INTO account_import_roster(workspace_id,source_row,profile)
+        SELECT $1,n,jsonb_build_object('Name','Reviewer '||n,'Email',n||'@example.invalid','Team','QA')
+        FROM generate_series(1,101) n", &[&workspace]).unwrap();
+    db.execute("UPDATE account_import_runs SET state='Completed',archive_digest=$1 WHERE id::text=$2",
+        &[&digest,&retried[0].id]).unwrap();
+    assert!(details(&member, 0, "").is_err());
+    assert!(details(&admin, 0, "").unwrap().more);
+    let last = details(&admin, 100, "").unwrap();
+    assert!(!last.more);
+    assert_eq!(last.rows.len(), 1);
+    assert_eq!(last.rows[0].title, "Reviewer 101");
+    assert_eq!(last.rows[0].fields, ["Team: QA"]);
+    assert_eq!(details(&admin, 0, "REVIEWER 101").unwrap().rows.len(), 1);
 }
 
 #[test]

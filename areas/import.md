@@ -14,6 +14,7 @@ Spreadsheet and archive import, mapping, progress, cancellation, retry and publi
 - [x] Upload a device ZIP and select a complete export from the inbox
 - [x] Verify failed account import history and retry in the shared UI
 - [ ] Verify successful imports in the new history view
+- [ ] Verify archived file browsing and expandable roster details on all three clients after a completed account import. Both are in scope. File downloads remain open.
 - [x] Import a board from CSV without duplicates
 - [x] Map columns and resolve links
 - [x] Cancel and retry an offline account import

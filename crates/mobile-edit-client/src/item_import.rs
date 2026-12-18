@@ -190,7 +190,12 @@ pub fn item_import_upload_path(
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct AccountImportCatalog { pub files: Vec<String>, pub imports: Vec<AccountImportRun> }
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub struct AccountImportRun { pub file_name: String, pub subdomain: String, pub state: String, pub message: String, pub created_at: String }
+pub struct AccountImportRun { pub id: String, pub file_name: String, pub subdomain: String, pub state: String, pub message: String, pub created_at: String }
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct AccountImportDetails { pub rows: Vec<AccountImportDetail>, pub more: bool }
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct AccountImportDetail { pub title: String, pub subtitle: String, pub fields: Vec<String> }
 
 pub fn account_chunk_body(upload_id: Uuid, file_name: String, offset: u64, total: u64, bytes: Vec<u8>, cancel: bool) -> Result<serde_json::Value, ItemImportError> {
     use base64::Engine;
@@ -200,6 +205,9 @@ pub fn account_chunk_body(upload_id: Uuid, file_name: String, offset: u64, total
 
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
+    pub fn monday_account_details(&self, run_id: String, team: bool, search: String, offset: i32) -> Result<AccountImportDetails, ItemImportError> {
+        self.gql_with_decoder("POST", "/navigation/monday-account/details", Some(serde_json::json!({"runId":run_id,"team":team,"search":search,"offset":offset})), crate::gql::decode_item_import).map(|(v, _)| v)
+    }
     pub fn monday_account_catalog(&self) -> Result<AccountImportCatalog, ItemImportError> {
         self.gql_with_decoder("GET", "/navigation/monday-account/catalog", None, crate::gql::decode_item_import).map(|(v, _)| v)
     }

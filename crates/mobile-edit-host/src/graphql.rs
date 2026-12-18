@@ -1898,6 +1898,12 @@ impl Query {
         })
     }
 
+    fn monday_account_details(context: &GraphqlContext, run_id: String, team: bool, search: String, offset: i32) -> FieldResult<item_import::MondayAccountDetails> {
+        context.import_owner()?;
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        item_import::account_details(&mut db, context.account.id, &run_id, team, &search, offset).map_err(status_error)
+    }
+
     fn monday_account_catalog(context: &GraphqlContext) -> FieldResult<item_import::MondayAccountCatalog> {
         context.import_owner()?;
         let mut db = context.db.lock().map_err(|_| internal())?;
@@ -3109,8 +3115,8 @@ impl Mutation {
                 return Err(status_error(ApiError::ItemImportRejected(422,"Account import cancelled.".into())));
             }
         }
-        tx.execute("UPDATE account_import_runs SET state='Completed',message=$2 WHERE id=$1",
-            &[&progress.run,&progress.history_message(&message)]).map_err(|_|internal())?;
+        tx.execute("UPDATE account_import_runs SET state='Completed',message=$2,archive_digest=$3 WHERE id=$1",
+            &[&progress.run,&progress.history_message(&message),&digest]).map_err(|_|internal())?;
         tx.commit().map_err(|_|internal())?;
         Ok(message)
     }
@@ -3985,7 +3991,7 @@ pub(crate) fn route(
             "__typename" | "importedItemRelationships" | "importedRelationshipSummary" |
             "csvImport" | "csvImports" | "importPreview" | "validateItemImport" | "importSpreadsheetItems" |
             "resolveImportedBoardRelationships" | "resolveImportedColumnRelationships" |
-            "importMondayAccount" | "mondayAccountProgress" | "mondayAccountCatalog" | "uploadMondayAccountChunk"
+            "importMondayAccount" | "mondayAccountProgress" | "mondayAccountCatalog" | "mondayAccountDetails" | "uploadMondayAccountChunk"
         ))) { return Err(ApiError::Status(403)); }
     execute(config, scoped_board, mode, actor, hub, request, schema)
 }

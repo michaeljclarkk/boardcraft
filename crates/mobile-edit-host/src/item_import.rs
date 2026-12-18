@@ -484,11 +484,68 @@ pub(super) struct MondayAccountCatalog {
 
 #[derive(GraphQLObject)]
 struct MondayAccountRun {
+    id: String,
     file_name: String,
     subdomain: String,
     state: String,
     message: String,
     created_at: String,
+}
+
+#[derive(GraphQLObject)]
+pub(super) struct MondayAccountDetails {
+    rows: Vec<MondayAccountDetail>,
+    more: bool,
+}
+
+#[derive(GraphQLObject)]
+struct MondayAccountDetail {
+    title: String,
+    subtitle: String,
+    fields: Vec<String>,
+}
+
+pub(super) fn account_details(
+    db: &mut Client, owner: Uuid, run: &str, team: bool, search: &str, offset: i32,
+) -> Result<MondayAccountDetails, ApiError> {
+    use boardcraft_board::store::monday::account::AccountArchive;
+    let unavailable = || zip_error("The completed account import is unavailable.");
+    let id = Uuid::parse_str(run).map_err(|_| unavailable())?;
+    if offset < 0 || search.len() > 4096 {
+        return Err(zip_error("Check the search and page number."));
+    }
+    let digest: String = db.query_opt(
+        "SELECT archive_digest FROM account_import_runs WHERE owner_id=$1 AND id=$2
+         AND state='Completed' AND archive_digest ~ '^[A-F0-9]{64}$'", &[&owner, &id],
+    ).map_err(|_| 503u16)?.ok_or_else(unavailable)?.get(0);
+    let mut rows = Vec::new();
+    if team {
+        let workspace = AccountArchive::workspace_id(&digest);
+        for row in db.query(
+            "SELECT profile::text FROM account_import_roster WHERE workspace_id=$1
+             AND strpos(lower(profile::text),lower($2))>0 ORDER BY source_row LIMIT 101 OFFSET $3",
+            &[&workspace, &search, &i64::from(offset)],
+        ).map_err(|_| 503u16)? {
+            let mut profile: std::collections::BTreeMap<String, String> =
+                serde_json::from_str(row.get(0)).map_err(|_| unavailable())?;
+            rows.push(MondayAccountDetail {
+                title: profile.remove("Name").unwrap_or_default(),
+                subtitle: profile.remove("Email").unwrap_or_default(),
+                fields: profile.into_iter().filter(|(_, v)| !v.is_empty())
+                    .map(|(k,v)| format!("{k}: {v}")).collect(),
+            });
+        }
+    } else {
+        let path = inbox().with_file_name("account-archives").join(format!("{digest}.zip"));
+        for (title, bytes) in AccountArchive::files(&path, search, offset as usize).map_err(import_error)? {
+            rows.push(MondayAccountDetail {
+                title, subtitle: format!("{bytes} bytes"), fields: Vec::new(),
+            });
+        }
+    }
+    let more = rows.len() > 100;
+    rows.truncate(100);
+    Ok(MondayAccountDetails { rows, more })
 }
 
 fn inbox() -> std::path::PathBuf {
@@ -532,11 +589,11 @@ pub(super) fn account_catalog(db: &mut Client, owner: Uuid) -> Result<MondayAcco
     let imports = db.query(
         "SELECT r.file_name,r.subdomain,r.state,
          CASE WHEN r.state='Running' THEN COALESCE(p.stage,r.message) ELSE r.message END,
-         to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS UTC')
+         to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS UTC'),r.id::text
          FROM account_import_runs r LEFT JOIN account_import_progress p ON p.owner_id=r.owner_id
          WHERE r.owner_id=$1 ORDER BY r.created_at DESC LIMIT 100", &[&owner])
         .map_err(|_| 503u16)?.into_iter().map(|row| MondayAccountRun {
-            file_name: row.get(0), subdomain: row.get(1), state: row.get(2),
+            id: row.get(5), file_name: row.get(0), subdomain: row.get(1), state: row.get(2),
             message: {
                 let message: String = row.get(3);
                 match message.strip_prefix("1 ZIP entries · ") {

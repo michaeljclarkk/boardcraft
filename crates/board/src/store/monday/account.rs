@@ -26,6 +26,33 @@ fn invalid() -> ItemImportError {
 }
 
 impl AccountArchive {
+    pub fn workspace_id(digest: &str) -> Uuid {
+        super::stable(Uuid::nil(), "monday-account", digest)
+    }
+
+    /// Read only ZIP directory metadata, without decompressing the export.
+    pub fn files(path: &Path, search: &str, offset: usize) -> Result<Vec<(String, u64)>, ItemImportError> {
+        let mut archive = ZipArchive::new(File::open(path).map_err(|_| invalid())?).map_err(|_| invalid())?;
+        let mut rows = Vec::new();
+        let mut skip = offset;
+        let needle = search.to_lowercase();
+        for index in 0..archive.len() {
+            let entry = archive.by_index_raw(index).map_err(|_| invalid())?;
+            if entry.is_dir() || !entry.name().to_lowercase().contains(&needle) {
+                continue;
+            }
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            rows.push((entry.name().to_owned(), entry.size()));
+            if rows.len() == 101 {
+                break;
+            }
+        }
+        Ok(rows)
+    }
+
     pub fn open(
         path: &Path,
         mut progress: impl FnMut(usize, usize) -> bool,
@@ -797,7 +824,7 @@ impl AccountArchive {
         skip_existing: bool,
         mut progress: impl FnMut(&str, usize, usize) -> bool,
     ) -> Result<String, ItemImportError> {
-        let workspace = super::stable(Uuid::nil(), "monday-account", digest);
+        let workspace = Self::workspace_id(digest);
         tx.query_one("SELECT pg_advisory_xact_lock(hashtext($1))", &[&subdomain])?;
         let mut sources = Vec::new();
         let mut skipped = Vec::new();
@@ -1112,6 +1139,8 @@ mod tests {
         assert!(AccountArchive::open(&file, |_, _| false).is_err());
         let mut archive = AccountArchive::open(&file, |_, _| true).unwrap();
         assert_eq!(archive.roster[0]["Email"], "sam@example.invalid");
+        assert_eq!(AccountArchive::files(&file, "NOTE", 0).unwrap(), vec![("assets/33_note.txt".to_string(), 8)]);
+        assert!(AccountArchive::files(&file, "NOTE", 1).unwrap().is_empty());
         let links = archive.workbook(archive.boards["456"]).unwrap();
         let mut dependencies = board_manifest("456", links, &HashMap::new()).unwrap();
         bind_workbook_links(&mut dependencies, &archive.assets);

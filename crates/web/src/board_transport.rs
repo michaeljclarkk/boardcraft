@@ -190,6 +190,9 @@ impl BoardTransport for BrowserSessionTransport {
             .unwrap_or_default()
     }
 
+    fn monday_account_details(&self, run_id: String, team: bool, search: String, offset: i32) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportDetails> {
+        let s = self.clone(); Box::pin(async move { session::monday_account_details(&s.binding, run_id, team, search, offset, &s.executor).await })
+    }
     fn monday_account_catalog(&self) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportCatalog> {
         let s = self.clone(); Box::pin(async move { session::monday_account_catalog(&s.binding, &s.executor).await })
     }

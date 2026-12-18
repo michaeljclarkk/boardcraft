@@ -740,6 +740,7 @@ impl BoardTransport for NativeSessionTransport {
     fn web_origin(&self) -> String {
         self.client.origin()
     }
+    fn monday_account_details(&self, run_id: String, team: bool, search: String, offset: i32) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportDetails> { self.request(move |client| client.monday_account_details(run_id, team, search, offset)) }
     fn monday_account_catalog(&self) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportCatalog> { self.request(move |client| client.monday_account_catalog()) }
     fn upload_monday_account_chunk(&self, upload_id: Uuid, file_name: String, offset: u64, total: u64, bytes: Vec<u8>, cancel: bool) -> ItemImportFuture<String> { self.request(move |client| client.upload_monday_account_chunk(upload_id, file_name, offset, total, bytes, cancel)) }
     fn monday_account_progress(&self, cancel: bool, paused: Option<bool>) -> ItemImportFuture<String> {

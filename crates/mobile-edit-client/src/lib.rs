@@ -92,7 +92,7 @@ pub use group_fields::GroupFields;
 pub use home::{HomeData, HomeDestination, HomeWorkspace, ThemePalette};
 pub use integrations::{BoardIntegration, SaveBoardIntegration};
 pub use item_import::{
-    AccountImportCatalog, AccountImportRun, account_chunk_body,
+    AccountImportCatalog, AccountImportRun, AccountImportDetails, AccountImportDetail, account_chunk_body,
     ITEM_IMPORT_SIZE_MESSAGE, ItemImportColumn, ItemImportConfig, ItemImportDuplicates,
     ItemImportError, ItemImportIssue, ItemImportPerson, ItemImportPreview, ItemImportReceipt,
     ItemImportRecord, ItemImportState, MAXIMUM_ITEM_IMPORT_BYTES, MAXIMUM_ITEM_IMPORT_RESPONSE,

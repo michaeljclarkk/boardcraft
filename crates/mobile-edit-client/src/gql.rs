@@ -131,6 +131,7 @@ fn build(
     let segments = parts.as_slice();
     let method = method.to_ascii_uppercase();
     match (method.as_str(), segments) {
+        ("POST", ["navigation", "monday-account", "details"]) => call("mondayAccountDetails", "query", &[("runId", "String!"), ("team", "Boolean!"), ("search", "String!"), ("offset", "Int!")], &[], body.cloned()),
         ("GET", ["navigation", "monday-account", "catalog"]) => call("mondayAccountCatalog", "query", &[], &[], None),
         ("POST", ["navigation", "monday-account", "chunk"]) => call("uploadMondayAccountChunk", "mutation", &[("uploadId", "String!"), ("fileName", "String!"), ("offset", "String!"), ("total", "String!"), ("contentBase64", "String!"), ("cancel", "Boolean!")], &[], body.cloned()),
         ("GET", ["navigation", "boards"]) => call("navigation", "query", &[], &[], None),
@@ -1708,7 +1709,8 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "viewFacets" => {
             Some("{matchedItems columns{columnId values{value label count color} hasMore} issues}")
         }
-        "mondayAccountCatalog" => Some("{files imports{fileName subdomain state message createdAt}}"),
+        "mondayAccountCatalog" => Some("{files imports{id fileName subdomain state message createdAt}}"),
+        "mondayAccountDetails" => Some("{rows{title subtitle fields} more}"),
         "viewPrincipals" => Some("{id name label kind eligible avatarDataUrl}"),
         "columns"
         | "saveColumn"
@@ -2619,9 +2621,15 @@ mod tests {
     #[test]
     fn account_catalog_and_chunk_decode_for_native_and_web() {
         let catalog = super::translate("GET", "/navigation/monday-account/catalog", None).unwrap();
-        assert!(catalog.document.contains("files imports{fileName subdomain state message createdAt}"));
-        let response = json!({"data":{"mondayAccountCatalog":{"files":["one.zip"],"imports":[{"fileName":"one.zip","subdomain":"demo","state":"done","message":"ok","createdAt":"now"}]}}});
+        assert!(catalog.document.contains("files imports{id fileName subdomain state message createdAt}"));
+        let response = json!({"data":{"mondayAccountCatalog":{"files":["one.zip"],"imports":[{"id":"run-1","fileName":"one.zip","subdomain":"demo","state":"done","message":"ok","createdAt":"now"}]}}});
         let (decoded, _) = super::decode_item_import::<crate::AccountImportCatalog>(&catalog, &response).unwrap();
+        assert_eq!(decoded.imports[0].id, "run-1");
+        let details = super::translate("POST", "/navigation/monday-account/details", Some(&json!({"runId":"run-1","team":true,"search":"x","offset":0}))).unwrap();
+        let response = json!({"data":{"mondayAccountDetails":{"rows":[{"title":"A","subtitle":"B","fields":["C"]}],"more":true}}});
+        let (page, _) = super::decode_item_import::<crate::AccountImportDetails>(&details, &response).unwrap();
+        assert_eq!(page.rows[0].fields, vec!["C"]);
+        assert!(page.more);
         assert_eq!(decoded.imports[0].file_name, "one.zip");
         assert_eq!(decoded.imports[0].created_at, "now");
         let body = crate::account_chunk_body(uuid::Uuid::nil(), "one.zip".into(), 0, 1, vec![1], false).unwrap();

@@ -68,6 +68,7 @@ pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
     tx.batch_execute(include_str!("../migrations/0026_pal_settings.sql"))?;
     tx.batch_execute(include_str!("../migrations/0027_account_import_progress.sql"))?;
     tx.batch_execute(include_str!("../migrations/0028_account_import_runs.sql"))?;
+    tx.batch_execute(include_str!("../migrations/0029_account_import_details.sql"))?;
     tx.commit()
 }
 

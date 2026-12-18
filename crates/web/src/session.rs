@@ -33,6 +33,9 @@ use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
+pub(super) async fn monday_account_details(binding: &str, run_id: String, team: bool, search: String, offset: i32, executor: &gpui_kit::BackgroundExecutor) -> Result<boardcraft_mobile_edit_client::AccountImportDetails, ItemImportError> {
+    item_import_request(binding, "POST", "/navigation/monday-account/details", Some(serde_json::json!({"runId":run_id,"team":team,"search":search,"offset":offset}).to_string()), executor).await
+}
 pub(super) async fn monday_account_catalog(binding: &str, executor: &gpui_kit::BackgroundExecutor) -> Result<boardcraft_mobile_edit_client::AccountImportCatalog, ItemImportError> {
     item_import_request(binding, "GET", "/navigation/monday-account/catalog", None, executor).await
 }

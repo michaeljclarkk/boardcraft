@@ -94,6 +94,13 @@ struct ItemImport {
     paste: Entity<TextareaState>,
     account_open: bool,
     account_catalog: Option<boardcraft_mobile_edit_client::AccountImportCatalog>,
+    account_details_target: Option<(String, bool)>,
+    account_details_search: Entity<InputState>,
+    account_details_offset: i32,
+    account_details: Option<boardcraft_mobile_edit_client::AccountImportDetails>,
+    account_details_load: Option<gpui_kit::Task<()>>,
+    account_details_error: bool,
+    account_details_expanded: HashSet<usize>,
     account_catalog_load: Option<gpui_kit::Task<()>>,
     account_file: Option<SelectedFile>,
     account_upload_cancel: Option<Rc<Cell<bool>>>,
@@ -268,6 +275,13 @@ impl ItemImport {
         });
         let header_row = cx.new(|cx| InputState::new(w, cx).default_value("1"));
         let account_zip = cx.new(|cx| InputState::new(w, cx).placeholder("export.zip"));
+        let account_details_search = cx.new(|cx| InputState::new(w, cx).placeholder("Search"));
+        cx.subscribe_in(&account_details_search, w, |view, _, event, w, cx| {
+            if matches!(event, InputEvent::Change) && view.account_details_target.is_some() {
+                view.account_details_offset = 0;
+                view.load_account_details(w, cx);
+            }
+        }).detach();
         let account_domain = cx.new(|cx| InputState::new(w, cx).placeholder("your-team"));
         let board_name = cx.new(|cx| InputState::new(w, cx).placeholder("Board name"));
         cx.subscribe_in(&board_name, w, |view, _, event, w, cx| {
@@ -303,6 +317,13 @@ impl ItemImport {
             paste,
             account_open: false,
             account_catalog: None,
+            account_details_target: None,
+            account_details_search,
+            account_details_offset: 0,
+            account_details: None,
+            account_details_load: None,
+            account_details_error: false,
+            account_details_expanded: HashSet::new(),
             account_catalog_load: None,
             account_file: None,
             account_upload_cancel: None,
@@ -1219,6 +1240,89 @@ impl ItemImport {
         cx.notify();
     }
 
+    fn toggle_account_details(&mut self, id: String, team: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.account_details_target.as_ref() == Some(&(id.clone(), team)) {
+            self.account_details_target = None;
+            self.account_details_load = None;
+        } else {
+            self.account_details_target = Some((id, team));
+            self.account_details_offset = 0;
+            self.account_details_search.update(cx, |input, cx| input.set_value("", w, cx));
+            self.load_account_details(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn load_account_details(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, team)) = self.account_details_target.clone() else { return };
+        self.account_details = None;
+        self.account_details_error = false;
+        self.account_details_expanded.clear();
+        let binding = self.binding.clone();
+        let search = self.account_details_search.read(cx).value().to_string();
+        let offset = self.account_details_offset;
+        self.account_details_load = Some(cx.spawn_in(w, async move |view, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
+            let result = binding.monday_account_details(id, team, search, offset).await;
+            let _ = view.update_in(cx, |view, _, cx| {
+                view.account_details_load = None;
+                match result {
+                    Ok(details) => view.account_details = Some(details),
+                    Err(_) => view.account_details_error = true,
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn account_details_view(&self, team: bool, cx: &mut Context<Self>) -> Div {
+        let mut body = div().flex().flex_col().gap_2()
+            .child(if team { "Find a member by name or email" } else { "Find an exported file" })
+            .child(Input::new(&self.account_details_search).id("account-details-search")
+                .aria_label(if team { "Find a member by name or email" } else { "Find an exported file" }));
+        if self.account_details_error {
+            body = body.child(div().id("account-details-error").role(Role::Alert).child("Could not load the list."))
+                .child(Button::new("account-details-retry").label(if team { "Retry team list" } else { "Retry file list" })
+                    .on_click(cx.listener(|view, _, w, cx| view.load_account_details(w, cx))));
+        } else if let Some(details) = &self.account_details {
+            if details.rows.is_empty() {
+                body = body.child(if !team { "No matching files." }
+                    else if self.account_details_search.read(cx).value().is_empty() { "The export contains no team members." }
+                    else { "No matching team members." });
+            }
+            for (index, row) in details.rows.iter().enumerate() {
+                let mut entry = div().flex().flex_col().gap_1();
+                if team {
+                    let expanded = self.account_details_expanded.contains(&index);
+                    entry = entry.child(Button::new(("account-detail-member", index))
+                        .label(format!("{} {}", row.title, row.subtitle))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if !view.account_details_expanded.remove(&index) { view.account_details_expanded.insert(index); }
+                            cx.notify();
+                        })));
+                    if expanded { entry = entry.children(row.fields.iter().cloned().map(|field| div().child(field))); }
+                } else {
+                    entry = entry.child(format!("{} {}", row.title, row.subtitle));
+                }
+                body = body.child(entry);
+            }
+            let more = details.more;
+            body = body.child(div().flex().flex_wrap().gap_2()
+                .child(Button::new("account-details-previous").label(if team { "Previous members" } else { "Previous files" })
+                    .disabled(self.account_details_offset == 0).on_click(cx.listener(|view, _, w, cx| {
+                        view.account_details_offset = (view.account_details_offset - 100).max(0); view.load_account_details(w, cx);
+                    })))
+                .child(Button::new("account-details-next").label(if team { "Next members" } else { "Next files" })
+                    .disabled(!more).on_click(cx.listener(|view, _, w, cx| {
+                        view.account_details_offset += 100; view.load_account_details(w, cx);
+                    }))));
+        } else {
+            body = body.child(div().id("account-details-loading").role(Role::Status).child(if team { "Loading team members…" } else { "Loading files…" }));
+        }
+        body
+    }
+
     fn pick_account_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let selected = self.binding.pick_account_zip(cx);
         self.request(
@@ -1533,6 +1637,11 @@ impl ItemImport {
                     .flat_map(|catalog| catalog.imports.iter())
                     .enumerate()
                     .map(|(index, run)| {
+                        let run_id = run.id.clone();
+                        let open_files = self.account_details_target.as_ref() == Some(&(run_id.clone(), false));
+                        let open_team = self.account_details_target.as_ref() == Some(&(run_id.clone(), true));
+                        let files_id = run_id.clone();
+                        let team_id = run_id.clone();
                         let file = run.file_name.clone();
                         let domain = run.subdomain.clone();
                         let available = self
@@ -1555,6 +1664,13 @@ impl ItemImport {
                             )
                             .when(!run.message.is_empty(), |row| {
                                 row.child(run.message.clone())
+                            })
+                            .when(run.state.eq_ignore_ascii_case("completed"), |row| {
+                                row.child(Button::new(("account-run-files", index)).label(if open_files { "Hide files" } else { "Browse exported files" })
+                                    .on_click(cx.listener(move |view, _, w, cx| view.toggle_account_details(files_id.clone(), false, w, cx))))
+                                    .child(Button::new(("account-run-team", index)).label(if open_team { "Hide team roster" } else { "Browse team roster" })
+                                    .on_click(cx.listener(move |view, _, w, cx| view.toggle_account_details(team_id.clone(), true, w, cx))))
+                                    .when(open_files || open_team, |row| row.child(self.account_details_view(open_team, cx)))
                             })
                             .when(run.state.eq_ignore_ascii_case("failed"), |row| {
                                 row.when(!available, |row| {
