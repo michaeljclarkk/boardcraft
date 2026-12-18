@@ -38,6 +38,7 @@ enum Band {
         item: Option<Uuid>,
         editing: bool,
         subitem: bool,
+        top_edge: bool,
     },
     SubitemHeader {
         group: usize,
@@ -47,16 +48,18 @@ enum Band {
         group: usize,
         parent: Uuid,
     },
-    Add(usize),
+    Add {
+        group: usize,
+        top_edge: bool,
+    },
     Notice(usize),
     Summary(usize),
     /// The space between groups.
     Gap,
     /// An inset gap inside an expanded parent's subitem block. The thin tree
-    /// trunk continues through it only while the parent has subitems.
+    /// trunk continues through it even when the parent has no subitems.
     SubitemGap {
         group: usize,
-        parent: Uuid,
     },
 }
 
@@ -198,7 +201,8 @@ impl Element for GroupViewport {
         let viewport = window.content_mask().bounds;
         // The scroll owner includes the workspace gutter. Keep both drawing
         // and hit testing inside the stationary group rail as rows pan.
-        let (inset, _) = crate::board_chrome::board_content_insets(self.table.read(cx).presentation);
+        let (inset, _) =
+            crate::board_chrome::board_content_insets(self.table.read(cx).presentation);
         let mut clip = bounds.intersect(&viewport);
         let left = (viewport.left() + window.rem_size() * inset)
             .min(clip.right())
@@ -669,6 +673,7 @@ impl Table {
                         None if self.read.is_structure() => self.read.preview_parent(start + slot),
                         None => None,
                     };
+                    let top_edge = parent.is_none() && open_block.is_some();
                     if let Some(parent) = parent {
                         if !self.subitem_open.contains(&parent) {
                             continue;
@@ -682,13 +687,7 @@ impl Table {
                                     },
                                     row_height,
                                 );
-                                board.push(
-                                    Band::SubitemGap {
-                                        group,
-                                        parent: previous,
-                                    },
-                                    bottom_gap,
-                                );
+                                board.push(Band::SubitemGap { group }, bottom_gap);
                             }
                             board.push(Band::SubitemHeader { group, parent }, row_height);
                             open_block = Some(parent);
@@ -702,13 +701,7 @@ impl Table {
                                 },
                                 row_height,
                             );
-                            board.push(
-                                Band::SubitemGap {
-                                    group,
-                                    parent: previous,
-                                },
-                                bottom_gap,
-                            );
+                            board.push(Band::SubitemGap { group }, bottom_gap);
                         }
                     }
                     let editing = item.is_some_and(|item| focused.contains(&item));
@@ -723,6 +716,7 @@ impl Table {
                             item,
                             editing,
                             subitem: parent.is_some(),
+                            top_edge,
                         },
                         row_height,
                     );
@@ -730,13 +724,7 @@ impl Table {
                         && let Some(item) = item
                         && self.subitem_open.contains(&item)
                     {
-                        board.push(
-                            Band::SubitemGap {
-                                group,
-                                parent: item,
-                            },
-                            top_gap,
-                        );
+                        board.push(Band::SubitemGap { group }, top_gap);
                         board.push(
                             Band::SubitemHeader {
                                 group,
@@ -747,6 +735,7 @@ impl Table {
                         open_block = Some(item);
                     }
                 }
+                let add_top_edge = open_block.is_some();
                 if let Some(previous) = open_block.take() {
                     board.push(
                         Band::AddSubitem {
@@ -755,13 +744,7 @@ impl Table {
                         },
                         row_height,
                     );
-                    board.push(
-                        Band::SubitemGap {
-                            group,
-                            parent: previous,
-                        },
-                        bottom_gap,
-                    );
+                    board.push(Band::SubitemGap { group }, bottom_gap);
                 }
                 if let Some(entry) = self
                     .table_entry_group(g.id())
@@ -770,7 +753,13 @@ impl Table {
                     if entry.input.read(cx).focus_handle(cx).is_focused(w) {
                         board.focused.push(board.bands.len());
                     }
-                    board.push(Band::Add(group), row_height);
+                    board.push(
+                        Band::Add {
+                            group,
+                            top_edge: add_top_edge,
+                        },
+                        row_height,
+                    );
                     if !entry.notice.is_empty() {
                         board.push(Band::Notice(group), row_height);
                     }
@@ -1031,6 +1020,7 @@ impl Table {
                 item,
                 editing,
                 subitem,
+                top_edge,
             } => {
                 let id = self.presented_groups()[group].id();
                 let row = if let Some((item, drag)) = item.zip(self.row_drags.get(id)) {
@@ -1051,6 +1041,27 @@ impl Table {
                 };
                 let mut grid =
                     self.group_grid(group, offset, height, !subitem, false, false, row, cx);
+                if top_edge {
+                    grid = grid.child(
+                        div()
+                            .id(key(match item {
+                                Some(item) => format!("root-item-top-border-{item}"),
+                                None => format!("root-item-top-border-loading-{id}-{slot}"),
+                            }))
+                            .test_support()
+                            .absolute()
+                            .top_0()
+                            .left(gpui_kit::rems(if self.read.is_name_only() {
+                                0.
+                            } else {
+                                offset + 0.375
+                            }))
+                            .right_0()
+                            .h(px(1.))
+                            .border_t_1()
+                            .border_color(cx.theme().border),
+                    );
+                }
                 if subitem && let Some(item) = item {
                     if let Some(chrome) = self.tree_chrome(group, offset, None, true, cx) {
                         grid = grid.child(chrome);
@@ -1071,7 +1082,9 @@ impl Table {
             Band::AddSubitem { group, parent } => {
                 self.render_add_subitem_row(group, parent, height, width, offset, tracks, cx)
             }
-            Band::Add(group) => self.render_add_row(group, height, width, offset, tracks, cx),
+            Band::Add { group, top_edge } => {
+                self.render_add_row(group, height, width, offset, tracks, top_edge, cx)
+            }
             Band::Notice(group) => {
                 let id = self.presented_groups()[group].id().to_owned();
                 let entry = &self.entries[&id];
@@ -1120,11 +1133,9 @@ impl Table {
                 self.group_grid(group, offset, height, true, true, false, body, cx)
                     .into_any_element()
             }
-            Band::SubitemGap { group, parent } => {
+            Band::SubitemGap { group } => {
                 let mut gap = div().h(height).w_full().flex_none().relative();
-                if self.item_subitem_count(parent, cx) > 0
-                    && let Some(trunk) = self.tree_trunk(group, offset, cx)
-                {
+                if let Some(trunk) = self.tree_trunk(group, offset, cx) {
                     gap = gap.child(trunk);
                 }
                 gap.into_any_element()
@@ -1521,16 +1532,26 @@ impl Table {
                     .horizontal_offset(horizontal_offset)
                     .name_indent(2.)
                     .when(!name_only, |row| self.column_headers(row, &id, tracks, cx)),
+                )
+                .child(
+                    div()
+                        .id(key(format!("subitem-top-border-{parent}")))
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .left(gpui_kit::rems(if name_only {
+                            0.
+                        } else {
+                            horizontal_offset + 2.
+                        }))
+                        .right_0()
+                        .h(px(1.))
+                        .border_t_1()
+                        .border_color(cx.theme().border),
                 ),
             cx,
         );
-        if let Some(chrome) = self.tree_chrome(
-            ix,
-            horizontal_offset,
-            Some(parent),
-            self.item_subitem_count(parent, cx) > 0,
-            cx,
-        ) {
+        if let Some(chrome) = self.tree_chrome(ix, horizontal_offset, Some(parent), true, cx) {
             grid = grid.child(chrome);
         }
         grid.into_any_element()
@@ -1607,7 +1628,18 @@ impl Table {
                 .border_color(cx.theme().border)
                 .child(
                     BoardRow::new(cell)
-                        .leading(div())
+                        .leading(
+                            selection_cell()
+                                .id(key(format!("add-subitem-selection-{parent}")))
+                                .role(Role::Cell)
+                                .child(
+                                    Checkbox::new(key(format!("add-subitem-check-{parent}")))
+                                        .small()
+                                        .checked(false)
+                                        .disabled(true)
+                                        .accessibility_label(format!("New subitem of {title}")),
+                                ),
+                        )
                         .presentation(self.presentation)
                         .viewport_width(width)
                         .horizontal_offset(horizontal_offset)
@@ -1616,11 +1648,10 @@ impl Table {
                 ),
             cx,
         );
-        let populated = self.item_subitem_count(parent, cx) > 0;
-        if let Some(chrome) = self.tree_chrome(ix, horizontal_offset, None, populated, cx) {
+        if let Some(chrome) = self.tree_chrome(ix, horizontal_offset, None, true, cx) {
             grid = grid.child(chrome);
         }
-        if populated {
+        if !self.read.is_name_only() {
             grid = grid.child(self.tree_connector(
                 ix,
                 horizontal_offset,
@@ -1632,6 +1663,7 @@ impl Table {
         grid.into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_add_row(
         &self,
         ix: usize,
@@ -1639,6 +1671,7 @@ impl Table {
         width: Pixels,
         horizontal_offset: f32,
         tracks: &ColumnViewport,
+        top_edge: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let g = &self.presented_groups()[ix];
@@ -1709,6 +1742,24 @@ impl Table {
                 ),
             cx,
         )
+        .when(top_edge, |grid| {
+            grid.child(
+                div()
+                    .id(key(format!("add-item-top-border-{id}")))
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .left(gpui_kit::rems(if self.read.is_name_only() {
+                        0.
+                    } else {
+                        horizontal_offset + 0.375
+                    }))
+                    .right_0()
+                    .h(px(1.))
+                    .border_t_1()
+                    .border_color(cx.theme().border),
+            )
+        })
         .into_any_element()
     }
     fn horizontal_offset(&self, window: &Window) -> f32 {
@@ -2517,6 +2568,7 @@ mod band_tests {
             item: None,
             editing: false,
             subitem: false,
+            top_edge: false,
         }
     }
 

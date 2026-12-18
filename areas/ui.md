@@ -7,6 +7,8 @@ code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
 
+2026-12-18 — **89% unchanged.** Shared board rows now retain empty-subitem connectors, disabled add-row checkboxes, subitem-header top borders and main/add-row top edges after expanded blocks. The Owner clarified item top/bottom borders without an additional far-right closing border. The latest integrated browser showed the changes. The Owner stopped final validation and requested Windows against the running server; final Android and full platform observations remain unverified. [Work and limits](../docs/workflows.md#2026-12-18--empty-and-populated-subitem-tree-chrome).
+
 2026-12-18 — **88% → 89% estimated.** The Owner includes completed-import archive browsing and team review. Verified both controls, downloads and recovery search on all three clients. [Verification and remaining gaps](../docs/workflows.md#2026-12-18--completed-account-imports-and-recovery-search).
 
 2026-12-18 — **87% → 88% estimated.** Verified device upload and inbox selection on all three clients, duplicate recovery on Windows and Android Quick find above the keyboard. The Owner includes server-backed file upload, inbox and run history. Live Monday API import and sync remain excluded. [Checks and remaining work](../docs/workflows.md#2026-12-18--account-zip-upload-and-mobile-quick-find).

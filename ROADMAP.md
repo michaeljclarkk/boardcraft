@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-18 — Empty and populated subitem tree chrome
+
+The shared Rust renderer now retains the empty-parent tree connector, shows disabled unchecked add-subitem checkboxes, and restores subitem-header and post-expansion item/add-row top edges while preserving bottom edges. The Owner clarified that item rows should not gain a far-right closing border. The latest integrated browser showed the final changes on Cool Board. UI agent `/root/ui` and cross-platform agent `/root/cross_platform` worked concurrently with separate renderer/test ownership. Terra session `/root/terra_browser` could not access this chat's integrated browser, so root used it without host desktop input. Two GPUI checks passed before the last main-item border extension; the final three-check run was stopped at the Owner's explicit request to skip final validation, launch Windows against the running server and wrap up. Docker guests were stopped. The final Windows development build passed and its native client was launched as PID 48536 against `127.0.0.1:5085` and Cool Board. No post-launch validation was performed. Windows, the server and database stay running at the Owner's request. UI remains 89%. [Workflow](docs/workflows.md#2026-12-18--empty-and-populated-subitem-tree-chrome).
+
 ### 2026-12-18 — Desktop account imports
 
 Import returned to 100% for the Owner's agreed scope. Terra Medium sessions `/root/ui` and `/root/platform` restricted account imports to desktop owners and connected the Windows save prompt and streaming client. The parent added authenticated ZIP entry streaming and verified mobile and browser visibility. All five focused checks passed. [Verification and limits](docs/workflows.md#2026-12-18--desktop-account-imports).

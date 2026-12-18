@@ -3426,6 +3426,13 @@ fn parent_rows_expand_their_subitems_with_indent_and_an_add_row(cx: &mut TestApp
         let rail = window.find(format!("subitem-rail-{parent}")).bounds();
         assert_eq!(rail.left(), row_left + px(26.));
         assert_eq!(rail.size.width, px(6.));
+        let header = window.find(format!("subitem-columns-{parent}")).bounds();
+        let top_border = window.find(format!("subitem-top-border-{parent}")).bounds();
+        assert_eq!(top_border.top(), header.top());
+        assert_eq!(top_border.left(), rail.right());
+        assert_eq!(top_border.size.height, px(1.));
+        assert!(top_border.right() >= header.right() - px(1.));
+        assert!(top_border.right() <= header.right());
         assert_eq!(
             window.find(format!("name-cell-{first}")).bounds().left(),
             parent_left + px(32.),
@@ -3437,6 +3444,14 @@ fn parent_rows_expand_their_subitems_with_indent_and_an_add_row(cx: &mut TestApp
         let add_connector = window.find(format!("tree-connector-add-{parent}")).bounds();
         assert_eq!(add_connector.left(), connector.left());
         assert_eq!(add_connector.size, connector.size);
+        let add_check = window.find(format!("add-subitem-check-{parent}"));
+        assert_eq!(add_check.checked(), Some(false));
+        assert_eq!(add_check.disabled(), Some(true));
+        assert_eq!(
+            add_check.bounds().center().x,
+            window.find(format!("check-{first}")).bounds().center().x,
+            "the new-subitem square aligns with the populated rows' checkboxes"
+        );
 
         window.right_click(format!("name-cell-{first}"), cx);
     })
@@ -3466,6 +3481,156 @@ fn parent_rows_expand_their_subitems_with_indent_and_an_add_row(cx: &mut TestApp
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn expanded_empty_subitems_keep_the_connector_and_new_row_checkbox(cx: &mut TestAppContext) {
+    let parent = Uuid::from_u128(901);
+    for presentation in [
+        crate::UiPresentation::Desktop,
+        crate::UiPresentation::Mobile,
+    ] {
+        let groups = serde_json::from_value(json!([{
+            "id": "work",
+            "name": "Work",
+            "colour": "#443322",
+            "revision": 1,
+            "collapsed": false,
+            "subitem_count": 0,
+            "items": [{"id": parent, "title": "Empty parent", "revision": 1}]
+        }]))
+        .unwrap();
+        let read = MainTableRead::from_response(groups, 7, 1, true, true).unwrap();
+        let (handle, table) = visit_read(cx, read);
+        cx.update_window(handle, |_, window, cx| {
+            table.update(cx, |table, cx| {
+                table.set_presentation(presentation, cx);
+                table.toggle_subitems(parent, window, cx);
+            });
+            window.render_frame(cx);
+            let rail = window.find(format!("subitem-rail-{parent}")).bounds();
+            let header = window.find(format!("subitem-columns-{parent}")).bounds();
+            let top_border = window.find(format!("subitem-top-border-{parent}")).bounds();
+            assert_eq!(top_border.top(), header.top());
+            assert_eq!(top_border.left(), rail.right());
+            assert_eq!(top_border.size.height, px(1.));
+            assert!(top_border.right() >= header.right() - px(1.));
+            assert!(top_border.right() <= header.right());
+            let connector = window.find(format!("tree-connector-add-{parent}")).bounds();
+            let add_row = window.find(format!("add-subitem-{parent}")).bounds();
+            assert_eq!(connector.right(), rail.left());
+            assert_eq!(connector.top(), add_row.top());
+            assert_eq!(connector.size, size(px(30.), px(18.)));
+            let check = window.find(format!("add-subitem-check-{parent}"));
+            assert!(check.visible());
+            assert_eq!(check.checked(), Some(false));
+            assert_eq!(check.disabled(), Some(true));
+            assert!(check.bounds().left() >= rail.right());
+            assert!(
+                check.bounds().right()
+                    <= window
+                        .find(format!("add-subitem-input-{parent}"))
+                        .bounds()
+                        .left()
+            );
+            window.click(format!("add-subitem-check-{parent}"), cx);
+            assert!(table.read(cx).selection.is_empty());
+            assert!(!table.read(cx).pending);
+            table.update(cx, |table, cx| table.toggle_subitems(parent, window, cx));
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(format!("tree-connector-add-{parent}"))
+                    .is_none()
+            );
+            assert!(
+                window
+                    .try_find(format!("add-subitem-check-{parent}"))
+                    .is_none()
+            );
+            assert!(
+                window
+                    .try_find(format!("subitem-top-border-{parent}"))
+                    .is_none()
+            );
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn subitems_expanded_blocks_restore_item_and_add_row_top_edges(cx: &mut TestAppContext) {
+    let parent = Uuid::from_u128(901);
+    let child = Uuid::from_u128(902);
+    let next = Uuid::from_u128(903);
+    let last = Uuid::from_u128(904);
+    for presentation in [
+        crate::UiPresentation::Desktop,
+        crate::UiPresentation::Mobile,
+    ] {
+        for populated in [false, true] {
+            let mut items = vec![json!({"id": parent, "title": "Parent", "revision": 1})];
+            if populated {
+                items.push(
+                    json!({"id": child, "title": "Child", "revision": 1, "parent_item_id": parent}),
+                );
+            }
+            items.extend([
+                json!({"id": next, "title": "Next root", "revision": 1}),
+                json!({"id": last, "title": "Final root", "revision": 1}),
+            ]);
+            let groups = serde_json::from_value(json!([{
+                "id": "work", "name": "Work", "colour": "#443322",
+                "revision": 1, "collapsed": false,
+                "subitem_count": usize::from(populated), "items": items
+            }]))
+            .unwrap();
+            let read = MainTableRead::from_response(groups, 7, 1, true, true).unwrap();
+            let (handle, table) = visit_read(cx, read);
+            cx.update_window(handle, |_, window, cx| {
+                table.update(cx, |table, cx| {
+                    table.set_presentation(presentation, cx);
+                    table.toggle_subitems(parent, window, cx);
+                    table.toggle_subitems(last, window, cx);
+                });
+                window.render_frame(cx);
+                let row = window.find(format!("row-{next}")).bounds();
+                let top = window.find(format!("root-item-top-border-{next}")).bounds();
+                assert_eq!(top.top(), row.top());
+                assert_eq!(top.left(), row.left());
+                assert_eq!(top.size.height, px(1.));
+                assert!(top.size.width > px(0.));
+                assert!(
+                    window
+                        .try_find(format!("root-item-top-border-{parent}"))
+                        .is_none()
+                );
+                assert!(
+                    window
+                        .try_find(format!("root-item-top-border-{last}"))
+                        .is_none()
+                );
+                let add = window.find("add-row-work").bounds();
+                let add_top = window.find("add-item-top-border-work").bounds();
+                assert_eq!(add_top.top(), add.top());
+                assert_eq!(add_top.left(), top.left());
+                assert_eq!(add_top.size.height, px(1.));
+                assert_eq!(add_top.right(), top.right());
+                table.update(cx, |table, cx| {
+                    table.toggle_subitems(parent, window, cx);
+                    table.toggle_subitems(last, window, cx);
+                });
+                window.render_frame(cx);
+                assert!(
+                    window
+                        .try_find(format!("root-item-top-border-{next}"))
+                        .is_none()
+                );
+                assert!(window.try_find("add-item-top-border-work").is_none());
+            })
+            .unwrap();
+        }
+    }
 }
 
 #[gpui_kit::test]
