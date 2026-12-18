@@ -187,8 +187,26 @@ pub fn item_import_upload_path(
     ))
 }
 
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct AccountImportCatalog { pub files: Vec<String>, pub imports: Vec<AccountImportRun> }
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct AccountImportRun { pub file_name: String, pub subdomain: String, pub state: String, pub message: String, pub created_at: String }
+
+pub fn account_chunk_body(upload_id: Uuid, file_name: String, offset: u64, total: u64, bytes: Vec<u8>, cancel: bool) -> Result<serde_json::Value, ItemImportError> {
+    use base64::Engine;
+    if bytes.len() > 1024 * 1024 { return Err(ItemImportError::Rejected("Upload chunk exceeds 1 MiB.".into())); }
+    Ok(serde_json::json!({"uploadId":upload_id.to_string(),"fileName":file_name,"offset":offset.to_string(),"total":total.to_string(),"contentBase64":base64::engine::general_purpose::STANDARD.encode(bytes),"cancel":cancel}))
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
+    pub fn monday_account_catalog(&self) -> Result<AccountImportCatalog, ItemImportError> {
+        self.gql_with_decoder("GET", "/navigation/monday-account/catalog", None, crate::gql::decode_item_import).map(|(v, _)| v)
+    }
+    pub fn upload_monday_account_chunk(&self, upload_id: Uuid, file_name: String, offset: u64, total: u64, bytes: Vec<u8>, cancel: bool) -> Result<String, ItemImportError> {
+        let body = account_chunk_body(upload_id, file_name, offset, total, bytes, cancel)?;
+        self.gql_with_decoder("POST", "/navigation/monday-account/chunk", Some(body), crate::gql::decode_item_import).map(|(v, _)| v)
+    }
     pub fn monday_account_progress(
         &self,
         cancel: bool,

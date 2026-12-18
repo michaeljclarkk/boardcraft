@@ -24,7 +24,7 @@ use gpui_kit::{
     px, rems,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, future::Future, rc::Rc};
+use std::{cell::Cell, collections::HashSet, future::Future, rc::Rc};
 use uuid::Uuid;
 
 const NO_ITEM_COLUMN: u32 = u32::MAX;
@@ -93,6 +93,11 @@ struct ItemImport {
     paste_open: bool,
     paste: Entity<TextareaState>,
     account_open: bool,
+    account_catalog: Option<boardcraft_mobile_edit_client::AccountImportCatalog>,
+    account_catalog_load: Option<gpui_kit::Task<()>>,
+    account_file: Option<SelectedFile>,
+    account_upload_cancel: Option<Rc<Cell<bool>>>,
+    account_upload_progress: String,
     account_zip: Entity<InputState>,
     account_domain: Entity<InputState>,
     account_poll: Option<gpui_kit::Task<()>>,
@@ -297,6 +302,11 @@ impl ItemImport {
             key,
             paste,
             account_open: false,
+            account_catalog: None,
+            account_catalog_load: None,
+            account_file: None,
+            account_upload_cancel: None,
+            account_upload_progress: String::new(),
             account_zip,
             account_domain,
             account_poll: None,
@@ -430,10 +440,13 @@ impl ItemImport {
             let result = task.await;
             let _ = view.update_in(cx, |view, w, cx| {
                 view.busy = None;
-                view.account_poll = None;
+                let finished_account = view.account_poll.take().is_some();
                 match result {
                     Ok(result) => accept(view, result, w, cx),
                     Err(error) => view.reject(error, cx),
+                }
+                if finished_account {
+                    view.refresh_account_catalog(w, cx);
                 }
                 cx.notify();
             });
@@ -1175,6 +1188,156 @@ impl ItemImport {
         cx.notify();
     }
 
+    fn apply_account_catalog(
+        &mut self,
+        catalog: boardcraft_mobile_edit_client::AccountImportCatalog,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.account_zip.read(cx).value().to_string();
+        if !current.is_empty() && !catalog.files.contains(&current) {
+            self.account_zip
+                .update(cx, |input, cx| input.set_value("", w, cx));
+        }
+        self.account_catalog = Some(catalog);
+    }
+
+    fn refresh_account_catalog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let task = self.binding.monday_account_catalog();
+        // Supersede any read started before the upload or import finished.
+        self.account_catalog_load = Some(cx.spawn_in(w, async move |view, cx| {
+            let result = task.await;
+            let _ = view.update_in(cx, |view, w, cx| {
+                view.account_catalog_load = None;
+                match result {
+                    Ok(catalog) => view.apply_account_catalog(catalog, w, cx),
+                    Err(error) => view.reject(error, cx),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn pick_account_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.binding.pick_account_zip(cx);
+        self.request(
+            "Choosing an account export",
+            async { selected.await.map_err(ItemImportError::Rejected) },
+            |view, files, _, cx| {
+                if let Some(file) = files.and_then(|files| files.into_iter().next()) {
+                    if !file.name().to_ascii_lowercase().ends_with(".zip")
+                        || file.size() == 0
+                        || file.size() > 128 * 1024 * 1024 * 1024
+                    {
+                        view.error =
+                            Some("Choose a non-empty ZIP file no larger than 128 GiB.".into());
+                    } else {
+                        view.account_file = Some(file);
+                    }
+                    cx.notify();
+                }
+            },
+            w,
+            cx,
+        );
+    }
+
+    fn upload_account_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.account_file.clone() else {
+            return;
+        };
+        if self.is_busy() {
+            return;
+        }
+        let id = Uuid::new_v4();
+        let cancel = Rc::new(Cell::new(false));
+        self.account_upload_cancel = Some(cancel.clone());
+        self.busy = Some("Uploading ZIP");
+        self.error = None;
+        let binding = self.binding.clone();
+        cx.spawn_in(w, async move |view, cx| {
+            let total = file.size();
+            let name = file.name().to_owned();
+            let mut offset = 0;
+            let result: Result<String, ItemImportError> = loop {
+                if cancel.get() {
+                    let _ = binding
+                        .upload_monday_account_chunk(
+                            id,
+                            name.clone(),
+                            offset,
+                            total,
+                            Vec::new(),
+                            true,
+                        )
+                        .await;
+                    break Err(ItemImportError::Rejected(
+                        "Upload cancelled. Select Upload ZIP to retry.".into(),
+                    ));
+                }
+                let len = ((total - offset).min(1024 * 1024)) as usize;
+                let bytes = match file.read_range(offset, len).await {
+                    Ok(bytes) if bytes.len() == len => bytes,
+                    Ok(_) => {
+                        break Err(ItemImportError::Rejected(
+                            "Could not read the complete ZIP file.".into(),
+                        ));
+                    }
+                    Err(error) => break Err(ItemImportError::Rejected(error)),
+                };
+                if cancel.get() {
+                    continue;
+                }
+                match binding
+                    .upload_monday_account_chunk(id, name.clone(), offset, total, bytes, false)
+                    .await
+                {
+                    Ok(saved) => {
+                        offset += len as u64;
+                        let _ = view.update_in(cx, |view, _, cx| {
+                            view.account_upload_progress =
+                                format!("Uploading {}: {} / {} bytes", name, offset, total);
+                            cx.notify();
+                        });
+                        if offset == total {
+                            break if saved.is_empty() {
+                                Err(ItemImportError::Rejected(
+                                    "Upload did not return a filename.".into(),
+                                ))
+                            } else {
+                                Ok(saved)
+                            };
+                        }
+                    }
+                    Err(error) => break Err(error),
+                }
+            };
+            if result.is_err() && !cancel.get() {
+                let _ = binding
+                    .upload_monday_account_chunk(id, name.clone(), offset, total, Vec::new(), true)
+                    .await;
+            }
+            let _ = view.update_in(cx, |view, w, cx| {
+                view.busy = None;
+                view.account_upload_cancel = None;
+                view.account_upload_progress.clear();
+                match result {
+                    Ok(saved) => {
+                        view.account_file = None;
+                        view.account_zip
+                            .update(cx, |input, cx| input.set_value(saved, w, cx));
+                        view.refresh_account_catalog(w, cx);
+                    }
+                    Err(error) => view.reject(error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn account_view(&self, cx: &mut Context<Self>) -> Div {
         let disabled = self.is_busy()
             || self.account_result.is_some()
@@ -1186,13 +1349,74 @@ impl ItemImport {
             .flex_col()
             .gap_3()
             .child(div().text_xl().child("Import a Monday account export"))
-            .child("Account export ZIP in the server inbox")
+            .child("Upload an account export ZIP from this device")
             .child(
-                Input::new(&self.account_zip)
-                    .id("account-import-zip")
-                    .aria_label("Account export ZIP in the server inbox")
-                    .disabled(self.is_busy()),
+                Button::new("account-import-choose")
+                    .label(
+                        self.account_file
+                            .as_ref()
+                            .map_or("Choose ZIP", |file| file.name()),
+                    )
+                    .disabled(self.is_busy())
+                    .on_click(cx.listener(|view, _, w, cx| view.pick_account_file(w, cx))),
             )
+            .child(
+                Button::new("account-import-upload")
+                    .label("Upload ZIP")
+                    .disabled(self.is_busy() || self.account_file.is_none())
+                    .on_click(cx.listener(|view, _, w, cx| view.upload_account_file(w, cx))),
+            )
+            .when(self.account_upload_cancel.is_some(), |section| {
+                section
+                    .child(
+                        div()
+                            .id("account-upload-status")
+                            .role(Role::Status)
+                            .child(self.account_upload_progress.clone()),
+                    )
+                    .child(
+                        Button::new("account-upload-cancel")
+                            .label("Cancel upload")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(cancel) = &view.account_upload_cancel {
+                                    cancel.set(true);
+                                }
+                                cx.notify();
+                            })),
+                    )
+            })
+            .child("Account export ZIP in the server inbox")
+            .child({
+                let files = self
+                    .account_catalog
+                    .as_ref()
+                    .map(|catalog| catalog.files.clone())
+                    .unwrap_or_default();
+                let current = self.account_zip.read(cx).value().to_string();
+                let owner = cx.weak_entity();
+                Button::new("account-import-zip")
+                    .label(if current.is_empty() {
+                        "Choose an export".to_owned()
+                    } else {
+                        current
+                    })
+                    .disabled(self.is_busy() || files.is_empty())
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for file in files.clone() {
+                            let owner = owner.clone();
+                            menu = menu.item(PopupMenuItem::new(file.clone()).on_click(
+                                move |_, w, cx| {
+                                    let file = file.clone();
+                                    let _ = owner.update(cx, |view, cx| {
+                                        view.account_zip
+                                            .update(cx, |input, cx| input.set_value(file, w, cx))
+                                    });
+                                },
+                            ));
+                        }
+                        menu
+                    })
+            })
             .child("Monday account subdomain")
             .child(
                 Input::new(&self.account_domain)
@@ -1292,6 +1516,68 @@ impl ItemImport {
                         .child(message),
                 )
             })
+            .child(
+                Button::new("account-import-refresh")
+                    .label(if self.account_catalog_load.is_some() {
+                        "Refreshing…"
+                    } else {
+                        "Refresh inbox and progress"
+                    })
+                    .disabled(self.is_busy() || self.account_catalog_load.is_some())
+                    .on_click(cx.listener(|view, _, w, cx| view.refresh_account_catalog(w, cx))),
+            )
+            .children(
+                self.account_catalog
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|catalog| catalog.imports.iter())
+                    .enumerate()
+                    .map(|(index, run)| {
+                        let file = run.file_name.clone();
+                        let domain = run.subdomain.clone();
+                        let available = self
+                            .account_catalog
+                            .as_ref()
+                            .is_some_and(|catalog| catalog.files.contains(&file));
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(file.clone()))
+                            .child(
+                                div()
+                                    .id(format!("account-run-status-{index}"))
+                                    .role(Role::Status)
+                                    .child(format!(
+                                        "{} · {} · {}",
+                                        run.state, run.subdomain, run.created_at
+                                    )),
+                            )
+                            .when(!run.message.is_empty(), |row| {
+                                row.child(run.message.clone())
+                            })
+                            .when(run.state.eq_ignore_ascii_case("failed"), |row| {
+                                row.when(!available, |row| {
+                                    row.child("Upload this ZIP again to retry.")
+                                })
+                                .child(
+                                    Button::new(("account-import-retry", index))
+                                        .label("Retry import")
+                                        .disabled(self.is_busy() || !available)
+                                        .on_click(cx.listener(move |view, _, w, cx| {
+                                            view.account_zip.update(cx, |input, cx| {
+                                                input.set_value(file.clone(), w, cx)
+                                            });
+                                            view.account_domain.update(cx, |input, cx| {
+                                                input.set_value(domain.clone(), w, cx)
+                                            });
+                                            view.account_result = None;
+                                            view.import_account(w, cx);
+                                        })),
+                                )
+                            })
+                    }),
+            )
             .child(
                 Button::new("account-import-back")
                     .ghost()
@@ -1435,8 +1721,9 @@ impl ItemImport {
                         .outline()
                         .label("Import a Monday account export")
                         .disabled(self.is_busy())
-                        .on_click(cx.listener(|view, _, _, cx| {
+                        .on_click(cx.listener(|view, _, w, cx| {
                             view.account_open = true;
+                            view.refresh_account_catalog(w, cx);
                             view.error = None;
                             cx.notify();
                         })),
@@ -2415,6 +2702,26 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(window, |_, w, cx| {
             view.update(cx, |view, cx| {
+                // A catalog selection is retained across a refresh, and a busy
+                // upload cannot be submitted a second time.
+                view.account_open = true;
+                view.account_zip.update(cx, |input, cx| input.set_value("second.zip", w, cx));
+                view.apply_account_catalog(boardcraft_mobile_edit_client::AccountImportCatalog {
+                    files: vec!["first.zip".into(), "second.zip".into()], imports: vec![],
+                }, w, cx);
+                assert_eq!(view.account_zip.read(cx).value().to_string(), "second.zip");
+                view.apply_account_catalog(Default::default(), w, cx);
+                assert!(view.account_zip.read(cx).value().is_empty());
+                view.account_file = Some(SelectedFile::new("second.zip".into(), 1, || {
+                    panic!("A busy upload must not read another file")
+                }));
+                view.busy = Some("Uploading ZIP");
+                view.upload_account_file(w, cx);
+                assert!(view.account_upload_cancel.is_none());
+                assert_eq!(view.busy, Some("Uploading ZIP"));
+                view.busy = None;
+                view.account_file = None;
+                view.account_open = false;
                 for (name, expected) in [
                     ("legacy.xls", "Choose a CSV, XLSX or TSV spreadsheet."),
                     ("empty.XLSX", ITEM_IMPORT_SIZE_MESSAGE),

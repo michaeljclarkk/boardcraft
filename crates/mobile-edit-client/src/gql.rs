@@ -131,6 +131,8 @@ fn build(
     let segments = parts.as_slice();
     let method = method.to_ascii_uppercase();
     match (method.as_str(), segments) {
+        ("GET", ["navigation", "monday-account", "catalog"]) => call("mondayAccountCatalog", "query", &[], &[], None),
+        ("POST", ["navigation", "monday-account", "chunk"]) => call("uploadMondayAccountChunk", "mutation", &[("uploadId", "String!"), ("fileName", "String!"), ("offset", "String!"), ("total", "String!"), ("contentBase64", "String!"), ("cancel", "Boolean!")], &[], body.cloned()),
         ("GET", ["navigation", "boards"]) => call("navigation", "query", &[], &[], None),
         ("POST", ["navigation", "monday-account", "progress"]) => call(
             "mondayAccountProgress",
@@ -1706,6 +1708,7 @@ fn selection_for(field: &str) -> Option<&'static str> {
         "viewFacets" => {
             Some("{matchedItems columns{columnId values{value label count color} hasMore} issues}")
         }
+        "mondayAccountCatalog" => Some("{files imports{fileName subdomain state message createdAt}}"),
         "viewPrincipals" => Some("{id name label kind eligible avatarDataUrl}"),
         "columns"
         | "saveColumn"
@@ -2611,6 +2614,24 @@ mod tests {
             assert_eq!(call.variables["newBoardName"], json!(name));
             assert_eq!(call.variables["input"]["configuration"]["sheet"], sheet);
         }
+    }
+
+    #[test]
+    fn account_catalog_and_chunk_decode_for_native_and_web() {
+        let catalog = super::translate("GET", "/navigation/monday-account/catalog", None).unwrap();
+        assert!(catalog.document.contains("files imports{fileName subdomain state message createdAt}"));
+        let response = json!({"data":{"mondayAccountCatalog":{"files":["one.zip"],"imports":[{"fileName":"one.zip","subdomain":"demo","state":"done","message":"ok","createdAt":"now"}]}}});
+        let (decoded, _) = super::decode_item_import::<crate::AccountImportCatalog>(&catalog, &response).unwrap();
+        assert_eq!(decoded.imports[0].file_name, "one.zip");
+        assert_eq!(decoded.imports[0].created_at, "now");
+        let body = crate::account_chunk_body(uuid::Uuid::nil(), "one.zip".into(), 0, 1, vec![1], false).unwrap();
+        let chunk = super::translate("POST", "/navigation/monday-account/chunk", Some(&body)).unwrap();
+        for value in ["", "one.zip"] {
+            let response = json!({"data":{"uploadMondayAccountChunk":value}});
+            let (decoded, _) = super::decode_item_import::<String>(&chunk, &response).unwrap();
+            assert_eq!(decoded, value);
+        }
+        assert!(crate::account_chunk_body(uuid::Uuid::nil(), "one.zip".into(), 0, 0, vec![0; 1024*1024+1], false).is_err());
     }
 
     #[test]

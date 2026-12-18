@@ -90,6 +90,7 @@ pub struct SelectedFile {
     name: String,
     size: u64,
     read: Rc<SelectedFileRead>,
+    range: Option<Rc<dyn Fn(u64, usize) -> LocalBoxFuture<'static, Result<Vec<u8>, String>>>>,
 }
 impl SelectedFile {
     pub fn new(
@@ -108,7 +109,23 @@ impl SelectedFile {
             name,
             size,
             read: Rc::new(read),
+            range: None,
         }
+    }
+    pub fn with_range_reader(mut self, read: impl Fn(u64, usize) -> LocalBoxFuture<'static, Result<Vec<u8>, String>> + 'static) -> Self {
+        self.range = Some(Rc::new(read)); self
+    }
+    pub fn read_range(&self, offset: u64, len: usize) -> LocalBoxFuture<'static, Result<Vec<u8>, String>> {
+        if let Some(read) = &self.range { return read(offset, len); }
+        let read = self.read.clone();
+        let size = self.size;
+        Box::pin(async move {
+            if size > MAXIMUM_FILE_BYTES { return Err("This file cannot be read in ranges. Select it again.".into()); }
+            let bytes = read(MAXIMUM_FILE_BYTES).await?;
+            let start = usize::try_from(offset).map_err(|_| "Invalid file offset.".to_owned())?;
+            let end = start.checked_add(len).filter(|end| *end <= bytes.len()).ok_or_else(|| "Invalid file range.".to_owned())?;
+            Ok(bytes[start..end].to_vec())
+        })
     }
     pub fn name(&self) -> &str {
         &self.name
@@ -212,6 +229,8 @@ pub trait BoardTransport: AutomationTransport {
         String::new()
     }
 
+    fn monday_account_catalog(&self) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportCatalog> { Box::pin(async { Err(boardcraft_mobile_edit_client::ItemImportError::Request(boardcraft_mobile_edit_client::EditError::Transport)) }) }
+    fn upload_monday_account_chunk(&self, _: Uuid, _: String, _: u64, _: u64, _: Vec<u8>, _: bool) -> ItemImportFuture<String> { Box::pin(async { Err(boardcraft_mobile_edit_client::ItemImportError::Request(boardcraft_mobile_edit_client::EditError::Transport)) }) }
     fn monday_account_progress(&self, _: bool, _: Option<bool>) -> ItemImportFuture<String> {
         Box::pin(async { Err(EditError::Transport.into()) })
     }
@@ -944,6 +963,8 @@ impl Session {
     pub fn save_status_defaults(&self, input: SaveStatusDefaults) -> BoardFuture<StatusDefaults> {
         self.transport.save_status_defaults(input)
     }
+    pub fn monday_account_catalog(&self) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportCatalog> { self.transport.monday_account_catalog() }
+    pub fn upload_monday_account_chunk(&self, upload_id: Uuid, file_name: String, offset: u64, total: u64, bytes: Vec<u8>, cancel: bool) -> ItemImportFuture<String> { self.transport.upload_monday_account_chunk(upload_id, file_name, offset, total, bytes, cancel) }
     pub fn monday_account_progress(&self, cancel: bool, paused: Option<bool>) -> ItemImportFuture<String> {
         self.transport.monday_account_progress(cancel, paused)
     }
@@ -1217,6 +1238,9 @@ impl Session {
     ) -> Self {
         self.file_picker = Some(Rc::new(pick));
         self
+    }
+    pub(crate) fn pick_account_zip(&self, cx: &mut gpui_kit::App) -> FilePickFuture {
+        self.pick_files(FilePickOptions { multiple: false, accepted_mime_types: &["application/zip"] }, cx)
     }
     pub(crate) fn pick_column_files(&self, cx: &mut gpui_kit::App) -> FilePickFuture {
         self.pick_files(

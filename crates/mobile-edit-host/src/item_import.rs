@@ -371,11 +371,14 @@ pub(crate) fn import_records(
 pub(super) struct AccountProgress {
     db: Client,
     owner: Uuid,
+    pub(super) run: Uuid,
+    failure: Option<String>,
+    entries: Option<usize>,
     last: Option<std::time::Instant>,
 }
 
 impl AccountProgress {
-    pub(super) fn start(config: &postgres::Config, owner: Uuid) -> Result<Self, ApiError> {
+    pub(super) fn start(config: &postgres::Config, owner: Uuid, file: &str, domain: &str) -> Result<Self, ApiError> {
         let mut db = config.connect(postgres::NoTls).map_err(|_| 503u16)?;
         if !db
             .query_one(
@@ -390,20 +393,48 @@ impl AccountProgress {
                 "An account import is already running.".into(),
             ));
         }
-        db.execute(
+        let run = Uuid::new_v4();
+        let mut tx = db.transaction().map_err(|_| 503u16)?;
+        tx.execute("UPDATE account_import_runs SET state='Failed',message='Import interrupted.'
+            WHERE owner_id=$1 AND state='Running'", &[&owner]).map_err(|_| 503u16)?;
+        tx.execute("INSERT INTO account_import_runs(id,owner_id,file_name,subdomain,state)
+            VALUES($1,$2,$3,$4,'Running')", &[&run,&owner,&file,&domain]).map_err(|_| 503u16)?;
+        tx.execute(
             "INSERT INTO account_import_progress(owner_id,stage) VALUES($1,'Reading ZIP')
             ON CONFLICT(owner_id) DO UPDATE SET stage=EXCLUDED.stage,cancelled=false,paused=false",
             &[&owner],
         )
         .map_err(|_| 503u16)?;
+        tx.commit().map_err(|_| 503u16)?;
         Ok(Self {
             db,
             owner,
+            run,
+            failure: None,
+            entries: None,
             last: None,
         })
     }
 
+    pub(super) fn rejected(&mut self, error: ApiError) -> ApiError {
+        if let ApiError::ItemImportRejected(_, message) = &error {
+            self.failure = Some(message.clone());
+        }
+        error
+    }
+
+    pub(super) fn history_message(&self, message: &str) -> String {
+        match self.entries {
+            Some(1) => format!("1 ZIP entry · {message}"),
+            Some(count) => format!("{count} ZIP entries · {message}"),
+            None => message.to_owned(),
+        }
+    }
+
     pub(super) fn report(&mut self, label: &str, done: usize, total: usize) -> bool {
+        if label == "Checking ZIP entries" {
+            self.entries = Some(total);
+        }
         if done != total
             && self
                 .last
@@ -433,11 +464,140 @@ impl AccountProgress {
 
 impl Drop for AccountProgress {
     fn drop(&mut self) {
+        let reason = self.failure.as_deref().map(|message| self.history_message(message));
+        let _ = self.db.execute(
+            "UPDATE account_import_runs SET state=CASE WHEN p.cancelled THEN 'Cancelled' ELSE 'Failed' END,
+             message=COALESCE($3,p.stage) FROM account_import_progress p
+             WHERE p.owner_id=$1 AND id=$2 AND state='Running'", &[&self.owner,&self.run,&reason]);
         let _ = self.db.execute(
             "DELETE FROM account_import_progress WHERE owner_id=$1",
             &[&self.owner],
         );
     }
+}
+
+#[derive(GraphQLObject)]
+pub(super) struct MondayAccountCatalog {
+    files: Vec<String>,
+    imports: Vec<MondayAccountRun>,
+}
+
+#[derive(GraphQLObject)]
+struct MondayAccountRun {
+    file_name: String,
+    subdomain: String,
+    state: String,
+    message: String,
+    created_at: String,
+}
+
+fn inbox() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/account-inbox")
+}
+
+fn zip_error(message: &str) -> ApiError {
+    ApiError::ItemImportRejected(422, message.to_owned())
+}
+
+pub(super) fn check_zip_name(name: &str) -> Result<(), ApiError> {
+    let stem = name.split('.').next().unwrap_or_default().trim().to_ascii_uppercase();
+    if name.len() > 240 || stem.is_empty() || name.trim() != name
+        || name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        || !name.to_ascii_lowercase().ends_with(".zip")
+        || name.chars().any(char::is_control)
+        || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit())
+    {
+        return Err(zip_error("Choose a ZIP file from the server import folder."));
+    }
+    Ok(())
+}
+
+pub(super) fn account_catalog(db: &mut Client, owner: Uuid) -> Result<MondayAccountCatalog, ApiError> {
+    use std::fs;
+    let mut files = Vec::new();
+    match fs::read_dir(inbox()) {
+        Ok(entries) => for entry in entries {
+            let entry = entry.map_err(|_| 503u16)?;
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            if check_zip_name(&name).is_ok() && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                files.push(name);
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(zip_error("Could not read the server import folder.")),
+    }
+    files.sort_unstable();
+    let imports = db.query(
+        "SELECT r.file_name,r.subdomain,r.state,
+         CASE WHEN r.state='Running' THEN COALESCE(p.stage,r.message) ELSE r.message END,
+         to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS UTC')
+         FROM account_import_runs r LEFT JOIN account_import_progress p ON p.owner_id=r.owner_id
+         WHERE r.owner_id=$1 ORDER BY r.created_at DESC LIMIT 100", &[&owner])
+        .map_err(|_| 503u16)?.into_iter().map(|row| MondayAccountRun {
+            file_name: row.get(0), subdomain: row.get(1), state: row.get(2),
+            message: {
+                let message: String = row.get(3);
+                match message.strip_prefix("1 ZIP entries · ") {
+                    Some(reason) => format!("1 ZIP entry · {reason}"),
+                    None => message,
+                }
+            },
+            created_at: row.get(4),
+        }).collect();
+    Ok(MondayAccountCatalog { files, imports })
+}
+
+pub(super) fn upload_zip_chunk(
+    owner: Uuid, id: Uuid, name: &str, offset: u64, total: u64, encoded: &str, cancel: bool,
+) -> Result<String, ApiError> {
+    use base64::Engine;
+    use std::{fs, io::Write};
+    check_zip_name(name)?;
+    if total == 0 || total > 128 * 1024 * 1024 * 1024 || id.is_nil() {
+        return Err(zip_error("Choose a nonempty ZIP up to 128 GiB."));
+    }
+    let dir = inbox();
+    let staging = dir.join(".uploads");
+    let digest = ring::digest::digest(&ring::digest::SHA256, name.as_bytes());
+    let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
+    let part = staging.join(format!("{owner}-{id}-{total}-{key}.part"));
+    if cancel {
+        match fs::remove_file(part) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(zip_error("Could not cancel the upload.")),
+        }
+        return Ok(String::new());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)
+        .map_err(|_| zip_error("Could not read the upload chunk."))?;
+    if bytes.is_empty() || bytes.len() > 1024 * 1024 || offset >= total || bytes.len() as u64 > total - offset {
+        return Err(zip_error("Invalid ZIP chunk size."));
+    }
+    let destination = dir.join(name);
+    let duplicate = || ApiError::ItemImportRejected(409, "That ZIP already exists. Choose it from the inbox or rename the file.".into());
+    if destination.exists() { return Err(duplicate()); }
+    fs::create_dir_all(&staging).map_err(|_| zip_error("Could not open the server import folder."))?;
+    let mut file = fs::OpenOptions::new().write(true).create_new(offset == 0)
+        .open(&part).map_err(|_| zip_error("Could not open the upload. Retry from the beginning."))?;
+    file.lock().map_err(|_| zip_error("Could not lock this upload."))?;
+    if file.metadata().map_err(|_| 503u16)?.len() != offset {
+        return Err(zip_error("ZIP chunks arrived out of order. Retry the upload."));
+    }
+    use std::io::{Seek, SeekFrom};
+    file.seek(SeekFrom::Start(offset)).and_then(|_| file.write_all(&bytes))
+        .map_err(|_| zip_error("Could not write the ZIP. Check available disk space."))?;
+    if offset + bytes.len() as u64 != total { return Ok(String::new()); }
+    file.sync_all().map_err(|_| zip_error("Could not finish writing the ZIP."))?;
+    drop(file);
+    // Publish only complete files, without overwriting a concurrent upload of the same name.
+    let published = fs::hard_link(&part, destination);
+    let _ = fs::remove_file(part);
+    published.map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { duplicate() }
+        else { zip_error("Could not publish the ZIP to the server inbox.") })?;
+    Ok(name.to_owned())
 }
 
 /// Preserve the server inbox file before validation. Never accept a client path.
@@ -447,13 +607,7 @@ pub(super) fn preserve_account_zip(
 ) -> Result<(std::path::PathBuf, String), ApiError> {
     use std::{fs, io, path::Path};
     let bad = |message: &str| ApiError::ItemImportRejected(422, message.to_owned());
-    if name.is_empty()
-        || name.contains(['/', '\\', ':', '\0'])
-        || !name.to_ascii_lowercase().ends_with(".zip")
-        || name.chars().any(char::is_control)
-    {
-        return Err(bad("Choose a ZIP file from the server import folder."));
-    }
+    check_zip_name(name)?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local");
     let source = root.join("account-inbox").join(name);
     let meta = fs::symlink_metadata(&source)

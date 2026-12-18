@@ -33,6 +33,14 @@ use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
+pub(super) async fn monday_account_catalog(binding: &str, executor: &gpui_kit::BackgroundExecutor) -> Result<boardcraft_mobile_edit_client::AccountImportCatalog, ItemImportError> {
+    item_import_request(binding, "GET", "/navigation/monday-account/catalog", None, executor).await
+}
+pub(super) async fn upload_monday_account_chunk(binding: &str, upload_id: Uuid, file_name: String, offset: u64, total: u64, bytes: Vec<u8>, cancel: bool, executor: &gpui_kit::BackgroundExecutor) -> Result<String, ItemImportError> {
+    let body = boardcraft_mobile_edit_client::account_chunk_body(upload_id, file_name, offset, total, bytes, cancel)?;
+    item_import_request(binding, "POST", "/navigation/monday-account/chunk", Some(body.to_string()), executor).await
+}
+
 pub(super) async fn monday_account_progress(
     binding: &str,
     cancel: bool,

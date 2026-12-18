@@ -6221,6 +6221,57 @@ fn item_import_keeps_private_uploads_and_replays_a_browser_apply_receipt() {
 }
 
 #[test]
+fn account_zip_inbox_publishes_only_complete_owner_uploads() {
+    use boardcraft_mobile_edit_client::EditClient;
+    let f = Fixture::with_titles(["Review", "Existing"]);
+    let owner = f.seed_account("zip-owner", "password", Role::Owner);
+    f.seed_account("zip-member", "password", Role::Member);
+    f.set_creator(owner);
+    let host = Host::start_with_navigation(&f.schema.config, BoardId::new(f.board).unwrap()).unwrap();
+    let client = |name| {
+        let token = sign_in(&f.schema.config, name, "password").unwrap();
+        EditClient::with_bearer(host.port, token.encoded()).unwrap()
+    };
+    let admin = client("zip-owner");
+    let member = client("zip-member");
+    let id = Uuid::new_v4();
+    let name = format!("test-{id}.zip");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/account-inbox").join(&name);
+    let chunk = |client: &EditClient, offset, bytes, cancel| {
+        client.upload_monday_account_chunk(id, name.clone(), offset, 1_048_598, bytes, cancel)
+    };
+    assert!(member.monday_account_catalog().is_err());
+    assert!(chunk(&member, 0, vec![0], false).is_err());
+    assert!(admin.upload_monday_account_chunk(id, "../bad.zip".into(), 0, 1, vec![0], false).is_err());
+    assert!(chunk(&admin, 0, vec![0; 32], false).unwrap().is_empty());
+    assert!(!admin.monday_account_catalog().unwrap().files.contains(&name));
+    assert!(chunk(&admin, 33, vec![1], false).is_err());
+    chunk(&admin, 32, vec![], true).unwrap();
+    assert!(chunk(&admin, 32, vec![1], false).is_err());
+    assert!(chunk(&admin, 0, vec![0; 1_048_576], false).unwrap().is_empty());
+    let mut end = vec![0; 22];
+    end[..4].copy_from_slice(b"PK\x05\x06");
+    let published = chunk(&admin, 1_048_576, end, false).unwrap();
+    let catalog = admin.monday_account_catalog();
+    let duplicate = chunk(&admin, 0, vec![0], false);
+    let length = path.metadata().unwrap().len();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(published, name);
+    assert_eq!(length, 1_048_598);
+    assert!(catalog.unwrap().files.contains(&name));
+    assert!(duplicate.is_err());
+    assert!(admin.import_monday_account(&name, "demo", false).is_err());
+    let history = admin.monday_account_catalog().unwrap().imports;
+    assert_eq!(history[0].file_name, name);
+    assert_eq!(history[0].state, "Failed");
+    assert!(history[0].message.contains("missing from the server import folder"));
+    assert!(admin.import_monday_account(&name, "demo", false).is_err());
+    let retried = admin.monday_account_catalog().unwrap().imports;
+    assert_eq!(retried.len(), 2);
+    assert!(retried.iter().all(|run| run.state == "Failed" && run.subdomain == "demo"));
+}
+
+#[test]
 fn item_import_adds_and_updates_in_an_existing_group_beyond_the_legacy_grid_limit() {
     use boardcraft_mobile_edit_client::{
         CellValue, EditClient, ItemImportColumn, ItemImportConfig, ItemImportDuplicates,

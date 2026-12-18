@@ -1898,6 +1898,12 @@ impl Query {
         })
     }
 
+    fn monday_account_catalog(context: &GraphqlContext) -> FieldResult<item_import::MondayAccountCatalog> {
+        context.import_owner()?;
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        item_import::account_catalog(&mut db, context.account.id).map_err(status_error)
+    }
+
     fn csv_imports(
         context: &GraphqlContext,
         board_id: Option<Uuid>,
@@ -3053,6 +3059,18 @@ impl Mutation {
         )?)
     }
 
+    fn upload_monday_account_chunk(
+        context: &GraphqlContext, upload_id: String, file_name: String, offset: String,
+        total: String, content_base64: String, cancel: bool,
+    ) -> FieldResult<String> {
+        context.import_owner()?;
+        item_import::upload_zip_chunk(
+            context.account.id, upload_id.parse().map_err(|_| bad_input())?, &file_name,
+            offset.parse().map_err(|_| bad_input())?, total.parse().map_err(|_| bad_input())?,
+            &content_base64, cancel,
+        ).map_err(status_error)
+    }
+
     fn monday_account_progress(context:&GraphqlContext,cancel:bool,paused:Option<bool>)->FieldResult<String>{
         context.import_owner()?;
         let mut db=context.db.lock().map_err(|_|internal())?;
@@ -3074,21 +3092,25 @@ impl Mutation {
             || !source.bytes().all(|c| c.is_ascii_alphanumeric() || c==b'-') {
             return Err(status_error(ApiError::ItemImportRejected(422,"Enter the account subdomain without .monday.com.".into())));
         }
-        let mut progress=item_import::AccountProgress::start(&context.config,context.account.id).map_err(status_error)?;
-        let (path,digest)=item_import::preserve_account_zip(&file_name,&mut progress).map_err(status_error)?;
+        item_import::check_zip_name(&file_name).map_err(status_error)?;
+        let mut progress=item_import::AccountProgress::start(&context.config,context.account.id,&file_name,&source).map_err(status_error)?;
+        let (path,digest)=item_import::preserve_account_zip(&file_name,&mut progress)
+            .map_err(|error| status_error(progress.rejected(error)))?;
         let mut archive=store::monday::account::AccountArchive::open(&path, |i,n|progress.report("Checking ZIP entries",i,n))
-            .map_err(|e|status_error(item_import::import_error(e)))?;
+            .map_err(|e|status_error(progress.rejected(item_import::import_error(e))))?;
         let mut db=context.db.lock().map_err(|_|internal())?;
         let mut tx=db.transaction().map_err(|_|internal())?;
         context.check_import_owner(&mut tx)?;
         let message=archive.publish_account(&mut tx,context.account.id,&source,&path,&digest,skip_existing,|stage,i,n|progress.report(stage,i,n))
-            .map_err(|e|status_error(item_import::import_error(e)))?;
+            .map_err(|e|status_error(progress.rejected(item_import::import_error(e))))?;
         while tx.execute("DELETE FROM account_import_progress WHERE owner_id=$1 AND NOT paused AND NOT cancelled",
             &[&context.account.id]).map_err(|_|internal())? == 0 {
             if !progress.report("Finishing import",1,1) {
                 return Err(status_error(ApiError::ItemImportRejected(422,"Account import cancelled.".into())));
             }
         }
+        tx.execute("UPDATE account_import_runs SET state='Completed',message=$2 WHERE id=$1",
+            &[&progress.run,&progress.history_message(&message)]).map_err(|_|internal())?;
         tx.commit().map_err(|_|internal())?;
         Ok(message)
     }
@@ -3963,7 +3985,7 @@ pub(crate) fn route(
             "__typename" | "importedItemRelationships" | "importedRelationshipSummary" |
             "csvImport" | "csvImports" | "importPreview" | "validateItemImport" | "importSpreadsheetItems" |
             "resolveImportedBoardRelationships" | "resolveImportedColumnRelationships" |
-            "importMondayAccount" | "mondayAccountProgress"
+            "importMondayAccount" | "mondayAccountProgress" | "mondayAccountCatalog" | "uploadMondayAccountChunk"
         ))) { return Err(ApiError::Status(403)); }
     execute(config, scoped_board, mode, actor, hub, request, schema)
 }
@@ -4084,9 +4106,12 @@ fn read_request(
             }
         })?;
     let composer_request = is_composer_request(&request, schema);
+    let zip_chunk = body.len() <= 2 * 1024 * 1024
+        && root_fields_allowed(&request, schema, |field| field == "uploadMondayAccountChunk");
     if (body.len() > crate::MAP_SETTINGS_REQUEST_LIMIT as usize && !composer_request)
         || (body.len() > 1024 * 1024
             && !composer_request
+            && !zip_chunk
             && !is_large_map_request(&request, schema))
     {
         return Err(413);

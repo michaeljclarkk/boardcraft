@@ -190,6 +190,12 @@ impl BoardTransport for BrowserSessionTransport {
             .unwrap_or_default()
     }
 
+    fn monday_account_catalog(&self) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportCatalog> {
+        let s = self.clone(); Box::pin(async move { session::monday_account_catalog(&s.binding, &s.executor).await })
+    }
+    fn upload_monday_account_chunk(&self, upload_id: Uuid, file_name: String, offset: u64, total: u64, bytes: Vec<u8>, cancel: bool) -> ItemImportFuture<String> {
+        let s = self.clone(); Box::pin(async move { session::upload_monday_account_chunk(&s.binding, upload_id, file_name, offset, total, bytes, cancel, &s.executor).await })
+    }
     fn monday_account_progress(&self, cancel: bool, paused: Option<bool>) -> ItemImportFuture<String> {
         let s = self.clone();
         Box::pin(async move {

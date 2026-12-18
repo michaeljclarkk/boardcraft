@@ -267,6 +267,7 @@ fn selected_file(file: JsValue) -> Result<SelectedFile, String> {
             size.is_finite() && *size >= 0. && size.fract() == 0. && *size <= u64::MAX as f64
         })
         .ok_or_else(|| "The selected file has no readable size.".to_owned())? as u64;
+    let range_file = file.clone();
     Ok(SelectedFile::with_bounded_read(name, size, move |limit| {
         let file = file.clone();
         async move {
@@ -291,6 +292,16 @@ fn selected_file(file: JsValue) -> Result<SelectedFile, String> {
             Ok(bytes.to_vec())
         }
         .boxed_local()
+    }).with_range_reader(move |offset, len| {
+        let file = range_file.clone();
+        Box::pin(async move {
+            let slice = Reflect::get(&file, &"slice".into()).ok().and_then(|v| v.dyn_into::<Function>().ok()).ok_or_else(|| "Could not read the selected file.".to_owned())?;
+            let end = offset.checked_add(len as u64).filter(|end| *end <= size).ok_or_else(|| "Invalid file range.".to_owned())?;
+            let blob = slice.call2(&file, &(offset as f64).into(), &(end as f64).into()).map_err(|_| "Could not read the selected file.".to_owned())?;
+            let promise = call(&blob, "arrayBuffer").map_err(|_| "Could not read the selected file.".to_owned())?;
+            let buffer = wasm_bindgen_futures::JsFuture::from(promise).await.map_err(|_| "Could not read the selected file.".to_owned())?;
+            Ok(Uint8Array::new(&buffer).to_vec())
+        })
     }))
 }
 

@@ -519,6 +519,8 @@ fn selected_path_file(
     size: u64,
     executor: BackgroundExecutor,
 ) -> SelectedFile {
+    let range_path = path.clone();
+    let range_executor = executor.clone();
     SelectedFile::with_bounded_read(name, size, move |limit| {
         let path = path.clone();
         let work = executor.spawn(async move {
@@ -537,6 +539,16 @@ fn selected_path_file(
             Ok(bytes)
         });
         Box::pin(work)
+    }).with_range_reader(move |offset, len| {
+        let path = range_path.clone();
+        let work = range_executor.spawn(async move {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut file = fs::File::open(path).map_err(|_| "Could not read the selected file.".to_owned())?;
+            file.seek(SeekFrom::Start(offset)).map_err(|_| "Could not seek the selected file.".to_owned())?;
+            let mut bytes = vec![0; len];
+            file.read_exact(&mut bytes).map_err(|_| "Could not read the selected file range.".to_owned())?;
+            Ok(bytes)
+        }); Box::pin(work)
     })
 }
 
@@ -728,6 +740,8 @@ impl BoardTransport for NativeSessionTransport {
     fn web_origin(&self) -> String {
         self.client.origin()
     }
+    fn monday_account_catalog(&self) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportCatalog> { self.request(move |client| client.monday_account_catalog()) }
+    fn upload_monday_account_chunk(&self, upload_id: Uuid, file_name: String, offset: u64, total: u64, bytes: Vec<u8>, cancel: bool) -> ItemImportFuture<String> { self.request(move |client| client.upload_monday_account_chunk(upload_id, file_name, offset, total, bytes, cancel)) }
     fn monday_account_progress(&self, cancel: bool, paused: Option<bool>) -> ItemImportFuture<String> {
         self.request(move |client| client.monday_account_progress(cancel, paused))
     }
