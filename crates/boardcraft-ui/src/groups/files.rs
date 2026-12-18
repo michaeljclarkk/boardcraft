@@ -8,22 +8,24 @@ use boardcraft_mobile_edit_client::{
     RemoveColumnFile, TypedCell, UploadColumnFile,
 };
 use gpui_kit::{
-    AnyElement, Bounds, FontWeight, Image, ImageFormat, ImageSource, KeyDownEvent, LongPressEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
-    RenderImage, ScrollDelta, ScrollEvent, ScrollHandle, StyledImage, SvgRenderer, TouchPhase,
+    AnyElement, Bounds, FontWeight, Image, ImageFormat, ImageSource, KeyDownEvent,
+    ListSizingBehavior, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, ScrollHandle, StyledImage,
+    SvgRenderer, TouchPhase,
     base::{Selectable, TestTextExt},
     canvas,
     component::{
-        Icon, Sizable,
+        Icon, Sizable, VirtualListScrollHandle,
         button::ButtonVariants,
         input::{Input, InputEvent, InputState},
         slider::{Slider, SliderEvent, SliderState, SliderValue},
+        v_virtual_list,
     },
     img, point, px, rems, size,
 };
 use image::{Frame, RgbaImage};
 use serde::{Deserialize, Serialize};
-use std::{ops::Range, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 
 mod pdf_links;
 mod pdf_text;
@@ -1218,6 +1220,8 @@ pub(crate) struct FilesCell {
     storing: bool,
     storage_failed: bool,
     scroll: ScrollHandle,
+    manager_scroll: VirtualListScrollHandle,
+    manager_row_heights: Rc<RefCell<HashMap<u64, f32>>>,
     request: Option<Task<()>>,
     reader: Option<Task<()>>,
     download_request: Option<Task<()>>,
@@ -1432,6 +1436,8 @@ impl FilesCell {
             storing: false,
             storage_failed: false,
             scroll: ScrollHandle::new(),
+            manager_scroll: VirtualListScrollHandle::new(),
+            manager_row_heights: Rc::new(RefCell::new(HashMap::new())),
             request: None,
             reader: None,
             download_request: None,
@@ -4896,6 +4902,170 @@ impl FilesCell {
         })
     }
 
+    fn manager_file_row(
+        &self,
+        file: &FileEntry,
+        busy: bool,
+        touch: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = file.id;
+        let row = (div()
+            .id(key(format!("column-file-{id}")))
+            .test_support()
+            .flex()
+            .items_center()
+            .gap_3()
+            .py_3()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .when(touch, |row| row.flex_wrap())
+            .child(Icon::new(IconName::File).text_color(cx.theme().muted_foreground))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        Button::new(key(format!("column-file-preview-{id}")))
+                            .label(file.name.clone())
+                            .disabled(busy)
+                            .self_start()
+                            .max_w_full()
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(cx.listener(move |cell, _, w, cx| cell.preview(id, w, cx))),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{} KiB",
+                                ((file.size as f64 / 1024.).round() as u64).max(1)
+                            )),
+                    ),
+            )
+            .child(
+                Button::new(key(format!("column-file-remove-{id}")))
+                    .label(if file.post_id.is_some() {
+                        "Remove from column"
+                    } else {
+                        "Delete file"
+                    })
+                    .disabled(busy || !self.editable || !file.can_remove || !self.available)
+                    .when(touch, |button| button.min_h(rems(2.75)))
+                    .on_click(cx.listener(move |cell, _, w, cx| cell.remove(id, w, cx))),
+            ),);
+        row.0.into_any_element()
+    }
+
+    fn manager_footer(&self, busy: bool, touch: bool, cx: &mut Context<Self>) -> AnyElement {
+        let mut body = div().flex().flex_col().gap_3();
+        body = body.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .mt_1()
+                .child(
+                    Button::new("column-files-previous")
+                        .label("Previous files")
+                        .disabled(self.offset == 0 || self.loading || busy)
+                        .when(touch, |button| button.min_h(rems(2.75)))
+                        .on_click(cx.listener(|cell, _, w, cx| {
+                            cell.offset = cell.offset.saturating_sub(PAGE_SIZE);
+                            cell.load(w, cx);
+                        })),
+                )
+                .child(
+                    Button::new("column-files-next")
+                        .label("Next files")
+                        .disabled(
+                            !self.page.as_ref().is_some_and(|page| page.has_more)
+                                || self.loading
+                                || busy,
+                        )
+                        .when(touch, |button| button.min_h(rems(2.75)))
+                        .on_click(cx.listener(|cell, _, w, cx| {
+                            cell.offset = cell.offset.saturating_add(PAGE_SIZE);
+                            cell.load(w, cx);
+                        })),
+                )
+                .child(
+                    Button::new("column-files-reload")
+                        .label("Reload files")
+                        .disabled(busy)
+                        .when(touch, |button| button.min_h(rems(2.75)))
+                        .on_click(cx.listener(|cell, _, w, cx| cell.load(w, cx))),
+                ),
+        );
+        if self.editable && self.available {
+            let mut upload = div().id("column-files-upload").test_support().mt_3().p_4().flex().flex_col().gap_2().border_1().border_dashed().border_color(cx.theme().border).rounded_md().bg(cx.theme().muted)
+                .child(Button::new("column-files-select").label(if self.work == Work::Picking { "Selecting files…" } else { "Select files for this column" }).accessibility_label("Select files for this column").disabled(busy || !self.loaded)
+                    .when(touch, |button| button.min_h(rems(2.75)))
+                    .on_click(cx.listener(|cell, _, w, cx| cell.pick(w, cx))))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("Up to {} MiB per file. Each completed file is saved independently; remaining selections are retained for retry.", MAX_FILE_BYTES / 1024 / 1024)));
+            for file in &self.pending_files {
+                upload = upload.child(
+                    div()
+                        .id(key(format!("column-file-pending-{}", file.id)))
+                        .test_support()
+                        .text_xs()
+                        .child(format!(
+                            "{} · {}",
+                            file.name,
+                            if file.selected.is_some() {
+                                "Ready to upload"
+                            } else {
+                                "Reselect this file after reload"
+                            }
+                        )),
+                );
+            }
+            upload = upload.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("column-files-upload-selected")
+                            .label(if self.work == Work::Uploading {
+                                "Uploading…"
+                            } else {
+                                "Upload selected files"
+                            })
+                            .disabled(
+                                busy || self.pending_files.is_empty()
+                                    || self
+                                        .pending_files
+                                        .iter()
+                                        .any(|file| file.selected.is_none()),
+                            )
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(cx.listener(|cell, _, w, cx| cell.upload(w, cx))),
+                    )
+                    .child(
+                        Button::new("column-files-discard")
+                            .label("Discard pending selection")
+                            .disabled(busy || self.pending_files.is_empty())
+                            .when(touch, |button| button.min_h(rems(2.75)))
+                            .on_click(cx.listener(|cell, _, w, cx| {
+                                cell.pending_files.clear();
+                                cell.retain(w, cx);
+                                cx.notify();
+                            })),
+                    ),
+            );
+            body = body.child(upload);
+        }
+        if let Some(pip) = self.render_pip(touch, cx) {
+            body = body.child(pip);
+        }
+        body.into_any_element()
+    }
+
     fn render_manager(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.pending();
         let touch = self.presentation.is_touch();
@@ -4911,9 +5081,9 @@ impl FilesCell {
                 body.font_family("Figtree")
             })
             .when(!self.standalone, |body| {
-                body.max_h((w.viewport_size().height - w.rem_size() * 10.).max(w.rem_size() * 8.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                body.h((w.viewport_size().height - w.rem_size() * 10.).max(w.rem_size() * 8.))
+                    .max_h((w.viewport_size().height - w.rem_size() * 10.).max(w.rem_size() * 8.))
+                    .overflow_hidden()
             })
             .on_mouse_move(
                 cx.listener(|cell, event: &MouseMoveEvent, w, cx| cell.drag_pip(event, w, cx)),
@@ -6162,176 +6332,98 @@ impl FilesCell {
                     .test_support()
                     .child(format!("{} files in this column", page.total_count)),
             );
-            for file in &page.files {
-                let id = file.id;
-                body = body.child(
-                    div()
-                        .id(key(format!("column-file-{id}")))
-                        .test_support()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .py_3()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .when(touch, |row| row.flex_wrap())
-                        .child(Icon::new(IconName::File).text_color(cx.theme().muted_foreground))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    Button::new(key(format!("column-file-preview-{id}")))
-                                        .label(file.name.clone())
-                                        .disabled(busy)
-                                        .self_start()
-                                        .max_w_full()
-                                        .when(touch, |button| button.min_h(rems(2.75)))
-                                        .on_click(cx.listener(move |cell, _, w, cx| {
-                                            cell.preview(id, w, cx)
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(format!(
-                                            "{} KiB",
-                                            ((file.size as f64 / 1024.).round() as u64).max(1)
-                                        )),
-                                ),
-                        )
-                        .child(
-                            Button::new(key(format!("column-file-remove-{id}")))
-                                .label(if file.post_id.is_some() {
-                                    "Remove from column"
-                                } else {
-                                    "Delete file"
-                                })
-                                .disabled(
-                                    busy || !self.editable || !file.can_remove || !self.available,
-                                )
-                                .when(touch, |button| button.min_h(rems(2.75)))
-                                .on_click(
-                                    cx.listener(move |cell, _, w, cx| cell.remove(id, w, cx)),
-                                ),
-                        ),
-                );
+        }
+        let mut rows: Vec<ManagerRow> = Vec::new();
+        if let Some(page) = &self.page {
+            for index in 0..page.files.len() {
+                rows.push(ManagerRow::File(index));
             }
             if page.total_count == 0 {
-                body = body.child(
-                    div()
-                        .id("column-files-empty")
-                        .role(Role::Status)
-                        .test_support()
-                        .py_4()
-                        .child("No files in this cell. Upload files to this column."),
-                );
+                rows.push(ManagerRow::Empty);
             }
         }
-        body = body.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .mt_1()
-                .child(
-                    Button::new("column-files-previous")
-                        .label("Previous files")
-                        .disabled(self.offset == 0 || self.loading || busy)
-                        .when(touch, |button| button.min_h(rems(2.75)))
-                        .on_click(cx.listener(|cell, _, w, cx| {
-                            cell.offset = cell.offset.saturating_sub(PAGE_SIZE);
-                            cell.load(w, cx);
-                        })),
-                )
-                .child(
-                    Button::new("column-files-next")
-                        .label("Next files")
-                        .disabled(
-                            !self.page.as_ref().is_some_and(|page| page.has_more)
-                                || self.loading
-                                || busy,
-                        )
-                        .when(touch, |button| button.min_h(rems(2.75)))
-                        .on_click(cx.listener(|cell, _, w, cx| {
-                            cell.offset = cell.offset.saturating_add(PAGE_SIZE);
-                            cell.load(w, cx);
-                        })),
-                )
-                .child(
-                    Button::new("column-files-reload")
-                        .label("Reload files")
-                        .disabled(busy)
-                        .when(touch, |button| button.min_h(rems(2.75)))
-                        .on_click(cx.listener(|cell, _, w, cx| cell.load(w, cx))),
-                ),
+        rows.push(ManagerRow::Footer);
+        let cache = self.manager_row_heights.clone();
+        let heights: Vec<f32> = rows
+            .iter()
+            .map(|row| {
+                cache
+                    .borrow()
+                    .get(&row.code())
+                    .copied()
+                    .unwrap_or_else(|| row.fallback())
+                    + 12.
+            })
+            .collect();
+        let sizes: Rc<Vec<gpui_kit::Size<Pixels>>> = Rc::new(
+            heights
+                .iter()
+                .map(|height| size(px(0.), px(*height)))
+                .collect(),
         );
-        if self.editable && self.available {
-            let mut upload = div().id("column-files-upload").test_support().mt_3().p_4().flex().flex_col().gap_2().border_1().border_dashed().border_color(cx.theme().border).rounded_md().bg(cx.theme().muted)
-                .child(Button::new("column-files-select").label(if self.work == Work::Picking { "Selecting files…" } else { "Select files for this column" }).accessibility_label("Select files for this column").disabled(busy || !self.loaded)
-                    .when(touch, |button| button.min_h(rems(2.75)))
-                    .on_click(cx.listener(|cell, _, w, cx| cell.pick(w, cx))))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("Up to {} MiB per file. Each completed file is saved independently; remaining selections are retained for retry.", MAX_FILE_BYTES / 1024 / 1024)));
-            for file in &self.pending_files {
-                upload = upload.child(
-                    div()
-                        .id(key(format!("column-file-pending-{}", file.id)))
-                        .test_support()
-                        .text_xs()
-                        .child(format!(
-                            "{} · {}",
-                            file.name,
-                            if file.selected.is_some() {
-                                "Ready to upload"
-                            } else {
-                                "Reselect this file after reload"
+        let row_sizes = sizes.clone();
+        let rows = Rc::new(rows);
+        let cache_in = cache.clone();
+        let list = v_virtual_list(
+            cx.entity(),
+            "column-files-list",
+            sizes,
+            move |this, visible, _window, cx| {
+                let busy = this.pending();
+                let touch = this.presentation.is_touch();
+                visible
+                    .filter_map(|index| {
+                        let row = *rows.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        let content: AnyElement = match row {
+                            ManagerRow::File(file_index) => {
+                                let page = this.page.as_ref()?;
+                                let file = page.files.get(file_index)?;
+                                this.manager_file_row(file, busy, touch, cx)
                             }
-                        )),
-                );
-            }
-            upload = upload.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        Button::new("column-files-upload-selected")
-                            .label(if self.work == Work::Uploading {
-                                "Uploading…"
-                            } else {
-                                "Upload selected files"
-                            })
-                            .disabled(
-                                busy || self.pending_files.is_empty()
-                                    || self
-                                        .pending_files
-                                        .iter()
-                                        .any(|file| file.selected.is_none()),
-                            )
-                            .when(touch, |button| button.min_h(rems(2.75)))
-                            .on_click(cx.listener(|cell, _, w, cx| cell.upload(w, cx))),
-                    )
-                    .child(
-                        Button::new("column-files-discard")
-                            .label("Discard pending selection")
-                            .disabled(busy || self.pending_files.is_empty())
-                            .when(touch, |button| button.min_h(rems(2.75)))
-                            .on_click(cx.listener(|cell, _, w, cx| {
-                                cell.pending_files.clear();
-                                cell.retain(w, cx);
-                                cx.notify();
-                            })),
-                    ),
-            );
-            body = body.child(upload);
-        }
-        if let Some(pip) = self.render_pip(touch, cx) {
-            body = body.child(pip);
-        }
+                            ManagerRow::Empty => div()
+                                .id("column-files-empty")
+                                .role(Role::Status)
+                                .test_support()
+                                .py_4()
+                                .child("No files in this cell. Upload files to this column.")
+                                .into_any_element(),
+                            ManagerRow::Footer => this.manager_footer(busy, touch, cx),
+                        };
+                        let key = row.code();
+                        let weak = cx.weak_entity();
+                        let cache = cache_in.clone();
+                        let content =
+                            div()
+                                .w_full()
+                                .child(content)
+                                .on_prepaint(move |bounds, _, cx| {
+                                    let measured = f32::from(bounds.size.height);
+                                    let changed = {
+                                        let mut map = cache.borrow_mut();
+                                        match map.get(&key) {
+                                            Some(old) if (*old - measured).abs() <= 0.5 => false,
+                                            _ => {
+                                                map.insert(key, measured);
+                                                true
+                                            }
+                                        }
+                                    };
+                                    if changed {
+                                        let _ = weak.update(cx, |_, cx| cx.notify());
+                                    }
+                                });
+                        Some(div().w_full().h(height).child(content).into_any_element())
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.manager_scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .flex_1()
+        .min_h_0()
+        .w_full();
+        body = body.child(div().flex().flex_col().flex_1().min_h_0().child(list));
         body.into_any_element()
     }
 }
@@ -9259,5 +9351,30 @@ impl Table {
             }
         }
         false
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ManagerRow {
+    File(usize),
+    Empty,
+    Footer,
+}
+
+impl ManagerRow {
+    fn code(self) -> u64 {
+        match self {
+            ManagerRow::File(index) => index as u64,
+            ManagerRow::Empty => u64::MAX - 1,
+            ManagerRow::Footer => u64::MAX,
+        }
+    }
+
+    fn fallback(self) -> f32 {
+        match self {
+            ManagerRow::File(_) => 64.,
+            ManagerRow::Empty => 40.,
+            ManagerRow::Footer => 300.,
+        }
     }
 }
