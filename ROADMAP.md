@@ -32,6 +32,12 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-18 — Completed account imports and recovery search
+
+Terra Medium sessions `/root/ui` and `/root/platform` reviewed recovery keyboard handling, then implemented the completed-import controls and transport. The parent adjusted mobile recovery layout and added owner-scoped ZIP and roster queries. [Checks and gaps](docs/workflows.md#2026-12-18--completed-account-imports-and-recovery-search).
+
+The same two sessions connected file saving. All three current clients browsed the approved synthetic export, reviewed its roster and downloaded its text file. All 39 focused checks passed. Estimated UI progress rose from 88% to 89%. Import remains at 99% pending large-file and interruption checks.
+
 ### 2026-12-18 — Account export files and Android Quick find
 
 Terra Medium sessions `/root/ui` and `/root/platform` implemented shared account import controls and client adapters respectively. The parent connected the owner-only inbox, bounded chunk uploads and run history, fixed Android's document lifetime and keyboard clearance, and tested all three clients against the persistent server. [Workflow observations](docs/workflows.md#2026-12-18--account-zip-upload-and-mobile-quick-find).

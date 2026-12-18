@@ -2,6 +2,20 @@
 
 External reference addresses and source identifiers in this register are anonymized.
 
+### 2026-12-18 — Completed account imports and recovery search
+
+The Owner includes browsing archived files and reviewing the exported team from completed imports. The shared dialog opens one panel at a time, searches after 180 ms, pages through 100 results and expands profile fields. The server checks the signed-in owner's completed run and uses its digest to read ZIP metadata and the saved roster. Older completed account receipts with a digest are grouped by workspace.
+
+The isolated host test rejected member and failed-run requests, searched a 101-member roster and checked pagination and profile details. The ZIP test checked case-insensitive path search, size, offset, exact file content and a missing relative path. The transport test decoded IDs, detail pages and file payloads.
+
+With Owner approval the browser imported one synthetic 2,773-byte ZIP into a private QA workspace. History refreshed automatically with one board and three entries. After checksum verification and removal of the inbox copy, the rebuilt browser, Docker Windows and Docker Android showed the completed run, both fictional members and retained files. Browser search narrowed the roster to River QA. Windows and Android expanded Department to Testing. Windows filtered files by txt. Browser and Android downloads matched the original text by SHA-256. Windows refused the read-only Docker share, then saved to Downloads and Notepad showed the expected text. Temporary downloads were removed. The private board, roster, history and retained ZIP remain. The supplied real account export was never imported.
+
+Downloads use the existing in-memory save adapters with a 50 MiB limit per entry. Larger downloads, long real-world profiles, interrupted transfers and simultaneous open panels still need attention. Monday API import and sync remain excluded.
+
+On Software Development all three clients showed 347 archived and 306 deleted items, with the first 100 available and no inactive groups or columns. On Android the keyboard covered the no-match message until dismissed. The mobile dialog now skips autofocus and accounts for the keyboard inset. Desktop keeps centered search. No content was restored or deleted.
+
+All 36 focused GPUI tests passed. With the rebuilt Windows release, browser bundle and installed Android APK, searching Trash for “wwww” returned zero deleted items and “No deleted items match this search.” Android kept the input stationary and the message visible above the open keyboard. The browser also showed both failed runs after migration.
+
 ### 2026-12-18 — Account ZIP upload and mobile Quick find
 
 The Owner added device ZIP upload, the server inbox dropdown and account import history to the target. Live Monday API import and sync remain excluded. Tuesday's account export screen was the reference. The same Rust Import items dialog now offers Choose ZIP, Upload ZIP, cancellation, inbox selection, subdomain, existing-board handling, progress refresh and retry of failed runs. Uploading a file leaves publication of boards as a separate action. Owners share the server inbox. The history query returns the signed-in owner's latest 100 attempts recorded since the migration. Earlier board imports are not backfilled.
@@ -16,7 +30,7 @@ With Owner approval, the browser submitted a sample containing only a text file.
 
 The final rebuilds showed the two saved failures with “1 ZIP entry”, “Upload this ZIP again to retry.” and disabled Retry import when the sample was removed from the inbox. Android preserved the scrolled position on reopen. The shared completion handler now requests fresh history after each run and supersedes an older catalog request. No third import was submitted to exercise that automatic refresh.
 
-A full account import, populated success history, large transfers and interrupted-process recovery remain unverified in this UI pass. Tuesday's completed runs also expose archive browsing and team controls. These have not been ported in this pass.
+A full account import, large transfers and interrupted-process recovery remained unverified in this initial pass. See the completed-import entry above for file browsing and team controls.
 
 ### 2026-12-18 — Board header and Share dialog
 
