@@ -1,23 +1,24 @@
 //! Visit-local workspace navigation. No routing, requests or board writes live here.
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use boardcraft_mobile_edit_client::{BoardRecord, HomeWorkspace};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
+    InteractiveElement, IntoElement, ListSizingBehavior, ParentElement, Pixels, Render, Role,
+    SharedString, Size, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
     assets::IconName,
     base::{
         Disableable, Selectable,
         motion::{Easing, Presence, Transition},
     },
     component::{
-        ActiveTheme, Sizable,
+        ActiveTheme, Sizable, VirtualListScrollHandle,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
         popover::Popover,
+        v_virtual_list,
     },
     deferred, div,
     prelude::FluentBuilder,
@@ -100,6 +101,7 @@ pub(crate) struct Navigation {
     search: Entity<InputState>,
     search_open: bool,
     _search_events: Subscription,
+    scroll: VirtualListScrollHandle,
     boards: BoardList,
     selected: Option<Uuid>,
     workspace: Option<Uuid>,
@@ -159,6 +161,7 @@ impl Navigation {
             search,
             search_open: false,
             _search_events: search_events,
+            scroll: VirtualListScrollHandle::new(),
             boards: BoardList::Loading,
             selected: None,
             workspace: None,
@@ -787,6 +790,7 @@ impl Navigation {
 
     fn panel(
         &self,
+        w: &Window,
         overlay: bool,
         visible: bool,
         width: Pixels,
@@ -797,19 +801,15 @@ impl Navigation {
         let disabled = self.busy || !visible;
         let mut list = div()
             .id("board-list")
+            .flex()
+            .flex_col()
             .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
+            .min_h_0();
         match &self.boards {
             BoardList::Ready(boards) => {
                 let query = self.search.read(cx).value();
                 let matches = filter_workspace_boards(boards, self.workspace, &query);
                 let empty = matches.is_empty();
-                for board in matches {
-                    let active = self.selected == Some(board.id);
-                    let row = self.board_row(board, active, disabled, cx);
-                    list = list.child(div().py_0p5().child(row));
-                }
                 if empty {
                     let any = boards
                         .iter()
@@ -829,6 +829,44 @@ impl Navigation {
                                 "No boards"
                             }),
                     );
+                } else {
+                    let ids: Vec<Uuid> = matches.iter().map(|board| board.id).collect();
+                    let row_height = rems(2.5).to_pixels(w.rem_size());
+                    let sizes = Rc::new(
+                        ids.iter()
+                            .map(|_| Size {
+                                width: px(0.),
+                                height: row_height,
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    let rows = v_virtual_list(
+                        cx.entity(),
+                        "navigation-board-rows",
+                        sizes,
+                        move |nav, visible, _w, cx| {
+                            let BoardList::Ready(boards) = &nav.boards else {
+                                return Vec::new();
+                            };
+                            visible
+                                .filter_map(|index| {
+                                    let id = *ids.get(index)?;
+                                    let board = boards.iter().find(|board| board.id == id)?;
+                                    let active = nav.selected == Some(id);
+                                    Some(
+                                        div()
+                                            .py_0p5()
+                                            .child(nav.board_row(board, active, disabled, cx))
+                                            .into_any_element(),
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        },
+                    )
+                    .track_scroll(&self.scroll)
+                    .with_sizing_behavior(ListSizingBehavior::Auto)
+                    .size_full();
+                    list = list.child(rows);
                 }
             }
             BoardList::Failed => {
@@ -1152,7 +1190,7 @@ impl Render for Navigation {
             .h_full()
             .flex_shrink_0()
             .child(self.rail(cx))
-            .children(pinned.then(|| self.panel(false, true, width, 1.0, cx)))
+            .children(pinned.then(|| self.panel(w, false, true, width, 1.0, cx)))
             // Desktop reveals a stationary panel; compact moves the drawer.
             // Both clip at the rail and never reserve table space.
             .children((!pinned && overlay.should_render()).then(|| {
@@ -1170,6 +1208,7 @@ impl Render for Navigation {
                         })
                         .overflow_hidden()
                         .child(self.panel(
+                            w,
                             true,
                             visible,
                             width,

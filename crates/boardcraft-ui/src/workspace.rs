@@ -857,15 +857,34 @@ impl Workspace {
         view.sync_inbox(None,window,cx);
         // The account badge and mobile Home are visible before Settings is opened.
         let services = view.services.clone();
+        let desktop = !view.presentation.is_touch();
         cx.spawn(async move |workspace, cx| {
-            if let Ok(profile) = services.personal_profile().await {
-                _ = workspace.update(cx, |view, cx| {
-                    if view.settings_generation == 0 && view.settings.profile.is_none() {
+            let profile = services.personal_profile().await;
+            let personal = if desktop {
+                services.personal_settings(None).await.ok()
+            } else {
+                None
+            };
+            _ = workspace.update(cx, |view, cx| {
+                if view.settings_generation == 0 {
+                    let mut changed = false;
+                    if let Ok(profile) = profile
+                        && view.settings.profile.is_none()
+                    {
                         view.settings.accept_profile(profile);
+                        changed = true;
+                    }
+                    if let Some(personal) = personal
+                        && view.settings.personal.user.is_none()
+                    {
+                        view.settings.personal.user = Some(Rc::new(personal));
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
-                });
-            }
+                }
+            });
         }).detach();
         view
     }
@@ -4751,7 +4770,10 @@ impl Render for Workspace {
             }
             Page::MobileBrowse => {
                 body_owns_scroll = true;
-                body = body.flex_1().min_h_0().child(self.render_mobile_browse(cx));
+                body = body
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_mobile_browse(window, cx));
             }
             Page::AppSettings => {
                 let palette = self
@@ -4809,7 +4831,7 @@ impl Render for Workspace {
                 body = body
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_workspace_directory(cx));
+                    .child(self.render_workspace_directory(window, cx));
             }
             Page::Chats => {
                 body_owns_scroll = true;

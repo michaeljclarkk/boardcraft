@@ -2,13 +2,15 @@
 use super::*;
 use boardcraft_mobile_edit_client::ConnectionPreview;
 use gpui_kit::{
-    Hsla,
+    FontWeight, Hsla, ListSizingBehavior, Pixels, SharedString, Size,
     base::Link,
     component::{
-        Colorize, Icon,
+        Colorize, Icon, VirtualListScrollHandle,
         dialog::DialogTitle,
         scroll::{Scrollbar, ScrollbarMode},
+        v_virtual_list,
     },
+    px, size,
 };
 
 pub(super) struct LinkedItemPreview {
@@ -21,8 +23,37 @@ pub(super) struct LinkedItemPreview {
     data: Option<ConnectionPreview>,
     loading: bool,
     error: Option<&'static str>,
-    scroll: ScrollHandle,
+    scroll: VirtualListScrollHandle,
+    layout: Option<PreviewLayout>,
     request: Option<Task<()>>,
+}
+
+#[derive(Clone, Copy)]
+enum PreviewRow {
+    Header,
+    Error,
+    Loading,
+    Group,
+    Field(usize),
+    Bottom,
+}
+
+struct PreviewLayout {
+    key: PreviewLayoutKey,
+    rows: Vec<PreviewRow>,
+    sizes: Rc<Vec<Size<Pixels>>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct PreviewLayoutKey {
+    item: Option<uuid::Uuid>,
+    columns: usize,
+    cells: usize,
+    loading: bool,
+    error: Option<&'static str>,
+    compact: bool,
+    rem: Pixels,
+    width: Pixels,
 }
 
 impl ConnectionPicker {
@@ -54,7 +85,8 @@ impl ConnectionPicker {
                 data: None,
                 loading: false,
                 error: None,
-                scroll: ScrollHandle::new(),
+                scroll: VirtualListScrollHandle::new(),
+                layout: None,
                 request: None,
             };
             preview.load(w, cx);
@@ -249,193 +281,373 @@ fn value_box(id: SharedString, value: &str, cx: &App) -> gpui_kit::Stateful<gpui
         .text_center()
 }
 
-impl Render for LinkedItemPreview {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact =
-            self.presentation.is_touch() || w.viewport_size().width <= w.rem_size() * 37.5;
-        let board = self
-            .data
-            .as_ref()
-            .map_or(self.board_name.as_str(), |data| data.board_name.as_str());
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .pl(rems(if compact { 1.25 } else { 3.75 }))
-            .pr(rems(if compact { 1.25 } else { 4.375 }))
-            .pb_5()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_1()
-                    .mt(rems(0.875))
-                    .mb(rems(2.125))
-                    .text_sm()
-                    .child("in →")
-                    .child(
-                        Button::new("connection-preview-board")
-                            .ghost()
-                            .small()
-                            .px_0()
-                            .min_w_0()
-                            .text_color(cx.theme().info)
-                            .label(format!("{board} Board"))
-                            .on_click(cx.listener(|preview, _, w, cx| {
-                                preview.navigate(
-                                    ConnectionEvent::OpenBoard(preview.link.board_id),
-                                    w,
-                                    cx,
-                                )
-                            })),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("connection-preview-item")
-                            .ghost()
-                            .small()
-                            .px_0()
-                            .text_xs()
-                            .label("Open item")
-                            .disabled(!self.dependency || self.data.is_none())
-                            .when(!self.dependency, |button| {
-                                button.tooltip("Item details are not available yet.")
-                            })
-                            .on_click(cx.listener(|preview, _, w, cx| {
-                                let Some(data) = &preview.data else { return };
-                                if preview.dependency {
-                                    preview.navigate(
-                                        ConnectionEvent::OpenItem(OpenLinkedItem {
-                                            board: preview.link.board_id,
-                                            item: preview.link.item_id,
-                                            title: data.item_name.clone(),
-                                        }),
-                                        w,
-                                        cx,
-                                    );
-                                }
-                            })),
-                    ),
-            );
+impl LinkedItemPreview {
+    fn layout_key(&self, compact: bool, w: &Window) -> PreviewLayoutKey {
+        PreviewLayoutKey {
+            item: self.data.as_ref().map(|data| data.item_id),
+            columns: self
+                .data
+                .as_ref()
+                .map_or(0, |data| data.columns.columns.len()),
+            cells: self
+                .data
+                .as_ref()
+                .map_or(0, |data| data.columns.cells.len()),
+            loading: self.loading,
+            error: self.error,
+            compact,
+            rem: w.rem_size(),
+            width: w.viewport_size().width,
+        }
+    }
+
+    fn build_layout(&self, w: &Window, compact: bool) -> PreviewLayout {
+        let rem = w.rem_size();
+        let dialog = (w.viewport_size().width - rem * 1.5).min(rem * 37.5);
+        let horizontal = rem * if compact { 2.5 } else { 8.125 };
+        let inner = (dialog - horizontal).max(rem * 4.);
+        let gap = rem * if compact { 0.5 } else { 0.75 };
+        let label = rem * if compact { 7.5 } else { 9. };
+        let value_width = (inner - label - gap - rem * 1.25).max(px(1.));
+        let mut entries: Vec<(PreviewRow, Pixels)> = vec![(
+            PreviewRow::Header,
+            rem * 3.0 + (rem * 1.5).max(rem * 0.875),
+        )];
         if let Some(error) = self.error {
-            body = body
-                .child(
-                    div()
-                        .id("connection-preview-error")
-                        .test_support()
-                        .role(Role::Alert)
-                        .aria_label(error)
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
-                .child(
-                    Button::new("connection-preview-retry")
-                        .label("Retry preview")
-                        .on_click(cx.listener(|preview, _, w, cx| preview.load(w, cx))),
-                );
+            let (lines, line_height) = preview_wrapped_lines(
+                w,
+                error,
+                rem,
+                FontWeight::NORMAL,
+                100,
+                inner,
+            );
+            entries.push((
+                PreviewRow::Error,
+                line_height * lines as f32 + rem * 2.,
+            ));
         }
         if self.loading {
-            body = body.child(
-                div()
-                    .id("connection-preview-loading")
-                    .test_support()
-                    .role(Role::Status)
-                    .aria_label("Loading item…")
-                    .child("Loading item…"),
-            );
+            entries.push((PreviewRow::Loading, rem));
         }
         if let Some(data) = &self.data {
-            let group_color = Hsla::parse_hex(&data.group_color).unwrap_or(cx.theme().foreground);
-            let group = value_box(
-                "connection-preview-group-value".into(),
+            let (group_lines, line_height) = preview_wrapped_lines(
+                w,
                 &data.group_name,
-                cx,
-            )
-            .child(
-                div()
-                    .size_2()
-                    .rounded_full()
-                    .flex_shrink_0()
-                    .bg(group_color),
-            )
-            .child(data.group_name.clone());
-            let mut fields = div().flex().flex_col().gap_3().child(field_row(
-                "connection-preview-group".into(),
-                "Group".into(),
-                None,
-                group.test_support().into_any_element(),
-                compact,
-                cx,
+                rem * 0.875,
+                FontWeight::NORMAL,
+                100,
+                (value_width - rem).max(px(1.)),
+            );
+            entries.push((
+                PreviewRow::Group,
+                (rem * 2.5).max(rem + line_height * group_lines as f32),
             ));
-            for column in &data.columns.columns {
+            for (index, column) in data.columns.columns.iter().enumerate() {
                 let value = crate::item_value::display_value(
                     data,
                     column,
                     &self.binding.user_presentation(),
                     true,
                 );
-                let mut cell = value_box(
-                    key(format!("connection-preview-value-{}", column.id)),
+                let (lines, line_height) = preview_wrapped_lines(
+                    w,
                     &value,
-                    cx,
+                    rem * 0.875,
+                    FontWeight::NORMAL,
+                    100,
+                    value_width,
                 );
-                let explicit_status = data.columns.cells.iter().any(|entry| {
-                    entry.column_id == column.id
-                        && matches!(&entry.value, CellValue::Status(Some(_)))
-                });
-                if let Some(status) = explicit_status
-                    .then(|| crate::item_value::status(data, column))
-                    .flatten()
-                    && let Ok(color) = Hsla::parse_hex(&status.color)
-                {
-                    // This is the configured status palette, not a hard-coded UI color.
-                    cell = cell.bg(color).text_color(gpui_kit::white());
-                }
-                if value.to_ascii_lowercase().starts_with("https://")
-                    || value.to_ascii_lowercase().starts_with("http://")
-                {
-                    cell = cell.child(
-                        Link::new(key(format!("connection-preview-url-{}", column.id)))
-                            .href(value.clone())
-                            .accessibility_label(value.clone())
-                            .open_with(|url, _, _, cx| cx.open_url(url))
-                            .text_color(cx.theme().info)
-                            .cursor_pointer()
-                            .border_1()
-                            .border_color(cx.theme().border.opacity(0.))
-                            .focus_visible(|style| style.border_color(cx.theme().ring))
-                            .child(value),
-                    );
-                } else {
-                    cell = cell.child(value);
-                }
-                fields = fields.child(field_row(
-                    key(format!("connection-preview-field-{}", column.id)),
-                    column.title.clone(),
-                    Some(column.kind),
-                    cell.test_support().into_any_element(),
-                    compact,
-                    cx,
+                entries.push((
+                    PreviewRow::Field(index),
+                    (rem * 2.5).max(rem + line_height * lines as f32),
                 ));
             }
-            body = body.child(fields);
         }
+        entries.push((PreviewRow::Bottom, rem * 1.25));
+        let rows = entries.iter().map(|(row, _)| *row).collect::<Vec<_>>();
+        let sizes = entries
+            .iter()
+            .enumerate()
+            .map(|(index, (row, height))| {
+                let mut height = *height;
+                let next_is_field = entries
+                    .get(index + 1)
+                    .is_some_and(|(next, _)| matches!(next, PreviewRow::Field(_)));
+                if matches!(row, PreviewRow::Group | PreviewRow::Field(_)) && next_is_field {
+                    height += gap;
+                }
+                size(px(0.), height)
+            })
+            .collect::<Vec<_>>();
+        PreviewLayout {
+            key: self.layout_key(compact, w),
+            rows,
+            sizes: Rc::new(sizes),
+        }
+    }
+
+    fn render_header_row(
+        &self,
+        board: &str,
+        _compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_1()
+            .mt(rems(0.875))
+            .mb(rems(2.125))
+            .text_sm()
+            .child("in →")
+            .child(
+                Button::new("connection-preview-board")
+                    .ghost()
+                    .small()
+                    .px_0()
+                    .min_w_0()
+                    .text_color(cx.theme().info)
+                    .label(format!("{board} Board"))
+                    .on_click(cx.listener(|preview, _, w, cx| {
+                        preview.navigate(
+                            ConnectionEvent::OpenBoard(preview.link.board_id),
+                            w,
+                            cx,
+                        )
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("connection-preview-item")
+                    .ghost()
+                    .small()
+                    .px_0()
+                    .text_xs()
+                    .label("Open item")
+                    .disabled(!self.dependency || self.data.is_none())
+                    .when(!self.dependency, |button| {
+                        button.tooltip("Item details are not available yet.")
+                    })
+                    .on_click(cx.listener(|preview, _, w, cx| {
+                        let Some(data) = &preview.data else { return };
+                        if preview.dependency {
+                            preview.navigate(
+                                ConnectionEvent::OpenItem(OpenLinkedItem {
+                                    board: preview.link.board_id,
+                                    item: preview.link.item_id,
+                                    title: data.item_name.clone(),
+                                }),
+                                w,
+                                cx,
+                            );
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_error_row(&self, error: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("connection-preview-error")
+                    .test_support()
+                    .role(Role::Alert)
+                    .aria_label(error)
+                    .text_color(cx.theme().danger)
+                    .child(error),
+            )
+            .child(
+                Button::new("connection-preview-retry")
+                    .label("Retry preview")
+                    .on_click(cx.listener(|preview, _, w, cx| preview.load(w, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn render_group_row(
+        &self,
+        data: &ConnectionPreview,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let group_color = Hsla::parse_hex(&data.group_color).unwrap_or(cx.theme().foreground);
+        let group = value_box(
+            "connection-preview-group-value".into(),
+            &data.group_name,
+            cx,
+        )
+        .child(
+            div()
+                .size_2()
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(group_color),
+        )
+        .child(data.group_name.clone());
+        field_row(
+            "connection-preview-group".into(),
+            "Group".into(),
+            None,
+            group.test_support().into_any_element(),
+            compact,
+            cx,
+        )
+    }
+
+    fn render_field_row(
+        &self,
+        data: &ConnectionPreview,
+        index: usize,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(column) = data.columns.columns.get(index) else {
+            return div().into_any_element();
+        };
+        let value = crate::item_value::display_value(
+            data,
+            column,
+            &self.binding.user_presentation(),
+            true,
+        );
+        let mut cell = value_box(
+            key(format!("connection-preview-value-{}", column.id)),
+            &value,
+            cx,
+        );
+        let explicit_status = data.columns.cells.iter().any(|entry| {
+            entry.column_id == column.id && matches!(&entry.value, CellValue::Status(Some(_)))
+        });
+        if let Some(status) = explicit_status
+            .then(|| crate::item_value::status(data, column))
+            .flatten()
+            && let Ok(color) = Hsla::parse_hex(&status.color)
+        {
+            // This is the configured status palette, not a hard-coded UI color.
+            cell = cell.bg(color).text_color(gpui_kit::white());
+        }
+        if value.to_ascii_lowercase().starts_with("https://")
+            || value.to_ascii_lowercase().starts_with("http://")
+        {
+            cell = cell.child(
+                Link::new(key(format!("connection-preview-url-{}", column.id)))
+                    .href(value.clone())
+                    .accessibility_label(value.clone())
+                    .open_with(|url, _, _, cx| cx.open_url(url))
+                    .text_color(cx.theme().info)
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(cx.theme().border.opacity(0.))
+                    .focus_visible(|style| style.border_color(cx.theme().ring))
+                    .child(value),
+            );
+        } else {
+            cell = cell.child(value);
+        }
+        field_row(
+            key(format!("connection-preview-field-{}", column.id)),
+            column.title.clone(),
+            Some(column.kind),
+            cell.test_support().into_any_element(),
+            compact,
+            cx,
+        )
+    }
+
+    fn render_row(
+        &self,
+        row: PreviewRow,
+        board: &str,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match row {
+            PreviewRow::Header => self.render_header_row(board, compact, cx),
+            PreviewRow::Error => self
+                .error
+                .map_or_else(|| div().into_any_element(), |error| self.render_error_row(error, cx)),
+            PreviewRow::Loading => div()
+                .id("connection-preview-loading")
+                .test_support()
+                .role(Role::Status)
+                .aria_label("Loading item…")
+                .child("Loading item…")
+                .into_any_element(),
+            PreviewRow::Group => self
+                .data
+                .as_ref()
+                .map_or_else(|| div().into_any_element(), |data| self.render_group_row(data, compact, cx)),
+            PreviewRow::Field(index) => self.data.as_ref().map_or_else(
+                || div().into_any_element(),
+                |data| self.render_field_row(data, index, compact, cx),
+            ),
+            PreviewRow::Bottom => div().into_any_element(),
+        }
+    }
+}
+
+impl Render for LinkedItemPreview {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = self.presentation.is_touch() || w.viewport_size().width <= w.rem_size() * 37.5;
+        let key = self.layout_key(compact, w);
+        if self.layout.as_ref().is_none_or(|layout| layout.key != key) {
+            self.layout = Some(self.build_layout(w, compact));
+        }
+        let sizes = self
+            .layout
+            .as_ref()
+            .expect("preview layout exists")
+            .sizes
+            .clone();
+        let list = v_virtual_list(
+            cx.entity(),
+            "connection-preview-rows",
+            sizes,
+            move |preview, visible, _w, cx| {
+                visible
+                    .filter_map(|index| {
+                        let row = preview.layout.as_ref()?.rows.get(index).copied()?;
+                        let board = preview
+                            .data
+                            .as_ref()
+                            .map_or(preview.board_name.as_str(), |data| data.board_name.as_str());
+                        Some(preview.render_row(row, board, compact, cx))
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .size_full();
         let title = self.data.as_ref().map_or_else(
             || self.link.item_name.clone(),
             |data| data.item_name.clone(),
         );
+        let rem = w.rem_size();
+        let title_height = rem
+            * if compact {
+                2.25 + 1.70625
+            } else {
+                2.375 + 1.95
+            };
+        let body_height = self
+            .layout
+            .as_ref()
+            .map_or(px(0.), |layout| layout.sizes.iter().map(|row| row.height).sum::<Pixels>());
+        let max_height = (w.viewport_size().height - rem * 2.).min(rem * 45.) - px(2.);
+        let height = (title_height + body_height).min(max_height);
         div()
             .id("connection-preview")
             .relative()
             .flex()
             .flex_col()
             .min_h_0()
-            // The two physical pixels are the stock Dialog's two border hairlines.
-            .max_h(
-                (w.viewport_size().height - w.rem_size() * 2.).min(w.rem_size() * 45.)
-                    - gpui_kit::px(2.),
-            )
+            .h(height)
             .child(
                 DialogTitle::new()
                     .flex_shrink_0()
@@ -454,23 +666,17 @@ impl Render for LinkedItemPreview {
             )
             .child(
                 div()
-                    .id("connection-preview-viewport")
+                    .id("connection-preview-body")
+                    .test_support()
                     .relative()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(
-                        div()
-                            .id("connection-preview-body")
-                            .test_support()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .child(body),
-                    )
+                    .pl(rems(if compact { 1.25 } else { 3.75 }))
+                    .pr(rems(if compact { 1.25 } else { 4.375 }))
+                    .child(list)
                     .child(
                         div().absolute().inset_0().child(
                             Scrollbar::vertical(&self.scroll)
@@ -482,6 +688,43 @@ impl Render for LinkedItemPreview {
             )
     }
 }
+
+fn preview_wrapped_lines(
+    window: &Window,
+    text: &str,
+    font_size: Pixels,
+    weight: FontWeight,
+    clamp: usize,
+    width: Pixels,
+) -> (usize, Pixels) {
+    if text.is_empty() {
+        return (1, font_size);
+    }
+    let mut style = window.text_style().clone();
+    style.font_size = font_size.into();
+    style.font_weight = weight;
+    let line_height = style.line_height_in_pixels(window.rem_size());
+    let run = style.to_run(text.len());
+    let lines = window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_owned()),
+            font_size,
+            &[run],
+            Some(width),
+            Some(clamp),
+        )
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries.len() + 1)
+                .sum::<usize>()
+                .max(1)
+        })
+        .unwrap_or(1);
+    (lines, line_height)
+}
+
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
@@ -917,7 +1160,7 @@ mod tests {
             w.refresh();
             w.render_frame(cx);
             let last = "connection-preview-value-00000000-0000-0000-0000-000000000207";
-            assert!(!w.find(last).visible());
+            assert!(w.try_find(last).is_none());
             // Activate the stock track at the viewport's trailing edge, outside the field inset.
             for _ in 0..4 {
                 let viewport = w.find("connection-preview-body").bounds();

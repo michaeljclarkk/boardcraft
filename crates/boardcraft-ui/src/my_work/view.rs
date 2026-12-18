@@ -2,9 +2,9 @@ use super::*;
 use crate::groups::date_caption;
 use boardcraft_mobile_edit_client::MyWorkColumn;
 use gpui_kit::{
-    AnyElement, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, Role, ScrollDelta, ScrollEvent, ScrollSource, StatefulInteractiveElement, Styled,
-    TestSupportExt, TouchPhase,
+    AnyElement, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ListSizingBehavior, ParentElement, Pixels, Render, Role, ScrollDelta, ScrollEvent,
+    ScrollSource, Size, StatefulInteractiveElement, Styled, TestSupportExt, TouchPhase,
     assets::IconName,
     base::FocusTrapElement,
     component::{
@@ -12,11 +12,13 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         input::Input,
         spinner::Spinner,
+        v_virtual_list,
     },
     div,
     prelude::FluentBuilder,
-    rgb, white,
+    rgb, size, white,
 };
+use std::collections::HashMap;
 
 impl Render for MyWork {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -24,7 +26,7 @@ impl Render for MyWork {
         let palette =
             if mobile { self.palette } else { None }.unwrap_or_else(|| Palette::from_theme(cx));
         let body = if mobile {
-            self.mobile(palette, cx).into_any_element()
+            self.mobile(window, palette, cx).into_any_element()
         } else {
             self.desktop(window, palette, cx).into_any_element()
         };
@@ -109,125 +111,320 @@ impl MyWork {
 
     fn desktop(
         &self,
-        window: &Window,
+        window: &mut Window,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let width = window.viewport_size().width;
+        let view_width = window.viewport_size().width;
+        let width = f32::from(view_width);
+        let padding = (width * 0.03).max(16.).min(48.);
+        let content_width = (width - 2. * padding).min(1050.);
+        let narrow = view_width <= px(680.);
+        let mut rows: Vec<DesktopRow> = Vec::new();
+        let mut heights: Vec<f32> = Vec::new();
+        rows.push(DesktopRow::Gap);
+        heights.push(24.);
+        rows.push(DesktopRow::Header);
+        heights.push(63.);
+        if let Some(height) = self.desktop_feedback_height(content_width, window) {
+            rows.push(DesktopRow::Feedback);
+            heights.push(height);
+        }
+        if self.reading.is_some() {
+            rows.push(DesktopRow::Loading);
+            heights.push(39.);
+        }
+        let empty = self.reading.is_none()
+            && self.read_error.is_none()
+            && self
+                .data
+                .as_ref()
+                .is_some_and(|data| data.buckets.iter().all(|bucket| bucket.total_count == 0));
+        if empty {
+            rows.push(DesktopRow::Empty);
+            heights.push(26.);
+        }
+        if let Some(data) = &self.data {
+            for (bucket_index, bucket) in data.buckets.iter().enumerate() {
+                if bucket.total_count == 0 {
+                    continue;
+                }
+                rows.push(DesktopRow::Heading(bucket_index));
+                heights.push(45.);
+                for (item_index, item) in bucket.items.iter().enumerate() {
+                    rows.push(DesktopRow::Item {
+                        bucket: bucket_index,
+                        item: item_index,
+                    });
+                    heights.push(f32::from(self.desktop_row_height(item, narrow)));
+                }
+                if bucket.next_offset.is_some() {
+                    rows.push(DesktopRow::LoadMore(bucket_index));
+                    heights.push(40.);
+                }
+                rows.push(DesktopRow::Gap);
+                heights.push(24.);
+            }
+        }
+        rows.push(DesktopRow::Gap);
+        heights.push(24.);
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            heights
+                .iter()
+                .map(|height| size(px(0.), px(*height)))
+                .collect(),
+        );
+        let row_sizes = sizes.clone();
+        let rows = Rc::new(rows);
+        let list = v_virtual_list(
+            cx.entity(),
+            "my-work-desktop-list",
+            sizes,
+            move |this, visible, _window, cx| {
+                visible
+                    .filter_map(|index| {
+                        let row = rows.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        let content = match row {
+                            DesktopRow::Gap => div().w_full().h(height).into_any_element(),
+                            DesktopRow::Header => div()
+                                .w_full()
+                                .max_w(px(1050.))
+                                .h(height)
+                                .child(this.header(palette, cx))
+                                .into_any_element(),
+                            DesktopRow::Feedback => div()
+                                .w_full()
+                                .max_w(px(1050.))
+                                .h(height)
+                                .children(this.feedback(palette, cx))
+                                .into_any_element(),
+                            DesktopRow::Loading => div()
+                                .w_full()
+                                .max_w(px(1050.))
+                                .h(height)
+                                .child(
+                                    div()
+                                        .mb_4()
+                                        .text_sm()
+                                        .text_color(palette.secondary)
+                                        .child("Loading My Work…"),
+                                )
+                                .into_any_element(),
+                            DesktopRow::Empty => div()
+                                .w_full()
+                                .max_w(px(1050.))
+                                .h(height)
+                                .child("No work matches your My Work settings.")
+                                .into_any_element(),
+                            DesktopRow::Heading(bucket_index) => {
+                                let bucket = this.data.as_ref()?.buckets.get(*bucket_index)?;
+                                div()
+                                    .w_full()
+                                    .max_w(px(1050.))
+                                    .h(height)
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_baseline()
+                                            .gap_2()
+                                            .py_2()
+                                            .text_size(px(18.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(bucket.kind.label())
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(palette.secondary)
+                                                    .child(bucket.total_count.to_string()),
+                                            ),
+                                    )
+                                    .into_any_element()
+                            }
+                            DesktopRow::Item { bucket, item } => {
+                                let bucket = this.data.as_ref()?.buckets.get(*bucket)?;
+                                let item = bucket.items.get(*item)?;
+                                div()
+                                    .w_full()
+                                    .max_w(px(1050.))
+                                    .h(height)
+                                    .child(this.row(item, narrow, palette, cx))
+                                    .into_any_element()
+                            }
+                            DesktopRow::LoadMore(bucket_index) => {
+                                let bucket = this.data.as_ref()?.buckets.get(*bucket_index)?;
+                                let offset = bucket.next_offset.unwrap_or(0);
+                                div()
+                                    .w_full()
+                                    .max_w(px(1050.))
+                                    .h(height)
+                                    .child(this.load_more(bucket.kind, offset, cx).mt_2())
+                                    .into_any_element()
+                            }
+                        };
+                        Some(content)
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .size_full()
+        .px(px(padding));
         div()
             .id("my-work-desktop-scroll")
-            .track_scroll(&self.scroll)
             .size_full()
-            .overflow_y_scroll()
-            .py_6()
-            .px((width * 0.03).max(px(16.)).min(px(48.)))
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(1050.))
-                    .child(self.header(palette, cx))
-                    .children(self.feedback(palette, cx))
-                    .children(self.reading.is_some().then(|| {
-                        div()
-                            .mb_4()
-                            .text_sm()
-                            .text_color(palette.secondary)
-                            .child("Loading My Work…")
-                    }))
-                    .children(
-                        (self.reading.is_none()
-                            && self.read_error.is_none()
-                            && self.data.as_ref().is_some_and(|data| {
-                                data.buckets.iter().all(|bucket| bucket.total_count == 0)
-                            }))
-                        .then(|| div().child("No work matches your My Work settings.")),
-                    )
-                    .children(
-                        self.data
-                            .iter()
-                            .flat_map(|data| &data.buckets)
-                            .filter(|bucket| bucket.total_count > 0)
-                            .map(|bucket| self.section(bucket, width <= px(680.), palette, cx)),
-                    ),
-            )
+            .min_h_0()
+            .child(list)
     }
 
-    fn section(
-        &self,
-        bucket: &MyWorkBucket,
-        narrow: bool,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        div()
-            .mb_6()
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap_2()
-                    .py_2()
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(bucket.kind.label())
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(palette.secondary)
-                            .child(bucket.total_count.to_string()),
-                    ),
-            )
-            .children(
-                bucket
-                    .items
-                    .iter()
-                    .map(|item| self.row(item, narrow, palette, cx)),
-            )
-            .children(
-                bucket
-                    .next_offset
-                    .map(|offset| self.load_more(bucket.kind, offset, cx).mt_2()),
-            )
-    }
-
-    fn mobile(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let current = self.selected.and_then(|kind| {
+    fn mobile(&self, window: &mut Window, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let current_kind = self.selected.and_then(|kind| {
             self.data
                 .as_ref()?
                 .buckets
                 .iter()
                 .find(|bucket| bucket.kind == kind)
+                .map(|bucket| bucket.kind)
         });
+        let view_width = window.viewport_size().width;
+        let width_bits = f32::from(view_width).to_bits();
+        let title_width = (f32::from(view_width) - 61.).max(40.);
+        let cache = window.use_keyed_state("my-work-mobile-title-lines", cx, |_, _| {
+            HashMap::<(Uuid, u64, u32), usize>::new()
+        });
+        let mut rows: Vec<MobileRow> = Vec::new();
+        let mut heights: Vec<f32> = Vec::new();
+        let mut missing: Vec<((Uuid, u64, u32), usize)> = Vec::new();
+        if let Some(kind) = current_kind
+            && let Some(bucket) = self
+                .data
+                .as_ref()
+                .and_then(|data| data.buckets.iter().find(|bucket| bucket.kind == kind))
+        {
+            rows.push(MobileRow::Gap);
+            heights.push(4.);
+            if bucket.items.is_empty() && self.reading.is_none() && self.read_error.is_none() {
+                rows.push(MobileRow::Empty);
+                heights.push(f32::from(
+                    self.mobile_empty_height(kind, view_width, window),
+                ));
+            }
+            {
+                let cached = cache.read(cx);
+                for (index, item) in bucket.items.iter().enumerate() {
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    std::hash::Hash::hash(&item.name, &mut hasher);
+                    let key = (item.id, std::hash::Hasher::finish(&hasher), width_bits);
+                    let lines = match cached.get(&key) {
+                        Some(lines) => *lines,
+                        None => {
+                            let lines = shaped_lines(
+                                window,
+                                &item.name,
+                                16.,
+                                FontWeight::NORMAL,
+                                title_width,
+                                Some(2),
+                            );
+                            missing.push((key, lines));
+                            lines
+                        }
+                    };
+                    rows.push(MobileRow::Item(index));
+                    heights.push(f32::from(self.mobile_row_height(item, lines)));
+                }
+            }
+            if bucket.next_offset.is_some() {
+                rows.push(MobileRow::LoadMore);
+                heights.push(40.);
+            }
+            rows.push(MobileRow::Gap);
+            heights.push(12.);
+        }
+        if !missing.is_empty() {
+            cache.update(cx, |map, _| {
+                map.retain(|key, _| key.2 == width_bits);
+                for (key, lines) in missing {
+                    map.entry(key).or_insert(lines);
+                }
+            });
+        }
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            heights
+                .iter()
+                .map(|height| size(px(0.), px(*height)))
+                .collect(),
+        );
+        let row_sizes = sizes.clone();
+        let rows = Rc::new(rows);
+        let list = v_virtual_list(
+            cx.entity(),
+            "my-work-mobile-list",
+            sizes,
+            move |this, visible, _window, cx| {
+                let Some(kind) = this.selected else {
+                    return Vec::new();
+                };
+                visible
+                    .filter_map(|index| {
+                        let row = rows.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        Some(match row {
+                            MobileRow::Gap => div().w_full().h(height).into_any_element(),
+                            MobileRow::Empty => div()
+                                .w_full()
+                                .h(height)
+                                .child(this.mobile_empty(kind, palette, cx))
+                                .into_any_element(),
+                            MobileRow::Item(item_index) => {
+                                let bucket = this
+                                    .data
+                                    .as_ref()?
+                                    .buckets
+                                    .iter()
+                                    .find(|bucket| bucket.kind == kind)?;
+                                let item = bucket.items.get(*item_index)?;
+                                div()
+                                    .w_full()
+                                    .h(height)
+                                    .child(this.row(item, false, palette, cx))
+                                    .into_any_element()
+                            }
+                            MobileRow::LoadMore => {
+                                let bucket = this
+                                    .data
+                                    .as_ref()?
+                                    .buckets
+                                    .iter()
+                                    .find(|bucket| bucket.kind == kind)?;
+                                let offset = bucket.next_offset.unwrap_or(0);
+                                div()
+                                    .w_full()
+                                    .h(height)
+                                    .pl(px(16.))
+                                    .pt(px(8.))
+                                    .child(this.load_more(kind, offset, cx))
+                                    .into_any_element()
+                            }
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .size_full();
         let list = div()
             .id("my-work-mobile-scroll")
-            .track_scroll(&self.scroll)
             .test_support()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .relative()
             .on_scroll(cx.listener(|this, event, _, cx| this.pull_refresh(event, cx)))
-            .children(current.map(|bucket| {
-                div()
-                    .pt_1()
-                    .pb_3()
-                    .children(
-                        (bucket.items.is_empty()
-                            && self.reading.is_none()
-                            && self.read_error.is_none())
-                        .then(|| self.mobile_empty(bucket.kind, palette, cx)),
-                    )
-                    .children(
-                        bucket
-                            .items
-                            .iter()
-                            .map(|item| self.row(item, false, palette, cx)),
-                    )
-                    .children(
-                        bucket
-                            .next_offset
-                            .map(|offset| self.load_more(bucket.kind, offset, cx).ml_4().mt_2()),
-                    )
-            }));
+            .child(list);
         div()
             .flex()
             .flex_col()
@@ -270,6 +467,108 @@ impl MyWork {
                     .as_ref()
                     .map(|item| self.confirmation(item, palette, cx)),
             )
+    }
+
+    fn desktop_row_height(&self, item: &MyWorkItem, narrow: bool) -> Pixels {
+        let name: f32 = 36.;
+        let columns = if narrow {
+            if item.status.is_some() || item.due.is_some() {
+                18.
+            } else {
+                0.
+            }
+        } else {
+            18.
+        };
+        let content = if narrow {
+            name + 4. + columns
+        } else {
+            name.max(columns)
+        };
+        px(content + 16. + 1.)
+    }
+
+    fn desktop_feedback_height(&self, content_width: f32, window: &Window) -> Option<f32> {
+        if self.presentation.is_touch() {
+            return None;
+        }
+        let error = self
+            .action_error
+            .as_ref()
+            .or(self.read_error.as_ref().map(|(_, message)| message));
+        let status = error.map(String::as_str).or_else(|| {
+            matches!(self.reading, Some(Read::More(_, _))).then_some("Loading more items…")
+        })?;
+        let retry = error.is_some() && self.reading.is_none() && self.write.is_none();
+        let mut text_width = content_width - 8.;
+        if retry {
+            let retry_width =
+                f32::from(shape_width(window, "Retry", 14., FontWeight::NORMAL)) + 20.;
+            text_width -= retry_width + 8.;
+        }
+        let lines = shaped_lines(
+            window,
+            status,
+            14.,
+            FontWeight::NORMAL,
+            text_width.max(40.),
+            None,
+        );
+        let content = if retry {
+            32f32.max(lines as f32 * 23.)
+        } else {
+            lines as f32 * 23.
+        };
+        Some(content + 12.)
+    }
+
+    fn mobile_row_height(&self, item: &MyWorkItem, title_lines: usize) -> Pixels {
+        let title = 46f32.max(16. + title_lines as f32 * 20.);
+        let details = if self.details {
+            let status: f32 = if item.status.is_some() || item.status_column.is_some() {
+                19. + if item.status_column.is_some() {
+                    44.
+                } else {
+                    31.
+                }
+            } else {
+                0.
+            };
+            let date: f32 = if item.due.is_some() || item.date_column.is_some() {
+                19. + if item.date_column.is_some() { 44. } else { 31. }
+            } else {
+                0.
+            };
+            let location = !item.board_name.is_empty() || !item.group_name.is_empty();
+            12. + if location { 19. + 8. } else { 0. } + status.max(date)
+        } else {
+            0.
+        };
+        px(48f32.max(title + details) + 2. + 8.)
+    }
+
+    fn mobile_empty_height(
+        &self,
+        kind: MyWorkBucketKind,
+        view_width: Pixels,
+        window: &Window,
+    ) -> Pixels {
+        let filters = self.data.as_ref().is_some_and(|data| {
+            let preferences = &data.preferences;
+            preferences.hide_done
+                || !preferences.board_ids.is_empty()
+                || !preferences.person_ids.is_empty()
+        });
+        let title = format!("No items · {}", kind.label());
+        let message = if filters {
+            "Try changing your filters to see more items."
+        } else {
+            "There are no items in this date group. Try another group or choose who to follow."
+        };
+        let width = f32::from(view_width) - 48.;
+        let title_lines = shaped_lines(window, &title, 18., FontWeight::BOLD, width, None);
+        let message_lines = shaped_lines(window, message, 14., FontWeight::NORMAL, width, None);
+        px(title_lines as f32 * 29. + message_lines as f32 * 23. + 32. + 16. + 48.)
     }
 
     fn filters(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1281,4 +1580,75 @@ fn mobile_date(date: &str, format: UserDateFormat) -> String {
         UserDateFormat::DayFirst => format!("{day} {month}, {year}"),
         UserDateFormat::MonthFirst => format!("{month} {day}, {year}"),
     }
+}
+
+enum DesktopRow {
+    Gap,
+    Header,
+    Feedback,
+    Loading,
+    Empty,
+    Heading(usize),
+    Item { bucket: usize, item: usize },
+    LoadMore(usize),
+}
+
+enum MobileRow {
+    Gap,
+    Empty,
+    Item(usize),
+    LoadMore,
+}
+
+fn shaped_lines(
+    window: &Window,
+    text: &str,
+    font_size: f32,
+    weight: FontWeight,
+    width: f32,
+    clamp: Option<usize>,
+) -> usize {
+    if text.is_empty() {
+        return 1;
+    }
+    let mut style = window.text_style().clone();
+    style.font_size = px(font_size).into();
+    style.font_weight = weight;
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_text(
+            gpui_kit::SharedString::from(text.to_owned()),
+            px(font_size),
+            &[run],
+            Some(px(width.max(1.))),
+            clamp,
+        )
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries.len() + 1)
+                .sum::<usize>()
+                .max(1)
+        })
+        .unwrap_or(1)
+}
+
+fn shape_width(window: &Window, text: &str, font_size: f32, weight: FontWeight) -> Pixels {
+    if text.is_empty() {
+        return px(0.);
+    }
+    let mut style = window.text_style().clone();
+    style.font_size = px(font_size).into();
+    style.font_weight = weight;
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_line(
+            gpui_kit::SharedString::from(text.to_owned()),
+            px(font_size),
+            &[run],
+            None,
+        )
+        .width
 }

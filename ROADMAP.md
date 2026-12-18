@@ -32,6 +32,14 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-18 — Shared data-display virtualization checkpoint
+
+Added the shared desktop working-status chip and virtualized the shared search, quick search, My Work, Notifications, workspace navigation, mobile browse, linked-item preview, desktop workspace directory/manage-workspace, recovery dialogs and directory sessions. Rebuilt browser and Windows checks confirmed the chip route, long result scrolling, My Work/Notifications states and Manage workspace row alignment; fixed a live My Work redraw loop (persistent virtual scroll handles) and Cross Boards hover auto-scroll. UI moves from 95% to 98%. Remaining: admin directory users/teams/people, automation/history, item fields, file manager, Release performance measurement, theme/menu/state audit and the two requested live leftovers. [Verification and remaining scope](docs/workflows.md#2026-12-18--shared-data-display-virtualization-checkpoint).
+
+### 2026-12-18 — UI re-baseline and 100% scope
+
+The Owner confirmed the already-merged subitem-tree, scrolling/gutter, header/Share, Quick find/recovery-search and menu-audit checks, so the UI area records 95% without repeating them. The Owner excluded account-wide Trash/Archive and Pal conversations/execution from the UI 100% target and kept them as separately tracked missing services. Remaining to 100%: the shared data-display virtualization/ghost-row standard and the desktop working-status chip beside the signed-in avatar. [Scope and evidence](docs/workflows.md#2026-12-18--ui-100-re-baseline-and-scope).
+
 ### 2026-12-18 — Empty and populated subitem tree chrome
 
 The shared Rust renderer now retains the empty-parent tree connector, shows disabled unchecked add-subitem checkboxes, and restores subitem-header and post-expansion item/add-row top edges while preserving bottom edges. The Owner clarified that item rows should not gain a far-right closing border. The latest integrated browser showed the final changes on Cool Board. UI agent `/root/ui` and cross-platform agent `/root/cross_platform` worked concurrently with separate renderer/test ownership. Terra session `/root/terra_browser` could not access this chat's integrated browser, so root used it without host desktop input. Two GPUI checks passed before the last main-item border extension; the final three-check run was stopped at the Owner's explicit request to skip final validation, launch Windows against the running server and wrap up. Docker guests were stopped. The final Windows development build passed and its native client was launched as PID 48536 against `127.0.0.1:5085` and Cool Board. No post-launch validation was performed. Windows, the server and database stay running at the Owner's request. UI remains 89%. [Workflow](docs/workflows.md#2026-12-18--empty-and-populated-subitem-tree-chrome).

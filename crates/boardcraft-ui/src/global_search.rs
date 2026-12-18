@@ -15,7 +15,7 @@ use gpui_kit::{
     Window,
     assets::IconName,
     component::{
-        ActiveTheme, Colorize, Disableable, Icon, Sizable,
+        ActiveTheme, Colorize, Disableable, Icon, Sizable, VirtualListScrollHandle,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::{Input, InputEvent, InputState},
@@ -52,10 +52,22 @@ const QUICK_TYPES: [SearchResultKind; 4] = [
     SearchResultKind::Agent,
 ];
 const RELATIONS: [(SearchRelation, &str, IconName); 4] = [
-    (SearchRelation::AssignedToMe, "I'm assigned to", IconName::PanelsTopLeft),
+    (
+        SearchRelation::AssignedToMe,
+        "I'm assigned to",
+        IconName::PanelsTopLeft,
+    ),
     (SearchRelation::MyFiles, "My Files", IconName::File),
-    (SearchRelation::ArchivedBoards, "Archived Boards", IconName::Archive),
-    (SearchRelation::MentionedMe, "I was mentioned", IconName::AtSign),
+    (
+        SearchRelation::ArchivedBoards,
+        "Archived Boards",
+        IconName::Archive,
+    ),
+    (
+        SearchRelation::MentionedMe,
+        "I was mentioned",
+        IconName::AtSign,
+    ),
 ];
 
 #[derive(Clone, Debug)]
@@ -120,8 +132,11 @@ pub(crate) struct GlobalSearch {
     export_status: Option<SharedString>,
     preference_busy: bool,
     scroll: ScrollHandle,
+    quick_scroll: VirtualListScrollHandle,
+    result_scroll: VirtualListScrollHandle,
     thread_scroll: ScrollHandle,
     active_result: usize,
+    reveal_active: std::cell::Cell<bool>,
     panel: Option<FilterPanel>,
     more_open: bool,
     scope_page: Option<SearchScopeChoicePage>,
@@ -198,6 +213,7 @@ impl GlobalSearch {
                 }
             }),
         ];
+        let scroll = ScrollHandle::new();
         Self {
             session,
             services,
@@ -228,9 +244,12 @@ impl GlobalSearch {
             exporting: false,
             export_status: None,
             preference_busy: false,
-            scroll: ScrollHandle::new(),
+            quick_scroll: VirtualListScrollHandle::from(scroll.clone()),
+            result_scroll: VirtualListScrollHandle::from(scroll.clone()),
+            scroll,
             thread_scroll: ScrollHandle::new(),
             active_result: 0,
+            reveal_active: std::cell::Cell::new(false),
             panel: None,
             more_open: false,
             scope_page: None,
@@ -442,6 +461,7 @@ impl GlobalSearch {
         self.suggestions_open = false;
         self.suggestion_index = 0;
         self.active_result = 0;
+        self.reveal_active.set(false);
         self.scroll.set_offset(Default::default());
         self.load(false, true, cx);
         self.load_suggestions(cx);
@@ -960,7 +980,7 @@ impl GlobalSearch {
                     (*index + 1).min(length.saturating_sub(1))
                 };
                 if !self.suggestions_open && length > 0 {
-                    self.scroll.scroll_to_item(*index);
+                    self.reveal_active.set(true);
                 }
             }
             _ => return,
@@ -1145,13 +1165,18 @@ impl Render for GlobalSearch {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(quick, |panel| {
                 panel
-                    .w(px(704.).min((viewport.width - px(if tight { 16. } else { 40. })).max(px(0.))))
+                    .w(px(704.)
+                        .min((viewport.width - px(if tight { 16. } else { 40. })).max(px(0.))))
                     .h(if tight {
                         (viewport.height - px(52.) - self.top_inset - self.bottom_inset).max(px(0.))
                     } else {
                         px(650.).min((viewport.height - px(100.)).max(px(320.)))
                     })
-                    .mt(px(if tight { 44. } else { (f32::from(viewport.height) * 0.165).clamp(44., 150.) }))
+                    .mt(px(if tight {
+                        44.
+                    } else {
+                        (f32::from(viewport.height) * 0.165).clamp(44., 150.)
+                    }))
                     .rounded(px(if tight { 12. } else { 16. }))
                     .shadow_lg()
             })
@@ -1174,7 +1199,7 @@ impl Render for GlobalSearch {
             .children((!quick && self.date_active()).then(|| self.date_range(cx)))
             .children((!quick && self.searching()).then(|| self.category_filters(cx)))
             .children((quick || self.searching()).then(|| self.filter_bar(cx)))
-            .child(self.search_content(viewport.width, cx))
+            .child(self.search_content(viewport.width, window, cx))
             .children(quick.then(|| self.quick_footer(tight, cx)))
             .child(
                 div().absolute().right_2().top_2().child(
@@ -1287,7 +1312,8 @@ impl GlobalSearch {
         let quick = self.quick();
         let completion = if quick {
             self.suggestions.first().and_then(|suggestion| {
-                let Some(("", _, suffix)) = results::match_query(suggestion, &self.criteria.query) else {
+                let Some(("", _, suffix)) = results::match_query(suggestion, &self.criteria.query)
+                else {
                     return None;
                 };
                 (!suffix.is_empty()).then_some(suffix)
@@ -1554,10 +1580,18 @@ impl GlobalSearch {
             )
     }
 
-    fn search_content(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
+    fn search_content(
+        &self,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let rows = self.results();
         let searching = self.searching();
         let quick = self.quick();
+        // The virtualized result list is the only scroll owner while rows are
+        // shown. Its statics and the Load more footer stay outside that scroll.
+        let list_owns_scroll = !quick && !rows.is_empty();
         let load = self.search_request.is_some();
         div()
             .id("global-search-content")
@@ -1571,8 +1605,11 @@ impl GlobalSearch {
                     .border_color(cx.theme().border)
                     .px_4()
             })
-            .when(!quick, |content| {
+            .when(!quick && !list_owns_scroll, |content| {
                 content.track_scroll(&self.scroll).overflow_y_scroll()
+            })
+            .when(list_owns_scroll, |content| {
+                content.flex().flex_col().min_h_0()
             })
             .children(self.action_error.as_ref().map(|message| {
                 div()
@@ -1595,9 +1632,10 @@ impl GlobalSearch {
                 div()
                     .pt_3()
                     .pb_4()
-                    .when(quick, |content| {
-                        content.flex().flex_col().flex_1().min_h_0().px_2()
+                    .when(quick || list_owns_scroll, |content| {
+                        content.flex().flex_col().flex_1().min_h_0()
                     })
+                    .when(quick, |content| content.px_2())
                     .children((!searching).then(|| {
                         div()
                             .mb_2()
@@ -1676,7 +1714,9 @@ impl GlobalSearch {
                                 ))
                         }),
                     )
-                    .children((!rows.is_empty()).then(|| self.render_results(&rows, cx)))
+                    .children(
+                        (!rows.is_empty()).then(|| self.render_results(&rows, width, window, cx)),
+                    )
                     .children(self.page.as_ref().filter(|page| page.has_more).map(|_| {
                         Button::new("load-global-search-more")
                             .ghost()
@@ -1722,7 +1762,14 @@ impl GlobalSearch {
         } else {
             270.
         };
-        let related = block(if narrow { column } else if medium { 170. } else { 180. })
+        let related =
+            block(if narrow {
+                column
+            } else if medium {
+                170.
+            } else {
+                180.
+            })
             .child(title("Related to me", IconName::User, cx.theme().warning))
             .child(div().flex().flex_wrap().children(RELATIONS.map(
                 |(relation, label, symbol)| {
@@ -1735,9 +1782,15 @@ impl GlobalSearch {
                         })
                         .justify_start()
                         .text_color(cx.theme().muted_foreground)
-                        .child(div().w_full().flex().items_center().gap_2()
-                            .child(Icon::new(symbol).with_size(px(18.)))
-                            .child(label))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(Icon::new(symbol).with_size(px(18.)))
+                                .child(label),
+                        )
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.relation(relation, window, cx)
                         }))
@@ -1834,9 +1887,15 @@ impl GlobalSearch {
                         .ghost()
                         .w_full()
                         .justify_start()
-                        .child(div().w_full().flex().items_center().gap_2()
-                            .child(Icon::new(IconName::Search).with_size(px(16.)))
-                            .child(div().truncate().child(recent.query.clone())))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(Icon::new(IconName::Search).with_size(px(16.)))
+                                .child(div().truncate().child(recent.query.clone())),
+                        )
                         .on_click(cx.listener(
                             move |view, _, window, cx| view.history(query.clone(), window, cx),
                         ))

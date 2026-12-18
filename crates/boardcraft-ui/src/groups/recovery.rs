@@ -1,12 +1,14 @@
 //! Shared archive and trash dialog for the selected board.
 use super::*;
 use boardcraft_mobile_edit_client::{
-    ArchivedItem, ColumnKind, ColumnState, RecoveryRequest, SetColumnState,
+    ArchivedGroup, ArchivedItem, ColumnKind, ColumnState, RecoveryColumn, RecoveryRequest,
+    SetColumnState,
 };
 use gpui_kit::{
+    AnyElement, FontWeight, ListSizingBehavior, Pixels, Size, Window,
     base::StyledExt as _,
-    component::{Selectable, scroll::ScrollableElement},
-    rems,
+    component::{Selectable, VirtualListScrollHandle, scroll::Scrollbar, v_virtual_list},
+    px, rems, size,
 };
 
 const TITLE: &str = "Archived & deleted content";
@@ -40,6 +42,7 @@ pub(super) struct RecoveryDialog {
     restoring: Option<Restore>,
     debounce: Option<Task<()>>,
     request: Option<Task<()>>,
+    scroll: VirtualListScrollHandle,
     _search: Subscription,
 }
 
@@ -138,6 +141,7 @@ impl RecoveryDialog {
             restoring: None,
             debounce: None,
             request: None,
+            scroll: VirtualListScrollHandle::new(),
             _search: search_events,
         }
     }
@@ -380,210 +384,171 @@ fn recovery_row(
         .child(action.flex_shrink_0())
 }
 
-impl Render for RecoveryDialog {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.restoring.is_some();
-        let blocked = self.loading || self.read_error.is_some() || busy;
-        let deleted = self.query.trash;
-        let inset = if self.touch {
-            self.owner.upgrade().map(|table| table.read(cx).safe_bottom).unwrap_or_default()
-        } else {
-            gpui_kit::px(0.)
-        };
-        let mut content = div().id("recovery-content").test_support().min_h_0()
-            .max_h((w.viewport_size().height - w.rem_size() * 9. - inset).max(gpui_kit::px(0.)))
-            .overflow_y_scrollbar().flex().flex_col().gap_3().text_sm()
-            .child("Restored groups include their retained items. Restored columns include their retained values. Review affected automations before enabling them again.");
+#[derive(Clone, Copy)]
+enum RecoveryRow {
+    Intro,
+    EmptyGroups,
+    Group(usize),
+    Column(usize),
+    MoreGroups,
+    Heading,
+    TargetNotice,
+    Filters,
+    Error,
+    Reload,
+    Loading,
+    Count,
+    Item(usize),
+    EmptyItems,
+    Pager,
+}
 
-        if let Some(page) = &self.page {
-            let manageable = page.is_manageable();
-            let groups = std::iter::once(page)
-                .chain(&self.group_pages)
-                .flat_map(ArchiveRead::groups);
-            content = content.when(
-                groups.clone().next().is_none() && page.columns().is_empty(),
-                |content| {
-                    content.child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("No archived or deleted groups or columns."),
-                    )
-                },
-            );
-            for group in groups {
-                let action = Restore::Group(group.id().to_owned());
-                let button = Button::new(key(format!("restore-group-{}", group.id())))
-                    .label(if self.restoring.as_ref() == Some(&action) {
-                        "Restoring…"
-                    } else {
-                        "Restore"
-                    })
-                    .disabled(!manageable || blocked)
-                    .on_click(
-                        cx.listener(move |dialog, _, w, cx| dialog.restore(action.clone(), w, cx)),
-                    );
-                let state = if group.is_deleted() {
-                    "deleted"
-                } else {
-                    "archived"
-                };
-                content = content.child(recovery_row(
-                    group.name(),
-                    format!("Group · {state}"),
-                    None,
-                    button,
-                    cx,
-                ));
-            }
-            for column in page.columns() {
-                let action = Restore::Column(column.id);
-                let button = Button::new(key(format!("restore-column-{}", column.id)))
-                    .label(if self.restoring.as_ref() == Some(&action) {
-                        "Restoring…"
-                    } else {
-                        "Restore"
-                    })
-                    .disabled(!manageable || blocked)
-                    .on_click(
-                        cx.listener(move |dialog, _, w, cx| dialog.restore(action.clone(), w, cx)),
-                    );
-                let kind = serde_json::from_value::<ColumnKind>(serde_json::Value::String(
-                    column.kind.clone(),
-                ))
-                .map_or_else(
-                    |_| column.kind.clone(),
-                    |kind| super::columns::kind_name(kind).to_owned(),
-                );
-                content = content.child(recovery_row(
-                    &column.title,
-                    format!("{kind} column · {}", column_state_label(column.state)),
-                    None,
-                    button,
-                    cx,
-                ));
-            }
-            let last_groups = self.group_pages.last().unwrap_or(page);
-            if let Some(offset) = last_groups.next_group_offset() {
-                let cursor = (last_groups.revision(), offset);
-                content = content.child(
-                    Button::new("more-groups")
-                        .label("More archived or deleted groups")
-                        .self_start()
-                        .disabled(blocked)
-                        .on_click(
-                            cx.listener(move |dialog, _, w, cx| dialog.load(Some(cursor), w, cx)),
-                        ),
-                );
-            }
-        }
+const RECOVERY_GAP: f32 = 12.;
 
-        content = content
-            .child(
-                div()
-                    .id("recovery-items-heading")
-                    .role(Role::Heading)
-                    .font_semibold()
-                    .text_base()
-                    .child("Items"),
+fn recovery_line_height(font_size: f32) -> f32 {
+    (font_size * std::f32::consts::GOLDEN_RATIO).round()
+}
+
+fn recovery_text_lines(
+    window: &Window,
+    text: &str,
+    font_size: f32,
+    weight: FontWeight,
+    width: f32,
+    clamp: Option<usize>,
+) -> usize {
+    if text.is_empty() {
+        return 1;
+    }
+    let mut style = window.text_style().clone();
+    style.font_size = px(font_size).into();
+    style.font_weight = weight;
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_owned()),
+            px(font_size),
+            &[run],
+            Some(px(width.max(1.))),
+            clamp,
+        )
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries.len() + 1)
+                .sum::<usize>()
+                .max(1)
+        })
+        .unwrap_or(1)
+}
+
+fn recovery_text_width(window: &Window, text: &str, font_size: f32, weight: FontWeight) -> f32 {
+    if text.is_empty() {
+        return 0.;
+    }
+    let mut style = window.text_style().clone();
+    style.font_size = px(font_size).into();
+    style.font_weight = weight;
+    let run = style.to_run(text.len());
+    f32::from(
+        window
+            .text_system()
+            .shape_line(
+                SharedString::from(text.to_owned()),
+                px(font_size),
+                &[run],
+                None,
             )
-            .when(self.target.is_some(), |content| {
-                content.child(
-                    div().flex().flex_wrap().items_center().gap_2()
-                        .child("Showing the item selected from search.")
-                        .child(Button::new("recovery-show-all-items")
-                            .label("Show all items")
-                            .disabled(busy)
-                            .on_click(cx.listener(|dialog, _, w, cx| {
-                                dialog.target = None;
-                                dialog.query.item_offset = 0;
-                                dialog.load(None, w, cx);
-                            })))
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .children(
-                        [(false, "archive", "Archive"), (true, "trash", "Trash")].map(
-                            |(trash, id, label)| {
-                                Button::new(id)
-                                    .label(label)
-                                    .selected(deleted == trash)
-                                    .toggled(deleted == trash)
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |dialog, _, w, cx| {
-                                        if dialog.query.trash != trash && dialog.restoring.is_none()
-                                        {
-                                            dialog.query.trash = trash;
-                                            dialog.target = None;
-                                            dialog.query.item_offset = 0;
-                                            dialog.load(None, w, cx);
-                                        }
-                                    }))
-                            },
-                        ),
-                    )
-                    .child(
-                        Input::new(&self.search)
-                            .id("recovery-search")
-                            .aria_label("Search archived or deleted items")
-                            .min_w(rems(10.))
-                            .flex_1()
-                            .when(self.touch, |input| input.large()),
-                    ),
-            );
+            .width,
+    )
+}
 
-        if let Some(error) = self.read_error.as_ref().or(self.restore_error.as_ref()) {
-            let message = match (self.read_error.is_some(), error) {
-                (_, EditError::Conflict) => {
-                    "The board changed. Reload the recovery list and try again.".into()
-                }
-                (true, error) => format!(
-                    "Could not load the recovery list. {}",
-                    crate::home::reason(error)
-                ),
-                (false, error) => format!(
-                    "Could not restore this entry. {}",
-                    crate::home::reason(error)
-                ),
-            };
-            content = content
-                .child(
-                    div()
-                        .id("recovery-error")
-                        .role(Role::Alert)
-                        .aria_label(message.clone())
-                        .test_support()
-                        .text_color(cx.theme().danger)
-                        .child(message),
-                )
-                .child(
-                    Button::new("reload-inventory")
-                        .label("Reload recovery list")
-                        .self_start()
-                        .disabled(self.loading || busy)
-                        .on_click(cx.listener(|dialog, _, w, cx| dialog.load(None, w, cx))),
-                );
+fn recovery_flow_height(items: &[(f32, f32)], width: f32, gap: f32) -> f32 {
+    let mut lines: Vec<f32> = Vec::new();
+    let mut current_width = 0f32;
+    let mut current_height = 0f32;
+    let mut has_item = false;
+    for (item_width, item_height) in items {
+        if has_item && current_width + gap + item_width > width {
+            lines.push(current_height);
+            current_width = *item_width;
+            current_height = *item_height;
+        } else {
+            if has_item {
+                current_width += gap;
+            }
+            current_width += item_width;
+            current_height = current_height.max(*item_height);
         }
-        if self.loading {
-            let loading = if deleted {
-                "Loading trash…"
-            } else {
-                "Loading archive…"
-            };
-            return content.child(
-                div()
-                    .id("recovery-loading")
-                    .role(Role::Status)
-                    .child(loading),
-            );
-        }
-        let Some(page) = self.page.as_ref().filter(|_| self.read_error.is_none()) else {
-            return content;
-        };
+        has_item = true;
+    }
+    if has_item {
+        lines.push(current_height);
+    }
+    lines.iter().sum::<f32>() + gap * lines.len().saturating_sub(1) as f32
+}
+
+fn recovery_row_height(
+    window: &Window,
+    inner_width: f32,
+    title: &str,
+    metadata: &str,
+    reason: Option<&str>,
+    action_label: &str,
+) -> f32 {
+    let gap = 12.;
+    let button_width = 20. + recovery_text_width(window, action_label, 14., FontWeight::NORMAL);
+    let column_width = (inner_width - button_width - gap).max(20.);
+    let mut left = recovery_text_lines(window, title, 14., FontWeight::SEMIBOLD, column_width, None)
+        as f32
+        * recovery_line_height(14.);
+    left += 4.
+        + recovery_text_lines(
+            window,
+            metadata,
+            12.,
+            FontWeight::NORMAL,
+            column_width,
+            None,
+        ) as f32
+            * recovery_line_height(12.);
+    if let Some(reason) = reason {
+        left += 4.
+            + recovery_text_lines(window, reason, 12., FontWeight::NORMAL, column_width, None)
+                as f32
+                * recovery_line_height(12.);
+    }
+    left.max(32.) + 16. + 1.
+}
+
+fn recovery_column_kind(column: &RecoveryColumn) -> String {
+    serde_json::from_value::<ColumnKind>(serde_json::Value::String(column.kind.clone()))
+        .map_or_else(
+            |_| column.kind.clone(),
+            |kind| super::columns::kind_name(kind).to_owned(),
+        )
+}
+
+impl RecoveryDialog {
+    fn recovery_error_message(&self) -> Option<String> {
+        let error = self.read_error.as_ref().or(self.restore_error.as_ref())?;
+        Some(match (self.read_error.is_some(), error) {
+            (_, EditError::Conflict) => {
+                "The board changed. Reload the recovery list and try again.".into()
+            }
+            (true, error) => format!(
+                "Could not load the recovery list. {}",
+                crate::home::reason(error)
+            ),
+            (false, error) => format!(
+                "Could not restore this entry. {}",
+                crate::home::reason(error)
+            ),
+        })
+    }
+
+    fn recovery_caption(&self, page: &ArchiveRead, deleted: bool) -> String {
         let state = if deleted { "deleted" } else { "archived" };
         let count = page.total();
         let noun = if count == 1 { "item" } else { "items" };
@@ -596,66 +561,271 @@ impl Render for RecoveryDialog {
                 offset + page.items().len() as i32
             ));
         }
-        content = content.child(
-            div()
-                .id("recovery-count")
-                .role(Role::Status)
-                .aria_label(caption.clone())
-                .test_support()
-                .text_color(cx.theme().muted_foreground)
-                .child(caption),
-        );
-        for item in page.items() {
-            let id = item.id();
-            if self.target.is_some_and(|target| target != id) {
-                continue;
-            }
-            let target = Restore::Item {
-                id,
-                revision: item.revision(),
-                deleted,
-            };
-            let is_subitem = item.parent_name().is_some();
-            let label = if self.restoring.as_ref() == Some(&target) {
-                "Restoring…"
-            } else if is_subitem {
-                "Restore subitem"
-            } else {
-                "Restore item"
-            };
-            let metadata = item_metadata(item);
-            let button = Button::new(key(format!("restore-{id}")))
-                .label(label)
-                .accessibility_id(id.to_string())
-                .disabled(!item.is_restorable() || busy)
-                .on_click(
-                    cx.listener(move |dialog, _, w, cx| dialog.restore(target.clone(), w, cx)),
-                );
-            content = content.child(recovery_row(
-                item.title(),
-                metadata,
-                item.restore_block_reason(),
-                button,
-                cx,
-            ));
+        caption
+    }
+
+    fn recovery_action_label(&self, restoring: Restore) -> &'static str {
+        if self.restoring.as_ref() == Some(&restoring) {
+            "Restoring…"
+        } else {
+            "Restore"
         }
-        content
-            .when(page.items().is_empty(), |content| {
+    }
+
+    fn recovery_item_label(&self, item: &ArchivedItem, deleted: bool) -> &'static str {
+        let target = Restore::Item {
+            id: item.id(),
+            revision: item.revision(),
+            deleted,
+        };
+        if self.restoring.as_ref() == Some(&target) {
+            "Restoring…"
+        } else if item.parent_name().is_some() {
+            "Restore subitem"
+        } else {
+            "Restore item"
+        }
+    }
+
+    fn render_recovery_row(&self, row: RecoveryRow, cx: &Context<Self>) -> AnyElement {
+        let busy = self.restoring.is_some();
+        let blocked = self.loading || self.read_error.is_some() || busy;
+        let deleted = self.query.trash;
+        match row {
+            RecoveryRow::Intro => div()
+                .child("Restored groups include their retained items. Restored columns include their retained values. Review affected automations before enabling them again.")
+                .into_any_element(),
+            RecoveryRow::EmptyGroups => div()
+                .text_color(cx.theme().muted_foreground)
+                .child("No archived or deleted groups or columns.")
+                .into_any_element(),
+            RecoveryRow::Group(ordinal) => {
+                let Some(page) = &self.page else {
+                    return div().into_any_element();
+                };
+                let groups: Vec<&ArchivedGroup> = std::iter::once(page)
+                    .chain(&self.group_pages)
+                    .flat_map(ArchiveRead::groups)
+                    .collect();
+                let Some(group) = groups.get(ordinal) else {
+                    return div().into_any_element();
+                };
+                let manageable = page.is_manageable();
+                let action = Restore::Group(group.id().to_owned());
+                let label = self.recovery_action_label(action.clone());
+                let button = Button::new(key(format!("restore-group-{}", group.id())))
+                    .label(label)
+                    .disabled(!manageable || blocked)
+                    .on_click(
+                        cx.listener(move |dialog, _, w, cx| dialog.restore(action.clone(), w, cx)),
+                    );
+                let state = if group.is_deleted() {
+                    "deleted"
+                } else {
+                    "archived"
+                };
+                recovery_row(
+                    group.name(),
+                    format!("Group · {state}"),
+                    None,
+                    button,
+                    cx,
+                )
+                .into_any_element()
+            }
+            RecoveryRow::Column(index) => {
+                let Some(page) = &self.page else {
+                    return div().into_any_element();
+                };
+                let Some(column) = page.columns().get(index) else {
+                    return div().into_any_element();
+                };
+                let manageable = page.is_manageable();
+                let action = Restore::Column(column.id);
+                let label = self.recovery_action_label(action.clone());
+                let button = Button::new(key(format!("restore-column-{}", column.id)))
+                    .label(label)
+                    .disabled(!manageable || blocked)
+                    .on_click(
+                        cx.listener(move |dialog, _, w, cx| dialog.restore(action.clone(), w, cx)),
+                    );
+                let kind = recovery_column_kind(column);
+                recovery_row(
+                    &column.title,
+                    format!("{kind} column · {}", column_state_label(column.state)),
+                    None,
+                    button,
+                    cx,
+                )
+                .into_any_element()
+            }
+            RecoveryRow::MoreGroups => {
+                let Some(page) = &self.page else {
+                    return div().into_any_element();
+                };
+                let last_groups = self.group_pages.last().unwrap_or(page);
+                let Some(offset) = last_groups.next_group_offset() else {
+                    return div().into_any_element();
+                };
+                let cursor = (last_groups.revision(), offset);
+                Button::new("more-groups")
+                    .label("More archived or deleted groups")
+                    .self_start()
+                    .disabled(blocked)
+                    .on_click(
+                        cx.listener(move |dialog, _, w, cx| dialog.load(Some(cursor), w, cx)),
+                    )
+                    .into_any_element()
+            }
+            RecoveryRow::Heading => div()
+                .id("recovery-items-heading")
+                .role(Role::Heading)
+                .font_semibold()
+                .text_base()
+                .child("Items")
+                .into_any_element(),
+            RecoveryRow::TargetNotice => div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child("Showing the item selected from search.")
+                .child(
+                    Button::new("recovery-show-all-items")
+                        .label("Show all items")
+                        .disabled(busy)
+                        .on_click(cx.listener(|dialog, _, w, cx| {
+                            dialog.target = None;
+                            dialog.query.item_offset = 0;
+                            dialog.load(None, w, cx);
+                        })),
+                )
+                .into_any_element(),
+            RecoveryRow::Filters => div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .children(
+                    [(false, "archive", "Archive"), (true, "trash", "Trash")].map(
+                        |(trash, id, label)| {
+                            Button::new(id)
+                                .label(label)
+                                .selected(deleted == trash)
+                                .toggled(deleted == trash)
+                                .disabled(busy)
+                                .on_click(cx.listener(move |dialog, _, w, cx| {
+                                    if dialog.query.trash != trash && dialog.restoring.is_none() {
+                                        dialog.query.trash = trash;
+                                        dialog.target = None;
+                                        dialog.query.item_offset = 0;
+                                        dialog.load(None, w, cx);
+                                    }
+                                }))
+                        },
+                    ),
+                )
+                .child(
+                    Input::new(&self.search)
+                        .id("recovery-search")
+                        .aria_label("Search archived or deleted items")
+                        .min_w(rems(10.))
+                        .flex_1()
+                        .when(self.touch, |input| input.large()),
+                )
+                .into_any_element(),
+            RecoveryRow::Error => {
+                let Some(message) = self.recovery_error_message() else {
+                    return div().into_any_element();
+                };
+                div()
+                    .id("recovery-error")
+                    .role(Role::Alert)
+                    .aria_label(message.clone())
+                    .test_support()
+                    .text_color(cx.theme().danger)
+                    .child(message)
+                    .into_any_element()
+            }
+            RecoveryRow::Reload => Button::new("reload-inventory")
+                .label("Reload recovery list")
+                .self_start()
+                .disabled(self.loading || busy)
+                .on_click(cx.listener(|dialog, _, w, cx| dialog.load(None, w, cx)))
+                .into_any_element(),
+            RecoveryRow::Loading => div()
+                .id("recovery-loading")
+                .role(Role::Status)
+                .child(if deleted {
+                    "Loading trash…"
+                } else {
+                    "Loading archive…"
+                })
+                .into_any_element(),
+            RecoveryRow::Count => {
+                let Some(page) = &self.page else {
+                    return div().into_any_element();
+                };
+                let caption = self.recovery_caption(page, deleted);
+                div()
+                    .id("recovery-count")
+                    .role(Role::Status)
+                    .aria_label(caption.clone())
+                    .test_support()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(caption)
+                    .into_any_element()
+            }
+            RecoveryRow::Item(index) => {
+                let Some(page) = &self.page else {
+                    return div().into_any_element();
+                };
+                let Some(item) = page.items().get(index) else {
+                    return div().into_any_element();
+                };
+                let id = item.id();
+                let target = Restore::Item {
+                    id,
+                    revision: item.revision(),
+                    deleted,
+                };
+                let label = self.recovery_item_label(item, deleted);
+                let metadata = item_metadata(item);
+                let button = Button::new(key(format!("restore-{id}")))
+                    .label(label)
+                    .accessibility_id(id.to_string())
+                    .disabled(!item.is_restorable() || busy)
+                    .on_click(
+                        cx.listener(move |dialog, _, w, cx| dialog.restore(target.clone(), w, cx)),
+                    );
+                recovery_row(
+                    item.title(),
+                    metadata,
+                    item.restore_block_reason(),
+                    button,
+                    cx,
+                )
+                .into_any_element()
+            }
+            RecoveryRow::EmptyItems => {
+                let state = if deleted { "deleted" } else { "archived" };
                 let reason = if self.query.search.is_empty() {
                     "on this board"
                 } else {
                     "match this search"
                 };
                 let caption = format!("No {state} items {reason}.");
-                content.child(
-                    div()
-                        .id("recovery-empty")
-                        .aria_label(caption.clone())
-                        .test_support()
-                        .child(caption),
-                )
-            })
-            .child(
+                div()
+                    .id("recovery-empty")
+                    .aria_label(caption.clone())
+                    .test_support()
+                    .child(caption)
+                    .into_any_element()
+            }
+            RecoveryRow::Pager => {
+                let Some(page) = &self.page else {
+                    return div().into_any_element();
+                };
                 div()
                     .flex()
                     .gap_2()
@@ -682,7 +852,221 @@ impl Render for RecoveryDialog {
                                     dialog.load(None, w, cx);
                                 })),
                         )
-                    }),
+                    })
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+impl Render for RecoveryDialog {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let deleted = self.query.trash;
+        let inset = if self.touch {
+            self.owner
+                .upgrade()
+                .map(|table| table.read(cx).safe_bottom)
+                .unwrap_or_default()
+        } else {
+            px(0.)
+        };
+        let max_height = (w.viewport_size().height - w.rem_size() * 9. - inset).max(px(0.));
+        let margin = cx.theme().spacing_tokens().lg;
+        let dialog_width =
+            (w.rem_size() * 35.).min((w.viewport_size().width - margin * 2.).max(px(0.)));
+        let inner_width = (f32::from(dialog_width) - 34.).max(80.);
+        let mut built: Vec<(RecoveryRow, f32)> = Vec::new();
+        let line14 = recovery_line_height(14.);
+
+        let intro = "Restored groups include their retained items. Restored columns include their retained values. Review affected automations before enabling them again.";
+        built.push((
+            RecoveryRow::Intro,
+            recovery_text_lines(w, intro, 14., FontWeight::NORMAL, inner_width, None) as f32
+                * line14,
+        ));
+        if let Some(page) = &self.page {
+            let groups: Vec<&ArchivedGroup> = std::iter::once(page)
+                .chain(&self.group_pages)
+                .flat_map(ArchiveRead::groups)
+                .collect();
+            if groups.is_empty() && page.columns().is_empty() {
+                let text = "No archived or deleted groups or columns.";
+                built.push((
+                    RecoveryRow::EmptyGroups,
+                    recovery_text_lines(w, text, 14., FontWeight::NORMAL, inner_width, None) as f32
+                        * line14,
+                ));
+            }
+            for (ordinal, group) in groups.iter().enumerate() {
+                let state = if group.is_deleted() {
+                    "deleted"
+                } else {
+                    "archived"
+                };
+                let metadata = format!("Group · {state}");
+                let action = Restore::Group(group.id().to_owned());
+                let label = self.recovery_action_label(action);
+                built.push((
+                    RecoveryRow::Group(ordinal),
+                    recovery_row_height(w, inner_width, group.name(), &metadata, None, label),
+                ));
+            }
+            for (index, column) in page.columns().iter().enumerate() {
+                let action = Restore::Column(column.id);
+                let label = self.recovery_action_label(action);
+                let kind = recovery_column_kind(column);
+                let metadata = format!("{kind} column · {}", column_state_label(column.state));
+                built.push((
+                    RecoveryRow::Column(index),
+                    recovery_row_height(w, inner_width, &column.title, &metadata, None, label),
+                ));
+            }
+            let last_groups = self.group_pages.last().unwrap_or(page);
+            if last_groups.next_group_offset().is_some() {
+                built.push((RecoveryRow::MoreGroups, 32.));
+            }
+        }
+        built.push((RecoveryRow::Heading, 26.));
+        if self.target.is_some() {
+            let text = "Showing the item selected from search.";
+            let text_width = recovery_text_width(w, text, 14., FontWeight::NORMAL);
+            let button_width =
+                20. + recovery_text_width(w, "Show all items", 14., FontWeight::NORMAL);
+            let items = [(text_width, 23.), (button_width, 32.)];
+            built.push((
+                RecoveryRow::TargetNotice,
+                recovery_flow_height(&items, inner_width, 8.),
+            ));
+        }
+        {
+            let archive = 20. + recovery_text_width(w, "Archive", 14., FontWeight::NORMAL);
+            let trash = 20. + recovery_text_width(w, "Trash", 14., FontWeight::NORMAL);
+            let input_height = if self.touch { 44. } else { 32. };
+            let input_width = f32::from(w.rem_size()) * 10.;
+            let items = [(archive, 32.), (trash, 32.), (input_width, input_height)];
+            built.push((
+                RecoveryRow::Filters,
+                recovery_flow_height(&items, inner_width, 8.),
+            ));
+        }
+        if let Some(message) = self.recovery_error_message() {
+            built.push((
+                RecoveryRow::Error,
+                recovery_text_lines(w, &message, 14., FontWeight::NORMAL, inner_width, None) as f32
+                    * line14,
+            ));
+            built.push((RecoveryRow::Reload, 32.));
+        }
+        if self.loading {
+            built.push((RecoveryRow::Loading, line14));
+        } else if self.read_error.is_none()
+            && let Some(page) = &self.page
+        {
+            let caption = self.recovery_caption(page, deleted);
+            built.push((
+                RecoveryRow::Count,
+                recovery_text_lines(w, &caption, 14., FontWeight::NORMAL, inner_width, None) as f32
+                    * line14,
+            ));
+            for (index, item) in page.items().iter().enumerate() {
+                if self.target.is_some_and(|target| target != item.id()) {
+                    continue;
+                }
+                let metadata = item_metadata(item);
+                let label = self.recovery_item_label(item, deleted);
+                built.push((
+                    RecoveryRow::Item(index),
+                    recovery_row_height(
+                        w,
+                        inner_width,
+                        item.title(),
+                        &metadata,
+                        item.restore_block_reason(),
+                        label,
+                    ),
+                ));
+            }
+            if page.items().is_empty() {
+                let state = if deleted { "deleted" } else { "archived" };
+                let reason = if self.query.search.is_empty() {
+                    "on this board"
+                } else {
+                    "match this search"
+                };
+                let caption = format!("No {state} items {reason}.");
+                built.push((
+                    RecoveryRow::EmptyItems,
+                    recovery_text_lines(w, &caption, 14., FontWeight::NORMAL, inner_width, None)
+                        as f32
+                        * line14,
+                ));
+            }
+            let pager = self.query.item_offset > 0 || page.has_more();
+            built.push((RecoveryRow::Pager, if pager { 32. } else { 0. }));
+        }
+        let row_count = built.len();
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            built
+                .iter()
+                .enumerate()
+                .map(|(index, (_, height))| {
+                    let gap = if index + 1 < row_count {
+                        RECOVERY_GAP
+                    } else {
+                        0.
+                    };
+                    size(px(0.), px(height + gap))
+                })
+                .collect(),
+        );
+        let total: Pixels = sizes.iter().map(|size| size.height).sum();
+        let list_height = total.min(max_height);
+        let kinds: Rc<Vec<RecoveryRow>> = Rc::new(built.iter().map(|(row, _)| *row).collect());
+        let row_sizes = sizes.clone();
+        let list = v_virtual_list(
+            cx.entity(),
+            "recovery-list",
+            sizes,
+            move |dialog, visible, _window, cx| {
+                visible
+                    .filter_map(|index| {
+                        let row = *kinds.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        let gap = if index + 1 < row_count {
+                            RECOVERY_GAP
+                        } else {
+                            0.
+                        };
+                        Some(
+                            div()
+                                .w_full()
+                                .h(height)
+                                .pb(px(gap))
+                                .child(dialog.render_recovery_row(row, cx))
+                                .into_any_element(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .w_full()
+        .h(list_height);
+        div()
+            .id("recovery-content")
+            .test_support()
+            .relative()
+            .min_h_0()
+            .max_h(max_height)
+            .text_sm()
+            .child(list)
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(&self.scroll)
+                        .id("recovery-scrollbar")
+                        .viewport_from_layout(),
+                ),
             )
     }
 }

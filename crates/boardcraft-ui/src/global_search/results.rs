@@ -3,8 +3,15 @@ use super::*;
 use boardcraft_mobile_edit_client::{
     BoardColumn, CellValue, ColumnKind, SearchBoardTable, TypedCell,
 };
-use gpui_kit::{Hsla, Image, ImageFormat, ObjectFit, StyledImage, img};
-use std::collections::HashMap;
+use gpui_kit::{
+    Hsla, Image, ImageFormat, ListSizingBehavior, ObjectFit, Pixels, ScrollStrategy, Size,
+    StyledImage,
+    component::{VirtualListScrollHandle, v_virtual_list},
+    img, px, size,
+};
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 pub(super) enum FilePreview {
@@ -19,46 +26,367 @@ impl GlobalSearch {
     pub(super) fn render_results(
         &self,
         rows: &[&GlobalSearchResult],
-        cx: &Context<Self>,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !self.quick()
+        let quick = self.quick();
+        let tight = self.touch || width <= px(760.);
+        let list_width = if quick {
+            let panel = px(704.).min((width - px(if tight { 16. } else { 40. })).max(px(0.)));
+            (panel - px(50.)).max(px(160.))
+        } else {
+            (width - px(if tight { 50. } else { 114. })).max(px(160.))
+        };
+        if !quick
             && self.criteria.types == [SearchResultKind::Item]
             && let Some(page) = &self.page
             && !page.board_tables.is_empty()
         {
             return self
-                .cross_boards(rows, &page.board_tables, cx)
+                .cross_boards(rows, &page.board_tables, list_width, window, cx)
                 .into_any_element();
         }
-        let files = !self.quick()
+        let files = !quick
             && rows
                 .iter()
                 .all(|result| result.kind == SearchResultKind::File);
+        let mut items: Vec<ResultRow> = Vec::new();
+        let mut sizes: Vec<Size<Pixels>> = Vec::new();
+        if files {
+            let available = f32::from(list_width);
+            let card_width = 265f32.min(available).max(1.);
+            let per_line = (((available + 12.) / (card_width + 12.)).floor() as usize).max(1);
+            let mut start = 0usize;
+            while start < rows.len() {
+                let end = (start + per_line).min(rows.len());
+                let max_height = (start..end)
+                    .map(|index| {
+                        f32::from(self.result_card_height(rows[index], list_width, window))
+                    })
+                    .fold(0f32, f32::max);
+                let gap_after = if end < rows.len() { 12. } else { 0. };
+                let height = max_height + 8. + gap_after;
+                items.push(ResultRow::FileLine {
+                    start,
+                    end,
+                    max_height,
+                    height,
+                    gap_after,
+                });
+                sizes.push(size(px(0.), px(height)));
+                start = end;
+            }
+        } else {
+            for (index, result) in rows.iter().enumerate() {
+                let gap = if index + 1 == rows.len() { 0. } else { 4. };
+                let card = !quick
+                    && matches!(
+                        result.kind,
+                        SearchResultKind::Update
+                            | SearchResultKind::File
+                            | SearchResultKind::Person
+                    );
+                let height = if card {
+                    f32::from(self.result_card_height(result, list_width, window)) + 8. + gap
+                } else {
+                    f32::from(self.result_row_height(result, quick)) + gap
+                };
+                items.push(ResultRow::Result {
+                    index,
+                    height,
+                    gap,
+                    card,
+                });
+                sizes.push(size(px(0.), px(height)));
+            }
+        }
+        let sizes = Rc::new(sizes);
+        let items = Rc::new(items);
+        let scroll = if quick {
+            self.quick_scroll.clone()
+        } else {
+            self.result_scroll.clone()
+        };
+        let active_row = items.iter().position(|item| match item {
+            ResultRow::Result { index, .. } => *index == self.active_result,
+            ResultRow::FileLine { start, end, .. } => (*start..*end).contains(&self.active_result),
+        });
+        if self.reveal_active.replace(false)
+            && let Some(active) = active_row
+        {
+            self.ensure_active_visible(&scroll, &sizes, active, window, cx);
+        }
+        let list_id = if quick {
+            "quick-search-results-list"
+        } else {
+            "global-search-results-list"
+        };
+        let list = v_virtual_list(
+            cx.entity(),
+            list_id,
+            sizes,
+            move |this, visible, _window, cx| {
+                let rows = this.results();
+                visible
+                    .filter_map(|position| {
+                        let row = items.get(position)?;
+                        Some(match row {
+                            ResultRow::Result {
+                                index,
+                                height,
+                                gap,
+                                card,
+                            } => {
+                                let result = *rows.get(*index)?;
+                                let inner = if *card {
+                                    this.result_card(result, *index, cx).into_any_element()
+                                } else {
+                                    this.result_row(result, *index, cx).into_any_element()
+                                };
+                                div()
+                                    .w_full()
+                                    .h(px(*height))
+                                    .pb(px(*gap))
+                                    .child(inner)
+                                    .into_any_element()
+                            }
+                            ResultRow::FileLine {
+                                start,
+                                end,
+                                max_height,
+                                height,
+                                gap_after,
+                            } => {
+                                let cards = (*start..*end)
+                                    .filter_map(|index| {
+                                        let result = *rows.get(index)?;
+                                        Some(
+                                            div()
+                                                .child(this.result_card(result, index, cx))
+                                                .into_any_element(),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>();
+                                div()
+                                    .w_full()
+                                    .h(px(*height))
+                                    .pb(px(8. + *gap_after))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_stretch()
+                                            .gap_3()
+                                            .w_full()
+                                            .h(px(*max_height))
+                                            .children(cards),
+                                    )
+                                    .into_any_element()
+                            }
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .flex_1()
+        .min_h_0();
         div()
             .id("global-search-results")
             .role(Role::ListBox)
             .aria_label("Search results")
             .flex()
-            .when(self.quick(), |list| {
-                list.flex_1()
-                    .min_h_0()
-                    .track_scroll(&self.scroll)
-                    .overflow_y_scroll()
-            })
-            .when(files, |list| list.flex_wrap().gap_3())
-            .when(!files, |list| list.flex_col().gap_1())
-            .children(rows.iter().enumerate().map(|(index, result)| {
-                match (self.quick(), result.kind) {
-                    (
-                        false,
-                        SearchResultKind::Update
-                        | SearchResultKind::File
-                        | SearchResultKind::Person,
-                    ) => self.result_card(result, index, cx).into_any_element(),
-                    _ => self.result_row(result, index, cx).into_any_element(),
-                }
-            }))
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(list)
             .into_any_element()
+    }
+
+    fn ensure_active_visible(
+        &self,
+        scroll: &VirtualListScrollHandle,
+        sizes: &[Size<Pixels>],
+        item: usize,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) {
+        if window.focused(cx) != Some(self.query.read(cx).focus_handle(cx)) {
+            return;
+        }
+        let viewport = self.scroll.bounds();
+        if viewport.size.height <= px(0.) || item >= sizes.len() {
+            return;
+        }
+        let top: f32 = sizes[..item]
+            .iter()
+            .map(|size| f32::from(size.height))
+            .sum();
+        let bottom = top + f32::from(sizes[item].height);
+        let offset = f32::from(self.scroll.offset().y);
+        let view_top = -offset;
+        let view_bottom = view_top + f32::from(viewport.size.height);
+        if top < view_top - 0.5 || bottom > view_bottom + 0.5 {
+            scroll.scroll_to_item(item, ScrollStrategy::Nearest);
+        }
+    }
+
+    fn result_row_height(&self, result: &GlobalSearchResult, quick: bool) -> Pixels {
+        let mut details = 18f32;
+        let mut count = 1usize;
+        if !result_context(result).is_empty() {
+            details += 15.;
+            count += 1;
+        }
+        if !quick && !result.snippet.is_empty() {
+            details += 18.;
+            count += 1;
+        }
+        if !quick && result.created_at.is_some() {
+            details += 15.;
+            count += 1;
+        }
+        details += 4. * (count - 1) as f32;
+        px(16. + details.max(35.))
+    }
+
+    fn result_card_height(
+        &self,
+        result: &GlobalSearchResult,
+        available: Pixels,
+        window: &Window,
+    ) -> Pixels {
+        let person = result.kind == SearchResultKind::Person;
+        let file = result.kind == SearchResultKind::File;
+        let card_width = if file || person {
+            available.min(px(265.))
+        } else {
+            available
+        };
+        let inner = (card_width - px(26.)).max(px(40.));
+        let mut children: Vec<f32> = Vec::new();
+        if file {
+            children.push(120.);
+        }
+        let caption = if person {
+            [
+                result.person_role.as_deref(),
+                result.person_source.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+        } else if file {
+            file_details(result)
+        } else {
+            result
+                .created_at
+                .as_ref()
+                .map(|date| date_label(date, self.personal.date_format))
+                .unwrap_or_default()
+        };
+        let mut header = 23f32;
+        if !caption.is_empty() {
+            header += 19.;
+        }
+        if !file {
+            header = header.max(34.).max(24.);
+        }
+        if result.post_is_reply {
+            header = header.max(19.);
+        }
+        if result.archived {
+            header = header.max(19.);
+        }
+        children.push(header);
+        if !person && !file {
+            children.push(24.);
+        }
+        if !person {
+            children.push(19.);
+        }
+        if !person && !file {
+            let snippet = if result.snippet.is_empty() {
+                "Preview this update"
+            } else {
+                result.snippet.as_str()
+            };
+            let lines = measure_lines(window, snippet, 14., (inner - px(20.)).max(px(20.)), None);
+            children.push(16. + 18. * lines as f32);
+        }
+        if !result.attachments.is_empty() {
+            let mut flow: Vec<FlowItem> = Vec::new();
+            for file in &result.attachments {
+                let label = measure_width(window, &file.name, 14.);
+                flow.push(FlowItem {
+                    width: 16. + 14. + 4. + f32::from(label),
+                    height: 24.,
+                    flexible: false,
+                });
+            }
+            if result.has_more_attachments {
+                let label = format!("View all {} attachments", result.attachment_count);
+                let label = measure_width(window, &label, 14.);
+                flow.push(FlowItem {
+                    width: 16. + f32::from(label),
+                    height: 24.,
+                    flexible: false,
+                });
+            }
+            children.push(flow_height(&flow, f32::from(inner), 8.));
+        }
+        if !person {
+            let mut flow: Vec<FlowItem> = Vec::new();
+            if result.attachment_count > 0 {
+                flow.push(FlowItem {
+                    width: 0.,
+                    height: 19.,
+                    flexible: true,
+                });
+            }
+            if file && result.file_id.is_some() && !result.archived {
+                let label = measure_width(window, "Download", 14.);
+                flow.push(FlowItem {
+                    width: 16. + 14. + 4. + f32::from(label),
+                    height: 24.,
+                    flexible: false,
+                });
+            }
+            let labels: Vec<&str> = if result.archived {
+                vec!["Open archived item"]
+            } else {
+                let mut labels: Vec<&str> = Vec::new();
+                if result.post_id.is_some() {
+                    labels.push("Go to update");
+                }
+                if result.item_id.is_some() {
+                    labels.push("Go to item");
+                }
+                if result.board_id.is_some() {
+                    labels.push("Go to board");
+                }
+                labels
+            };
+            for label in &labels {
+                let width = measure_width(window, label, 14.);
+                flow.push(FlowItem {
+                    width: 16. + f32::from(width),
+                    height: 24.,
+                    flexible: false,
+                });
+            }
+            children.push(if flow.is_empty() {
+                0.
+            } else {
+                flow_height(&flow, f32::from(inner), 8.)
+            });
+        }
+        let count = children.len() as f32;
+        let sum: f32 = children.iter().sum();
+        px(24. + 2. + sum + 8. * (count - 1.).max(0.))
     }
 
     fn result_row(
@@ -79,6 +407,7 @@ impl GlobalSearch {
             .on_hover(cx.listener(move |view, hovered, _, cx| {
                 if *hovered && view.active_result != index {
                     view.active_result = index;
+                    view.reveal_active.set(false);
                     cx.notify();
                 }
             }))
@@ -191,112 +520,303 @@ impl GlobalSearch {
         &self,
         rows: &[&GlobalSearchResult],
         tables: &[SearchBoardTable],
-        cx: &Context<Self>,
+        list_width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let by_item: HashMap<_, _> = rows
+        let by_item: HashMap<Uuid, usize> = rows
             .iter()
             .enumerate()
-            .filter_map(|(index, result)| result.item_id.map(|item| (item, (index, *result))))
+            .filter_map(|(index, result)| result.item_id.map(|item| (item, index)))
             .collect();
+        let mut table_models: Vec<CrossTableModel> = Vec::with_capacity(tables.len());
+        let mut groups: Vec<CrossGroupModel> = Vec::new();
+        for (table_index, table) in tables.iter().enumerate() {
+            let first = table
+                .items
+                .iter()
+                .find_map(|item| by_item.get(&item.id).copied());
+            table_models.push(CrossTableModel {
+                first,
+                archived: first.is_some_and(|index| rows[index].archived),
+                workspace: first.and_then(|index| rows[index].workspace_name.clone()),
+            });
+            for (group_index, group) in table.groups.iter().enumerate() {
+                let items: Vec<usize> = table
+                    .items
+                    .iter()
+                    .filter_map(|item| {
+                        let index = *by_item.get(&item.id)?;
+                        (rows[index].group_id.as_deref() == Some(group.id.as_str()))
+                            .then_some(index)
+                    })
+                    .collect();
+                if items.is_empty() {
+                    continue;
+                }
+                groups.push(CrossGroupModel {
+                    table: table_index,
+                    group: group_index,
+                    items,
+                    visible: 0..0,
+                    heading_height: 0.,
+                });
+            }
+        }
+        let scrolls = window.use_keyed_state("search-cross-board-scrolls", cx, |_, _| {
+            HashMap::<(Uuid, String), ScrollHandle>::new()
+        });
+        let keys: Vec<(Uuid, String)> = groups
+            .iter()
+            .map(|group| {
+                let table = &tables[group.table];
+                (table.board_id, table.groups[group.group].id.clone())
+            })
+            .collect();
+        let key_set: HashSet<_> = keys.iter().cloned().collect();
+        scrolls.update(cx, |map, _| {
+            map.retain(|key, _| key_set.contains(key));
+            for key in &key_set {
+                map.entry(key.clone()).or_insert_with(ScrollHandle::new);
+            }
+        });
+        let handles: Vec<ScrollHandle> = {
+            let map = scrolls.read(cx);
+            keys.iter()
+                .map(|key| map.get(key).cloned().unwrap_or_default())
+                .collect()
+        };
+        let group_width = list_width - px(5.);
+        for (slot, model) in groups.iter_mut().enumerate() {
+            let table = &tables[model.table];
+            let widths: Vec<f32> = table
+                .columns
+                .iter()
+                .map(|column| column.width.clamp(100, 320) as f32)
+                .collect();
+            let viewport = f32::from(group_width).max(1.);
+            let start = (-f32::from(handles[slot].offset().x)).max(0.);
+            let end = start + viewport;
+            let mut x = 280f32;
+            let mut first = None;
+            let mut last = 0usize;
+            for (index, width) in widths.iter().enumerate() {
+                let right = x + width;
+                if right > start && x < end {
+                    if first.is_none() {
+                        first = Some(index);
+                    }
+                    last = index + 1;
+                }
+                x = right;
+            }
+            model.visible = match first {
+                Some(first) => first.saturating_sub(1)..(last + 1).min(widths.len()),
+                None => 0..0,
+            };
+            let group = &table.groups[model.group];
+            let count = format!("{} loaded items", model.items.len());
+            let count_width = f32::from(measure_width(window, &count, 12.));
+            let available = (f32::from(group_width) - 24. - 8. - count_width).max(20.);
+            let lines = measure_lines(window, &group.name, 14., px(available), None);
+            let content = (lines as f32 * 23.).max(19.);
+            model.heading_height = content + 8. + 4.;
+        }
+        let mut cross_rows: Vec<CrossRow> = Vec::new();
+        let mut sizes: Vec<Size<Pixels>> = Vec::new();
+        {
+            let mut push = |row: CrossRow, height: f32| {
+                cross_rows.push(row);
+                sizes.push(size(px(0.), px(height)));
+            };
+            let export_label = if self.exporting {
+                "Preparing Excel…"
+            } else {
+                "Export to Excel"
+            };
+            let mut intro = vec![FlowItem {
+                width: 0.,
+                height: 23.,
+                flexible: true,
+            }];
+            intro.push(FlowItem {
+                width: 16. + 14. + 4. + f32::from(measure_width(window, export_label, 14.)),
+                height: 24.,
+                flexible: false,
+            });
+            if self.exporting {
+                intro.push(FlowItem {
+                    width: 16. + f32::from(measure_width(window, "Cancel export", 14.)),
+                    height: 24.,
+                    flexible: false,
+                });
+            }
+            push(
+                CrossRow::Intro,
+                flow_height(&intro, f32::from(list_width), 8.) + 8.,
+            );
+            if let Some(status) = &self.export_status {
+                push(CrossRow::Gap, 16.);
+                let lines = measure_lines(window, status, 14., list_width, None);
+                push(CrossRow::Status, lines as f32 * 23.);
+            }
+            for table_index in 0..tables.len() {
+                push(CrossRow::Gap, 16.);
+                push(CrossRow::Board(table_index), 32.);
+                for slot in 0..groups.len() {
+                    if groups[slot].table != table_index {
+                        continue;
+                    }
+                    push(CrossRow::Gap, 8.);
+                    let heading_height = groups[slot].heading_height;
+                    push(CrossRow::Group(slot), heading_height);
+                    push(CrossRow::Columns(slot), 32.);
+                    let count = groups[slot].items.len();
+                    for item in 0..count {
+                        push(CrossRow::Item { group: slot, item }, 32.);
+                    }
+                }
+            }
+        }
+        let active_row = cross_rows.iter().position(|row| match row {
+            CrossRow::Item { group, item } => groups[*group].items[*item] == self.active_result,
+            _ => false,
+        });
+        let sizes = Rc::new(sizes);
+        let layout = Rc::new(CrossLayout {
+            rows: cross_rows,
+            groups,
+            tables: table_models,
+        });
+        let handles = Rc::new(handles);
+        let scroll = self.result_scroll.clone();
+        if self.reveal_active.replace(false)
+            && let Some(active) = active_row
+        {
+            self.ensure_active_visible(&scroll, &sizes, active, window, cx);
+        }
+        let entity = cx.entity();
+        let row_sizes = sizes.clone();
+        let list = v_virtual_list(
+            entity,
+            "cross-board-results-list",
+            sizes,
+            move |this, visible, _window, cx| {
+                let Some(page) = this.page.as_ref() else {
+                    return Vec::new();
+                };
+                let tables = &page.board_tables;
+                let rows = this.results();
+                let cells: Vec<HashMap<(Uuid, Uuid), &TypedCell>> = tables
+                    .iter()
+                    .map(|table| {
+                        table
+                            .cells
+                            .iter()
+                            .map(|cell| ((cell.item_id, cell.column_id.clone()), cell))
+                            .collect()
+                    })
+                    .collect();
+                visible
+                    .filter_map(|index| {
+                        let row = layout.rows.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        Some(this.cross_row(
+                            &layout, row, &rows, tables, &cells, &handles, list_width, height, cx,
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .flex_1()
+        .min_h_0();
         div()
             .id("cross-board-search-results")
             .role(Role::ListBox)
             .aria_label("Cross-board search results")
             .flex()
             .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .py_1()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(div().flex_1().child("Items grouped by board and group"))
-                    .child(
-                        Button::new("search-export")
-                            .small()
-                            .icon(IconName::Download)
-                            .label(if self.exporting {
-                                "Preparing Excel…"
-                            } else {
-                                "Export to Excel"
-                            })
-                            .disabled(self.exporting || rows.is_empty())
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.export_generation += 1;
-                                view.exporting = true;
-                                view.action_error = None;
-                                view.export_status = None;
-                                cx.emit(GlobalSearchEvent::Export(view.criteria.clone()));
-                                cx.notify();
-                            })),
-                    )
-                    .children(self.exporting.then(|| {
-                        Button::new("search-cancel-export")
-                            .small()
-                            .ghost()
-                            .label("Cancel export")
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.exporting = false;
-                                view.export_status = Some("Export cancelled.".into());
-                                cx.notify();
-                            }))
-                    })),
-            )
-            .children(self.export_status.clone())
-            .children(
-                tables
-                    .iter()
-                    .map(|table| self.board_table(table, &by_item, cx)),
-            )
+            .flex_1()
+            .min_h_0()
+            .child(list)
     }
 
-    fn board_table(
+    #[allow(clippy::too_many_arguments)]
+    fn cross_row(
         &self,
-        table: &SearchBoardTable,
-        by_item: &HashMap<Uuid, (usize, &GlobalSearchResult)>,
+        layout: &CrossLayout,
+        row: &CrossRow,
+        rows: &[&GlobalSearchResult],
+        tables: &[SearchBoardTable],
+        cells: &[HashMap<(Uuid, Uuid), &TypedCell>],
+        handles: &[ScrollHandle],
+        list_width: Pixels,
+        height: Pixels,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let first = table
-            .items
-            .iter()
-            .find_map(|item| by_item.get(&item.id).map(|(_, row)| *row));
-        let board = table.board_id;
-        let archived = first.is_some_and(|result| result.archived);
-        let workspace = first.and_then(|result| result.workspace_name.clone());
-        let cells: HashMap<_, _> = table
-            .cells
-            .iter()
-            .map(|cell| ((cell.item_id, cell.column_id), cell))
-            .collect();
-        let groups = table.groups.iter().filter_map(|group| {
-            let items = table
-                .items
-                .iter()
-                .filter_map(|item| by_item.get(&item.id))
-                .filter(|(_, result)| result.group_id.as_deref() == Some(group.id.as_str()))
-                .copied()
-                .collect::<Vec<_>>();
-            if items.is_empty() {
-                return None;
-            }
-            let color = Hsla::parse_hex(&group.color).unwrap_or(cx.theme().primary);
-            let column_width = |column: &BoardColumn| px(column.width.clamp(100, 320) as f32);
-            let table_width = table
-                .columns
-                .iter()
-                .fold(px(280.), |width, column| width + column_width(column));
-            Some(
+    ) -> AnyElement {
+        let _ = list_width;
+        match row {
+            CrossRow::Intro => self.cross_intro(rows.len(), cx),
+            CrossRow::Status => div()
+                .w_full()
+                .h(height)
+                .child(self.export_status.clone().unwrap_or_default())
+                .into_any_element(),
+            CrossRow::Gap => div().w_full().h(height).into_any_element(),
+            CrossRow::Board(index) => {
+                let table = &tables[*index];
+                let model = &layout.tables[*index];
+                let board = table.board_id;
+                let destination = model
+                    .first
+                    .and_then(|index| rows.get(index).copied())
+                    .map(to_board)
+                    .unwrap_or_else(|| GlobalSearchResult {
+                        board_id: Some(board),
+                        kind: SearchResultKind::Board,
+                        title: table.board_name.clone(),
+                        ..Default::default()
+                    });
                 div()
-                    .id(SharedString::from(format!(
-                        "search-group-{board}-{}",
-                        group.id
-                    )))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
+                    .w_full()
+                    .h(height)
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "open-search-board-{board}"
+                                )))
+                                .ghost()
+                                .label(table.board_name.clone())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .on_click(cx.listener(
+                                    move |view, _, window, cx| {
+                                        view.activate(destination.clone(), window, cx)
+                                    },
+                                )),
+                            )
+                            .children(model.archived.then(|| archived_badge(cx)))
+                            .children(model.workspace.clone().map(|name| {
+                                div().text_color(cx.theme().muted_foreground).child(name)
+                            })),
+                    )
+                    .into_any_element()
+            }
+            CrossRow::Group(slot) => {
+                let model = &layout.groups[*slot];
+                let table = &tables[model.table];
+                let group = &table.groups[model.group];
+                let color = Hsla::parse_hex(&group.color).unwrap_or(cx.theme().primary);
+                div()
+                    .w_full()
+                    .h(height)
+                    .pb_1()
                     .border_l(px(5.))
                     .border_color(color)
                     .child(
@@ -316,136 +836,201 @@ impl GlobalSearch {
                                 div()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(format!("{} loaded items", items.len())),
+                                    .child(format!("{} loaded items", model.items.len())),
                             ),
                     )
+                    .into_any_element()
+            }
+            CrossRow::Columns(slot) => {
+                let model = &layout.groups[*slot];
+                let table = &tables[model.table];
+                let group = &table.groups[model.group];
+                let color = Hsla::parse_hex(&group.color).unwrap_or(cx.theme().primary);
+                let widths: Vec<Pixels> = table
+                    .columns
+                    .iter()
+                    .map(|column| px(column.width.clamp(100, 320) as f32))
+                    .collect();
+                let table_width = widths
+                    .iter()
+                    .fold(px(280.), |width, column| width + *column);
+                let (left, right) = column_spacers(&widths, &model.visible);
+                let handle = handles[*slot].clone();
+                let board = table.board_id;
+                div()
+                    .w_full()
+                    .h(height)
+                    .border_l(px(5.))
+                    .border_color(color)
                     .child(
                         div()
                             .id(SharedString::from(format!(
-                                "search-group-scroll-{board}-{}",
+                                "search-group-columns-{board}-{}-header",
                                 group.id
                             )))
                             .overflow_x_scroll()
                             .max_w_full()
+                            .track_scroll(&handle)
                             .child(
                                 div()
                                     .flex()
-                                    .flex_col()
+                                    .items_stretch()
                                     .w(table_width)
                                     .min_w_full()
+                                    .child(table_cell(px(280.), "Item".to_owned(), cx))
+                                    .children((left > px(0.)).then(|| div().w(left).flex_none()))
+                                    .children(model.visible.clone().map(|index| {
+                                        table_cell(
+                                            widths[index],
+                                            table.columns[index].title.clone(),
+                                            cx,
+                                        )
+                                    }))
+                                    .children((right > px(0.)).then(|| div().w(right).flex_none())),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            CrossRow::Item { group: slot, item } => {
+                let model = &layout.groups[*slot];
+                let table = &tables[model.table];
+                let group = &table.groups[model.group];
+                let color = Hsla::parse_hex(&group.color).unwrap_or(cx.theme().primary);
+                let widths: Vec<Pixels> = table
+                    .columns
+                    .iter()
+                    .map(|column| px(column.width.clamp(100, 320) as f32))
+                    .collect();
+                let table_width = widths
+                    .iter()
+                    .fold(px(280.), |width, column| width + *column);
+                let (left, right) = column_spacers(&widths, &model.visible);
+                let handle = handles[*slot].clone();
+                let row_index = model.items[*item];
+                let result = rows[row_index];
+                let id = result.item_id.unwrap_or_default();
+                let destination = result.clone();
+                let title = if result.is_subitem {
+                    format!("↳  {}", result.title)
+                } else {
+                    result.title.clone()
+                };
+                let board = table.board_id;
+                let cells_map = &cells[model.table];
+                div()
+                    .w_full()
+                    .h(height)
+                    .border_l(px(5.))
+                    .border_color(color)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "search-group-columns-{board}-{}-row-{}",
+                                group.id, result.key
+                            )))
+                            .overflow_x_scroll()
+                            .max_w_full()
+                            .track_scroll(&handle)
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "search-item-row-{}",
+                                        result.key
+                                    )))
+                                    .flex()
+                                    .w(table_width)
+                                    .min_w_full()
+                                    .when(row_index == self.active_result, |row| {
+                                        row.bg(cx.theme().selection)
+                                    })
+                                    .on_hover(cx.listener(move |view, hovered, _, cx| {
+                                            if *hovered && view.active_result != row_index {
+                                                view.active_result = row_index;
+                                                view.reveal_active.set(false);
+                                                cx.notify();
+                                            }
+                                    }))
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_stretch()
-                                            .child(table_cell(px(280.), "Item".to_owned(), cx))
-                                            .children(table.columns.iter().map(|column| {
-                                                table_cell(
-                                                    column_width(column),
-                                                    column.title.clone(),
-                                                    cx,
-                                                )
-                                            })),
-                                    )
-                                    .children(items.into_iter().map(|(index, result)| {
-                                        let id = result.item_id.unwrap_or_default();
-                                        let destination = result.clone();
-                                        let title = if result.is_subitem {
-                                            format!("↳  {}", result.title)
-                                        } else {
-                                            result.title.clone()
-                                        };
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "search-item-row-{}",
-                                                result.key
-                                            )))
-                                            .flex()
-                                            .when(index == self.active_result, |row| {
-                                                row.bg(cx.theme().selection)
-                                            })
-                                            .on_hover(cx.listener(move |view, hovered, _, cx| {
-                                                if *hovered && view.active_result != index {
-                                                    view.active_result = index;
-                                                    cx.notify();
-                                                }
-                                            }))
+                                            .w(px(280.))
+                                            .flex_none()
+                                            .border_r_1()
+                                            .border_b_1()
+                                            .border_color(cx.theme().border)
                                             .child(
-                                                div()
-                                                    .w(px(280.))
-                                                    .flex_none()
-                                                    .border_r_1()
-                                                    .border_b_1()
-                                                    .border_color(cx.theme().border)
-                                                    .child(
-                                                        Button::new(SharedString::from(format!(
-                                                            "open-cross-board-item-{id}"
-                                                        )))
-                                                        .ghost()
-                                                        .w_full()
-                                                        .small()
-                                                        .justify_start()
-                                                        .child(div().truncate().child(title))
-                                                        .on_click(cx.listener(
-                                                            move |view, _, window, cx| {
-                                                                view.activate(
-                                                                    destination.clone(),
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                    ),
-                                            )
-                                            .children(table.columns.iter().map(|column| {
-                                                let value = cells.get(&(id, column.id)).copied();
-                                                self.table_value(
-                                                    table,
-                                                    column,
-                                                    value,
-                                                    column_width(column),
-                                                    cx,
-                                                )
-                                            }))
-                                    })),
+                                                Button::new(SharedString::from(format!(
+                                                    "open-cross-board-item-{id}"
+                                                )))
+                                                .ghost()
+                                                .w_full()
+                                                .small()
+                                                .justify_start()
+                                                .child(div().truncate().child(title))
+                                                .on_click(cx.listener(
+                                                    move |view, _, window, cx| {
+                                                        view.activate(
+                                                            destination.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                            ),
+                                    )
+                                    .children((left > px(0.)).then(|| div().w(left).flex_none()))
+                                    .children(model.visible.clone().map(|index| {
+                                        let column = &table.columns[index];
+                                        let value = cells_map.get(&(id, column.id)).copied();
+                                        self.table_value(table, column, value, widths[index], cx)
+                                    }))
+                                    .children((right > px(0.)).then(|| div().w(right).flex_none())),
                             ),
-                    ),
-            )
-        });
-        let destination = first
-            .map(|row| to_board(row))
-            .unwrap_or_else(|| GlobalSearchResult {
-                board_id: Some(board),
-                kind: SearchResultKind::Board,
-                title: table.board_name.clone(),
-                ..Default::default()
-            });
-        div()
-            .id(SharedString::from(format!("search-board-{board}")))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .min_w_0()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new(SharedString::from(format!("open-search-board-{board}")))
-                            .ghost()
-                            .label(table.board_name.clone())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.activate(destination.clone(), window, cx)
-                            })),
                     )
-                    .children(archived.then(|| archived_badge(cx)))
-                    .children(
-                        workspace
-                            .map(|name| div().text_color(cx.theme().muted_foreground).child(name)),
-                    ),
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn cross_intro(&self, row_count: usize, cx: &Context<Self>) -> AnyElement {
+        div()
+            .py_1()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .text_color(cx.theme().muted_foreground)
+            .child(div().flex_1().child("Items grouped by board and group"))
+            .child(
+                Button::new("search-export")
+                    .small()
+                    .icon(IconName::Download)
+                    .label(if self.exporting {
+                        "Preparing Excel…"
+                    } else {
+                        "Export to Excel"
+                    })
+                    .disabled(self.exporting || row_count == 0)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.export_generation += 1;
+                        view.exporting = true;
+                        view.action_error = None;
+                        view.export_status = None;
+                        cx.emit(GlobalSearchEvent::Export(view.criteria.clone()));
+                        cx.notify();
+                    })),
             )
-            .children(groups)
+            .children(self.exporting.then(|| {
+                Button::new("search-cancel-export")
+                    .small()
+                    .ghost()
+                    .label("Cancel export")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.exporting = false;
+                        view.export_status = Some("Export cancelled.".into());
+                        cx.notify();
+                    }))
+            }))
+            .into_any_element()
     }
 
     fn table_value(
@@ -549,6 +1134,7 @@ impl GlobalSearch {
             .on_hover(cx.listener(move |view, hovered, _, cx| {
                 if *hovered && view.active_result != index {
                     view.active_result = index;
+                    view.reveal_active.set(false);
                     cx.notify();
                 }
             }))
@@ -834,7 +1420,11 @@ impl GlobalSearch {
                 view.linked_update = match result {
                     Ok(update) => {
                         view.thread_scroll = ScrollHandle::new();
-                        if let Some(index) = update.posts.iter().position(|p| p.id == update.target_post_id) {
+                        if let Some(index) = update
+                            .posts
+                            .iter()
+                            .position(|p| p.id == update.target_post_id)
+                        {
                             view.thread_scroll.scroll_to_item(index);
                         }
                         Some(Ok(update))
@@ -1025,17 +1615,39 @@ impl GlobalSearch {
                     .children(file.then(|| self.file_preview_content(cx)))
                     .children((!person && !file).then(|| {
                         let destination = result.clone();
-                        div().flex().items_center().flex_wrap().gap_3().pb_3()
-                            .border_b_1().border_color(cx.theme().border)
-                            .child(div().font_weight(FontWeight::SEMIBOLD)
-                                .child(result.item_name.clone().unwrap_or_else(|| result.title.clone())))
-                            .child(div().flex_1().text_xs().text_color(cx.theme().muted_foreground)
-                                .child(result_context(result)))
-                            .child(Button::new("search-preview-go-update").ghost().small()
-                                .text_color(cx.theme().link).label("Go to update")
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(GlobalSearchEvent::Open(destination.clone()))
-                                })))
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_3()
+                            .pb_3()
+                            .border_b_1()
+                            .border_color(cx.theme().border)
+                            .child(
+                                div().font_weight(FontWeight::SEMIBOLD).child(
+                                    result
+                                        .item_name
+                                        .clone()
+                                        .unwrap_or_else(|| result.title.clone()),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(result_context(result)),
+                            )
+                            .child(
+                                Button::new("search-preview-go-update")
+                                    .ghost()
+                                    .small()
+                                    .text_color(cx.theme().link)
+                                    .label("Go to update")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(GlobalSearchEvent::Open(destination.clone()))
+                                    })),
+                            )
                     }))
                     .children((!person && !file).then(|| self.update_preview_content(result, cx)))
                     .children(file.then(|| self.destinations(result, cx)))
@@ -1406,4 +2018,148 @@ fn file_details(result: &GlobalSearchResult) -> String {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+enum ResultRow {
+    Result {
+        index: usize,
+        height: f32,
+        gap: f32,
+        card: bool,
+    },
+    FileLine {
+        start: usize,
+        end: usize,
+        max_height: f32,
+        height: f32,
+        gap_after: f32,
+    },
+}
+
+struct FlowItem {
+    width: f32,
+    height: f32,
+    flexible: bool,
+}
+
+fn flow_height(items: &[FlowItem], width: f32, gap: f32) -> f32 {
+    let mut lines: Vec<f32> = Vec::new();
+    let mut current_width = 0f32;
+    let mut current_height = 0f32;
+    let mut has_item = false;
+    for item in items {
+        let item_width = if item.flexible { 0. } else { item.width };
+        if has_item && current_width + gap + item_width > width {
+            lines.push(current_height);
+            current_width = item_width;
+            current_height = item.height;
+        } else {
+            if has_item {
+                current_width += gap;
+            }
+            current_width += item_width;
+            current_height = current_height.max(item.height);
+        }
+        has_item = true;
+    }
+    if has_item {
+        lines.push(current_height);
+    }
+    lines.iter().sum::<f32>() + gap * lines.len().saturating_sub(1) as f32
+}
+
+fn measure_lines(
+    window: &Window,
+    text: &str,
+    font_size: f32,
+    width: Pixels,
+    clamp: Option<usize>,
+) -> usize {
+    if text.is_empty() {
+        return 1;
+    }
+    let mut style = window.text_style().clone();
+    style.font_size = px(font_size).into();
+    style.font_weight = FontWeight::NORMAL;
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_owned()),
+            px(font_size),
+            &[run],
+            Some(width.max(px(1.))),
+            clamp,
+        )
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries.len() + 1)
+                .sum::<usize>()
+                .max(1)
+        })
+        .unwrap_or(1)
+}
+
+fn measure_width(window: &Window, text: &str, font_size: f32) -> Pixels {
+    if text.is_empty() {
+        return px(0.);
+    }
+    let mut style = window.text_style().clone();
+    style.font_size = px(font_size).into();
+    style.font_weight = FontWeight::NORMAL;
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_line(
+            SharedString::from(text.to_owned()),
+            px(font_size),
+            &[run],
+            None,
+        )
+        .width
+}
+
+struct CrossTableModel {
+    first: Option<usize>,
+    archived: bool,
+    workspace: Option<String>,
+}
+
+struct CrossGroupModel {
+    table: usize,
+    group: usize,
+    items: Vec<usize>,
+    visible: Range<usize>,
+    heading_height: f32,
+}
+
+enum CrossRow {
+    Intro,
+    Status,
+    Board(usize),
+    Group(usize),
+    Columns(usize),
+    Item { group: usize, item: usize },
+    Gap,
+}
+
+struct CrossLayout {
+    rows: Vec<CrossRow>,
+    groups: Vec<CrossGroupModel>,
+    tables: Vec<CrossTableModel>,
+}
+
+fn column_spacers(widths: &[Pixels], visible: &Range<usize>) -> (Pixels, Pixels) {
+    let start = visible.start.min(widths.len());
+    let end = visible.end.min(widths.len()).max(start);
+    let left = widths[..start]
+        .iter()
+        .copied()
+        .fold(px(0.), |total, width| total + width);
+    let right = widths[end..]
+        .iter()
+        .copied()
+        .fold(px(0.), |total, width| total + width);
+    (left, right)
 }

@@ -763,6 +763,7 @@ impl WorkspaceTransport for AuxiliaryServices {
                         working_status,
                     } => {
                         user.revision = expected_revision + 1;
+                        user.effective_working_status = working_status.kind.clone();
                         user.working_status = working_status;
                     }
                     Edit::Channels {
@@ -6608,4 +6609,47 @@ fn personal_working_status_and_time_off_keep_accepted_revision(cx: &mut TestAppC
                 .is_none()
         )
     });
+}
+
+#[gpui_kit::test]
+fn desktop_working_status_chip_opens_the_existing_working_status_settings(
+    cx: &mut TestAppContext,
+) {
+    let (window, visit) = visit_with_services(
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        None,
+        Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default()))),
+    );
+    let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("desktop-working-status").label(),
+            Some("Working status: In the office")
+        );
+        w.click("desktop-working-status", cx);
+        w.render_frame(cx);
+        let view = workspace.read(cx);
+        assert!(view.settings_visible());
+        assert_eq!(view.settings.section, SettingsSection::WorkingStatus);
+        w.click("WORKING_FROM_HOME", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("desktop-working-status").label(),
+            Some("Working status: Working from home")
+        );
+    })
+    .unwrap();
+    cx.simulate_window_resize(window, size(px(700.), px(720.)));
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("desktop-working-status").is_none());
+    })
+    .unwrap();
 }

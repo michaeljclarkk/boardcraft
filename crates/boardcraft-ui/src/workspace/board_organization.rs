@@ -6,7 +6,12 @@ use boardcraft_mobile_edit_client::{
     BoardRecord, ChangeBoardState, CopyBoardStructure, MoveBoard, RenameBoard, SetBoardAccess,
     SetBoardFolder, SetBoardTemplate,
 };
-use gpui_kit::{TestSupportExt, WeakEntity, assets::IconName, component::checkbox::Checkbox};
+use gpui_kit::{
+    AnyElement, Hsla, ListSizingBehavior, Pixels, Size, TestSupportExt, WeakEntity,
+    assets::IconName,
+    component::{VirtualListScrollHandle, checkbox::Checkbox, v_virtual_list},
+    px, size,
+};
 
 mod integrations;
 pub(crate) use integrations::BoardIntegrationsDialog;
@@ -1757,6 +1762,7 @@ pub(super) struct BoardRecoveryDialog {
     failed: bool,
     restoring: Option<Uuid>,
     error: Option<EditError>,
+    scroll: VirtualListScrollHandle,
 }
 
 impl BoardRecoveryDialog {
@@ -1779,6 +1785,7 @@ impl BoardRecoveryDialog {
             failed: false,
             restoring: None,
             error: None,
+            scroll: VirtualListScrollHandle::new(),
         };
         dialog.load(w, cx);
         dialog
@@ -1852,80 +1859,195 @@ impl BoardRecoveryDialog {
     }
 }
 
-impl Render for BoardRecoveryDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+#[derive(Clone, Copy)]
+enum BoardRecoveryRow {
+    Note(&'static str),
+    Record(usize),
+}
+
+fn board_recovery_line_height(font_size: f32) -> f32 {
+    (font_size * std::f32::consts::GOLDEN_RATIO).round()
+}
+
+fn board_recovery_text_lines(window: &Window, text: &str, font_size: f32, width: f32) -> usize {
+    if text.is_empty() {
+        return 1;
+    }
+    let mut style = window.text_style().clone();
+    style.font_size = px(font_size).into();
+    style.font_weight = FontWeight::NORMAL;
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_owned()),
+            px(font_size),
+            &[run],
+            Some(px(width.max(1.))),
+            None,
+        )
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries.len() + 1)
+                .sum::<usize>()
+                .max(1)
+        })
+        .unwrap_or(1)
+}
+
+impl BoardRecoveryDialog {
+    fn recovery_record_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         let secondary = cx.theme().muted_foreground;
         let border = cx.theme().border;
-        let mut rows = div().flex().flex_col().gap_2();
+        let Some(records) = &self.records else {
+            return div().into_any_element();
+        };
+        let Some(record) = records.get(index) else {
+            return div().into_any_element();
+        };
+        let id = record.id;
+        let busy = self.restoring == Some(id);
+        let name = record.name.clone();
+        let state = record.state.clone();
+        let record = record.clone();
+        div()
+            .when(self.target == Some(id), |row| {
+                row.bg(cx.theme().selection)
+                    .border_1()
+                    .border_color(cx.theme().ring)
+            })
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .border_b_1()
+            .when(self.target != Some(id), |row| row.border_color(border))
+            .pb_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(secondary)
+                            .child(state.to_lowercase()),
+                    ),
+            )
+            .child(
+                Button::new(SharedString::from(format!("board-restore-{id}")))
+                    .outline()
+                    .small()
+                    .label(if busy { "Restoring…" } else { "Restore" })
+                    .disabled(self.restoring.is_some())
+                    .on_click(
+                        cx.listener(move |view, _, w, cx| view.restore(record.clone(), w, cx)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_recovery_row(
+        &self,
+        row: BoardRecoveryRow,
+        secondary: Hsla,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        match row {
+            BoardRecoveryRow::Note(text) => {
+                div().text_color(secondary).child(text).into_any_element()
+            }
+            BoardRecoveryRow::Record(index) => self.recovery_record_row(index, cx),
+        }
+    }
+}
+
+impl Render for BoardRecoveryDialog {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let secondary = cx.theme().muted_foreground;
+        let margin = cx.theme().spacing_tokens().lg;
+        let dialog_width = px(if self.touch { 340. } else { 560. })
+            .min((w.viewport_size().width - margin * 2.).max(px(0.)));
+        let inner_width = (f32::from(dialog_width) - 34.).max(80.);
+        let mut rows: Vec<BoardRecoveryRow> = Vec::new();
+        let mut content_heights: Vec<f32> = Vec::new();
         match &self.records {
             None if self.failed => {
-                rows = rows.child(
-                    div()
-                        .text_color(secondary)
-                        .child("Could not load archived boards. Close and try again."),
+                let text = "Could not load archived boards. Close and try again.";
+                rows.push(BoardRecoveryRow::Note(text));
+                content_heights.push(
+                    board_recovery_text_lines(w, text, 16., inner_width) as f32
+                        * board_recovery_line_height(16.),
                 );
             }
             None => {
-                rows = rows.child(
-                    div()
-                        .text_color(secondary)
-                        .child("Loading archived boards."),
+                let text = "Loading archived boards.";
+                rows.push(BoardRecoveryRow::Note(text));
+                content_heights.push(
+                    board_recovery_text_lines(w, text, 16., inner_width) as f32
+                        * board_recovery_line_height(16.),
                 );
             }
             Some(records) if records.is_empty() => {
-                rows = rows.child(
-                    div()
-                        .text_color(secondary)
-                        .child("No archived or deleted boards in this workspace."),
+                let text = "No archived or deleted boards in this workspace.";
+                rows.push(BoardRecoveryRow::Note(text));
+                content_heights.push(
+                    board_recovery_text_lines(w, text, 16., inner_width) as f32
+                        * board_recovery_line_height(16.),
                 );
             }
             Some(records) => {
-                let rows_view = cx.entity();
-                rows = rows.children(records.iter().map(|record| {
-                    let id = record.id;
-                    let busy = self.restoring == Some(id);
-                    let name = record.name.clone();
-                    let state = record.state.clone();
-                    let record = record.clone();
-                    let rows_view = rows_view.clone();
-                    div()
-                        .when(self.target == Some(id), |row| {
-                            row.bg(cx.theme().selection).border_1().border_color(cx.theme().ring)
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .border_b_1()
-                        .when(self.target != Some(id), |row| row.border_color(border))
-                        .pb_2()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(secondary)
-                                        .child(state.to_lowercase()),
-                                ),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("board-restore-{id}")))
-                                .outline()
-                                .small()
-                                .label(if busy { "Restoring…" } else { "Restore" })
-                                .disabled(self.restoring.is_some())
-                                .on_click(move |_, w, cx| {
-                                    let record = record.clone();
-                                    rows_view.update(cx, |view, cx| view.restore(record, w, cx))
-                                }),
-                        )
-                }));
+                for (index, record) in records.iter().enumerate() {
+                    rows.push(BoardRecoveryRow::Record(index));
+                    let target = self.target == Some(record.id);
+                    content_heights.push(58. + if target { 1. } else { 0. });
+                }
             }
         }
+        let row_count = rows.len();
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            content_heights
+                .iter()
+                .enumerate()
+                .map(|(index, height)| {
+                    let gap = if index + 1 < row_count { 8. } else { 0. };
+                    size(px(0.), px(height + gap))
+                })
+                .collect(),
+        );
+        let total: Pixels = sizes.iter().map(|size| size.height).sum();
+        let list_height = total.min(px(360.));
+        let rows = Rc::new(rows);
+        let row_sizes = sizes.clone();
+        let list = v_virtual_list(
+            cx.entity(),
+            "board-recovery-list-virtual",
+            sizes,
+            move |dialog, visible, _window, cx| {
+                visible
+                    .filter_map(|index| {
+                        let row = *rows.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        let gap = if index + 1 < row_count { 8. } else { 0. };
+                        Some(
+                            div()
+                                .w_full()
+                                .h(height)
+                                .pb(px(gap))
+                                .child(dialog.render_recovery_row(row, secondary, cx))
+                                .into_any_element(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .w_full()
+        .h(list_height);
         div()
             .flex()
             .flex_col()
@@ -1944,8 +2066,7 @@ impl Render for BoardRecoveryDialog {
                 div()
                     .id("board-recovery-list")
                     .max_h(px(360.))
-                    .overflow_y_scroll()
-                    .child(rows),
+                    .child(list),
             )
     }
 }

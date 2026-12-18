@@ -6,7 +6,7 @@ use boardcraft_mobile_edit_client::{
     SaveBoardConnections, TypedCell,
 };
 use gpui_kit::{
-    AnyElement, ScrollHandle,
+    AnyElement,
     base::{StyledExt, actions::Cancel},
     component::{
         FocusableExt, Selectable, VirtualListScrollHandle, button::ButtonVariants, popover::Popover,

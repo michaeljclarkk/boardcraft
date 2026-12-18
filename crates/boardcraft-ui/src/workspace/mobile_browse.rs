@@ -3,9 +3,9 @@
 use super::*;
 use crate::{board_search::filter_workspace_boards, home::Palette, navigation::add_content_menu};
 use gpui_kit::{
-    ScrollHandle, TestSupportExt,
+    FontWeight, ListSizingBehavior, Pixels, Size, TestSupportExt, px, size,
     assets::IconName,
-    component::{Icon, spinner::Spinner},
+    component::{Icon, VirtualListScrollHandle, spinner::Spinner, v_virtual_list},
 };
 
 #[derive(Clone, Copy)]
@@ -42,7 +42,7 @@ struct ListDraft {
     search_open: bool,
     search: Entity<InputState>,
     _search_events: Subscription,
-    scroll: ScrollHandle,
+    scroll: VirtualListScrollHandle,
 }
 
 impl ListDraft {
@@ -53,7 +53,7 @@ impl ListDraft {
         cx: &mut Context<Workspace>,
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let scroll = ScrollHandle::new();
+        let scroll = VirtualListScrollHandle::new();
         let search_scroll = scroll.clone();
         let search_events = cx.subscribe(&search, move |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -303,7 +303,11 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn render_mobile_browse(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn render_mobile_browse(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let mut screen = div()
             .id("mobile-browse")
             .test_support()
@@ -433,7 +437,7 @@ impl Workspace {
                             .prefix(Icon::new(IconName::Search).text_color(palette.secondary)),
                     )
                 }))
-                .child(browse.render_list(self.safe_bottom, palette, cx));
+                .child(browse.render_list(window, self.safe_bottom, palette, cx));
         }
         screen
     }
@@ -442,17 +446,19 @@ impl Workspace {
 impl MobileBrowse {
     fn render_list(
         &self,
+        window: &Window,
         bottom: gpui_kit::Pixels,
         palette: Palette,
         cx: &Context<Workspace>,
     ) -> impl IntoElement {
         let list = div()
             .id("mobile-browse-list")
+            .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
             .px_4()
-            .pb(bottom + px(16.))
-            .overflow_y_scroll();
+            .pb(bottom + px(16.));
         let (home, boards) = match &self.catalogue {
             Catalogue::Loading => {
                 return list.child(div().p_3().child(Spinner::new().color(palette.accent)));
@@ -470,7 +476,7 @@ impl MobileBrowse {
         };
         let query = self.draft.search.read(cx).value();
         let query = query.trim().to_lowercase();
-        let mut rows = Vec::new();
+        let mut entries = Vec::new();
         let empty_message = match &self.section {
             Section::Workspaces => {
                 for workspace in home
@@ -480,20 +486,7 @@ impl MobileBrowse {
                 {
                     let id = workspace.id;
                     let name = workspace.name.clone();
-                    rows.push(
-                        browse_row(
-                            format!("mobile-browse-workspace-{id}"),
-                            &name,
-                            None,
-                            "▦",
-                            palette,
-                        )
-                        .on_click(cx.listener(
-                            move |view, _, window, cx| {
-                                view.select_mobile_workspace(id, name.clone(), window, cx)
-                            },
-                        )),
-                    );
+                    entries.push(BrowseEntry::Workspace { id, name });
                 }
                 if home.workspaces.is_empty() {
                     "No workspaces available"
@@ -507,13 +500,11 @@ impl MobileBrowse {
                     .iter()
                     .filter(|board| board.name.to_lowercase().contains(&query))
                 {
-                    rows.push(board_row(
-                        board.board_id,
-                        &board.name,
-                        Some(&board.workspace_name),
-                        palette,
-                        cx,
-                    ));
+                    entries.push(BrowseEntry::Board {
+                        id: board.board_id,
+                        name: board.name.clone(),
+                        subtitle: Some(board.workspace_name.clone()),
+                    });
                 }
                 if home.favorites.is_empty() {
                     "No favorite boards"
@@ -533,7 +524,11 @@ impl MobileBrowse {
                     );
                 }
                 for board in filter_workspace_boards(boards, Some(*id), &query) {
-                    rows.push(board_row(board.id, &board.name, None, palette, cx));
+                    entries.push(BrowseEntry::Board {
+                        id: board.id,
+                        name: board.name.clone(),
+                        subtitle: None,
+                    });
                 }
                 if query.is_empty() {
                     "No boards"
@@ -542,7 +537,7 @@ impl MobileBrowse {
                 }
             }
         };
-        if rows.is_empty() {
+        if entries.is_empty() {
             return list.child(
                 div()
                     .p_3()
@@ -550,8 +545,105 @@ impl MobileBrowse {
                     .child(empty_message),
             );
         }
-        list.track_scroll(&self.draft.scroll).children(rows)
+        let width = window.viewport_size().width;
+        let sizes: Vec<Size<Pixels>> = entries
+            .iter()
+            .map(|entry| size(px(0.), browse_entry_height(entry, width, window)))
+            .collect();
+        let sizes = Rc::new(sizes);
+        let rows = v_virtual_list(
+            cx.entity(),
+            "mobile-browse-rows",
+            sizes,
+            move |_view, visible, _w, cx| {
+                visible
+                    .map(|index| match &entries[index] {
+                        BrowseEntry::Workspace { id, name } => {
+                            let id = *id;
+                            let name = name.clone();
+                            browse_row(
+                                format!("mobile-browse-workspace-{id}"),
+                                &name,
+                                None,
+                                "▦",
+                                palette,
+                            )
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.select_mobile_workspace(id, name.clone(), window, cx)
+                            }))
+                            .into_any_element()
+                        }
+                        BrowseEntry::Board { id, name, subtitle } => board_row(
+                            *id,
+                            name,
+                            subtitle.as_deref(),
+                            palette,
+                            cx,
+                        )
+                        .into_any_element(),
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.draft.scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .size_full();
+        list.child(rows)
     }
+}
+
+enum BrowseEntry {
+    Workspace { id: Uuid, name: String },
+    Board {
+        id: Uuid,
+        name: String,
+        subtitle: Option<String>,
+    },
+}
+
+fn browse_entry_height(entry: &BrowseEntry, width: Pixels, window: &Window) -> Pixels {
+    let (name, has_subtitle) = match entry {
+        BrowseEntry::Workspace { name, .. } => (name.as_str(), false),
+        BrowseEntry::Board { name, subtitle, .. } => (name.as_str(), subtitle.is_some()),
+    };
+    let text_width = (width - px(124.)).max(px(1.));
+    let lines = wrapped_line_count(window, name, px(16.), FontWeight::NORMAL, 2, text_width);
+    let height = px(16.) + px(lines as f32 * 21.) + px(if has_subtitle { 24. } else { 0. });
+    height.max(px(56.))
+}
+
+fn wrapped_line_count(
+    window: &Window,
+    text: &str,
+    font_size: Pixels,
+    weight: FontWeight,
+    clamp: usize,
+    width: Pixels,
+) -> usize {
+    if text.is_empty() {
+        return 1;
+    }
+    let mut style = window.text_style().clone();
+    style.font_size = font_size.into();
+    style.font_weight = weight;
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_owned()),
+            font_size,
+            &[run],
+            Some(width),
+            Some(clamp),
+        )
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries.len() + 1)
+                .sum::<usize>()
+                .max(1)
+        })
+        .unwrap_or(1)
 }
 
 fn board_row(

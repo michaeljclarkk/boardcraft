@@ -5,17 +5,18 @@ use std::{rc::Rc, time::Duration};
 use boardcraft_mobile_edit_client::{EditError, QuickSearchKind, QuickSearchRow, ThemePalette};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString,
+    IntoElement, ListSizingBehavior, ParentElement, Pixels, Render, Role, SharedString, Size,
     StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, TextInputAction,
     Window,
     assets::IconName,
     component::{
-        Disableable, Icon, Sizable,
+        Disableable, Icon, Sizable, VirtualListScrollHandle,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
         spinner::Spinner,
+        v_virtual_list,
     },
-    div, px,
+    div, px, size,
 };
 
 use crate::{home::Palette, workspace::WorkspaceTransport};
@@ -37,7 +38,7 @@ pub(crate) struct QuickSearch {
     _input_events: Subscription,
     services: Option<Rc<dyn WorkspaceTransport>>,
     palette: Option<Palette>,
-    scroll: ScrollHandle,
+    scroll: VirtualListScrollHandle,
     request: Option<Task<()>>,
     bottom_inset: gpui_kit::Pixels,
     generation: u64,
@@ -76,7 +77,7 @@ impl QuickSearch {
             _input_events: events,
             services: None,
             palette: None,
-            scroll: ScrollHandle::new(),
+            scroll: VirtualListScrollHandle::new(),
             request: None,
             bottom_inset: px(0.),
             generation: 0,
@@ -420,7 +421,7 @@ impl QuickSearch {
 }
 
 impl Render for QuickSearch {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette.unwrap_or_else(|| Palette::from_theme(cx));
         let loading = self.request.is_some();
         let status_label = if loading {
@@ -428,6 +429,36 @@ impl Render for QuickSearch {
         } else {
             self.status.clone()
         };
+        let width = window.viewport_size().width;
+        let mut sizes: Vec<Size<Pixels>> = Vec::with_capacity(self.recents.len() + self.rows.len());
+        for recent in &self.recents {
+            sizes.push(size(px(0.), recent_height(recent, width, window)));
+        }
+        for _ in &self.rows {
+            sizes.push(size(px(0.), px(100.)));
+        }
+        let sizes = Rc::new(sizes);
+        let results = v_virtual_list(
+            cx.entity(),
+            "mobile-search-results-list",
+            sizes,
+            move |this, visible, _window, cx| {
+                visible
+                    .map(|index| {
+                        if index < this.recents.len() {
+                            this.render_recent(&this.recents[index], p, cx)
+                                .into_any_element()
+                        } else {
+                            let row = &this.rows[index - this.recents.len()];
+                            this.render_row(row, p, cx).into_any_element()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .size_full();
         div()
             .id("mobile-search")
             .flex()
@@ -461,17 +492,52 @@ impl Render for QuickSearch {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .children(
-                        self.recents
-                            .iter()
-                            .map(|recent| self.render_recent(recent, p, cx)),
-                    )
-                    .children(self.rows.iter().map(|row| self.render_row(row, p, cx))),
+                    .child(results),
             )
             .child(self.render_footer(p, cx))
     }
+}
+
+/// The recent-search Button uses the Medium Button line height (1.25 × 17px = 21px),
+/// 4px of vertical padding inside its row and a 48px minimum height.
+fn recent_height(text: &str, width: Pixels, window: &Window) -> Pixels {
+    let text_width = (width - px(72.)).max(px(1.));
+    let lines = wrapped_line_count(window, text, px(17.), FontWeight::NORMAL, 2, text_width);
+    px(48.).max(px(lines as f32 * 21. + 8.))
+}
+
+fn wrapped_line_count(
+    window: &Window,
+    text: &str,
+    font_size: Pixels,
+    weight: FontWeight,
+    clamp: usize,
+    width: Pixels,
+) -> usize {
+    if text.is_empty() {
+        return 1;
+    }
+    let mut style = window.text_style().clone();
+    style.font_size = font_size.into();
+    style.font_weight = weight;
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_owned()),
+            font_size,
+            &[run],
+            Some(width),
+            Some(clamp),
+        )
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries.len() + 1)
+                .sum::<usize>()
+                .max(1)
+        })
+        .unwrap_or(1)
 }
 
 fn footer_button(id: &'static str, label: &'static str, p: Palette) -> Button {

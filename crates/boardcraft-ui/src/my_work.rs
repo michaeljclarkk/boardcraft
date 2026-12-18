@@ -12,7 +12,10 @@ use boardcraft_mobile_edit_client::{
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Subscription, Task,
     Window,
-    component::input::{InputEvent, InputState},
+    component::{
+        VirtualListScrollHandle,
+        input::{InputEvent, InputState},
+    },
     point, px,
 };
 use std::{collections::HashSet, rc::Rc};
@@ -167,7 +170,7 @@ pub(crate) struct MyWork {
     created: Option<CreatedMyWorkItem>,
     item_name: Entity<InputState>,
     search: Entity<InputState>,
-    scroll: ScrollHandle,
+    scroll: VirtualListScrollHandle,
     bucket_scroll: ScrollHandle,
     choices_scroll: ScrollHandle,
     sheet_focus: FocusHandle,
@@ -230,7 +233,7 @@ impl MyWork {
             created: None,
             item_name,
             search,
-            scroll: ScrollHandle::new(),
+            scroll: VirtualListScrollHandle::new(),
             bucket_scroll: ScrollHandle::new(),
             choices_scroll: ScrollHandle::new(),
             sheet_focus: cx.focus_handle(),

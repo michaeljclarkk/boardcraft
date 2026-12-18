@@ -1,20 +1,57 @@
 //! The desktop presentation shared by the native window and browser.
 use super::*;
-use boardcraft_mobile_edit_client::{UserDateFormat, WorkspaceAsset, WorkspaceCollaborator};
+use boardcraft_mobile_edit_client::{
+    HomeWorkspace, UserDateFormat, WorkspaceAsset, WorkspaceCollaborator,
+};
 use gpui_kit::{
-    Anchor, AnyElement, ScrollHandle, TestSupportExt, WeakEntity,
+    Anchor, AnyElement, ListSizingBehavior, Pixels, ScrollHandle, Size, TestSupportExt, WeakEntity,
     assets::IconName,
     base::Selectable,
     canvas,
     component::{
-        Icon, IndexPath,
+        Icon, IndexPath, VirtualListScrollHandle,
         popover::Popover,
         select::{Select, SelectEvent, SelectItem, SelectState},
+        v_virtual_list,
     },
     prelude::FluentBuilder,
-    relative, rgb,
+    relative, rgb, size,
 };
 use std::{cell::Cell, collections::HashMap, time::Duration};
+
+#[derive(Clone, Copy)]
+enum DirectoryRowKind {
+    Gap,
+    Header,
+    Search,
+    Status,
+    Note(&'static str),
+    CardsLine { start: usize, end: usize },
+}
+
+#[derive(Clone, Copy)]
+enum ManageNote {
+    NoRecent,
+    LoadingRecent,
+    HomeMessage,
+    NoAssets,
+    NoCollaborators,
+}
+
+#[derive(Clone, Copy)]
+enum ManageRow {
+    Header,
+    Gap,
+    AssetToolbar,
+    AssetHeader,
+    Asset(usize),
+    Recent(usize),
+    CollabHeading,
+    CollabHeader,
+    Collab(usize),
+    Note(ManageNote),
+    Footer,
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum WorkspaceTab {
@@ -153,7 +190,10 @@ pub(super) struct Desktop {
     management: Option<WorkspaceManagement>,
     filter: Entity<SelectState<Vec<AssetFilter>>>,
     filters_visible: bool,
-    scroll: ScrollHandle,
+    scroll: VirtualListScrollHandle,
+    assets_scroll: ScrollHandle,
+    collaborators_scroll: ScrollHandle,
+    manage_header_height: Option<f32>,
     frame_rate: Option<Entity<FrameRate>>,
 }
 
@@ -198,7 +238,10 @@ impl Desktop {
             management: None,
             filter,
             filters_visible: false,
-            scroll: ScrollHandle::new(),
+            scroll: VirtualListScrollHandle::new(),
+            assets_scroll: ScrollHandle::new(),
+            collaborators_scroll: ScrollHandle::new(),
+            manage_header_height: None,
             frame_rate: (!cfg!(target_os = "windows") && !presentation.is_touch())
                 .then(|| cx.new(|_| FrameRate::default())),
         }
@@ -329,7 +372,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let picture = self.account_picture(38.);
-        let unread = self.inbox.as_ref().map_or_else(|| self.home.as_ref().map_or(0, |home| home.unread), |inbox| inbox.unread);
+        let unread = self.inbox.as_ref().map_or_else(
+            || self.home.as_ref().map_or(0, |home| home.unread),
+            |inbox| inbox.unread,
+        );
+        let working_status = self
+            .settings
+            .personal
+            .user
+            .as_ref()
+            .map(|user| crate::settings::personal::status_name(&user.effective_working_status));
+        let show_working_status =
+            working_status.is_some() && window.viewport_size().width > px(700.);
         let weak = cx.weak_entity();
         let content = weak.clone();
         let popup = Popover::new("desktop-account-menu")
@@ -366,7 +420,9 @@ impl Workspace {
                             .bg(cx.theme().primary)
                             .text_color(cx.theme().primary_foreground)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(picture.unwrap_or_else(|| div().child(home::initials(self.account_name())))),
+                            .child(picture.unwrap_or_else(|| {
+                                div().child(home::initials(self.account_name()))
+                            })),
                     ),
             )
             .content(move |_, window, cx| {
@@ -427,7 +483,27 @@ impl Workspace {
                                 cx.listener(|view, _, window, cx| view.open_inbox(window, cx)),
                             ),
                     )
-                    .child(popup),
+                    .child(popup)
+                    .children(show_working_status.then(|| {
+                        let label = working_status.unwrap_or("In the office");
+                        Button::new("desktop-working-status")
+                            .ghost()
+                            .small()
+                            .flex_shrink_0()
+                            .max_w(px(130.))
+                            .px(px(2.))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .accessibility_label(format!("Working status: {label}"))
+                            .child(div().truncate().child(label))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.open_desktop_settings(
+                                    SettingsSection::WorkingStatus,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                    })),
             )
     }
 
@@ -828,75 +904,204 @@ impl Workspace {
 
     pub(super) fn render_workspace_directory(
         &self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let query = self.desktop.query.read(cx).value().trim().to_lowercase();
-        let mut list = div().flex().flex_wrap().gap_3();
-        if let Some(home) = &self.home {
-            let mut workspaces = home
-                .workspaces
-                .iter()
-                .filter(|workspace| workspace.name.to_lowercase().contains(&query))
-                .peekable();
-            if workspaces.peek().is_none() {
-                list = list.child("No matching workspaces.");
-            }
-            list =
-                list.children(workspaces.map(|workspace| {
-                    let id = workspace.id;
-                    Button::new(SharedString::from(format!("directory-workspace-{id}")))
-                        .outline()
-                        .w(px(240.))
-                        .justify_start()
-                        .child(workspace_badge(&workspace.name, false))
-                        .child(workspace.name.clone())
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.manage_workspace(id, window, cx)
-                        }))
-                }));
-        } else if self.desktop.catalogue_loading {
-            list = list.child("Loading workspaces…");
+        let bounds_width = f32::from(self.desktop.scroll.bounds().size.width);
+        let mut content_width = if bounds_width > 80. {
+            bounds_width - 80.
+        } else {
+            0.
+        };
+        if content_width <= 0. {
+            content_width = (f32::from(window.viewport_size().width) - 80.).max(80.);
+            cx.notify();
         }
+        let workspaces: Vec<&HomeWorkspace> = self
+            .home
+            .as_ref()
+            .map(|home| {
+                home.workspaces
+                    .iter()
+                    .filter(|workspace| workspace.name.to_lowercase().contains(&query))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut rows: Vec<(DirectoryRowKind, f32)> = Vec::new();
+        rows.push((DirectoryRowKind::Gap, 40.));
+        rows.push((DirectoryRowKind::Header, 55.));
+        rows.push((DirectoryRowKind::Search, 48.));
+        if !self.desktop.catalogue_message.is_empty() {
+            rows.push((DirectoryRowKind::Status, 38.));
+        }
+        if self.home.is_some() {
+            if workspaces.is_empty() {
+                rows.push((DirectoryRowKind::Note("No matching workspaces."), 26.));
+            } else {
+                let card_width = 240.;
+                let per_line =
+                    (((content_width + 12.) / (card_width + 12.)).floor() as usize).max(1);
+                let mut start = 0usize;
+                while start < workspaces.len() {
+                    let end = (start + per_line).min(workspaces.len());
+                    let gap = if end < workspaces.len() { 12. } else { 0. };
+                    rows.push((DirectoryRowKind::CardsLine { start, end }, 32. + gap));
+                    start = end;
+                }
+            }
+        } else if self.desktop.catalogue_loading {
+            rows.push((DirectoryRowKind::Note("Loading workspaces…"), 26.));
+        }
+        rows.push((DirectoryRowKind::Gap, 40.));
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            rows.iter()
+                .map(|(_, height)| size(px(0.), px(*height)))
+                .collect(),
+        );
+        let row_sizes = sizes.clone();
+        let kinds: Rc<Vec<DirectoryRowKind>> =
+            Rc::new(rows.iter().map(|(kind, _)| *kind).collect());
+        let list = v_virtual_list(
+            cx.entity(),
+            "workspace-directory-list",
+            sizes,
+            move |this, visible, _window, cx| {
+                let query = this.desktop.query.read(cx).value().trim().to_lowercase();
+                let workspaces: Vec<&HomeWorkspace> = this
+                    .home
+                    .as_ref()
+                    .map(|home| {
+                        home.workspaces
+                            .iter()
+                            .filter(|workspace| workspace.name.to_lowercase().contains(&query))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                visible
+                    .filter_map(|index| {
+                        let kind = *kinds.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        let gap = match kind {
+                            DirectoryRowKind::CardsLine { .. } => f32::from(height) - 32.,
+                            _ => 0.,
+                        };
+                        let content: AnyElement = match kind {
+                            DirectoryRowKind::Gap => div().into_any_element(),
+                            DirectoryRowKind::Header => {
+                                let can_create =
+                                    this.home.as_ref().is_some_and(|home| home.can_create_board);
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .mb_4()
+                                    .child(
+                                        div()
+                                            .text_2xl()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("Workspaces"),
+                                    )
+                                    .when(can_create, |row| {
+                                        row.child(
+                                            Button::new("directory-add-workspace")
+                                                .label("Add workspace")
+                                                .on_click(cx.listener(|v, _, w, cx| {
+                                                    v.edit_workspace(WorkspaceAction::Create, w, cx)
+                                                })),
+                                        )
+                                    })
+                                    .into_any_element()
+                            }
+                            DirectoryRowKind::Search => div()
+                                .w(px(320.))
+                                .mb_4()
+                                .child(
+                                    Input::new(&this.desktop.query).aria_label("Search workspaces"),
+                                )
+                                .into_any_element(),
+                            DirectoryRowKind::Status => {
+                                div().children(this.workspace_status(cx)).into_any_element()
+                            }
+                            DirectoryRowKind::Note(text) => div().child(text).into_any_element(),
+                            DirectoryRowKind::CardsLine { start, end } => div()
+                                .flex()
+                                .gap_3()
+                                .w_full()
+                                .children(workspaces[start..end].iter().map(|workspace| {
+                                    let id = workspace.id;
+                                    Button::new(SharedString::from(format!(
+                                        "directory-workspace-{id}"
+                                    )))
+                                    .outline()
+                                    .w(px(240.))
+                                    .justify_start()
+                                    .child(workspace_badge(&workspace.name, false))
+                                    .child(workspace.name.clone())
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        view.manage_workspace(id, window, cx)
+                                    }))
+                                }))
+                                .into_any_element(),
+                        };
+                        Some(
+                            div()
+                                .w_full()
+                                .h(height)
+                                .pb(px(gap))
+                                .child(content)
+                                .into_any_element(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.desktop.scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .size_full()
+        .px(px(40.));
         div()
             .id("desktop-workspace-directory")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.desktop.scroll)
-            .p(px(40.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .mb_4()
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Workspaces"),
-                    )
-                    .when(
-                        self.home.as_ref().is_some_and(|home| home.can_create_board),
-                        |r| {
-                            r.child(
-                                Button::new("directory-add-workspace")
-                                    .label("Add workspace")
-                                    .on_click(cx.listener(|v, _, w, cx| {
-                                        v.edit_workspace(WorkspaceAction::Create, w, cx)
-                                    })),
-                            )
-                        },
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(320.))
-                    .mb_4()
-                    .child(Input::new(&self.desktop.query).aria_label("Search workspaces")),
-            )
-            .children(self.workspace_status(cx))
             .child(list)
+    }
+
+    fn visible_asset_rows<'a>(
+        &'a self,
+        workspace: Uuid,
+        assets: &'a [WorkspaceAsset],
+        query: &str,
+        filter: AssetFilter,
+    ) -> Vec<(&'a BoardRecord, &'a WorkspaceAsset)> {
+        let catalogue: HashMap<_, _> = self
+            .boards
+            .iter()
+            .filter(|board| board.workspace_id == workspace)
+            .map(|board| (board.id, board))
+            .collect();
+        assets
+            .iter()
+            .filter_map(|asset| {
+                let board = catalogue.get(&asset.board_id).copied()?;
+                (filter.matches(asset) && board.name.to_lowercase().contains(query))
+                    .then_some((board, asset))
+            })
+            .collect()
+    }
+
+    fn recent_workspace_boards(&self, workspace: Option<Uuid>) -> Vec<&BoardRecord> {
+        let Some(home) = &self.home else {
+            return Vec::new();
+        };
+        home.recent
+            .iter()
+            .filter_map(|row| {
+                self.boards
+                    .iter()
+                    .find(|board| board.id == row.board_id && Some(board.workspace_id) == workspace)
+            })
+            .collect()
     }
 
     pub(super) fn render_manage_workspace(
@@ -909,115 +1114,646 @@ impl Workspace {
         let details = management.and_then(|page| page.details.as_ref());
         let loaded = details.and_then(|details| details.as_ref().ok());
         let collaborators = loaded.and_then(|details| details.collaborators.as_deref());
-        let title = workspace
-            .and_then(|workspace| {
-                self.home
-                    .as_ref()?
-                    .workspaces
-                    .iter()
-                    .find(|entry| entry.id == workspace)
-            })
-            .map_or("Workspace", |entry| entry.name.as_str());
         let cover = (window.viewport_size().height * 0.18).clamp(px(124.), px(205.));
         let inset = (window.viewport_size().width * 0.04).clamp(px(20.), px(64.));
-        let title_size = (window.viewport_size().width * 0.021).clamp(px(21.), px(34.));
-        let tabs = div()
-            .flex()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .children(
-                [
-                    (WorkspaceTab::Recents, "Recents"),
-                    (WorkspaceTab::Content, "Content"),
-                    (WorkspaceTab::Collaborators, "Collaborators"),
-                ]
-                .into_iter()
-                .filter(|(tab, _)| *tab != WorkspaceTab::Collaborators || collaborators.is_some())
-                .map(|(tab, label)| {
-                    let selected = self.desktop.tab == tab;
-                    div()
-                        .border_b_2()
-                        .border_color(if selected {
-                            cx.theme().primary
+        let bounds_width = f32::from(self.desktop.scroll.bounds().size.width);
+        let mut content_width = if bounds_width > 0. { bounds_width } else { 0. };
+        if content_width <= 0. {
+            content_width = f32::from(window.viewport_size().width);
+            cx.notify();
+        }
+        let panel_width = (content_width - 2. * f32::from(inset)).max(80.);
+        let assets_table_width = (panel_width - 2.).max(780.);
+        let collab_table_width = panel_width.max(420.);
+        let header_height = self
+            .desktop
+            .manage_header_height
+            .unwrap_or(f32::from(cover) + 500.);
+        let mut rows: Vec<(ManageRow, f32)> = vec![(ManageRow::Header, header_height)];
+        match self.desktop.tab {
+            WorkspaceTab::Content => {
+                let query = self.desktop.query.read(cx).value().trim().to_lowercase();
+                let filter = self
+                    .desktop
+                    .filter
+                    .read(cx)
+                    .selected_value()
+                    .copied()
+                    .unwrap_or(AssetFilter::All);
+                let asset_rows = match (workspace, loaded) {
+                    (Some(workspace), Some(details)) => {
+                        self.visible_asset_rows(workspace, &details.assets, &query, filter)
+                    }
+                    _ => Vec::new(),
+                };
+                let filters = 20. + desktop_text_width(window, "Filters", 14., FontWeight::NORMAL);
+                let mut toolbar = vec![(164f32, 24f32), (filters, 32.)];
+                if self.desktop.filters_visible {
+                    toolbar.push((135., 24.));
+                }
+                rows.push((ManageRow::Gap, 12.));
+                rows.push((
+                    ManageRow::AssetToolbar,
+                    desktop_flow_height(&toolbar, panel_width, 10.),
+                ));
+                rows.push((ManageRow::Gap, 12.));
+                rows.push((ManageRow::AssetHeader, 41.));
+                let date_format = self.session.user_presentation().date_format;
+                for (index, (_, asset)) in asset_rows.iter().enumerate() {
+                    let mut height =
+                        manage_asset_row_height(window, assets_table_width, asset, date_format);
+                    if index + 1 == asset_rows.len() {
+                        height += 1.;
+                    }
+                    rows.push((ManageRow::Asset(index), height));
+                }
+                if loaded.is_some() && asset_rows.is_empty() {
+                    rows.push((ManageRow::Gap, 12.));
+                    rows.push((
+                        ManageRow::Note(ManageNote::NoAssets),
+                        desktop_text_lines(
+                            window,
+                            "No matching assets.",
+                            16.,
+                            FontWeight::NORMAL,
+                            panel_width,
+                            None,
+                        ) as f32
+                            * 26.,
+                    ));
+                }
+            }
+            WorkspaceTab::Recents => {
+                let recent = self.recent_workspace_boards(workspace);
+                if self.home.is_some() {
+                    if recent.is_empty() {
+                        rows.push((
+                            ManageRow::Note(ManageNote::NoRecent),
+                            desktop_text_lines(
+                                window,
+                                "No recently visited boards in this workspace.",
+                                16.,
+                                FontWeight::NORMAL,
+                                panel_width,
+                                None,
+                            ) as f32
+                                * 26.,
+                        ));
+                    } else {
+                        for index in 0..recent.len() {
+                            rows.push((ManageRow::Recent(index), 49.));
+                        }
+                    }
+                } else if self.desktop.catalogue_loading {
+                    rows.push((ManageRow::Note(ManageNote::LoadingRecent), 26.));
+                }
+                if !self.home_message.is_empty() {
+                    rows.push((
+                        ManageRow::Note(ManageNote::HomeMessage),
+                        desktop_text_lines(
+                            window,
+                            &self.home_message,
+                            16.,
+                            FontWeight::NORMAL,
+                            panel_width,
+                            None,
+                        ) as f32
+                            * 26.,
+                    ));
+                }
+            }
+            WorkspaceTab::Collaborators => {
+                rows.push((ManageRow::CollabHeading, 26.));
+                rows.push((ManageRow::Gap, 8.));
+                rows.push((ManageRow::CollabHeader, 39.));
+                let collaborators = collaborators.unwrap_or_default();
+                for (index, person) in collaborators.iter().enumerate() {
+                    rows.push((
+                        ManageRow::Collab(index),
+                        manage_collab_row_height(window, collab_table_width, person),
+                    ));
+                }
+                if collaborators.is_empty() {
+                    rows.push((ManageRow::Gap, 8.));
+                    rows.push((
+                        ManageRow::Note(ManageNote::NoCollaborators),
+                        desktop_text_lines(
+                            window,
+                            "No workspace members yet.",
+                            16.,
+                            FontWeight::NORMAL,
+                            panel_width,
+                            None,
+                        ) as f32
+                            * 26.,
+                    ));
+                }
+            }
+        }
+        rows.push((ManageRow::Footer, 40.));
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            rows.iter()
+                .map(|(_, height)| size(px(0.), px(*height)))
+                .collect(),
+        );
+        let row_sizes = sizes.clone();
+        let kinds: Rc<Vec<ManageRow>> = Rc::new(rows.iter().map(|(kind, _)| *kind).collect());
+        let list = v_virtual_list(
+            cx.entity(),
+            "manage-workspace-list",
+            sizes,
+            move |this, visible, window, cx| {
+                let viewport = window.viewport_size();
+                visible
+                    .filter_map(|index| {
+                        let kind = *kinds.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        let content: AnyElement = match kind {
+                            ManageRow::Gap | ManageRow::Footer => div().into_any_element(),
+                            ManageRow::Header => {
+                                let management = this.desktop.management.as_ref();
+                                let workspace = management.map(|page| page.id);
+                                let details = management.and_then(|page| page.details.as_ref());
+                                let loaded = details.and_then(|details| details.as_ref().ok());
+                                let collaborators =
+                                    loaded.and_then(|details| details.collaborators.as_deref());
+                                let title = workspace
+                                    .and_then(|workspace| {
+                                        this.home
+                                            .as_ref()?
+                                            .workspaces
+                                            .iter()
+                                            .find(|entry| entry.id == workspace)
+                                    })
+                                    .map_or("Workspace", |entry| entry.name.as_str());
+                                let cover = (viewport.height * 0.18).clamp(px(124.), px(205.));
+                                let inset = (viewport.width * 0.04).clamp(px(20.), px(64.));
+                                let title_size = (viewport.width * 0.021).clamp(px(21.), px(34.));
+                                let tabs = div()
+                                    .flex()
+                                    .border_b_1()
+                                    .border_color(cx.theme().border)
+                                    .children(
+                                        [
+                                            (WorkspaceTab::Recents, "Recents"),
+                                            (WorkspaceTab::Content, "Content"),
+                                            (WorkspaceTab::Collaborators, "Collaborators"),
+                                        ]
+                                        .into_iter()
+                                        .filter(|(tab, _)| {
+                                            *tab != WorkspaceTab::Collaborators
+                                                || collaborators.is_some()
+                                        })
+                                        .map(
+                                            |(tab, label)| {
+                                                let selected = this.desktop.tab == tab;
+                                                div()
+                                                    .border_b_2()
+                                                    .border_color(if selected {
+                                                        cx.theme().primary
+                                                    } else {
+                                                        gpui_kit::transparent_black()
+                                                    })
+                                                    .child(
+                                                        Button::new(SharedString::from(format!(
+                                                            "workspace-tab-{label}"
+                                                        )))
+                                                        .ghost()
+                                                        .label(label)
+                                                        .selected(selected)
+                                                        .h(px(42.))
+                                                        .px_4()
+                                                        .on_click(cx.listener(
+                                                            move |view, _, _, cx| {
+                                                                view.desktop.tab = tab;
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new("workspace-permissions")
+                                            .ghost()
+                                            .label("Permissions")
+                                            .disabled(true)
+                                            .h(px(42.))
+                                            .px_4(),
+                                    );
+                                let header = div()
+                                    .w_full()
+                                    .child(div().h(cover).bg(gpui_kit::white()))
+                                    .child(
+                                        div()
+                                            .px(inset)
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_3()
+                                                    .min_h(px(84.))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .min_w_0()
+                                                            .gap_5()
+                                                            .child(div().mt(px(-18.)).child(
+                                                                workspace_badge(title, true),
+                                                            ))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(title_size)
+                                                                    .font_weight(
+                                                                        FontWeight::SEMIBOLD,
+                                                                    )
+                                                                    .child(title.to_owned()),
+                                                            ),
+                                                    )
+                                                    .when_some(
+                                                        management.filter(|_| loaded.is_some()),
+                                                        |hero, page| {
+                                                            hero.child(this.workspace_actions(
+                                                                page.id,
+                                                                page.access.as_ref(),
+                                                                cx,
+                                                            ))
+                                                        },
+                                                    ),
+                                            )
+                                            .child(div().mt_3().mb_4().child(tabs))
+                                            .children(this.workspace_status(cx))
+                                            .children(this.workspace_details_status(details, cx)),
+                                    );
+                                let weak = cx.weak_entity();
+                                let measured = this.desktop.manage_header_height;
+                                header
+                                    .on_prepaint(move |bounds, _, cx| {
+                                        let height = f32::from(bounds.size.height);
+                                        if measured
+                                            .is_none_or(|current| (current - height).abs() > 0.5)
+                                        {
+                                            let _ = weak.update(cx, |view, cx| {
+                                                if view.desktop.manage_header_height.is_none_or(
+                                                    |current| (current - height).abs() > 0.5,
+                                                ) {
+                                                    view.desktop.manage_header_height =
+                                                        Some(height);
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }
+                                    })
+                                    .into_any_element()
+                            }
+                            ManageRow::AssetToolbar => {
+                                let muted = cx.theme().muted_foreground;
+                                let filter = this
+                                    .desktop
+                                    .filter
+                                    .read(cx)
+                                    .selected_value()
+                                    .copied()
+                                    .unwrap_or(AssetFilter::All);
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .child(
+                                        div().w(px(164.)).child(
+                                            Input::new(&this.desktop.query)
+                                                .id("workspace-asset-search")
+                                                .small()
+                                                .prefix(
+                                                    Icon::new(IconName::Search)
+                                                        .text_color(muted)
+                                                        .small(),
+                                                )
+                                                .cleanable(true)
+                                                .aria_label("Search assets"),
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new("workspace-asset-filters")
+                                            .ghost()
+                                            .label("Filters")
+                                            .aria_expanded(this.desktop.filters_visible)
+                                            .selected(
+                                                this.desktop.filters_visible
+                                                    || filter != AssetFilter::All,
+                                            )
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.desktop.filters_visible =
+                                                    !view.desktop.filters_visible;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .when(this.desktop.filters_visible, |toolbar| {
+                                        toolbar.child(
+                                            div().w(px(135.)).child(
+                                                Select::new(&this.desktop.filter)
+                                                    .id("workspace-asset-filter")
+                                                    .accessibility_label("Filter assets")
+                                                    .small(),
+                                            ),
+                                        )
+                                    })
+                                    .into_any_element()
+                            }
+                            ManageRow::AssetHeader => {
+                                let border = cx.theme().border;
+                                let columns = [
+                                    (0.54, "Asset name"),
+                                    (0.11, "Creator"),
+                                    (0.12, "Creation date"),
+                                    (0.125, "Last modified"),
+                                    (0.105, "Folder"),
+                                ];
+                                let header = div()
+                                    .flex()
+                                    .items_center()
+                                    .min_h(px(40.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .children(columns.map(|(width, label)| {
+                                        div().w(relative(width)).min_w_0().px_2().child(label)
+                                    }));
+                                div()
+                                    .id("workspace-assets-scroll")
+                                    .role(Role::Table)
+                                    .aria_label("Workspace assets")
+                                    .test_support()
+                                    .w_full()
+                                    .border_t_1()
+                                    .border_l_1()
+                                    .border_r_1()
+                                    .border_color(border)
+                                    .overflow_x_scroll()
+                                    .track_scroll(&this.desktop.assets_scroll)
+                                    .child(div().min_w(px(780.)).text_sm().child(header))
+                                    .into_any_element()
+                            }
+                            ManageRow::Asset(index) => {
+                                let query =
+                                    this.desktop.query.read(cx).value().trim().to_lowercase();
+                                let filter = this
+                                    .desktop
+                                    .filter
+                                    .read(cx)
+                                    .selected_value()
+                                    .copied()
+                                    .unwrap_or(AssetFilter::All);
+                                let workspace =
+                                    this.desktop.management.as_ref().map(|page| page.id);
+                                let details = this
+                                    .desktop
+                                    .management
+                                    .as_ref()
+                                    .and_then(|page| page.details.as_ref())
+                                    .and_then(|details| details.as_ref().ok());
+                                let Some((workspace, details)) = workspace.zip(details) else {
+                                    return Some(div().into_any_element());
+                                };
+                                let asset_rows = this.visible_asset_rows(
+                                    workspace,
+                                    &details.assets,
+                                    &query,
+                                    filter,
+                                );
+                                let Some((board, asset)) = asset_rows.get(index).copied() else {
+                                    return Some(div().into_any_element());
+                                };
+                                let date_format = this.session.user_presentation().date_format;
+                                let border = cx.theme().border;
+                                let muted = cx.theme().muted_foreground;
+                                let columns = [
+                                    (0.54, "Asset name"),
+                                    (0.11, "Creator"),
+                                    (0.12, "Creation date"),
+                                    (0.125, "Last modified"),
+                                    (0.105, "Folder"),
+                                ];
+                                let mut row = div()
+                                    .flex()
+                                    .items_center()
+                                    .min_h(px(40.))
+                                    .border_t_1()
+                                    .border_color(border)
+                                    .child(
+                                        div()
+                                            .w(relative(columns[0].0))
+                                            .min_w_0()
+                                            .px_1()
+                                            .py_1()
+                                            .child(this.asset_button(board, "workspace-asset", cx))
+                                            .when(asset.is_template, |cell| {
+                                                cell.child(
+                                                    div()
+                                                        .px_2()
+                                                        .text_xs()
+                                                        .text_color(muted)
+                                                        .child("Template"),
+                                                )
+                                            }),
+                                    );
+                                row = row.children(
+                                    [
+                                        asset.creator.as_deref().unwrap_or("—").to_owned(),
+                                        workspace_date(asset.created_at.as_deref(), date_format),
+                                        workspace_date(asset.modified_at.as_deref(), date_format),
+                                        asset.folder.as_deref().unwrap_or("—").to_owned(),
+                                    ]
+                                    .into_iter()
+                                    .zip(&columns[1..])
+                                    .map(
+                                        |(text, (width, _))| {
+                                            div()
+                                                .w(relative(*width))
+                                                .min_w_0()
+                                                .px_2()
+                                                .py_2()
+                                                .child(text)
+                                        },
+                                    ),
+                                );
+                                let last = index + 1 == asset_rows.len();
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "workspace-asset-row-{}",
+                                        board.id
+                                    )))
+                                    .w_full()
+                                    .border_l_1()
+                                    .border_r_1()
+                                    .when(last, |row| row.border_b_1())
+                                    .border_color(border)
+                                    .overflow_x_scroll()
+                                    .track_scroll(&this.desktop.assets_scroll)
+                                    .child(div().min_w(px(780.)).text_sm().child(row))
+                                    .into_any_element()
+                            }
+                            ManageRow::Recent(index) => {
+                                let workspace =
+                                    this.desktop.management.as_ref().map(|page| page.id);
+                                let recent = this.recent_workspace_boards(workspace);
+                                let Some(board) = recent.get(index).copied() else {
+                                    return Some(div().into_any_element());
+                                };
+                                let id = board.id;
+                                let favorite = this.is_favorite(id);
+                                let border = cx.theme().border;
+                                let name = board.name.clone();
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .py_2()
+                                    .px_1()
+                                    .border_b_1()
+                                    .border_color(border)
+                                    .child(this.asset_button(board, "workspace-recent", cx))
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "workspace-favorite-{id}"
+                                        )))
+                                        .ghost()
+                                        .icon(if favorite {
+                                            IconName::StarFill
+                                        } else {
+                                            IconName::Star
+                                        })
+                                        .accessibility_label(format!(
+                                            "{} {}",
+                                            if favorite {
+                                                "Remove from favorites"
+                                            } else {
+                                                "Add to favorites"
+                                            },
+                                            name
+                                        ))
+                                        .disabled(this.home_saving_favorite)
+                                        .on_click(
+                                            cx.listener(move |view, _, _, cx| {
+                                                view.toggle_home_favorite(id, !favorite, cx)
+                                            }),
+                                        ),
+                                    )
+                                    .into_any_element()
+                            }
+                            ManageRow::CollabHeading => div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Users")
+                                .into_any_element(),
+                            ManageRow::CollabHeader => {
+                                let field = || div().flex_1().min_w_0().px_3().py_2();
+                                div()
+                                    .id("workspace-collaborators-scroll")
+                                    .role(Role::Table)
+                                    .aria_label("Workspace collaborators")
+                                    .test_support()
+                                    .overflow_x_scroll()
+                                    .track_scroll(&this.desktop.collaborators_scroll)
+                                    .child(
+                                        div().min_w(px(420.)).child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .children(
+                                                    ["Name & title", "Email", "Workspace role"]
+                                                        .map(|label| field().child(label)),
+                                                ),
+                                        ),
+                                    )
+                                    .into_any_element()
+                            }
+                            ManageRow::Collab(index) => {
+                                let collaborators = this
+                                    .desktop
+                                    .management
+                                    .as_ref()
+                                    .and_then(|page| page.details.as_ref())
+                                    .and_then(|details| details.as_ref().ok())
+                                    .and_then(|details| details.collaborators.as_deref())
+                                    .unwrap_or_default();
+                                let Some(person) = collaborators.get(index) else {
+                                    return Some(div().into_any_element());
+                                };
+                                let field = || div().flex_1().min_w_0().px_3().py_2();
+                                let muted = cx.theme().muted_foreground;
+                                let border = cx.theme().border;
+                                let row =
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .text_sm()
+                                        .border_t_1()
+                                        .border_color(border)
+                                        .child(field().child(person.name.clone()).when_some(
+                                            person.title.clone(),
+                                            |cell, title| {
+                                                cell.child(
+                                                    div().text_xs().text_color(muted).child(title),
+                                                )
+                                            },
+                                        ))
+                                        .child(field().child(
+                                            person.email.as_deref().unwrap_or("—").to_owned(),
+                                        ))
+                                        .child(field().child(if person.owner {
+                                            "Owner"
+                                        } else {
+                                            "Member"
+                                        }));
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "workspace-collaborator-row-{index}"
+                                    )))
+                                    .overflow_x_scroll()
+                                    .track_scroll(&this.desktop.collaborators_scroll)
+                                    .child(div().min_w(px(420.)).child(row))
+                                    .into_any_element()
+                            }
+                            ManageRow::Note(note) => match note {
+                                ManageNote::NoRecent => div()
+                                    .child("No recently visited boards in this workspace.")
+                                    .into_any_element(),
+                                ManageNote::LoadingRecent => {
+                                    div().child("Loading recent boards…").into_any_element()
+                                }
+                                ManageNote::HomeMessage => {
+                                    div().child(this.home_message.clone()).into_any_element()
+                                }
+                                ManageNote::NoAssets => {
+                                    div().child("No matching assets.").into_any_element()
+                                }
+                                ManageNote::NoCollaborators => {
+                                    div().child("No workspace members yet.").into_any_element()
+                                }
+                            },
+                        };
+                        let content = if matches!(kind, ManageRow::Header) {
+                            content
                         } else {
-                            gpui_kit::transparent_black()
-                        })
-                        .child(
-                            Button::new(SharedString::from(format!("workspace-tab-{label}")))
-                                .ghost()
-                                .label(label)
-                                .selected(selected)
-                                .h(px(42.))
-                                .px_4()
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.desktop.tab = tab;
-                                    cx.notify();
-                                })),
-                        )
-                }),
-            )
-            .child(
-                Button::new("workspace-permissions")
-                    .ghost()
-                    .label("Permissions")
-                    .disabled(true)
-                    .h(px(42.))
-                    .px_4(),
-            );
-        let panel = match self.desktop.tab {
-            WorkspaceTab::Content => self.workspace_assets(
-                workspace.zip(loaded.map(|details| details.assets.as_slice())),
-                cx,
-            ),
-            WorkspaceTab::Recents => self.workspace_recents(workspace, cx),
-            WorkspaceTab::Collaborators => self.workspace_collaborators(collaborators, cx),
-        };
+                            div().px(inset).w_full().child(content).into_any_element()
+                        };
+                        Some(div().w_full().h(height).child(content).into_any_element())
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.desktop.scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .size_full();
         div()
             .id("desktop-manage-workspace")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.desktop.scroll)
-            .child(div().h(cover).bg(gpui_kit::white()))
-            .child(
-                div()
-                    .px(inset)
-                    .pb(px(40.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .min_h(px(84.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .min_w_0()
-                                    .gap_5()
-                                    .child(div().mt(px(-18.)).child(workspace_badge(title, true)))
-                                    .child(
-                                        div()
-                                            .text_size(title_size)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(title.to_owned()),
-                                    ),
-                            )
-                            .when_some(management.filter(|_| loaded.is_some()), |hero, page| {
-                                hero.child(self.workspace_actions(
-                                    page.id,
-                                    page.access.as_ref(),
-                                    cx,
-                                ))
-                            }),
-                    )
-                    .child(div().mt_3().mb_4().child(tabs))
-                    .children(self.workspace_status(cx))
-                    .children(self.workspace_details_status(details, cx))
-                    .child(panel),
-            )
+            .child(list)
     }
 
     fn workspace_details_status(
@@ -1060,262 +1796,6 @@ impl Workspace {
         }
     }
 
-    fn workspace_assets(
-        &self,
-        loaded: Option<(Uuid, &[WorkspaceAsset])>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let query = self.desktop.query.read(cx).value().trim().to_lowercase();
-        let filter = self
-            .desktop
-            .filter
-            .read(cx)
-            .selected_value()
-            .copied()
-            .unwrap_or(AssetFilter::All);
-        let mut rows = Vec::new();
-        if let Some((workspace, assets)) = loaded {
-            let catalogue: HashMap<_, _> = self
-                .boards
-                .iter()
-                .filter(|board| board.workspace_id == workspace)
-                .map(|board| (board.id, board))
-                .collect();
-            rows.extend(assets.iter().filter_map(|asset| {
-                let board = catalogue.get(&asset.board_id).copied()?;
-                (filter.matches(asset) && board.name.to_lowercase().contains(&query))
-                    .then_some((board, asset))
-            }));
-        }
-        let empty = loaded.is_some() && rows.is_empty();
-        let date_format = self.session.user_presentation().date_format;
-        let border = cx.theme().border;
-        let muted = cx.theme().muted_foreground;
-        let table_row = || div().flex().items_center().min_h(px(40.));
-        let field = |width: f32| div().w(relative(width)).min_w_0().px_2();
-        let columns = [
-            (0.54, "Asset name"),
-            (0.11, "Creator"),
-            (0.12, "Creation date"),
-            (0.125, "Last modified"),
-            (0.105, "Folder"),
-        ];
-        let header = table_row()
-            .font_weight(FontWeight::SEMIBOLD)
-            .children(columns.map(|(width, label)| field(width).child(label)));
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div().w(px(164.)).child(
-                            Input::new(&self.desktop.query)
-                                .id("workspace-asset-search")
-                                .small()
-                                .prefix(Icon::new(IconName::Search).text_color(muted).small())
-                                .cleanable(true)
-                                .aria_label("Search assets"),
-                        ),
-                    )
-                    .child(
-                        Button::new("workspace-asset-filters")
-                            .ghost()
-                            .label("Filters")
-                            .aria_expanded(self.desktop.filters_visible)
-                            .selected(self.desktop.filters_visible || filter != AssetFilter::All)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.desktop.filters_visible = !view.desktop.filters_visible;
-                                cx.notify();
-                            })),
-                    )
-                    .when(self.desktop.filters_visible, |toolbar| {
-                        toolbar.child(
-                            div().w(px(135.)).child(
-                                Select::new(&self.desktop.filter)
-                                    .id("workspace-asset-filter")
-                                    .accessibility_label("Filter assets")
-                                    .small(),
-                            ),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .id("workspace-assets-scroll")
-                    .role(Role::Table)
-                    .aria_label("Workspace assets")
-                    .border_1()
-                    .border_color(border)
-                    .rounded_lg()
-                    .overflow_x_scroll()
-                    .child(div().min_w(px(780.)).text_sm().child(header).children(
-                        rows.into_iter().map(|(board, asset)| {
-                            table_row()
-                                .border_t_1()
-                                .border_color(border)
-                                .child(
-                                    field(columns[0].0)
-                                        .px_1()
-                                        .py_1()
-                                        .child(self.asset_button(board, "workspace-asset", cx))
-                                        .when(asset.is_template, |cell| {
-                                            cell.child(
-                                                div()
-                                                    .px_2()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child("Template"),
-                                            )
-                                        }),
-                                )
-                                .children(
-                                    [
-                                        asset.creator.as_deref().unwrap_or("—").to_owned(),
-                                        workspace_date(asset.created_at.as_deref(), date_format),
-                                        workspace_date(asset.modified_at.as_deref(), date_format),
-                                        asset.folder.as_deref().unwrap_or("—").to_owned(),
-                                    ]
-                                    .into_iter()
-                                    .zip(&columns[1..])
-                                    .map(|(text, (width, _))| field(*width).py_2().child(text)),
-                                )
-                        }),
-                    )),
-            )
-            .children(empty.then_some("No matching assets."))
-            .into_any_element()
-    }
-
-    fn workspace_recents(&self, workspace: Option<Uuid>, cx: &mut Context<Self>) -> AnyElement {
-        let mut list = div().flex().flex_col();
-        if let Some(home) = &self.home {
-            let mut recent = home
-                .recent
-                .iter()
-                .filter_map(|row| {
-                    self.boards.iter().find(|board| {
-                        board.id == row.board_id && Some(board.workspace_id) == workspace
-                    })
-                })
-                .peekable();
-            if recent.peek().is_none() {
-                list = list.child("No recently visited boards in this workspace.");
-            }
-            let border = cx.theme().border;
-            list = list.children(recent.map(|board| {
-                let id = board.id;
-                let favorite = self.is_favorite(id);
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .py_2()
-                    .px_1()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(self.asset_button(board, "workspace-recent", cx))
-                    .child(
-                        Button::new(SharedString::from(format!("workspace-favorite-{id}")))
-                            .ghost()
-                            .icon(if favorite {
-                                IconName::StarFill
-                            } else {
-                                IconName::Star
-                            })
-                            .accessibility_label(format!(
-                                "{} {}",
-                                if favorite {
-                                    "Remove from favorites"
-                                } else {
-                                    "Add to favorites"
-                                },
-                                board.name
-                            ))
-                            .disabled(self.home_saving_favorite)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.toggle_home_favorite(id, !favorite, cx)
-                            })),
-                    )
-            }));
-        } else if self.desktop.catalogue_loading {
-            list = list.child("Loading recent boards…");
-        }
-        list.children((!self.home_message.is_empty()).then(|| self.home_message.clone()))
-            .into_any_element()
-    }
-
-    fn workspace_collaborators(
-        &self,
-        collaborators: Option<&[WorkspaceCollaborator]>,
-        cx: &App,
-    ) -> AnyElement {
-        let collaborators = collaborators.unwrap_or_default();
-        let border = cx.theme().border;
-        let field = || div().flex_1().min_w_0().px_3().py_2();
-        let row = || div().flex().items_center().text_sm();
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Users"))
-            .child(
-                div()
-                    .id("workspace-collaborators-scroll")
-                    .role(Role::Table)
-                    .aria_label("Workspace collaborators")
-                    .test_support()
-                    .overflow_x_scroll()
-                    .child(
-                        div()
-                            .min_w(px(420.))
-                            .child(
-                                row().font_weight(FontWeight::SEMIBOLD).children(
-                                    ["Name & title", "Email", "Workspace role"]
-                                        .map(|label| field().child(label)),
-                                ),
-                            )
-                            .children(collaborators.iter().map(|person| {
-                                row()
-                                    .border_t_1()
-                                    .border_color(border)
-                                    .child(field().child(person.name.clone()).when_some(
-                                        person.title.clone(),
-                                        |cell, title| {
-                                            cell.child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(title),
-                                            )
-                                        },
-                                    ))
-                                    .child(
-                                        field().child(
-                                            person.email.as_deref().unwrap_or("—").to_owned(),
-                                        ),
-                                    )
-                                    .child(field().child(if person.owner {
-                                        "Owner"
-                                    } else {
-                                        "Member"
-                                    }))
-                            })),
-                    ),
-            )
-            .children(
-                collaborators
-                    .is_empty()
-                    .then_some("No workspace members yet."),
-            )
-            .into_any_element()
-    }
-
     fn is_favorite(&self, id: Uuid) -> bool {
         self.home
             .as_ref()
@@ -1346,6 +1826,136 @@ impl Workspace {
                 view.navigate(Some(BoardDestination::board(id)), window, cx);
             }))
     }
+}
+
+fn desktop_text_lines(
+    window: &Window,
+    text: &str,
+    font_size: f32,
+    weight: FontWeight,
+    width: f32,
+    clamp: Option<usize>,
+) -> usize {
+    if text.is_empty() {
+        return 1;
+    }
+    let mut style = window.text_style().clone();
+    style.font_size = px(font_size).into();
+    style.font_weight = weight;
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_owned()),
+            px(font_size),
+            &[run],
+            Some(px(width.max(1.))),
+            clamp,
+        )
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries.len() + 1)
+                .sum::<usize>()
+                .max(1)
+        })
+        .unwrap_or(1)
+}
+
+fn desktop_text_width(window: &Window, text: &str, font_size: f32, weight: FontWeight) -> f32 {
+    if text.is_empty() {
+        return 0.;
+    }
+    let mut style = window.text_style().clone();
+    style.font_size = px(font_size).into();
+    style.font_weight = weight;
+    let run = style.to_run(text.len());
+    f32::from(
+        window
+            .text_system()
+            .shape_line(
+                SharedString::from(text.to_owned()),
+                px(font_size),
+                &[run],
+                None,
+            )
+            .width,
+    )
+}
+
+fn desktop_flow_height(items: &[(f32, f32)], width: f32, gap: f32) -> f32 {
+    let mut lines: Vec<f32> = Vec::new();
+    let mut current_width = 0f32;
+    let mut current_height = 0f32;
+    let mut has_item = false;
+    for (item_width, item_height) in items {
+        if has_item && current_width + gap + item_width > width {
+            lines.push(current_height);
+            current_width = *item_width;
+            current_height = *item_height;
+        } else {
+            if has_item {
+                current_width += gap;
+            }
+            current_width += item_width;
+            current_height = current_height.max(*item_height);
+        }
+        has_item = true;
+    }
+    if has_item {
+        lines.push(current_height);
+    }
+    lines.iter().sum::<f32>() + gap * lines.len().saturating_sub(1) as f32
+}
+
+fn manage_asset_row_height(
+    window: &Window,
+    table_width: f32,
+    asset: &WorkspaceAsset,
+    date_format: UserDateFormat,
+) -> f32 {
+    let mut max_cell: f32 = 8. + 24. + if asset.is_template { 19. } else { 0. };
+    let texts = [
+        asset.creator.as_deref().unwrap_or("—").to_owned(),
+        workspace_date(asset.created_at.as_deref(), date_format),
+        workspace_date(asset.modified_at.as_deref(), date_format),
+        asset.folder.as_deref().unwrap_or("—").to_owned(),
+    ];
+    for (text, width) in texts.iter().zip([0.11f32, 0.12, 0.125, 0.105]) {
+        let cell_width = (table_width * width - 16.).max(20.);
+        let lines = desktop_text_lines(window, text, 14., FontWeight::NORMAL, cell_width, None);
+        max_cell = max_cell.max(lines as f32 * 23. + 16.);
+    }
+    max_cell.max(40.) + 1.
+}
+
+fn manage_collab_row_height(
+    window: &Window,
+    table_width: f32,
+    person: &WorkspaceCollaborator,
+) -> f32 {
+    let text_width = (table_width / 3. - 24.).max(20.);
+    let mut first = desktop_text_lines(
+        window,
+        &person.name,
+        14.,
+        FontWeight::NORMAL,
+        text_width,
+        None,
+    ) as f32
+        * 23.;
+    if let Some(title) = &person.title {
+        first += desktop_text_lines(window, title, 12., FontWeight::NORMAL, text_width, None)
+            as f32
+            * 19.;
+    }
+    let email = person.email.as_deref().unwrap_or("—");
+    let email_height =
+        desktop_text_lines(window, email, 14., FontWeight::NORMAL, text_width, None) as f32 * 23.;
+    let role = if person.owner { "Owner" } else { "Member" };
+    let role_height =
+        desktop_text_lines(window, role, 14., FontWeight::NORMAL, text_width, None) as f32 * 23.;
+    first.max(email_height).max(role_height) + 16. + 1.
 }
 
 fn workspace_date(timestamp: Option<&str>, format: UserDateFormat) -> String {

@@ -5,7 +5,12 @@ use super::*;
 use DirectoryAction as Action;
 use TeamChange as Change;
 use boardcraft_mobile_edit_client::teams::*;
-use gpui_kit::{Div, WeakEntity, assets::IconName, component::checkbox::Checkbox};
+use gpui_kit::{
+    AnyElement, Div, ListSizingBehavior, Pixels, Size, WeakEntity,
+    assets::IconName,
+    component::{VirtualListScrollHandle, checkbox::Checkbox, v_virtual_list},
+    size,
+};
 
 impl Workspace {
     pub(super) fn load_my_teams(&mut self, cx: &mut Context<Self>) {
@@ -177,6 +182,8 @@ pub(super) struct Directory {
     filter: Entity<InputState>,
     add_search: Entity<InputState>,
     body_scroll: gpui_kit::ScrollHandle,
+    session_scroll: VirtualListScrollHandle,
+    session_header_height: Option<f32>,
     name: Entity<InputState>,
     email: Entity<InputState>,
     password: Entity<InputState>,
@@ -235,6 +242,46 @@ fn button(
                 cx.notify();
             }
         }))
+}
+
+#[derive(Clone, Copy)]
+enum SessionRow {
+    Header,
+    Row(usize),
+    Footer,
+}
+
+fn directory_text_lines(
+    window: &Window,
+    text: &str,
+    font_size: f32,
+    weight: FontWeight,
+    width: f32,
+) -> usize {
+    if text.is_empty() {
+        return 1;
+    }
+    let mut style = window.text_style().clone();
+    style.font_size = px(font_size).into();
+    style.font_weight = weight;
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_owned()),
+            px(font_size),
+            &[run],
+            Some(px(width.max(1.))),
+            None,
+        )
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries.len() + 1)
+                .sum::<usize>()
+                .max(1)
+        })
+        .unwrap_or(1)
 }
 
 impl Directory {
@@ -332,6 +379,8 @@ impl Directory {
             filter,
             add_search,
             body_scroll: gpui_kit::ScrollHandle::new(),
+            session_scroll: VirtualListScrollHandle::new(),
+            session_header_height: None,
             name,
             email,
             password,
@@ -885,76 +934,196 @@ impl Directory {
                 .disabled(self.loading || self.query.offset + 50 >= self.page.total),
             )
     }
-    fn session_list(&self, cx: &Context<Self>) -> Div {
-        let mut body=col().p_4().gap_3()
+    fn session_header(&self, cx: &Context<Self>) -> AnyElement {
+        let mut header = col()
+            .p_4()
+            .gap_3()
             .child("Sessions are saved sign-ins, not a count of people currently online. Ending them requires the account to sign in again. Personal API keys are unaffected.")
-            .child(row().child(div().min_w(px(140.)).flex_1().child(Input::new(&self.search)))
-                .child(button(cx,"session-search","Search",|d,w,cx|d.search(w,cx)))
-                .child(button(cx,"session-refresh","Refresh",|d,w,cx|d.load(None,w,cx))));
-        if self.loading || !self.error.is_empty() {
-            return body;
-        }
-        if self.page.users.is_empty() {
-            return body.child("No matching accounts.");
-        }
-        body = body
-            .child(format!(
-                "{}–{} of {} accounts",
-                self.query.offset + 1,
-                self.query.offset + self.page.users.len(),
-                self.page.total
-            ))
             .child(
                 row()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .children(["Account", "Sessions", "Action"].map(|s| div().flex_1().child(s))),
-            );
-        for user in &self.page.users {
-            let id = user.id;
-            let revision = user.revision;
-            let name = user.username.clone();
-            let mut action = div().flex_1();
-            if id == self.page.current {
-                action = action.child("Your account");
-            } else if user.session_count == 0 {
-                action = action.child("—");
-            } else {
-                action = action.child(
-                    button(
-                        cx,
-                        format!("end-sessions-{id}"),
-                        "End sessions",
-                        move |d, _, _| {
-                            d.notice.clear();
-                            d.editor = Some(Editor::Confirm(
-                                name.clone(),
-                                Action::EndSessions {
-                                    id,
-                                    revision,
-                                    confirmed: true,
-                                },
-                            ));
-                        },
+                    .child(
+                        div()
+                            .min_w(px(140.))
+                            .flex_1()
+                            .child(Input::new(&self.search)),
                     )
-                    .accessibility_label(format!("End all sessions for {}", user.username)),
-                );
+                    .child(button(cx, "session-search", "Search", |d, w, cx| {
+                        d.search(w, cx)
+                    }))
+                    .child(button(cx, "session-refresh", "Refresh", |d, w, cx| {
+                        d.load(None, w, cx)
+                    })),
+            );
+        if !(self.loading || !self.error.is_empty()) {
+            if self.page.users.is_empty() {
+                header = header.child("No matching accounts.");
+            } else {
+                header = header
+                    .child(format!(
+                        "{}–{} of {} accounts",
+                        self.query.offset + 1,
+                        self.query.offset + self.page.users.len(),
+                        self.page.total
+                    ))
+                    .child(row().font_weight(FontWeight::SEMIBOLD).children(
+                        ["Account", "Sessions", "Action"].map(|s| div().flex_1().child(s)),
+                    ));
             }
-            body = body.child(
-                row()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(div().flex_1().child(format!(
-                        "{}{}",
-                        user.username,
-                        if user.active { "" } else { " · Disabled" }
-                    )))
-                    .child(div().flex_1().child(user.session_count.to_string()))
-                    .child(action),
+        }
+        let weak = cx.weak_entity();
+        let measured = self.session_header_height;
+        header
+            .on_prepaint(move |bounds, _, cx| {
+                let height = f32::from(bounds.size.height);
+                if measured.is_none_or(|current| (current - height).abs() > 0.5) {
+                    let _ = weak.update(cx, |view, cx| {
+                        if view
+                            .session_header_height
+                            .is_none_or(|current| (current - height).abs() > 0.5)
+                        {
+                            view.session_header_height = Some(height);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .into_any_element()
+    }
+
+    fn session_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+        let Some(user) = self.page.users.get(index) else {
+            return div().into_any_element();
+        };
+        let id = user.id;
+        let revision = user.revision;
+        let name = user.username.clone();
+        let mut action = div().flex_1();
+        if id == self.page.current {
+            action = action.child("Your account");
+        } else if user.session_count == 0 {
+            action = action.child("—");
+        } else {
+            action = action.child(
+                button(
+                    cx,
+                    format!("end-sessions-{id}"),
+                    "End sessions",
+                    move |d, _, _| {
+                        d.notice.clear();
+                        d.editor = Some(Editor::Confirm(
+                            name.clone(),
+                            Action::EndSessions {
+                                id,
+                                revision,
+                                confirmed: true,
+                            },
+                        ));
+                    },
+                )
+                .accessibility_label(format!("End all sessions for {}", user.username)),
             );
         }
-        body.child(self.pages(cx))
+        row()
+            .py_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(div().flex_1().child(format!(
+                "{}{}",
+                user.username,
+                if user.active { "" } else { " · Disabled" }
+            )))
+            .child(div().flex_1().child(user.session_count.to_string()))
+            .child(action)
+            .into_any_element()
     }
+
+    fn session_row_height(&self, window: &Window, content_width: f32, user: &ManagedUser) -> f32 {
+        let cell_width = ((content_width - 16.) / 3.).max(20.);
+        let account = format!(
+            "{}{}",
+            user.username,
+            if user.active { "" } else { " · Disabled" }
+        );
+        let mut max_cell =
+            directory_text_lines(window, &account, 16., FontWeight::NORMAL, cell_width) as f32
+                * 26.;
+        let sessions = user.session_count.to_string();
+        max_cell = max_cell.max(
+            directory_text_lines(window, &sessions, 16., FontWeight::NORMAL, cell_width) as f32
+                * 26.,
+        );
+        if user.id != self.page.current && user.session_count != 0 {
+            max_cell = max_cell.max(32.);
+        } else {
+            max_cell = max_cell.max(26.);
+        }
+        max_cell + 16. + 1.
+    }
+
+    fn session_list(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bounds_width = f32::from(self.session_scroll.bounds().size.width);
+        let mut content_width = if bounds_width > 32. {
+            bounds_width - 32.
+        } else {
+            0.
+        };
+        if content_width <= 0. {
+            content_width = (f32::from(window.viewport_size().width) - 240.).max(120.);
+            cx.notify();
+        }
+        let has_rows = !(self.loading || !self.error.is_empty()) && !self.page.users.is_empty();
+        let mut rows: Vec<(SessionRow, f32)> = Vec::new();
+        rows.push((
+            SessionRow::Header,
+            self.session_header_height.unwrap_or(260.),
+        ));
+        if has_rows {
+            for (index, user) in self.page.users.iter().enumerate() {
+                rows.push((
+                    SessionRow::Row(index),
+                    self.session_row_height(window, content_width, user),
+                ));
+            }
+            rows.push((SessionRow::Footer, 32.));
+        }
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            rows.iter()
+                .map(|(_, height)| size(px(0.), px(*height)))
+                .collect(),
+        );
+        let row_sizes = sizes.clone();
+        let kinds: Rc<Vec<SessionRow>> = Rc::new(rows.iter().map(|(kind, _)| *kind).collect());
+        let list = v_virtual_list(
+            cx.entity(),
+            "directory-sessions-list",
+            sizes,
+            move |this, visible, _window, cx| {
+                visible
+                    .filter_map(|index| {
+                        let kind = *kinds.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        let content: AnyElement = match kind {
+                            SessionRow::Header => this.session_header(cx),
+                            SessionRow::Row(index) => this.session_row(index, cx),
+                            SessionRow::Footer => this.pages(cx).into_any_element(),
+                        };
+                        Some(div().w_full().h(height).child(content).into_any_element())
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.session_scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .size_full();
+        div()
+            .id("directory-body")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(list)
+    }
+
     fn users(&self, cx: &Context<Self>) -> Div {
         let p = &self.page;
         let mut body = col().p_4().gap_3();
@@ -972,9 +1141,6 @@ impl Directory {
                 return body;
             }
             return permissions.render(cx);
-        }
-        if self.sessions {
-            return self.session_list(cx);
         }
         if p.active_admins == 1 {
             body=body.child(div().p_3().border_l_4().border_color(cx.theme().warning).bg(cx.theme().muted).child("Only one active admin can sign in. Set up a second admin so someone else can manage users and password resets if access is lost."));
@@ -2466,19 +2632,23 @@ impl Render for Directory {
                 );
             }
         }
-        panel = panel.child(
-            div()
-                .id("directory-body")
-                .track_scroll(&self.body_scroll)
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(if users {
-                    self.users(cx)
-                } else {
-                    self.teams(narrow, cx)
-                }),
-        );
+        if users && self.sessions {
+            panel = panel.child(self.session_list(w, cx));
+        } else {
+            panel = panel.child(
+                div()
+                    .id("directory-body")
+                    .track_scroll(&self.body_scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(if users {
+                        self.users(cx)
+                    } else {
+                        self.teams(narrow, cx)
+                    }),
+            );
+        }
         let mut layer = div()
             .absolute()
             .inset_0()
