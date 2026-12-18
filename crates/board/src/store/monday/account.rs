@@ -26,6 +26,26 @@ fn invalid() -> ItemImportError {
 }
 
 impl AccountArchive {
+    /// Read a single original entry by its exact ZIP name. Never extract to disk.
+    pub fn download(path: &Path, name: &str) -> Result<Vec<u8>, ItemImportError> {
+        const LIMIT: u64 = 50 * MIB;
+        let mut archive = ZipArchive::new(File::open(path).map_err(|_| invalid())?).map_err(|_| invalid())?;
+        let entry = archive.by_name(name).map_err(|_| rejected("The exported file is unavailable."))?;
+        let size = entry.size();
+        if !entry.is_file() || entry.name() != name {
+            return Err(rejected("Select a file in the export."));
+        }
+        if size > LIMIT {
+            return Err(rejected("Export downloads support individual files up to 50 MiB."));
+        }
+        let mut bytes = Vec::with_capacity(size as usize);
+        entry.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|_| invalid())?;
+        if bytes.len() as u64 != size {
+            return Err(invalid());
+        }
+        Ok(bytes)
+    }
+
     pub fn workspace_id(digest: &str) -> Uuid {
         super::stable(Uuid::nil(), "monday-account", digest)
     }
@@ -1141,6 +1161,8 @@ mod tests {
         assert_eq!(archive.roster[0]["Email"], "sam@example.invalid");
         assert_eq!(AccountArchive::files(&file, "NOTE", 0).unwrap(), vec![("assets/33_note.txt".to_string(), 8)]);
         assert!(AccountArchive::files(&file, "NOTE", 1).unwrap().is_empty());
+        assert_eq!(AccountArchive::download(&file, "assets/33_note.txt").unwrap(), b"original");
+        assert!(AccountArchive::download(&file, "../33_note.txt").is_err());
         let links = archive.workbook(archive.boards["456"]).unwrap();
         let mut dependencies = board_manifest("456", links, &HashMap::new()).unwrap();
         bind_workbook_links(&mut dependencies, &archive.assets);

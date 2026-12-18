@@ -1303,7 +1303,12 @@ impl ItemImport {
                         })));
                     if expanded { entry = entry.children(row.fields.iter().cloned().map(|field| div().child(field))); }
                 } else {
-                    entry = entry.child(format!("{} {}", row.title, row.subtitle));
+                    let path = row.title.clone();
+                    let run_id = self.account_details_target.as_ref().map(|(id, _)| id.clone()).unwrap_or_default();
+                    entry = entry.child(Button::new(("account-detail-file", index))
+                        .label(path.clone()).disabled(self.is_busy())
+                        .on_click(cx.listener(move |view, _, w, cx| view.download_account_file(run_id.clone(), path.clone(), w, cx))))
+                        .child(row.subtitle.clone());
                 }
                 body = body.child(entry);
             }
@@ -1705,6 +1710,21 @@ impl ItemImport {
                         cx.notify();
                     })),
             )
+    }
+
+    fn download_account_file(&mut self, run_id: String, path: String, w: &mut Window, cx: &mut Context<Self>) {
+        let basename = path.rsplit(['/', '\\']).next().unwrap_or("");
+        let name: String = basename.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
+        let name = name.trim_matches(|c| c == '.' || c == ' ').to_owned();
+        let name = if name.is_empty() { "download.bin".to_owned() } else { name };
+        let task = self.binding.monday_account_file(run_id, path);
+        self.request("Downloading export file", async move {
+            let encoded = task.await?;
+            boardcraft_mobile_edit_client::decode_account_file(&encoded)
+        }, move |view, bytes, w, cx| {
+            let save = view.binding.save_download(cx, FileDownload::new(name, "application/octet-stream".into(), bytes));
+            view.request("Saving export file", async move { save.await.map_err(ItemImportError::Rejected) }, |_, _, _, _| {}, w, cx);
+        }, w, cx);
     }
 
     fn export_board(&mut self, excel: bool, w: &mut Window, cx: &mut Context<Self>) {

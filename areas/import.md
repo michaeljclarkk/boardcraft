@@ -13,8 +13,9 @@ Spreadsheet and archive import, mapping, progress, cancellation, retry and publi
 
 - [x] Upload a device ZIP and select a complete export from the inbox
 - [x] Verify failed account import history and retry in the shared UI
-- [ ] Verify successful imports in the new history view
-- [ ] Verify archived file browsing and expandable roster details on all three clients after a completed account import. Both are in scope. File downloads remain open.
+- [x] Verify successful imports in the new history view
+- [x] Browse and download archived files and review exported roster details on all three clients
+- [ ] Verify large transfers and interrupted-process recovery. Individual file downloads currently support up to 50 MiB.
 - [x] Import a board from CSV without duplicates
 - [x] Map columns and resolve links
 - [x] Cancel and retry an offline account import
@@ -24,6 +25,8 @@ Spreadsheet and archive import, mapping, progress, cancellation, retry and publi
 - [x] Keep history separate from editable current state
 
 ## Notes
+
+2026-12-18 — The Owner included both completed-run controls. [Live synthetic export and limits](../docs/workflows.md#2026-12-18--completed-account-imports-and-recovery-search).
 
 2026-12-18 — The Owner expanded the file import scope to include device ZIP upload, server inbox selection and import history. This supersedes the earlier inbox-only scope. Live Monday API import and sync remain excluded. [Current checks](../docs/workflows.md#2026-12-18--account-zip-upload-and-mobile-quick-find).
 

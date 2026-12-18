@@ -6273,6 +6273,8 @@ fn account_zip_inbox_publishes_only_complete_owner_uploads() {
         client.monday_account_details(retried[0].id.clone(), true, search.into(), offset)
     };
     assert!(details(&admin, 0, "").is_err());
+    assert!(admin.monday_account_file(retried[0].id.clone(), "file.txt".into()).is_err());
+    assert!(member.monday_account_file(retried[0].id.clone(), "file.txt".into()).is_err());
     let digest = "A".repeat(64);
     let workspace = boardcraft_board::store::monday::account::AccountArchive::workspace_id(&digest);
     let mut db = f.connect();

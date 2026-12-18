@@ -131,6 +131,7 @@ fn build(
     let segments = parts.as_slice();
     let method = method.to_ascii_uppercase();
     match (method.as_str(), segments) {
+        ("POST", ["navigation", "monday-account", "file"]) => call("mondayAccountFile", "query", &[("runId", "String!"), ("path", "String!")], &[], body.cloned()),
         ("POST", ["navigation", "monday-account", "details"]) => call("mondayAccountDetails", "query", &[("runId", "String!"), ("team", "Boolean!"), ("search", "String!"), ("offset", "Int!")], &[], body.cloned()),
         ("GET", ["navigation", "monday-account", "catalog"]) => call("mondayAccountCatalog", "query", &[], &[], None),
         ("POST", ["navigation", "monday-account", "chunk"]) => call("uploadMondayAccountChunk", "mutation", &[("uploadId", "String!"), ("fileName", "String!"), ("offset", "String!"), ("total", "String!"), ("contentBase64", "String!"), ("cancel", "Boolean!")], &[], body.cloned()),
@@ -2625,6 +2626,10 @@ mod tests {
         let response = json!({"data":{"mondayAccountCatalog":{"files":["one.zip"],"imports":[{"id":"run-1","fileName":"one.zip","subdomain":"demo","state":"done","message":"ok","createdAt":"now"}]}}});
         let (decoded, _) = super::decode_item_import::<crate::AccountImportCatalog>(&catalog, &response).unwrap();
         assert_eq!(decoded.imports[0].id, "run-1");
+        let file = super::translate("POST", "/navigation/monday-account/file", Some(&json!({"runId":"run-1","path":"a.txt"}))).unwrap();
+        let (encoded, _) = super::decode_item_import::<String>(&file, &json!({"data":{"mondayAccountFile":"AQID"}})).unwrap();
+        assert_eq!(crate::decode_account_file(&encoded).unwrap(), vec![1,2,3]);
+        assert!(crate::decode_account_file("!").is_err());
         let details = super::translate("POST", "/navigation/monday-account/details", Some(&json!({"runId":"run-1","team":true,"search":"x","offset":0}))).unwrap();
         let response = json!({"data":{"mondayAccountDetails":{"rows":[{"title":"A","subtitle":"B","fields":["C"]}],"more":true}}});
         let (page, _) = super::decode_item_import::<crate::AccountImportDetails>(&details, &response).unwrap();

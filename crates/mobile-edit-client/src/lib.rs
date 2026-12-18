@@ -92,7 +92,7 @@ pub use group_fields::GroupFields;
 pub use home::{HomeData, HomeDestination, HomeWorkspace, ThemePalette};
 pub use integrations::{BoardIntegration, SaveBoardIntegration};
 pub use item_import::{
-    AccountImportCatalog, AccountImportRun, AccountImportDetails, AccountImportDetail, account_chunk_body,
+    AccountImportCatalog, AccountImportRun, AccountImportDetails, AccountImportDetail, account_chunk_body, decode_account_file,
     ITEM_IMPORT_SIZE_MESSAGE, ItemImportColumn, ItemImportConfig, ItemImportDuplicates,
     ItemImportError, ItemImportIssue, ItemImportPerson, ItemImportPreview, ItemImportReceipt,
     ItemImportRecord, ItemImportState, MAXIMUM_ITEM_IMPORT_BYTES, MAXIMUM_ITEM_IMPORT_RESPONSE,
@@ -489,6 +489,8 @@ impl EditClient {
                 "variables": call.variables,
             }));
         let response_limit = match call.field {
+            // One 50 MiB file, encoded as base64 in a GraphQL envelope.
+            "mondayAccountFile" => Some(68 * 1024 * 1024),
             "accountDirectory" => Some(64 * 1024 * 1024),
             // Complete reports retain up to 10,000 exact Location addresses.
             "mapReport" | "visualReport" | "chartReport" => Some(256 * 1024 * 1024),

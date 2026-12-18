@@ -505,25 +505,36 @@ struct MondayAccountDetail {
     fields: Vec<String>,
 }
 
-pub(super) fn account_details(
-    db: &mut Client, owner: Uuid, run: &str, team: bool, search: &str, offset: i32,
-) -> Result<MondayAccountDetails, ApiError> {
-    use boardcraft_board::store::monday::account::AccountArchive;
+pub(super) fn completed_digest(db: &mut Client, owner: Uuid, run: &str) -> Result<String, ApiError> {
     let unavailable = || zip_error("The completed account import is unavailable.");
     let id = Uuid::parse_str(run).map_err(|_| unavailable())?;
-    if offset < 0 || search.len() > 4096 {
-        return Err(zip_error("Check the search and page number."));
-    }
     let digest: String = db.query_opt(
         "SELECT archive_digest FROM account_import_runs WHERE owner_id=$1 AND id=$2
          AND state='Completed' AND archive_digest ~ '^[A-F0-9]{64}$'", &[&owner, &id],
     ).map_err(|_| 503u16)?.ok_or_else(unavailable)?.get(0);
+    Ok(digest)
+}
+
+pub(super) fn archive_path(digest: &str) -> std::path::PathBuf {
+    inbox().with_file_name("account-archives").join(format!("{digest}.zip"))
+}
+
+pub(super) fn account_details(
+    db: &mut Client, owner: Uuid, run: &str, team: bool, search: &str, offset: i32,
+) -> Result<MondayAccountDetails, ApiError> {
+    use boardcraft_board::store::monday::account::AccountArchive;
+    let unavailable = || zip_error("The exported roster is unavailable.");
+    if offset < 0 || search.len() > 4096 {
+        return Err(zip_error("Check the search and page number."));
+    }
+    let digest = completed_digest(db, owner, run)?;
     let mut rows = Vec::new();
     if team {
         let workspace = AccountArchive::workspace_id(&digest);
         for row in db.query(
             "SELECT profile::text FROM account_import_roster WHERE workspace_id=$1
-             AND strpos(lower(profile::text),lower($2))>0 ORDER BY source_row LIMIT 101 OFFSET $3",
+             AND strpos(lower(concat_ws(' ',profile->>'Name',profile->>'Email')),lower($2))>0
+             ORDER BY source_row LIMIT 101 OFFSET $3",
             &[&workspace, &search, &i64::from(offset)],
         ).map_err(|_| 503u16)? {
             let mut profile: std::collections::BTreeMap<String, String> =
@@ -536,7 +547,7 @@ pub(super) fn account_details(
             });
         }
     } else {
-        let path = inbox().with_file_name("account-archives").join(format!("{digest}.zip"));
+        let path = archive_path(&digest);
         for (title, bytes) in AccountArchive::files(&path, search, offset as usize).map_err(import_error)? {
             rows.push(MondayAccountDetail {
                 title, subtitle: format!("{bytes} bytes"), fields: Vec::new(),

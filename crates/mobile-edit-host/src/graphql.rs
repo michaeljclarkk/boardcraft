@@ -1898,6 +1898,17 @@ impl Query {
         })
     }
 
+    fn monday_account_file(context: &GraphqlContext, run_id: String, path: String) -> FieldResult<String> {
+        use base64::Engine;
+        context.import_owner()?;
+        let mut db = context.db.lock().map_err(|_| internal())?;
+        let digest = item_import::completed_digest(&mut db, context.account.id, &run_id).map_err(status_error)?;
+        drop(db);
+        let bytes = store::monday::account::AccountArchive::download(&item_import::archive_path(&digest), &path)
+            .map_err(|e| status_error(item_import::import_error(e)))?;
+        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
     fn monday_account_details(context: &GraphqlContext, run_id: String, team: bool, search: String, offset: i32) -> FieldResult<item_import::MondayAccountDetails> {
         context.import_owner()?;
         let mut db = context.db.lock().map_err(|_| internal())?;
@@ -3991,7 +4002,7 @@ pub(crate) fn route(
             "__typename" | "importedItemRelationships" | "importedRelationshipSummary" |
             "csvImport" | "csvImports" | "importPreview" | "validateItemImport" | "importSpreadsheetItems" |
             "resolveImportedBoardRelationships" | "resolveImportedColumnRelationships" |
-            "importMondayAccount" | "mondayAccountProgress" | "mondayAccountCatalog" | "mondayAccountDetails" | "uploadMondayAccountChunk"
+            "importMondayAccount" | "mondayAccountProgress" | "mondayAccountCatalog" | "mondayAccountDetails" | "mondayAccountFile" | "uploadMondayAccountChunk"
         ))) { return Err(ApiError::Status(403)); }
     execute(config, scoped_board, mode, actor, hub, request, schema)
 }
