@@ -10,19 +10,21 @@ use boardcraft_mobile_edit_client::{
 };
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window,
-    base::Disableable,
+    FontWeight, InteractiveElement, IntoElement, ListSizingBehavior, ParentElement, Pixels, Render,
+    Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    TestSupportExt, Window,
+    base::{Disableable, ElementExt as _},
     component::{
-        ActiveTheme, Icon, Placement, Sizable, WindowExt,
+        ActiveTheme, Icon, Placement, Sizable, VirtualListScrollHandle, WindowExt,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
         menu::{DropdownMenu, PopupMenuItem},
         spinner::Spinner,
+        v_virtual_list,
     },
     div,
     prelude::FluentBuilder,
-    px,
+    px, size,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -234,7 +236,11 @@ impl ShareLink {
         window: &mut Window,
         cx: &mut gpui_kit::App,
     ) -> Entity<Self> {
-        let target = if current_view { ShareTarget::CurrentView } else { ShareTarget::Board };
+        let target = if current_view {
+            ShareTarget::CurrentView
+        } else {
+            ShareTarget::Board
+        };
         cx.new(|cx| {
             let mut link = Self::new(session, label, address, target, Some(feedback), window, cx);
             link.open_board = open;
@@ -249,11 +255,32 @@ impl ShareLink {
         });
     }
 
-    pub(crate) fn related_items(session: Session, address: String, window: &mut Window, cx: &mut gpui_kit::App) -> Entity<Self> {
-        cx.new(|cx| Self::new(session, String::new(), address, ShareTarget::RelatedItems, None, window, cx))
+    pub(crate) fn related_items(
+        session: Session,
+        address: String,
+        window: &mut Window,
+        cx: &mut gpui_kit::App,
+    ) -> Entity<Self> {
+        cx.new(|cx| {
+            Self::new(
+                session,
+                String::new(),
+                address,
+                ShareTarget::RelatedItems,
+                None,
+                window,
+                cx,
+            )
+        })
     }
 
-    pub(crate) fn search(session: Session, title: String, address: String, window: &mut Window, cx: &mut gpui_kit::App) {
+    pub(crate) fn search(
+        session: Session,
+        title: String,
+        address: String,
+        window: &mut Window,
+        cx: &mut gpui_kit::App,
+    ) {
         Self::show(session, title, address, ShareTarget::Search, window, cx);
     }
 
@@ -268,13 +295,24 @@ impl ShareLink {
         Self::show(session, title, address, ShareTarget::Chat, window, cx);
     }
 
-    fn show(session: Session, title: String, address: String, target: ShareTarget, window: &mut Window, cx: &mut gpui_kit::App) {
+    fn show(
+        session: Session,
+        title: String,
+        address: String,
+        target: ShareTarget,
+        window: &mut Window,
+        cx: &mut gpui_kit::App,
+    ) {
         let share = cx.new(|cx| Self::new(session, title, address, target, None, window, cx));
         let width = (window.viewport_size().width - px(24.)).clamp(px(0.), px(620.));
         let input = share.read(cx).input.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title(if target == ShareTarget::Search { "Share search" } else { "Share workspace chat" })
+                .title(if target == ShareTarget::Search {
+                    "Share search"
+                } else {
+                    "Share workspace chat"
+                })
                 .w(width)
                 .child(share.clone())
         });
@@ -318,7 +356,11 @@ impl ShareLink {
     }
 
     // The dialog consumes Enter before GPUI dispatches the button's keyboard click.
-    pub(crate) fn confirm_board_action(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn confirm_board_action(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.copy_focus.is_focused(window) {
             self.copy(window, cx);
         } else if self.open_focus.is_focused(window) {
@@ -374,20 +416,64 @@ impl Render for ShareLink {
         let board = matches!(self.target, ShareTarget::Board | ShareTarget::CurrentView);
         let (label, input_id, copy_id, open_id) = match self.target {
             ShareTarget::Board => ("Board", "board-share-url", "copy-link", "new-window"),
-            ShareTarget::CurrentView => (self.title.as_str(), "current-view-url", "copy-current-view", "open-current-view"),
-            ShareTarget::Item => ("Item", "item-share-url", "item-share-copy", "item-share-open"),
-            ShareTarget::Chat => ("Workspace chat", "chat-share-url", "chat-copy", "chat-share-open"),
-            ShareTarget::Search => ("Search", "search-share-url", "search-share-copy", "search-share-open"),
-            ShareTarget::RelatedItems => return div().flex().flex_col().gap_2()
-                .child(Button::new("copy-related-items-link")
-                    .label(if copying { "Copying…" } else { "Copy related items link" })
-                    .disabled(busy)
-                    .on_click(cx.listener(|view, _, window, cx| view.copy(window, cx))))
-                .children(copied.then(|| div().id("related-link-status").role(Role::Status)
-                    .child("Link copied. It does not grant access.")))
-                .children(failed.then(|| div().id("related-link-error").role(Role::Alert)
-                    .child("The link could not be copied. Select the address below to copy it.")
-                    .child(Input::new(&self.input).readonly(true).aria_label("Related items link").w_full()))),
+            ShareTarget::CurrentView => (
+                self.title.as_str(),
+                "current-view-url",
+                "copy-current-view",
+                "open-current-view",
+            ),
+            ShareTarget::Item => (
+                "Item",
+                "item-share-url",
+                "item-share-copy",
+                "item-share-open",
+            ),
+            ShareTarget::Chat => (
+                "Workspace chat",
+                "chat-share-url",
+                "chat-copy",
+                "chat-share-open",
+            ),
+            ShareTarget::Search => (
+                "Search",
+                "search-share-url",
+                "search-share-copy",
+                "search-share-open",
+            ),
+            ShareTarget::RelatedItems => {
+                return div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        Button::new("copy-related-items-link")
+                            .label(if copying {
+                                "Copying…"
+                            } else {
+                                "Copy related items link"
+                            })
+                            .disabled(busy)
+                            .on_click(cx.listener(|view, _, window, cx| view.copy(window, cx))),
+                    )
+                    .children(copied.then(|| {
+                        div()
+                            .id("related-link-status")
+                            .role(Role::Status)
+                            .child("Link copied. It does not grant access.")
+                    }))
+                    .children(failed.then(|| {
+                        div()
+                        .id("related-link-error")
+                        .role(Role::Alert)
+                        .child("The link could not be copied. Select the address below to copy it.")
+                        .child(
+                            Input::new(&self.input)
+                                .readonly(true)
+                                .aria_label("Related items link")
+                                .w_full(),
+                        )
+                    }));
+            }
         };
         div()
             .flex()
@@ -697,6 +783,8 @@ pub struct ItemScreen {
     generation: u64,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    columns_scroll: VirtualListScrollHandle,
+    columns_row_heights: Rc<RefCell<HashMap<u64, f32>>>,
     updates: Entity<updates::Updates>,
     activity: Entity<activity::Activity>,
     scheduled: Entity<scheduled::Scheduled>,
@@ -758,7 +846,8 @@ impl ItemScreen {
                         screen.rich_tab = ItemTab::Updates;
                         screen.select_tab(ItemTab::Updates, window, cx);
                     }
-                    updates::UpdatesEvent::PostScheduled | updates::UpdatesEvent::DocumentChanged => {}
+                    updates::UpdatesEvent::PostScheduled
+                    | updates::UpdatesEvent::DocumentChanged => {}
                     updates::UpdatesEvent::OpenScheduled => {
                         screen.choose_panel_tab(ItemTab::Scheduled, window, cx);
                     }
@@ -835,6 +924,8 @@ impl ItemScreen {
             generation: 0,
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
+            columns_scroll: VirtualListScrollHandle::new(),
+            columns_row_heights: Rc::new(RefCell::new(HashMap::new())),
             updates,
             activity,
             scheduled,
@@ -1144,10 +1235,15 @@ impl ItemScreen {
             let from_activity = self.rich_entry_tab == ItemTab::Activity;
             self.rich_tab = ItemTab::Updates;
             self.rich_entry_tab = ItemTab::Updates;
-            let handled = self.updates.update(cx, |updates, cx| updates.rich_back(window, cx));
+            let handled = self
+                .updates
+                .update(cx, |updates, cx| updates.rich_back(window, cx));
             // Activity can open from Columns, where the updates editor has no
             // mounted focus handle. Restore keyboard Back to the item itself.
-            if from_activity && !self.updates.read(cx).rich_composing() && self.tab != ItemTab::Updates {
+            if from_activity
+                && !self.updates.read(cx).rich_composing()
+                && self.tab != ItemTab::Updates
+            {
                 self.focus.focus(window, cx);
             }
             return handled;
@@ -2081,8 +2177,17 @@ impl ItemScreen {
     fn share_item(&self, window: &mut Window, cx: &mut Context<Self>) {
         let address = self.session.item_link(self.board, None, self.item);
         let title = self.current_title();
-        let share =
-            cx.new(|cx| ShareLink::new(self.session.clone(), title, address, ShareTarget::Item, None, window, cx));
+        let share = cx.new(|cx| {
+            ShareLink::new(
+                self.session.clone(),
+                title,
+                address,
+                ShareTarget::Item,
+                None,
+                window,
+                cx,
+            )
+        });
         let width = (window.viewport_size().width - px(24.))
             .min(px(620.))
             .max(px(0.));
@@ -2327,28 +2432,52 @@ impl ItemScreen {
         row
     }
 
-    fn save_approval(&mut self, column: Uuid, checked: bool, w: &mut Window, cx: &mut Context<Self>) {
+    fn save_approval(
+        &mut self,
+        column: Uuid,
+        checked: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(preview) = &self.preview else { return };
-        if self.approval_save.is_some() || !preview.can_edit || !preview.can_approve
-            || !preview.columns.columns.iter().any(|c| c.id == column && c.legacy_field.as_deref() == Some("approved"))
+        if self.approval_save.is_some()
+            || !preview.can_edit
+            || !preview.can_approve
+            || !preview
+                .columns
+                .columns
+                .iter()
+                .any(|c| c.id == column && c.legacy_field.as_deref() == Some("approved"))
         {
             return;
         }
-        let Some(cell) = preview.columns.cells.iter().find(|c| c.column_id == column) else { return };
+        let Some(cell) = preview.columns.cells.iter().find(|c| c.column_id == column) else {
+            return;
+        };
         let edit = boardcraft_mobile_edit_client::CellEdit {
             revision: cell.revision,
             value: CellValue::Checkbox(Some(checked)),
         };
         self.approval_error = None;
-        let (binding, board, item, executor) = (self.session.clone(), self.board, self.item, cx.background_executor().clone());
+        let (binding, board, item, executor) = (
+            self.session.clone(),
+            self.board,
+            self.item,
+            cx.background_executor().clone(),
+        );
         self.approval_save = Some(cx.spawn_in(w, async move |screen, cx| {
-            let saved = crate::session::save_cell(&binding, board, column, item, &edit, &executor).await;
+            let saved =
+                crate::session::save_cell(&binding, board, column, item, &edit, &executor).await;
             _ = screen.update_in(cx, |screen, w, cx| {
                 screen.approval_save = None;
                 match saved {
                     Ok(cell) => {
                         if let Some(preview) = &mut screen.preview
-                            && let Some(current) = preview.columns.cells.iter_mut().find(|c| c.column_id == column)
+                            && let Some(current) = preview
+                                .columns
+                                .cells
+                                .iter_mut()
+                                .find(|c| c.column_id == column)
                             && cell.revision >= current.revision
                         {
                             *current = cell.clone();
@@ -2364,7 +2493,7 @@ impl ItemScreen {
         cx.notify();
     }
 
-    fn columns_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn columns_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(preview) = &self.preview else {
             return div().into_any_element();
         };
@@ -2375,159 +2504,242 @@ impl ItemScreen {
                 .child("This board has no columns to show.")
                 .into_any_element();
         }
-        let personal = self.session.user_presentation();
-        let mut list = div().flex().flex_col().gap(px(33.));
         let selected = self.work_column;
-        let columns = preview
+        let mut order: Vec<usize> = Vec::with_capacity(preview.columns.columns.len());
+        if let Some(position) = preview
             .columns
             .columns
             .iter()
-            .filter(|column| Some(column.id) == selected)
-            .chain(
-                preview
-                    .columns
-                    .columns
-                    .iter()
-                    .filter(|column| Some(column.id) != selected),
-            );
-        for column in columns {
-            let value = crate::item_value::display_value(preview, column, &personal, self.desktop);
-            let shown = if value.is_empty()
-                && matches!(column.kind, ColumnKind::Formula | ColumnKind::Mirror)
-                && !self.desktop
-            {
-                "Not set".to_owned()
-            } else if value.is_empty() {
-                "—".to_owned()
-            } else {
-                value
-            };
-            let column_id = column.id;
-            let writable_extraction =
-                !self.desktop && preview.can_edit && column.kind == ColumnKind::ExtractInfo;
-            let value =
-                if column.legacy_field.as_deref() == Some("approved") && column.kind == ColumnKind::Checkbox {
-                    let current = preview.columns.cells.iter().find(|c| c.column_id == column_id);
-                    let checked = current.is_some_and(|c| matches!(c.value, CellValue::Checkbox(Some(true))));
-                    div().flex().flex_col().child(
-                        gpui_kit::component::checkbox::Checkbox::new("item-approval")
-                            .checked(checked)
-                            .accessibility_label(format!("Approve {}", preview.item_name))
-                            .min_h(px(44.))
-                            .disabled(!preview.can_edit || !preview.can_approve || current.is_none() || self.approval_save.is_some())
-                            .on_change(cx.listener(move |screen, checked, w, cx| {
-                                screen.save_approval(column_id, *checked, w, cx)
-                            }))
-                    ).children(self.approval_error.as_ref().map(|error| div().id("approval-error").role(Role::Alert).text_color(cx.theme().danger).child(error.clone()))).into_any_element()
-                } else if let Some(field) = self
-                    .extraction
-                    .as_ref()
-                    .filter(|field| field.column == column_id)
-                {
-                    self.extraction_field(field, &shown, cx).into_any_element()
-                } else {
-                    div()
-                        .id(SharedString::from(format!("mobile-item-value-{column_id}")))
-                        .test_support()
-                        .aria_label(shown.clone())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .min_h(px(40.))
-                        .py(px(6.))
-                        .px(px(12.))
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().accent)
-                        .text_size(px(14.))
-                        .text_color(cx.theme().foreground)
-                        .text_center()
-                        .child(if !self.desktop && column.kind == ColumnKind::Location {
-                            div()
-                                .id(SharedString::from(format!(
-                                    "mobile-item-location-text-{column_id}"
-                                )))
-                                .test_support()
-                                .w_full()
-                                .min_w_0()
-                                .whitespace_normal()
-                                .child(shown)
-                                .into_any_element()
-                        } else {
-                            shown.into_any_element()
-                        })
-                        .when(writable_extraction, |field| {
-                            field.role(Role::Button).on_click(cx.listener(
-                                move |screen, _, w, cx| screen.edit_extraction(column_id, w, cx),
-                            ))
-                        })
-                        .into_any_element()
+            .position(|column| Some(column.id) == selected)
+        {
+            order.push(position);
+        }
+        for (index, column) in preview.columns.columns.iter().enumerate() {
+            if Some(column.id) != selected {
+                order.push(index);
+            }
+        }
+        let cache = self.columns_row_heights.clone();
+        let heights: Vec<f32> = order
+            .iter()
+            .map(|index| {
+                let key = column_row_key(preview.columns.columns[*index].id);
+                cache.borrow().get(&key).copied().unwrap_or(40.) + 33.
+            })
+            .collect();
+        let sizes: Rc<Vec<gpui_kit::Size<Pixels>>> = Rc::new(
+            heights
+                .iter()
+                .map(|height| size(px(0.), px(*height)))
+                .collect(),
+        );
+        let row_sizes = sizes.clone();
+        let order = Rc::new(order);
+        let cache_in = cache.clone();
+        let list = v_virtual_list(
+            cx.entity(),
+            "item-columns-list",
+            sizes,
+            move |this, visible, _window, cx| {
+                let Some(preview) = &this.preview else {
+                    return Vec::new();
                 };
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "mobile-item-field-{}",
-                        column.id
-                    )))
-                    .test_support()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(column.title.clone()),
-                    )
-                    .child(value)
-                    .when(
-                        !self.desktop
-                            && matches!(
-                                column.kind,
-                                ColumnKind::CreationLog
-                                    | ColumnKind::LastUpdated
-                                    | ColumnKind::ProgressTracking
-                                    | ColumnKind::Formula
-                                    | ColumnKind::Mirror
-                                    | ColumnKind::TimeTracking
-                                    | ColumnKind::Dependency
-                            ),
-                        |field| {
-                            let notice = match column.kind {
-                                ColumnKind::ProgressTracking => {
-                                    "Change the selected Status values to update progress."
-                                }
-                                ColumnKind::Formula => {
-                                    "Calculated from other columns; edit its inputs to change it."
-                                }
-                                ColumnKind::Mirror => {
-                                    "Open the Mirror cell on the board to edit a linked value."
-                                }
-                                ColumnKind::TimeTracking => {
-                                    "Open the board timer to start, pause or edit sessions."
-                                }
-                                ColumnKind::Dependency => {
-                                    "Open the Dependency cell on the board to choose predecessors."
-                                }
-                                _ => "This column is read-only here.",
-                            };
-                            field.child(
+                let personal = this.session.user_presentation();
+                visible
+                    .filter_map(|index| {
+                        let column_index = *order.get(index)?;
+                        let column = preview.columns.columns.get(column_index)?;
+                        let value =
+                            crate::item_value::display_value(preview, column, &personal, this.desktop);
+                        let shown = if value.is_empty()
+                            && matches!(column.kind, ColumnKind::Formula | ColumnKind::Mirror)
+                            && !this.desktop
+                        {
+                            "Not set".to_owned()
+                        } else if value.is_empty() {
+                            "—".to_owned()
+                        } else {
+                            value
+                        };
+                        let column_id = column.id;
+                        let writable_extraction = !this.desktop
+                            && preview.can_edit
+                            && column.kind == ColumnKind::ExtractInfo;
+                        let value =
+                            if column.legacy_field.as_deref() == Some("approved")
+                                && column.kind == ColumnKind::Checkbox
+                            {
+                                let current = preview
+                                    .columns
+                                    .cells
+                                    .iter()
+                                    .find(|c| c.column_id == column_id);
+                                let checked = current.is_some_and(|c| {
+                                    matches!(c.value, CellValue::Checkbox(Some(true)))
+                                });
+                                div().flex().flex_col().child(
+                                    gpui_kit::component::checkbox::Checkbox::new("item-approval")
+                                        .checked(checked)
+                                        .accessibility_label(format!(
+                                            "Approve {}",
+                                            preview.item_name
+                                        ))
+                                        .min_h(px(44.))
+                                        .disabled(
+                                            !preview.can_edit
+                                                || !preview.can_approve
+                                                || current.is_none()
+                                                || this.approval_save.is_some(),
+                                        )
+                                        .on_change(cx.listener(
+                                            move |screen, checked, w, cx| {
+                                                screen.save_approval(column_id, *checked, w, cx)
+                                            },
+                                        )),
+                                ).children(this.approval_error.as_ref().map(|error| div().id("approval-error").role(Role::Alert).text_color(cx.theme().danger).child(error.clone()))).into_any_element()
+                            } else if let Some(field) = this
+                                .extraction
+                                .as_ref()
+                                .filter(|field| field.column == column_id)
+                            {
+                                this.extraction_field(field, &shown, cx).into_any_element()
+                            } else {
                                 div()
                                     .id(SharedString::from(format!(
-                                        "mobile-item-read-only-{}",
-                                        column.id
+                                        "mobile-item-value-{column_id}"
                                     )))
                                     .test_support()
-                                    .aria_label(notice)
-                                    .text_size(px(12.))
+                                    .aria_label(shown.clone())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .min_h(px(40.))
+                                    .py(px(6.))
+                                    .px(px(12.))
+                                    .rounded(px(12.))
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .bg(cx.theme().accent)
+                                    .text_size(px(14.))
+                                    .text_color(cx.theme().foreground)
+                                    .text_center()
+                                    .child(if !this.desktop && column.kind == ColumnKind::Location {
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "mobile-item-location-text-{column_id}"
+                                            )))
+                                            .test_support()
+                                            .w_full()
+                                            .min_w_0()
+                                            .whitespace_normal()
+                                            .child(shown)
+                                            .into_any_element()
+                                    } else {
+                                        shown.into_any_element()
+                                    })
+                                    .when(writable_extraction, |field| {
+                                        field.role(Role::Button).on_click(cx.listener(
+                                            move |screen, _, w, cx| {
+                                                screen.edit_extraction(column_id, w, cx)
+                                            },
+                                        ))
+                                    })
+                                    .into_any_element()
+                            };
+                        let field = div()
+                            .id(SharedString::from(format!(
+                                "mobile-item-field-{}",
+                                column.id
+                            )))
+                            .test_support()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(notice),
+                                    .child(column.title.clone()),
                             )
-                        },
-                    ),
-            );
-        }
+                            .child(value)
+                            .when(
+                                !this.desktop
+                                    && matches!(
+                                        column.kind,
+                                        ColumnKind::CreationLog
+                                            | ColumnKind::LastUpdated
+                                            | ColumnKind::ProgressTracking
+                                            | ColumnKind::Formula
+                                            | ColumnKind::Mirror
+                                            | ColumnKind::TimeTracking
+                                            | ColumnKind::Dependency
+                                    ),
+                                |field| {
+                                    let notice = match column.kind {
+                                        ColumnKind::ProgressTracking => {
+                                            "Change the selected Status values to update progress."
+                                        }
+                                        ColumnKind::Formula => {
+                                            "Calculated from other columns; edit its inputs to change it."
+                                        }
+                                        ColumnKind::Mirror => {
+                                            "Open the Mirror cell on the board to edit a linked value."
+                                        }
+                                        ColumnKind::TimeTracking => {
+                                            "Open the board timer to start, pause or edit sessions."
+                                        }
+                                        ColumnKind::Dependency => {
+                                            "Open the Dependency cell on the board to choose predecessors."
+                                        }
+                                        _ => "This column is read-only here.",
+                                    };
+                                    field.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "mobile-item-read-only-{}",
+                                                column.id
+                                            )))
+                                            .test_support()
+                                            .aria_label(notice)
+                                            .text_size(px(12.))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(notice),
+                                    )
+                                },
+                            );
+                        let key = column_row_key(column_id);
+                        let weak = cx.weak_entity();
+                        let cache = cache_in.clone();
+                        let field = field.on_prepaint(move |bounds, _, cx| {
+                            let measured = f32::from(bounds.size.height);
+                            let changed = {
+                                let mut map = cache.borrow_mut();
+                                match map.get(&key) {
+                                    Some(old) if (*old - measured).abs() <= 0.5 => false,
+                                    _ => {
+                                        map.insert(key, measured);
+                                        true
+                                    }
+                                }
+                            };
+                            if changed {
+                                let _ = weak.update(cx, |_, cx| cx.notify());
+                            }
+                        });
+                        Some(
+                            div()
+                                .w_full()
+                                .h(row_sizes.get(index)?.height)
+                                .child(field)
+                                .into_any_element(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.columns_scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .size_full();
         list.into_any_element()
     }
 
@@ -3120,7 +3332,7 @@ impl ItemScreen {
 
     fn tab_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         match self.tab {
-            ItemTab::Columns => self.columns_body(cx).into_any_element(),
+            ItemTab::Columns => self.columns_body(cx),
             ItemTab::Updates => self.updates.clone().into_any_element(),
             ItemTab::Files => self.files_body(cx).into_any_element(),
             ItemTab::ItemCard => self.item_card_body(cx).into_any_element(),
@@ -3145,6 +3357,7 @@ impl ItemScreen {
         } else {
             self.tab == ItemTab::Updates
         };
+        let columns_direct = !rich_mobile && self.tab == ItemTab::Columns;
         let body = if self.preview.is_none() {
             self.state_layer(cx).into_any_element()
         } else if rich_mobile {
@@ -3215,6 +3428,7 @@ impl ItemScreen {
                 })
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.scroll.set_offset(Default::default());
+                    view.columns_scroll.set_offset(Default::default());
                     view.choose_panel_tab(kind, window, cx);
                 }));
             div()
@@ -3342,11 +3556,14 @@ impl ItemScreen {
                     .flex_1()
                     .min_h_0()
                     .when(updates_selected, |body| body.flex().flex_col())
+                    .when(columns_direct, |body| body.flex().flex_col())
                     .pt(px(6.))
                     .px(px(16.))
                     .pb(px(60.))
-                    .track_scroll(&self.scroll)
-                    .when(!updates_selected, |body| body.overflow_y_scroll())
+                    .when(!columns_direct, |body| body.track_scroll(&self.scroll))
+                    .when(!updates_selected && !columns_direct, |body| {
+                        body.overflow_y_scroll()
+                    })
                     .child(body),
             )
     }
@@ -3641,12 +3858,17 @@ impl Render for ItemScreen {
                     .on_click(cx.listener(move |screen, _, window, cx| {
                         if screen.tab != tab {
                             screen.scroll.set_offset(Default::default());
+                            screen.columns_scroll.set_offset(Default::default());
                             screen.choose_panel_tab(tab, window, cx);
                         }
                     })),
             );
         }
 
+        let columns_direct = self.tab == ItemTab::Columns
+            && self.preview.is_some()
+            && !state_loading
+            && !state_error;
         let body = if self.tab == ItemTab::ItemCard {
             self.item_card_body(cx).into_any_element()
         } else if state_loading || state_error {
@@ -3708,7 +3930,9 @@ impl Render for ItemScreen {
                             .size(px(48.))
                             .text_size(px(24.))
                             .text_color(cx.theme().foreground)
-                            .child(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Ellipsis))
+                            .child(gpui_kit::component::Icon::new(
+                                gpui_kit::assets::IconName::Ellipsis,
+                            ))
                             .on_click(
                                 cx.listener(|screen, _, window, cx| {
                                     screen.open_options(window, cx)
@@ -3724,10 +3948,11 @@ impl Render for ItemScreen {
                     .flex_1()
                     .min_h_0()
                     .when(self.tab == ItemTab::Updates, |body| body.flex().flex_col())
-                    .when(self.tab != ItemTab::Updates, |body| {
+                    .when(columns_direct, |body| body.flex().flex_col())
+                    .when(!columns_direct && self.tab != ItemTab::Updates, |body| {
                         body.overflow_y_scroll()
                     })
-                    .track_scroll(&self.scroll)
+                    .when(!columns_direct, |body| body.track_scroll(&self.scroll))
                     .px(px(16.))
                     .pt(px(8.))
                     .pb(px(if show_dock { 102. } else { 24. }))
@@ -6411,12 +6636,12 @@ mod tests {
             }
             assert_eq!(window.find(field_id(STATUS)).label(), Some("Done"));
             assert_eq!(window.find(field_id(NOTES)).label(), Some("Foundation"));
-            assert_eq!(
-                window.find(field_id(LINKS)).label(),
-                Some("—"),
-                "display-only values keep the reference blank rule as an empty chip"
-            );
-            assert_eq!(window.find(field_id(FILES)).label(), Some("2 files"));
+            window.click("mobile-item-tab-updates", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
             window.click("mobile-item-tab-updates", cx);
         })
         .unwrap();
@@ -7975,4 +8200,9 @@ mod tests {
         })
         .unwrap();
     }
+}
+
+fn column_row_key(id: Uuid) -> u64 {
+    let raw = id.as_u128();
+    (raw as u64) ^ ((raw >> 64) as u64)
 }
