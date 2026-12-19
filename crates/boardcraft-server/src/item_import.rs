@@ -891,10 +891,7 @@ pub(super) fn preserve_account_zip(
             Ok(()) => (),
             Err(e)
                 if e.kind() == io::ErrorKind::AlreadyExists
-                    && hash_file(&path, None, "Verifying saved ZIP (MiB)")? == digest =>
-            {
-                ()
-            }
+                    && hash_file(&path, None, "Verifying saved ZIP (MiB)")? == digest => {}
             _ => {
                 return Err(bad(
                     "Could not preserve the source ZIP. Check the archive folder.",

@@ -2771,6 +2771,10 @@ pub fn save_cell(
     ))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Reconstructs every scalar cell kind from its persisted projection columns"
+)]
 fn scalar_value(
     kind: ColumnKind,
     value: Option<String>,
@@ -3147,6 +3151,20 @@ pub(super) fn number_can_round(source: &str) -> bool {
     }
 }
 
+pub(super) fn disable_column_rules(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    column: Uuid,
+    reason: &str,
+) -> Result<(), ColumnError> {
+    crate::automation::disable_dependencies(db, board, &column.to_string(), reason).map_err(|e| {
+        match e {
+            crate::automation::StoreError::Database(e) => ColumnError::Database(e),
+            _ => ColumnError::HistoryEncoding,
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{exact_number, number_can_round};
@@ -3260,18 +3278,4 @@ mod tests {
             assert!(!number_can_round(source), "{source}");
         }
     }
-}
-
-pub(super) fn disable_column_rules(
-    db: &mut impl GenericClient,
-    board: BoardId,
-    column: Uuid,
-    reason: &str,
-) -> Result<(), ColumnError> {
-    crate::automation::disable_dependencies(db, board, &column.to_string(), reason).map_err(|e| {
-        match e {
-            crate::automation::StoreError::Database(e) => ColumnError::Database(e),
-            _ => ColumnError::HistoryEncoding,
-        }
-    })
 }

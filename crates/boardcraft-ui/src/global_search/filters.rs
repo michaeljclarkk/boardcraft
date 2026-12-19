@@ -826,13 +826,13 @@ impl GlobalSearch {
     }
 
     fn update_dates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((from, to)) = self.date_values(cx) {
-            if from != self.criteria.date_from || to != self.criteria.date_to {
-                self.criteria.date_from = from;
-                self.criteria.date_to = to;
-                self.sync_slider(window, cx);
-                self.criteria_changed(cx);
-            }
+        if let Some((from, to)) = self.date_values(cx)
+            && (from != self.criteria.date_from || to != self.criteria.date_to)
+        {
+            self.criteria.date_from = from;
+            self.criteria.date_to = to;
+            self.sync_slider(window, cx);
+            self.criteria_changed(cx);
         }
     }
 

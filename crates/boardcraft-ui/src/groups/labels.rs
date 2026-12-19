@@ -346,9 +346,7 @@ pub(super) trait Host: Sized + 'static {
     }
 
     fn label_event(&mut self, event: &StatusLabelEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if (self.labels().unreadable || self.labels().storage_failed)
-            && !matches!(event, StatusLabelEvent::Recover | StatusLabelEvent::Discard)
-        {
+        if self.labels().unreadable || self.labels().storage_failed {
             return;
         }
         match event {
@@ -356,8 +354,8 @@ pub(super) trait Host: Sized + 'static {
                 if !self.labels().can_edit {
                     return;
                 }
-                // A new deliberate edit resumes this editor's retained patches,
-                // matching the source's normal autosave after a failed flush.
+                // A deliberate edit resumes this editor's retained patches and
+                // clears the blocked save state.
                 self.labels_mut().blocked_save = false;
                 self.labels_mut().error = None;
                 merge(
@@ -370,8 +368,7 @@ pub(super) trait Host: Sized + 'static {
                 );
                 self.save_next_label(w, cx);
             }
-            StatusLabelEvent::Retry | StatusLabelEvent::Recover => self.read_labels(w, cx),
-            StatusLabelEvent::Discard => self.discard_label_draft(w, cx),
+            StatusLabelEvent::Retry => self.read_labels(w, cx),
             StatusLabelEvent::New => {
                 if !self.labels().can_edit {
                     return;

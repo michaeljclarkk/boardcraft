@@ -19,7 +19,7 @@ pub(crate) fn audit_caption(
     with_actor: bool,
 ) -> String {
     if stamp.at.is_empty() {
-        // Older servers sent a complete caption in the text payload.
+        // Timestamp-less audit records carry their display caption in the text payload.
         return if with_actor
             || (stamp.actor_id.is_none() && stamp.actor_name != "Unknown source person")
         {

@@ -28,7 +28,7 @@ struct Unavailable {
     #[cfg(test)]
     saved_view_projection: Option<(MainTableRead, Vec<TableWindow>)>,
     #[cfg(test)]
-    same_board_move: Option<(Uuid, String, bool)>,
+    same_board_move: Option<(Uuid, String)>,
     #[cfg(test)]
     root_audit: Option<RootAuditState>,
     #[cfg(test)]
@@ -934,7 +934,7 @@ impl BoardTransport for Unavailable {
                 && expected.path() == _command.path()
                 && expected.body() == _command.body()
             {
-                let result = result.clone();
+                let result = *result;
                 return Box::pin(async move { result });
             }
         }
@@ -1004,20 +1004,15 @@ impl BoardTransport for Unavailable {
             return Box::pin(async { Ok(()) });
         }
         #[cfg(test)]
-        if let Some((item, target, selected)) = &self.same_board_move {
+        if let Some((item, target)) = &self.same_board_move {
             use boardcraft_client::SelectionAction;
 
             let confirmed = match _command {
-                TableCommand::Move {
-                    id,
-                    group,
-                    revision,
-                } => !selected && id == *item && group == *target && revision == 1,
                 TableCommand::Selection {
                     items,
                     action: SelectionAction::Move(group),
                     ..
-                } => *selected && items == [(*item, 1)] && group == *target,
+                } => items == [(*item, 1)] && group == *target,
                 _ => false,
             };
             if confirmed {
@@ -1745,12 +1740,11 @@ impl Session {
         columns: ColumnTable,
         item: Uuid,
         target: &str,
-        selected: bool,
     ) -> Self {
         Self::new(Rc::new(Unavailable {
             table: Some(table),
             columns: Some(columns),
-            same_board_move: Some((item, target.into(), selected)),
+            same_board_move: Some((item, target.into())),
             ..Default::default()
         }))
     }

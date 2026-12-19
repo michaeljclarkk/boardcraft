@@ -25,7 +25,10 @@ pub struct AudioClip {
 impl AudioClip {
     pub fn new(sample_rate: u32, channels: u16, samples: Vec<f32>) -> Option<Self> {
         let channels = channels.max(1);
-        if sample_rate == 0 || samples.is_empty() || samples.len() % usize::from(channels) != 0 {
+        if sample_rate == 0
+            || samples.is_empty()
+            || !samples.len().is_multiple_of(usize::from(channels))
+        {
             return None;
         }
         Some(Self {
@@ -170,11 +173,7 @@ impl AudioSession {
         }
         let effective = self.effective_volume();
         if self.playback.borrow().is_none() {
-            match self
-                .out
-                .open(self.clip.clone(), self.position.get())
-                .map_err(|error| error)
-            {
+            match self.out.open(self.clip.clone(), self.position.get()) {
                 Ok(mut playback) => {
                     playback.set_volume(effective);
                     *self.playback.borrow_mut() = Some(playback);
@@ -729,7 +728,7 @@ impl VideoReader {
 /// and the soundtrack's audio session when the container has one.
 pub struct VideoSession {
     clip: VideoClip,
-    audio: Option<Arc<AudioSession>>,
+    audio: Option<Rc<AudioSession>>,
     phase: Cell<VideoPhase>,
     position: Cell<f64>,
     frame: RefCell<Option<Arc<RenderImage>>>,
@@ -765,7 +764,7 @@ impl std::fmt::Debug for VideoSession {
 impl VideoSession {
     pub fn new(
         clip: VideoClip,
-        audio: Option<Arc<AudioSession>>,
+        audio: Option<Rc<AudioSession>>,
         first: Option<VideoFrameImage>,
     ) -> Self {
         let position = first.as_ref().map_or(0., |frame| frame.pts_secs);
@@ -924,7 +923,7 @@ impl VideoSession {
         }
     }
 
-    pub fn audio_session(&self) -> Option<Arc<AudioSession>> {
+    pub fn audio_session(&self) -> Option<Rc<AudioSession>> {
         self.audio.clone()
     }
 }
@@ -1003,7 +1002,7 @@ fn frame_image(frame: &craft_video::frame::VideoFrame, timescale: u32) -> Option
             }
         }
     }
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let buffer = RgbaImage::from_raw(width, height, rgba)?;

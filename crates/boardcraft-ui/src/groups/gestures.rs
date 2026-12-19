@@ -14,12 +14,6 @@ use gpui_kit::{
 };
 use std::ops::Range;
 
-#[cfg(test)]
-thread_local! {
-    static BOARD_BANDS_TIMING: std::cell::Cell<(std::time::Duration, usize)> =
-        const { std::cell::Cell::new((std::time::Duration::ZERO, 0)) };
-}
-
 #[derive(Clone, Copy)]
 enum Band {
     Heading {
@@ -781,11 +775,6 @@ impl Table {
     }
 
     #[cfg(test)]
-    pub(crate) fn take_board_bands_timing() -> (std::time::Duration, usize) {
-        BOARD_BANDS_TIMING.with(|timing| timing.replace((std::time::Duration::ZERO, 0)))
-    }
-
-    #[cfg(test)]
     pub(crate) fn row_window_position(&self, ordinal: usize) -> (Option<Uuid>, Pixels) {
         (self.loaded_item(ordinal), self.scroll.offset().y)
     }
@@ -795,14 +784,7 @@ impl Table {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        #[cfg(test)]
-        let started = std::time::Instant::now();
         let plan = self.board_bands(window, cx);
-        #[cfg(test)]
-        BOARD_BANDS_TIMING.with(|timing| {
-            let (total, count) = timing.get();
-            timing.set((total + started.elapsed(), count + 1));
-        });
         let tracks = self.column_viewport(
             self.board_viewport.unwrap_or(window.viewport_size().width),
             0.,
@@ -826,6 +808,10 @@ impl Table {
             .child(self.drag_events(cx))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn group_grid(
         &self,
         group: usize,
@@ -1381,6 +1367,10 @@ impl Table {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn render_group_columns(
         &self,
         ix: usize,
@@ -1486,6 +1476,10 @@ impl Table {
         .into_any_element()
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn render_subitem_columns(
         &self,
         ix: usize,
@@ -1557,6 +1551,10 @@ impl Table {
         grid.into_any_element()
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn render_add_subitem_row(
         &self,
         ix: usize,
@@ -1766,6 +1764,10 @@ impl Table {
         (-self.scroll.offset().x).clamp(px(0.), self.scroll.max_offset().x) / window.rem_size()
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn render_loading_row(
         &self,
         group: &str,

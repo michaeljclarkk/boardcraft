@@ -148,12 +148,6 @@ impl SignIn {
         });
     }
 
-    pub fn server_value(&self, cx: &App) -> Option<String> {
-        self.server
-            .as_ref()
-            .map(|server| server.read(cx).value().to_string())
-    }
-
     fn submitted_server(
         &mut self,
         _window: &mut Window,

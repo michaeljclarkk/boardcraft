@@ -92,6 +92,10 @@ impl ViewScreen {
             _ => {}
         });
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     pub(super) fn form_input(
         &mut self,
         action: String,
@@ -176,6 +180,10 @@ impl ViewScreen {
         }
         field.into_any_element()
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     pub(super) fn form_select(
         &mut self,
         action: String,
@@ -398,14 +406,14 @@ impl ViewScreen {
                     Ok(saved) => {
                         s.reconcile_form(saved, w, cx);
                         s.forms.draft = None;
-                        if let Some(form) = s.accepted_form().cloned() {
-                            if let Some(e) = &mut s.forms.editor {
-                                e.draft = FormDraft {
-                                    form,
-                                    revision: s.view.revision,
-                                };
-                                e.dirty = false;
-                            }
+                        if let Some(form) = s.accepted_form().cloned()
+                            && let Some(e) = &mut s.forms.editor
+                        {
+                            e.draft = FormDraft {
+                                form,
+                                revision: s.view.revision,
+                            };
+                            e.dirty = false;
                         }
                         s.persist_form(0, w, cx);
                     }
@@ -604,7 +612,31 @@ impl ViewScreen {
             body=body.child(div().p_6().bg(crate::theme::map_palette(cx).notice_background).child(div().font_bold().child("Review imported form settings")).children(form.import_issues.iter().map(|i|div().my_2().child(i.clone()))).child("Responses remain blocked until these settings have been reviewed and repaired.").child(button("form-review-import","I have reviewed and resolved these issues").disabled(busy).on_click(cx.listener(|s,_,w,cx|s.edit_form(w,cx,|f|f.import_issues.clear())))));
         }
         if revision != self.view.revision {
-            let mut notice=div().id("form-revision-conflict").test_support().p_4().bg(cx.theme().muted).child(format!("This form changed after your draft started. Your draft uses revision {revision}; the latest saved revision is {}.",self.view.revision)).child(button("form-review-latest",if review{"Hide latest form"}else{"Review latest form"}).on_click(cx.listener(|s,_,_,cx|{if let Some(e)=&mut s.forms.editor{e.review=!e.review;}cx.notify();})));
+            let mut notice = div()
+                .id("form-revision-conflict")
+                .test_support()
+                .p_4()
+                .bg(cx.theme().muted)
+                .child(format!(
+                    "This form changed after your draft started. Your draft uses revision {revision}; the latest saved revision is {}.",
+                    self.view.revision
+                ))
+                .child(
+                    button(
+                        "form-review-latest",
+                        if review {
+                            "Hide latest form"
+                        } else {
+                            "Review latest form"
+                        },
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if let Some(e) = &mut s.forms.editor {
+                            e.review = !e.review;
+                        }
+                        cx.notify();
+                    })),
+                );
             if review {
                 let latest = self.accepted_form().unwrap();
                 notice = notice
@@ -1174,22 +1206,26 @@ impl ViewScreen {
             }
             Section::Settings => {
                 let groups = std::iter::once((String::new(), "Choose a group…".into()))
-                    .chain(
-                        self.owner
-                            .upgrade()
-                            .map_or_else(Vec::new, |o| {
-                                o.read(cx)
-                                    .read
-                                    .groups()
-                                    .iter()
-                                    .map(|g| (g.id().to_owned(), g.name().to_owned()))
-                                    .collect()
-                            })
-                            .into_iter(),
-                    )
+                    .chain(self.owner.upgrade().map_or_else(Vec::new, |o| {
+                        o.read(cx)
+                            .read
+                            .groups()
+                            .iter()
+                            .map(|g| (g.id().to_owned(), g.name().to_owned()))
+                            .collect()
+                    }))
                     .collect();
                 content=content.child(style(card("Settings")).child(self.form_select("destination".into(),"Group for answers",groups,form.destination_group_id.clone(),busy,w,cx))
-                    .child(Checkbox::new("form-accept-responses").mb(px(18.)).label("Allow creating items via form").checked(form.accept_responses).disabled(busy).on_click(cx.listener(|s,value,w,cx|s.edit_form(w,cx,|f|f.accept_responses=*value))))
+                    .child(
+                        Checkbox::new("form-accept-responses")
+                            .mb(px(18.))
+                            .label("Allow creating items via form")
+                            .checked(form.accept_responses)
+                            .disabled(busy)
+                            .on_click(cx.listener(|s, value, w, cx| {
+                                s.edit_form(w, cx, |f| f.accept_responses = *value)
+                            })),
+                    )
                     .child(self.form_input("submit".into(),"Submit button text",form.submit_button_text.clone(),1,80,busy,w,cx)).child(self.form_input("success-title".into(),"Success title",form.success_title.clone(),1,240,busy,w,cx)).child(self.form_input("success-message".into(),"Success message",form.success_message.clone(),3,4000,busy,w,cx))
                     .child(Checkbox::new("form-submit-again").mb(px(18.)).label("Submit multiple forms").checked(form.submit_again==SubmitAgain::Button).disabled(busy).on_click(cx.listener(|s,value,w,cx|s.edit_form(w,cx,|f|f.submit_again=if *value{SubmitAgain::Button}else{SubmitAgain::None}))))
                     .child(div().my_4().text_color(cx.theme().muted_foreground).line_height(gpui_kit::relative(1.5)).child("Each response creates an item on this board using the respondent’s signed-in Boardcraft account. Sharing this link won’t change who has access."))

@@ -1102,18 +1102,17 @@ fn execute(
                         "The selected person or team is no longer available.".into(),
                     ));
                 }
-                if let Some(id) = principal.strip_prefix("team:") {
-                    if db
+                if let Some(id) = principal.strip_prefix("team:")
+                    && db
                         .query_opt(
                             "SELECT 1 FROM teams WHERE id::text=$1 AND NOT deleted FOR SHARE",
                             &[&id],
                         )?
                         .is_none()
-                    {
-                        return Err(Error::Rejected(
-                            "The selected team is no longer available.".into(),
-                        ));
-                    }
+                {
+                    return Err(Error::Rejected(
+                        "The selected team is no longer available.".into(),
+                    ));
                 }
                 if !people.contains(&principal) {
                     people.push(principal)

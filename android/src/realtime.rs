@@ -35,7 +35,7 @@ fn open(client: EditClient) -> (Receiver<Result<ChangeEvent, EditError>>, Change
                     if worker_stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    match feed.next() {
+                    match feed.next_event() {
                         Ok(mut event) => {
                             last = Some(event.seq);
                             // Android suspends GPUI frames when the activity is stopped.

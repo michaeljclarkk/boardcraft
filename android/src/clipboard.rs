@@ -69,17 +69,15 @@ fn read_primary_clip(
             &[],
         )?
         .l()?;
-    if clip.is_null()
-        || env
-            .call_method(&clip, jni_str!("getItemCount"), jni_sig!("()I"), &[])?
-            .i()?
-            == 0
-    {
+    if clip.is_null() {
         return Ok(None);
     }
     let count = env
         .call_method(&clip, jni_str!("getItemCount"), jni_sig!("()I"), &[])?
         .i()?;
+    if count == 0 {
+        return Ok(None);
+    }
     let mut uris = Vec::new();
     // One extra item lets shared validation reject more than 20 files.
     for index in 0..count.min(21) {

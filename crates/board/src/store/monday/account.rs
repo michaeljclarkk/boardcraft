@@ -374,6 +374,10 @@ impl AccountArchive {
         Ok(directory)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The publishing transaction and explicitly selected import context are explicit inputs"
+    )]
     fn publish(
         &mut self,
         tx: &mut Transaction<'_>,
@@ -866,6 +870,10 @@ fn export_date(value: &str) -> Option<String> {
 impl AccountArchive {
     /// Publish in the caller's transaction. The signed-in owner is the only
     /// member of the new private boards until they deliberately share them.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Exposes the complete account import request without introducing a second request type"
+    )]
     pub fn publish_account(
         &mut self,
         tx: &mut Transaction<'_>,

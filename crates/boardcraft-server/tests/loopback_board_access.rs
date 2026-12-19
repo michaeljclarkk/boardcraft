@@ -7358,7 +7358,7 @@ fn web_and_native_read_only_the_edited_text_row_in_a_large_projection() {
             }));
         }
         let neighbor = window(501);
-        assert_eq!(neighbor.items, [original_sibling.clone()]);
+        assert_eq!(neighbor.items, std::slice::from_ref(&original_sibling));
         assert_eq!(neighbor.search_revision, stamp);
     }
     assert_eq!(other_rows(&mut db), unchanged);
@@ -7420,10 +7420,10 @@ fn web_and_native_read_only_the_edited_text_row_in_a_large_projection() {
         assert!(exact.columns.cells.is_empty());
         assert_eq!(exact.columns.actor_id, case.member);
     }
-    assert_eq!(window(500).items, [original_sibling.clone()]);
+    assert_eq!(window(500).items, std::slice::from_ref(&original_sibling));
     assert_eq!(
         projected_web_item(sibling).items,
-        [original_sibling.clone()]
+        std::slice::from_ref(&original_sibling)
     );
     let durable = native
         .read_projected_table_item(SELECTED, item, search, &ViewFilters::default())
@@ -8415,7 +8415,7 @@ fn global_search_history_keeps_personal_filters_with_their_reader() {
     viewer.set_quick_search_for_toolbar(true).unwrap();
 
     let home = viewer.search_home().unwrap();
-    assert_eq!(home.saved_searches, [saved.clone()]);
+    assert_eq!(home.saved_searches, std::slice::from_ref(&saved));
     assert_eq!(home.saved_searches[0].input, input);
     assert_eq!(home.recent_searches[0].input, input);
     assert!(home.use_quick_search_for_toolbar);

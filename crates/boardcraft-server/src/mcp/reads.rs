@@ -227,7 +227,7 @@ pub(super) fn shape(
                 "canAssign":matches!(role,"Owner"|"Member"),"canMention":true}));
         }
         if !guest {
-            for p in boardcraft_board::views::view_principals(&mut tx, b, a.id, &[])
+            for p in boardcraft_board::views::view_principals(&mut tx, b, &[])
                 .map_err(|_| MISSING)?
                 .into_iter()
                 .filter(|p| p.kind == "Team")

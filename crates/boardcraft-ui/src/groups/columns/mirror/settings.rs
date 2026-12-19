@@ -47,7 +47,7 @@ impl Draft {
             .to_vec();
             let mode = settings
                 .as_ref()
-                .map_or(MirrorNumbers::Sum, |settings| settings.numbers.clone());
+                .map_or(MirrorNumbers::Sum, |settings| settings.numbers);
             let index = choices
                 .iter()
                 .position(|choice| choice.value == mode)
@@ -92,7 +92,7 @@ impl Draft {
                     .as_mut()
                     .and_then(|draft| draft.settings.as_mut())
             {
-                settings.numbers = numbers.clone();
+                settings.numbers = *numbers;
                 cx.notify();
             }
         });

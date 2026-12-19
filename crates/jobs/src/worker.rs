@@ -110,11 +110,6 @@ impl Worker {
         }
     }
 
-    pub fn with_owner(mut self, owner: impl Into<String>) -> Self {
-        self.owner = owner.into();
-        self
-    }
-
     pub fn with_poll_interval(mut self, poll: Duration) -> Self {
         self.poll = poll;
         self

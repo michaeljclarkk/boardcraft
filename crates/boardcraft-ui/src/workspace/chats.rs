@@ -667,7 +667,7 @@ impl Draft {
     }
     fn accept(&mut self, w: &mut Window, cx: &mut Context<Workspace>) {
         if let Some((_, body)) = self.pending.take()
-            && self.input.read(cx).value().to_string() == body
+            && self.input.read(cx).value() == body
         {
             self.input.update(cx, |s, cx| s.set_value("", w, cx));
         }

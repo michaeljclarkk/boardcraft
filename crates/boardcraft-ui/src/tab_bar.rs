@@ -43,7 +43,7 @@ impl ShellTabBar {
     }
 }
 
-/// `ShellTabBar.SetUnreadCount`: 99+, the count, or nothing.
+/// Unread badge: 99+, the count, or nothing.
 fn unread_label(unread: i64) -> Option<String> {
     match unread {
         unread if unread > 99 => Some("99+".into()),
@@ -120,6 +120,10 @@ impl RenderOnce for ShellTabBar {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+)]
 fn slot(
     p: Palette,
     tab: ShellTab,

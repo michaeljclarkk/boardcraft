@@ -1007,6 +1007,10 @@ impl ItemImport {
 }
 
 impl ItemImport {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn choices<T: Clone + PartialEq + 'static>(
         &self,
         id: impl Into<ElementId>,

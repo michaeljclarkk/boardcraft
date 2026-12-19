@@ -432,15 +432,15 @@ fn inert_block(
         BlockNode::ListItem {
             children, checked, ..
         } => {
-            if let Some(checked) = checked.take() {
-                if let Some(BlockNode::Paragraph(paragraph)) = children.first_mut() {
-                    let mut prefixed = Paragraph::default();
-                    prefixed.push(InlineNode::new(if checked { "[x] " } else { "[ ] " }));
-                    for node in paragraph.children() {
-                        prefixed.push(node.clone());
-                    }
-                    *paragraph = prefixed;
+            if let Some(checked) = checked.take()
+                && let Some(BlockNode::Paragraph(paragraph)) = children.first_mut()
+            {
+                let mut prefixed = Paragraph::default();
+                prefixed.push(InlineNode::new(if checked { "[x] " } else { "[ ] " }));
+                for node in paragraph.children() {
+                    prefixed.push(node.clone());
                 }
+                *paragraph = prefixed;
             }
             for child in children {
                 inert_block(child, native, definitions);
@@ -724,11 +724,13 @@ enum Content {
     },
 }
 
+type MeasuredWidths = Option<(bool, String, f32, Vec<Pixels>)>;
+
 pub(super) struct TextPreview {
     pub(super) format: Format,
     content: Content,
     // Glyph measurements are presentation-only; no file identity or bytes live here.
-    widths: RefCell<Option<(bool, String, f32, Vec<Pixels>)>>,
+    widths: RefCell<MeasuredWidths>,
 }
 
 impl TextPreview {
@@ -1339,6 +1341,10 @@ fn paragraph_element(
         .into_any_element()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+)]
 fn markdown_flow(
     blocks: &[BlockNode],
     native: bool,
@@ -2214,8 +2220,8 @@ mod tests {
                 "umn 2\nColu",
                 "shift-click across header cells, native: {native}"
             );
-            // The drag that used to scramble row 2 into row 3 keeps document
-            // order, including the row-number cell and full middle cells.
+            // Dragging from row 2 into row 3 keeps document order, including
+            // the row-number cell and full middle cells.
             let (start, end) = cx.update(|window, _| {
                 (
                     char_point(window, "Seven", 1, font_size),

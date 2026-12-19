@@ -697,28 +697,28 @@ impl Element for Paragraph {
                     .flatten(),
             )
         };
-        if self.text.is_empty() {
-            if let Some(placeholder) = &self.placeholder {
-                let line = window.text_system().shape_line(
-                    placeholder.clone().into(),
-                    self.font_size,
-                    &[TextRun {
-                        len: placeholder.len(),
-                        font: window.text_style().font(),
-                        color: cx.theme().muted_foreground,
-                        ..Default::default()
-                    }],
-                    None,
-                );
-                let _ = line.paint(
-                    bounds.origin,
-                    self.font_size * 1.5,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
-            }
+        if self.text.is_empty()
+            && let Some(placeholder) = &self.placeholder
+        {
+            let line = window.text_system().shape_line(
+                placeholder.clone().into(),
+                self.font_size,
+                &[TextRun {
+                    len: placeholder.len(),
+                    font: window.text_style().font(),
+                    color: cx.theme().muted_foreground,
+                    ..Default::default()
+                }],
+                None,
+            );
+            let _ = line.paint(
+                bounds.origin,
+                self.font_size * 1.5,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
         }
         geometry.paint_background(window, cx);
         if self.active || document_selected.is_some() {
@@ -1043,13 +1043,11 @@ impl Updates {
             .read(cx)
             .tokens()
             .iter()
-            .filter_map(|span| {
-                Some(Mention {
-                    start: span.range().start,
-                    end: span.range().end,
-                    id: span.token().id().to_string(),
-                    label: span.token().text().to_string(),
-                })
+            .map(|span| Mention {
+                start: span.range().start,
+                end: span.range().end,
+                id: span.token().id().to_string(),
+                label: span.token().text().to_string(),
             })
             .collect();
         self.controls.get_mut(&key).unwrap().committed_composition = Some(text);
@@ -1615,12 +1613,12 @@ impl Updates {
                 // it run; cancelling keydown suppresses that OS event.
                 return;
             }
-            if let Some(paste) = self.session.read_rich_clipboard(cx.background_executor()) {
-                if self.paste_content(paste, window, cx) {
-                    cx.stop_propagation();
-                    window.prevent_default();
-                    return;
-                }
+            if let Some(paste) = self.session.read_rich_clipboard(cx.background_executor())
+                && self.paste_content(paste, window, cx)
+            {
+                cx.stop_propagation();
+                window.prevent_default();
+                return;
             }
         }
         if self.move_editor(key, secondary, shift, window, cx) {
@@ -1674,11 +1672,11 @@ impl Updates {
                     .update(cx, |input, cx| input.set_selected_range(0..text.len(), cx));
             }
             "v" if secondary => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    if !self.replace_document_selection(&text, window, cx) {
-                        self.input
-                            .update(cx, |input, cx| input.replace(text, window, cx));
-                    }
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                    && !self.replace_document_selection(&text, window, cx)
+                {
+                    self.input
+                        .update(cx, |input, cx| input.replace(text, window, cx));
                 }
             }
             "left" => {
@@ -1733,52 +1731,54 @@ impl Updates {
                     window.prevent_default();
                     return;
                 }
-                if key == "backspace" && range.is_empty() && self.rich_presentation() {
-                    if let Some(token) = tokens.iter().find(|token| token.end == head).cloned() {
-                        if self.drafts[&self.editor].body != text {
-                            let key = self.editor.clone();
-                            let generation = self.drafts[&key].id;
-                            cx.defer_in(window, move |view, window, cx| {
-                                if view.editor == key
-                                    && view
-                                        .drafts
-                                        .get(&key)
-                                        .is_some_and(|draft| draft.id == generation)
-                                {
-                                    view.editor_action("backspace", false, false, window, cx);
-                                }
-                            });
-                        } else {
-                            self.remember(Some(range.clone()), cx);
-                            let draft = self.drafts.get_mut(&self.editor).unwrap();
-                            composer::adjust(&mut draft.marks, token.clone(), 1);
-                            let removed = token.len() - 1;
-                            draft.mentions.retain_mut(|mention| {
-                                if mention.end <= token.start {
-                                    true
-                                } else if mention.start >= token.end {
-                                    mention.start -= removed;
-                                    mention.end -= removed;
-                                    true
-                                } else {
-                                    false
-                                }
-                            });
-                            draft.body.replace_range(token.clone(), "@");
-                            draft.accepted_source = None;
-                            draft.accepted_format = None;
-                            self.sync_input(window, cx);
-                            self.input.update(cx, |input, cx| {
-                                input.set_selected_range(token.start + 1..token.start + 1, cx)
-                            });
-                            self.update_mention_query(cx);
-                            self.persist(cx);
-                            cx.notify();
-                        }
-                        cx.stop_propagation();
-                        window.prevent_default();
-                        return;
+                if key == "backspace"
+                    && range.is_empty()
+                    && self.rich_presentation()
+                    && let Some(token) = tokens.iter().find(|token| token.end == head).cloned()
+                {
+                    if self.drafts[&self.editor].body != text {
+                        let key = self.editor.clone();
+                        let generation = self.drafts[&key].id;
+                        cx.defer_in(window, move |view, window, cx| {
+                            if view.editor == key
+                                && view
+                                    .drafts
+                                    .get(&key)
+                                    .is_some_and(|draft| draft.id == generation)
+                            {
+                                view.editor_action("backspace", false, false, window, cx);
+                            }
+                        });
+                    } else {
+                        self.remember(Some(range.clone()), cx);
+                        let draft = self.drafts.get_mut(&self.editor).unwrap();
+                        composer::adjust(&mut draft.marks, token.clone(), 1);
+                        let removed = token.len() - 1;
+                        draft.mentions.retain_mut(|mention| {
+                            if mention.end <= token.start {
+                                true
+                            } else if mention.start >= token.end {
+                                mention.start -= removed;
+                                mention.end -= removed;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        draft.body.replace_range(token.clone(), "@");
+                        draft.accepted_source = None;
+                        draft.accepted_format = None;
+                        self.sync_input(window, cx);
+                        self.input.update(cx, |input, cx| {
+                            input.set_selected_range(token.start + 1..token.start + 1, cx)
+                        });
+                        self.update_mention_query(cx);
+                        self.persist(cx);
+                        cx.notify();
                     }
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    return;
                 }
                 let deletion = if !range.is_empty() {
                     range
@@ -1980,29 +1980,29 @@ impl EntityInputHandler for Updates {
             return;
         }
         let mut local_range = range.clone();
-        if let Some(range) = range {
-            if let Some(document) = self.native_document(&self.editor, cx) {
-                let Some(start) = document.position(range.start, false) else {
-                    return;
-                };
-                let Some(end) = document.position(range.end, true) else {
-                    return;
-                };
-                if start.block != end.block {
-                    self.editor_selection = Some((start, end));
-                } else {
-                    if self.drafts[&self.editor]
-                        .document
-                        .as_ref()
-                        .is_some_and(|doc| doc.active != start.block)
-                    {
-                        self.select_block(start.block, window, cx);
-                    }
-                    self.editor_selection = None;
-                    let prefix = document.block(start.block).map_or(0, |block| block.start);
-                    local_range =
-                        Some(range.start.saturating_sub(prefix)..range.end.saturating_sub(prefix));
+        if let Some(range) = range
+            && let Some(document) = self.native_document(&self.editor, cx)
+        {
+            let Some(start) = document.position(range.start, false) else {
+                return;
+            };
+            let Some(end) = document.position(range.end, true) else {
+                return;
+            };
+            if start.block != end.block {
+                self.editor_selection = Some((start, end));
+            } else {
+                if self.drafts[&self.editor]
+                    .document
+                    .as_ref()
+                    .is_some_and(|doc| doc.active != start.block)
+                {
+                    self.select_block(start.block, window, cx);
                 }
+                self.editor_selection = None;
+                let prefix = document.block(start.block).map_or(0, |block| block.start);
+                local_range =
+                    Some(range.start.saturating_sub(prefix)..range.end.saturating_sub(prefix));
             }
         }
         if self.replace_document_selection(text, window, cx) {
@@ -2030,30 +2030,30 @@ impl EntityInputHandler for Updates {
             return;
         }
         let mut local_range = range.clone();
-        if let Some(range) = range {
-            if let Some(document) = self.native_document(&self.editor, cx) {
-                let Some(start) = document.position(range.start, false) else {
-                    return;
-                };
-                let Some(end) = document.position(range.end, true) else {
-                    return;
-                };
-                if start.block != end.block {
-                    self.editor_selection = Some((start, end));
-                    local_range = None;
-                } else {
-                    if self.drafts[&self.editor]
-                        .document
-                        .as_ref()
-                        .is_some_and(|doc| doc.active != start.block)
-                    {
-                        self.select_block(start.block, window, cx);
-                    }
-                    self.editor_selection = None;
-                    let prefix = document.block(start.block).map_or(0, |block| block.start);
-                    local_range =
-                        Some(range.start.saturating_sub(prefix)..range.end.saturating_sub(prefix));
+        if let Some(range) = range
+            && let Some(document) = self.native_document(&self.editor, cx)
+        {
+            let Some(start) = document.position(range.start, false) else {
+                return;
+            };
+            let Some(end) = document.position(range.end, true) else {
+                return;
+            };
+            if start.block != end.block {
+                self.editor_selection = Some((start, end));
+                local_range = None;
+            } else {
+                if self.drafts[&self.editor]
+                    .document
+                    .as_ref()
+                    .is_some_and(|doc| doc.active != start.block)
+                {
+                    self.select_block(start.block, window, cx);
                 }
+                self.editor_selection = None;
+                let prefix = document.block(start.block).map_or(0, |block| block.start);
+                local_range =
+                    Some(range.start.saturating_sub(prefix)..range.end.saturating_sub(prefix));
             }
         }
         let remembered = self.replace_document_selection("", window, cx);

@@ -169,7 +169,7 @@ pub(super) struct Shell {
     events: Vec<Subscription>,
     changes: Option<web_sys::BroadcastChannel>,
     _changed: Closure<dyn FnMut()>,
-    history: Closure<dyn FnMut()>,
+    _history: Closure<dyn FnMut()>,
 }
 impl Shell {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -274,7 +274,7 @@ impl Shell {
             events,
             changes,
             _changed: changed,
-            history,
+            _history: history,
         };
         shell.check(w, cx);
         shell
@@ -1102,6 +1102,5 @@ impl Drop for Shell {
         if let Some(browser) = web_sys::window() {
             browser.set_onpopstate(None);
         }
-        let _ = &self.history;
     }
 }

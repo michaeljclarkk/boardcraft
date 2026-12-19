@@ -174,7 +174,7 @@ pub(super) fn list_accepted(
     actor: Uuid,
 ) -> Result<Vec<SavedView>, ViewError> {
     let mut views=db.query(&format!("SELECT {FIELDS} FROM saved_views WHERE board_id=$1 AND NOT deleted AND(shared OR created_by=$2) ORDER BY position,id"), &[&board.as_uuid(),&actor]).map_err(ViewError::Database)?.into_iter().map(row_view).collect::<Result<Vec<_>,_>>()?;
-    let schema = query::Schema::read(db, board, actor, &[])?;
+    let schema = query::Schema::read(db, board, &[])?;
     for view in &mut views {
         view.issues = definition_issues(db, board, actor, &schema, view)?;
     }
@@ -259,7 +259,7 @@ pub fn save_board_view(
     if draft.kind == "form" && draft.settings.form.is_none() {
         draft.settings.form = Some(forms::default_definition(db, board)?);
     }
-    query::validate(db, board, actor, &draft.settings, true)?;
+    query::validate(db, board, &draft.settings)?;
     let issues = kind_issues(&draft.kind, &draft.settings);
     if !issues.is_empty()
         && draft
@@ -484,7 +484,7 @@ fn ensure_defaults(db: &mut Transaction<'_>, board: BoardId, actor: Uuid) -> Res
         )
         .map_err(ViewError::Database)?
         .get(0);
-    let schema = query::Schema::read(db, board, actor, &[])?;
+    let schema = query::Schema::read(db, board, &[])?;
     let mut definitions = if existing {
         // Repair the missing Main without interpreting or replacing accepted user definitions.
         vec![("Main table", "table", ViewSettings::default())]
@@ -507,7 +507,6 @@ fn ensure_defaults(db: &mut Transaction<'_>, board: BoardId, actor: Uuid) -> Res
             let principals = view_principals(
                 db,
                 board,
-                actor,
                 &source_people
                     .iter()
                     .map(|id| (*id).to_owned())
@@ -517,17 +516,16 @@ fn ensure_defaults(db: &mut Transaction<'_>, board: BoardId, actor: Uuid) -> Res
                 .into_iter()
                 .filter(|id| !principals.iter().any(|person| person.id == *id))
                 .collect::<Vec<_>>();
-            if !unresolved.is_empty() {
-                if let Some(widget) = settings
+            if !unresolved.is_empty()
+                && let Some(widget) = settings
                     .chart_widgets
                     .iter_mut()
                     .find(|widget| widget.id == "done-by-developer")
-                {
-                    widget.configuration_note = Some(format!(
-                        "Review the source developer identity mappings. No local identity is mapped for: {}.",
-                        unresolved.join(", ")
-                    ));
-                }
+            {
+                widget.configuration_note = Some(format!(
+                    "Review the source developer identity mappings. No local identity is mapped for: {}.",
+                    unresolved.join(", ")
+                ));
             }
         }
         let mut id = preset_identity(board.as_uuid(), name);

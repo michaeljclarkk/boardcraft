@@ -23,7 +23,6 @@ fn main() -> Result<(), String> {
             Ok(())
         }
         [command, rest @ ..] if command == "serve" => serve(rest),
-        [board] => legacy(board),
         _ => usage(),
     }
 }
@@ -35,7 +34,7 @@ fn usage() -> Result<(), String> {
 
 fn print_usage() {
     eprintln!(
-        "Boardcraft server {}\nUsage:\n  boardcraft-server serve [--database URL] [--bind IP:PORT] [--web DIR] [--board UUID]\n  boardcraft-server <board-uuid>",
+        "Boardcraft server {}\nUsage:\n  boardcraft-server serve [--database URL] [--bind IP:PORT] [--web DIR] [--board UUID]",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -284,25 +283,4 @@ fn ensure_review_board_locked(
     )
     .map_err(|_| "cannot publish the Review board".to_owned())?;
     Ok(board)
-}
-
-fn legacy(board: &str) -> Result<(), String> {
-    let board = Uuid::parse_str(board)
-        .ok()
-        .and_then(BoardId::new)
-        .ok_or("expected a synthetic board UUID")?;
-    let config: Config = std::env::var("BOARDCRAFT_TEST_DATABASE_URL")
-        .map_err(|_| "missing disposable database URL")?
-        .parse()
-        .map_err(|_| "invalid database configuration")?;
-    let host = Host::start(&config, board)?;
-    println!(
-        "Serving board {} on 127.0.0.1:{}; press Enter to stop.",
-        board.as_uuid(),
-        host.port
-    );
-    std::io::stdin()
-        .read_line(&mut String::new())
-        .map_err(|_| "stdin unavailable")?;
-    Ok(())
 }

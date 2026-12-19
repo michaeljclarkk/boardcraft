@@ -117,7 +117,7 @@ impl RenderOnce for StatusPalette {
                     .read(cx)
                     .clone()
             };
-            // Server palette colors are cell data, including the source's empty grey.
+            // Palette colors are cell data; an absent or invalid value uses the neutral grey.
             let color: Hsla = choice
                 .and_then(|choice| Hsla::parse_hex(&choice.color).ok())
                 .unwrap_or_else(|| rgb(0xc4c4c4).into());

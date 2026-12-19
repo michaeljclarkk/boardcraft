@@ -64,6 +64,10 @@ pub(crate) struct BoardIntegrationsDialog {
 }
 
 impl BoardIntegrationsDialog {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     pub(crate) fn new(
         owner: WeakEntity<Workspace>,
         services: Rc<dyn WorkspaceTransport>,
@@ -346,10 +350,10 @@ impl BoardIntegrationsDialog {
                 view.saving = false;
                 match result {
                     Ok(accepted) => {
-                        if let Some(rows) = view.integrations.as_mut() {
-                            if let Some(row) = rows.iter_mut().find(|row| row.id == accepted.id) {
-                                *row = accepted;
-                            }
+                        if let Some(rows) = view.integrations.as_mut()
+                            && let Some(row) = rows.iter_mut().find(|row| row.id == accepted.id)
+                        {
+                            *row = accepted;
                         }
                     }
                     Err(error) => {

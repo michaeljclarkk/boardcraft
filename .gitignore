@@ -16,3 +16,4 @@ scripts/
 out/
 /.cargo/config.toml
 HOUSEKEEPING.md
+/re-architect.md

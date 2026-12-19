@@ -159,10 +159,10 @@ fn board_names(
         .copied()
         .collect::<std::collections::HashSet<_>>()
     {
-        if let Some(board) = crate::BoardId::new(id) {
-            if access::can_read_board(tx, account_id, board).map_err(unavailable)? {
-                visible.insert(id);
-            }
+        if let Some(board) = crate::BoardId::new(id)
+            && access::can_read_board(tx, account_id, board).map_err(unavailable)?
+        {
+            visible.insert(id);
         }
     }
     Ok(tx

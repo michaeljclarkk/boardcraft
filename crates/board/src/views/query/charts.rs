@@ -22,9 +22,9 @@ pub(in crate::views) fn chart_report(
                 .flat_map(|filter| filter.values.clone()),
         );
     }
-    let schema = Schema::read(db, board, actor, &retained)?;
+    let schema = Schema::read(db, board, &retained)?;
     if preview {
-        validate_schema(&schema, settings, &filters, false)?;
+        validate_schema(&schema, settings, &filters)?;
     }
     // PostgreSQL transaction time is fixed across the complete repeatable-read report.
     let context = db
@@ -173,21 +173,21 @@ fn widget(
             &mut joins,
         )
     };
-    if widget.kind != ChartWidgetKind::Number {
-        if let Some(date) = &widget.date_column_id {
-            let (value, kind) = query.scalar(date);
-            if kind != "date" {
-                query.issue("The date axis must reference a Date or Timeline column.".into());
-            }
-            let bucket = match widget.date_bucket {
-                ChartDateBucket::Day => "day",
-                ChartDateBucket::Week => "week",
-                ChartDateBucket::Month => "month",
-                ChartDateBucket::Quarter => "quarter",
-                ChartDateBucket::Year => "year",
-            };
-            key = format!("COALESCE(date_trunc('{bucket}',{value}::timestamp)::date::text,'')");
+    if widget.kind != ChartWidgetKind::Number
+        && let Some(date) = &widget.date_column_id
+    {
+        let (value, kind) = query.scalar(date);
+        if kind != "date" {
+            query.issue("The date axis must reference a Date or Timeline column.".into());
         }
+        let bucket = match widget.date_bucket {
+            ChartDateBucket::Day => "day",
+            ChartDateBucket::Week => "week",
+            ChartDateBucket::Month => "month",
+            ChartDateBucket::Quarter => "quarter",
+            ChartDateBucket::Year => "year",
+        };
+        key = format!("COALESCE(date_trunc('{bucket}',{value}::timestamp)::date::text,'')");
     }
     let series = if widget.kind == ChartWidgetKind::Number {
         "'items'::text".into()
@@ -346,28 +346,26 @@ fn widget(
                 color: color(schema, axis_id, &key),
             });
     }
-    if widget.date_column_id.is_none() {
-        if let Some(column) = widget
+    if widget.date_column_id.is_none()
+        && let Some(column) = widget
             .breakdown_column_id
             .as_ref()
             .and_then(|id| schema.columns.get(id))
-        {
-            if !column.labels.is_empty() {
-                for series in &mut results {
-                    series.points.sort_by(|a, b| {
-                        let position = |point: &ChartPoint| {
-                            column
-                                .labels
-                                .iter()
-                                .find(|label| label.id == point.key)
-                                .map_or(i64::MAX, |label| label.position)
-                        };
-                        position(a)
-                            .cmp(&position(b))
-                            .then_with(|| a.label.cmp(&b.label))
-                    });
-                }
-            }
+        && !column.labels.is_empty()
+    {
+        for series in &mut results {
+            series.points.sort_by(|a, b| {
+                let position = |point: &ChartPoint| {
+                    column
+                        .labels
+                        .iter()
+                        .find(|label| label.id == point.key)
+                        .map_or(i64::MAX, |label| label.position)
+                };
+                position(a)
+                    .cmp(&position(b))
+                    .then_with(|| a.label.cmp(&b.label))
+            });
         }
     }
     let total = if matches!(

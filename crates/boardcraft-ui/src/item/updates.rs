@@ -819,14 +819,14 @@ impl Updates {
                         .read(cx)
                         .tokens()
                         .iter()
-                        .filter_map(|span| {
+                        .map(|span| {
                             let range = span.range();
-                            Some(Mention {
+                            Mention {
                                 start: range.start,
                                 end: range.end,
                                 id: span.token().id().to_string(),
                                 label: span.token().text().to_string(),
-                            })
+                            }
                         })
                         .collect()
                 };
@@ -1051,7 +1051,8 @@ impl Updates {
                 .ok()
                 .flatten()
         }));
-        let view = Self {
+
+        Self {
             document_editable: None,
             session,
             board,
@@ -1139,8 +1140,7 @@ impl Updates {
             media_tasks: BTreeMap::new(),
             documents: BTreeMap::new(),
             media_resizing: None,
-        };
-        view
+        }
     }
 
     pub(crate) fn new_document(
@@ -1242,18 +1242,17 @@ impl Updates {
                 view.journal.borrow_mut().loaded = true;
                 match loaded {
                     Ok(saved) => {
-                        if let Some(saved) = &saved {
-                            if let Ok(drafts) =
+                        if let Some(saved) = &saved
+                            && let Ok(drafts) =
                                 serde_json::from_str::<BTreeMap<String, Draft>>(saved)
-                            {
-                                for (key, draft) in drafts {
-                                    if view
-                                        .drafts
-                                        .get(&key)
-                                        .is_none_or(|current| !current.retained())
-                                    {
-                                        view.drafts.insert(key, draft);
-                                    }
+                        {
+                            for (key, draft) in drafts {
+                                if view
+                                    .drafts
+                                    .get(&key)
+                                    .is_none_or(|current| !current.retained())
+                                {
+                                    view.drafts.insert(key, draft);
                                 }
                             }
                         }
@@ -1368,24 +1367,23 @@ impl Updates {
         self.finish_composition(window, cx);
         self.persist(cx);
         self.rich_mobile = false;
-        if let Some(origin) = self.rich_origin.take() {
-            if self
+        if let Some(origin) = self.rich_origin.take()
+            && self
                 .drafts
                 .get(&origin.key)
                 .is_some_and(|draft| draft.id == origin.generation)
-            {
-                self.activate_control(&origin.key, window, cx);
-                self.expanded = origin.expanded;
-                self.thread = origin.thread;
-                self.scroll.set_offset(origin.scroll);
-                if origin.expanded && !self.native_preview(&origin.key) {
-                    self.input.update(cx, |input, cx| input.focus(window, cx));
-                } else {
-                    self.focus.focus(window, cx);
-                }
-                cx.notify();
-                return true;
+        {
+            self.activate_control(&origin.key, window, cx);
+            self.expanded = origin.expanded;
+            self.thread = origin.thread;
+            self.scroll.set_offset(origin.scroll);
+            if origin.expanded && !self.native_preview(&origin.key) {
+                self.input.update(cx, |input, cx| input.focus(window, cx));
+            } else {
+                self.focus.focus(window, cx);
             }
+            cx.notify();
+            return true;
         }
         self.cancel_editor(window, cx);
         true
@@ -1599,12 +1597,11 @@ impl Updates {
 
     fn sync_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rich = self.rich_presentation();
-        if let Some(draft) = self.drafts.get_mut(&self.editor).filter(|_| rich) {
-            if draft.accepted_source.is_some()
-                && matches!(draft.accepted_format.as_deref(), Some("html" | "editor"))
-            {
-                draft.ensure_document();
-            }
+        if let Some(draft) = self.drafts.get_mut(&self.editor).filter(|_| rich)
+            && draft.accepted_source.is_some()
+            && matches!(draft.accepted_format.as_deref(), Some("html" | "editor"))
+        {
+            draft.ensure_document();
         }
         let content = self.drafts[&self.editor].content();
         let placeholder =
@@ -2344,10 +2341,10 @@ impl Updates {
             return;
         }
         for draft in self.drafts.values_mut() {
-            if draft.accepted_source.is_none() {
-                if let Some(document) = &mut draft.document {
-                    document.finish_transaction();
-                }
+            if draft.accepted_source.is_none()
+                && let Some(document) = &mut draft.document
+            {
+                document.finish_transaction();
             }
         }
         let documents: Vec<_> = self
@@ -2571,20 +2568,18 @@ impl Updates {
                 view.request = None;
                 match result {
                     Ok(mut page) => {
-                        if offset > 0 {
-                            if let Some(previous) = &view.page {
-                                let mut posts = previous.posts.clone();
-                                for post in page.posts {
-                                    if let Some(old) =
-                                        posts.iter_mut().find(|old| old.id == post.id)
-                                    {
-                                        *old = post;
-                                    } else {
-                                        posts.push(post);
-                                    }
+                        if offset > 0
+                            && let Some(previous) = &view.page
+                        {
+                            let mut posts = previous.posts.clone();
+                            for post in page.posts {
+                                if let Some(old) = posts.iter_mut().find(|old| old.id == post.id) {
+                                    *old = post;
+                                } else {
+                                    posts.push(post);
                                 }
-                                page.posts = posts;
                             }
+                            page.posts = posts;
                         }
                         if let Some(previous) = &view.page {
                             for post in &previous.posts {
@@ -3105,13 +3100,12 @@ impl Updates {
         if record {
             self.remember(None, cx);
         }
-        if let Some(draft) = self.drafts.get_mut(&self.editor) {
-            if let Some(document) = &mut draft.document {
-                if document.media_width(id, width) {
-                    draft.accepted_source = None;
-                    draft.accepted_format = None;
-                }
-            }
+        if let Some(draft) = self.drafts.get_mut(&self.editor)
+            && let Some(document) = &mut draft.document
+            && document.media_width(id, width)
+        {
+            draft.accepted_source = None;
+            draft.accepted_format = None;
         }
         self.persist(cx);
         cx.notify();
@@ -3459,14 +3453,13 @@ impl Updates {
         if self.rich_presentation() {
             self.drafts.get_mut(key).unwrap().ensure_document();
         }
-        if self.rich_presentation() {
-            if let Some(focus) = self
+        if self.rich_presentation()
+            && let Some(focus) = self
                 .controls
                 .get(key)
                 .and_then(|control| control.commands.get(id))
-            {
-                focus.focus(window, cx);
-            }
+        {
+            focus.focus(window, cx);
         }
         true
     }
@@ -3572,12 +3565,11 @@ impl Updates {
                 .is_some_and(|draft| draft.id == control.generation)
         });
         self.activate_control(&key, window, cx);
-        if let Some(draft) = self.drafts.get_mut(&self.editor).filter(|_| rich) {
-            if draft.accepted_source.is_some()
-                && matches!(draft.accepted_format.as_deref(), Some("html" | "editor"))
-            {
-                draft.ensure_document();
-            }
+        if let Some(draft) = self.drafts.get_mut(&self.editor).filter(|_| rich)
+            && draft.accepted_source.is_some()
+            && matches!(draft.accepted_format.as_deref(), Some("html" | "editor"))
+        {
+            draft.ensure_document();
         }
         if rich {
             let draft = self.drafts.get_mut(&self.editor).unwrap();
@@ -3769,16 +3761,14 @@ impl Updates {
             return;
         }
         let key = format!("scheduled-{}", post.id);
-        if let Some(previous) = self.scheduled_edit.take() {
-            if previous.key != key {
-                self.drafts.remove(&previous.key);
-                self.controls.remove(&previous.key);
-                self.histories.remove(&previous.key);
-            }
+        if let Some(previous) = self.scheduled_edit.take()
+            && previous.key != key
+        {
+            self.drafts.remove(&previous.key);
+            self.controls.remove(&previous.key);
+            self.histories.remove(&previous.key);
         }
-        let source = if post.body_format == "editor" {
-            post.body_source.clone()
-        } else if post.html.trim().is_empty() {
+        let source = if post.body_format == "editor" || post.html.trim().is_empty() {
             post.body_source.clone()
         } else {
             post.html.clone()
@@ -4732,13 +4722,11 @@ impl Updates {
                         .read(cx)
                         .tokens()
                         .iter()
-                        .filter_map(|span| {
-                            Some(Mention {
-                                start: span.range().start,
-                                end: span.range().end,
-                                id: span.token().id().to_string(),
-                                label: span.token().text().to_string(),
-                            })
+                        .map(|span| Mention {
+                            start: span.range().start,
+                            end: span.range().end,
+                            id: span.token().id().to_string(),
+                            label: span.token().text().to_string(),
                         })
                         .collect()
                 })
@@ -5019,6 +5007,10 @@ impl Updates {
         .into_any_element()
     }
     #[inline(never)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn document_container(
         &self,
         key: &str,
@@ -5078,6 +5070,10 @@ impl Updates {
     }
 
     #[inline(never)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn document_list_row(
         &self,
         key: &str,
@@ -5148,12 +5144,12 @@ impl Updates {
                     return;
                 }
                 view.remember(None, cx);
-                if let Some(draft) = view.drafts.get_mut(&view.editor) {
-                    if let Some(document) = &mut draft.document {
-                        document.toggle_task(id);
-                        draft.accepted_source = None;
-                        draft.accepted_format = None;
-                    }
+                if let Some(draft) = view.drafts.get_mut(&view.editor)
+                    && let Some(document) = &mut draft.document
+                {
+                    document.toggle_task(id);
+                    draft.accepted_source = None;
+                    draft.accepted_format = None;
                 }
                 view.persist(cx);
                 cx.notify();
@@ -5844,6 +5840,10 @@ impl Updates {
     }
 
     #[inline(never)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn composer_surface(
         &self,
         key: &str,
@@ -6071,6 +6071,10 @@ impl Updates {
     }
 
     #[inline(never)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn composer_body(
         &self,
         key: &str,
@@ -6471,6 +6475,10 @@ impl Updates {
     }
 
     #[inline(never)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn composer_structure_button(
         &self,
         key: &str,
@@ -6506,6 +6514,10 @@ impl Updates {
     }
 
     #[inline(never)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn composer_mark_button(
         &self,
         key: &str,
@@ -6672,14 +6684,15 @@ impl Updates {
                 let mut range = view.input.read(cx).selected_range();
                 let mut url = String::new();
                 for mark in &view.drafts[&key].marks {
-                    if let MarkKind::Link(href) = &mark.kind {
-                        if mark.start <= range.start && range.start < mark.end {
-                            url = href.clone();
-                            if range.is_empty() {
-                                range = mark.start..mark.end;
-                            }
-                            break;
+                    if let MarkKind::Link(href) = &mark.kind
+                        && mark.start <= range.start
+                        && range.start < mark.end
+                    {
+                        url = href.clone();
+                        if range.is_empty() {
+                            range = mark.start..mark.end;
                         }
+                        break;
                     }
                 }
                 view.link_range = Some(range);
@@ -6955,6 +6968,10 @@ impl Updates {
     }
 
     #[inline(never)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn composer_footer(
         &self,
         key: &str,
@@ -7177,12 +7194,12 @@ impl Updates {
                 children.push(self.composer_schedule_status(key, draft, disabled, cx));
             }
         }
-        if rich && !collapsed {
-            if let Some(draft) =
+        if rich
+            && !collapsed
+            && let Some(draft) =
                 draft.filter(|draft| draft.attachments.iter().any(|file| file.selected.is_none()))
-            {
-                children.push(self.composer_recovery(key, draft, disabled, cx));
-            }
+        {
+            children.push(self.composer_recovery(key, draft, disabled, cx));
         }
         if active && let (Some(upload), Some(draft)) = (&self.upload, draft) {
             children.push(self.upload_progress(draft, upload, cx));
@@ -8036,17 +8053,16 @@ impl Render for Updates {
                         }))));
             }
         }
-        if let Some(draft) = self.drafts.get(&self.editor).filter(|draft| draft.editing) {
-            if self
+        if let Some(draft) = self.drafts.get(&self.editor).filter(|draft| draft.editing)
+            && self
                 .page
                 .as_ref()
                 .is_some_and(|page| !page.posts.iter().any(|post| post.id == draft.id))
-            {
-                feed = feed.child(div().id("updates-missing-draft").test_support()
+        {
+            feed = feed.child(div().id("updates-missing-draft").test_support()
                     .aria_label("This update is no longer in the refreshed results. Your draft is retained; copy its text or cancel editing.")
                     .text_sm().text_color(cx.theme().muted_foreground)
                     .child("This update is no longer in the refreshed results. Your draft is retained; copy its text or cancel editing."));
-            }
         }
         if !self.desktop && !self.rich_mobile && self.expanded {
             return div()
@@ -12226,7 +12242,7 @@ mod tests {
             drop(inputs);
             let state = updates.read(cx);
             assert!(state.error.is_none());
-            assert!(state.drafts.get(&key).is_none());
+            assert!(!state.drafts.contains_key(&key));
             assert!(state.scheduled_notice);
             assert!(window.find("updates-see-scheduled").visible());
         })

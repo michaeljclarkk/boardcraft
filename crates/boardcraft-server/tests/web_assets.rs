@@ -1,5 +1,4 @@
 //! Host routing and asset isolation only; this is not a browser or UI test.
-#[allow(dead_code)]
 mod fixture;
 
 use std::{

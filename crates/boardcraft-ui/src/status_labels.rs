@@ -45,8 +45,6 @@ pub enum StatusLabelEvent {
     },
     New,
     Retry,
-    Recover,
-    Discard,
 }
 
 struct Field {
@@ -65,9 +63,8 @@ pub struct StatusLabelEditor {
     custom: Entity<ColorPickerState>,
     error: Option<String>,
     pending: bool,
-    recovery_blocked: bool,
     timer: Option<Task<()>>,
-    /// Source auto-fit columns: two in the cell popover, three in the wider
+    /// Field layout: two columns in the cell popover, three in the wider
     /// Column settings dialog.
     columns: usize,
     /// The cell popover bounds its own height; Column settings scrolls its body.
@@ -93,7 +90,6 @@ impl StatusLabelEditor {
             custom,
             error: None,
             pending: false,
-            recovery_blocked: false,
             timer: None,
             columns: 2,
             scrollable: true,
@@ -105,8 +101,7 @@ impl StatusLabelEditor {
         this
     }
 
-    /// The wider Column settings dialog fits three fields, like the source's
-    /// `repeat(auto-fit, minmax(145px, 1fr))`; the cell popover keeps two.
+    /// Use the wider Column settings layout with `columns` fields per row.
     pub fn with_columns(mut self, columns: usize) -> Self {
         self.columns = columns.clamp(1, 6);
         self
@@ -272,10 +267,6 @@ impl StatusLabelEditor {
         self.pending = pending;
         cx.notify();
     }
-    pub fn set_recovery_blocked(&mut self, blocked: bool, cx: &mut Context<Self>) {
-        self.recovery_blocked = blocked;
-        cx.notify();
-    }
     pub fn has_drafts(&self) -> bool {
         self.pending
             || self
@@ -331,19 +322,7 @@ impl StatusLabelEditor {
 
 impl Render for StatusLabelEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.recovery_blocked {
-            return div().id("status-label-recovery").test_support().flex().flex_col().gap_2().w_full()
-                .role(gpui_kit::Role::Alert)
-                .child("The saved label draft could not be read. Its original bytes are kept; no labels were sent.")
-                .children(self.error.clone())
-                .child(Button::new("status-label-recover").label("Retry label recovery").disabled(self.pending)
-                    .on_click(cx.listener(|_,_,_,cx|cx.emit(StatusLabelEvent::Recover))))
-                .child(Button::new("status-label-discard-draft").label("Discard saved label draft").disabled(self.pending)
-                    .on_click(cx.listener(|_,_,_,cx|cx.emit(StatusLabelEvent::Discard))))
-                .into_any_element();
-        }
-        // The source uses repeat(auto-fit, minmax(145px, 1fr)): three fields per
-        // row in Column settings and two in the narrower cell popover.
+        // Three fields per row in Column settings and two in the narrower cell popover.
         let mut items: Vec<AnyElement> = Vec::with_capacity(self.fields.len() + 1);
         for field in &self.fields {
             let key = field.entry.key.clone();

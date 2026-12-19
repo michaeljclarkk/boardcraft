@@ -1,7 +1,6 @@
 //! Build and serve the real wasm client for a human using an ordinary browser.
 #[path = "web_board_view/browser.rs"]
 mod browser;
-#[allow(dead_code)]
 #[path = "../tests/fixture/mod.rs"]
 mod fixture;
 #[path = "web_board_view/lifetime.rs"]

@@ -86,7 +86,7 @@ mod feed {
     use std::io::{BufRead, BufReader, Read};
     use std::time::Duration;
 
-    /// One long-lived subscription. `next` blocks until the host sends an event
+    /// One long-lived subscription. `next_event` blocks until the host sends an event
     /// or a keep-alive; callers run it on a worker thread.
     pub struct ChangeFeed {
         source: BufReader<Box<dyn Read + Send>>,
@@ -94,7 +94,7 @@ mod feed {
     }
 
     impl ChangeFeed {
-        pub fn next(&mut self) -> Result<ChangeEvent, EditError> {
+        pub fn next_event(&mut self) -> Result<ChangeEvent, EditError> {
             loop {
                 let available = self.source.fill_buf().map_err(|_| EditError::Transport)?;
                 if available.is_empty() {
@@ -116,11 +116,6 @@ mod feed {
     }
 
     impl EditClient {
-        /// Open the accepted-change feed from the start of the retained history.
-        pub fn subscribe_changes(&self) -> Result<ChangeFeed, EditError> {
-            self.subscribe_changes_from(None)
-        }
-
         /// Reconnect after `after`, asking the host to replay every retained
         /// event this client has not applied yet. The event body is
         /// text/event-stream; exactly one content type is required so an
@@ -184,13 +179,13 @@ mod feed {
             .into_bytes();
             bytes.resize(9000, b' ');
             let mut feed = feed(&bytes);
-            assert_eq!(feed.next().unwrap(), event);
+            assert_eq!(feed.next_event().unwrap(), event);
         }
 
         #[test]
         fn comments_and_multiline_data_are_ignored_and_joined() {
             let mut feed = feed(b": keep-alive\n\ndata: {\"seq\":3,\"board_id\":\ndata: \"00000000-0000-0000-0000-000000000001\",\"item_id\":\"00000000-0000-0000-0000-000000000002\",\"kind\":\"item_renamed\"}\n\n");
-            let event = feed.next().unwrap();
+            let event = feed.next_event().unwrap();
             assert_eq!(event.seq, 3);
             assert_eq!(event.kind, crate::ChangeKind::ItemRenamed);
         }
@@ -219,7 +214,7 @@ mod feed {
         #[test]
         fn a_closed_stream_is_a_transport_failure() {
             let mut feed = feed(b"event: change\ndata: {\"seq\"");
-            assert_eq!(feed.next(), Err(EditError::Transport));
+            assert_eq!(feed.next_event(), Err(EditError::Transport));
         }
     }
 }

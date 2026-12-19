@@ -192,14 +192,7 @@ fn preparation_cases(android: &Path) -> Result<()> {
 }
 
 pub(crate) fn temp_root() -> std::path::PathBuf {
-    #[cfg(windows)]
-    {
-        std::path::PathBuf::from(r"C:\Windows\Temp\opencode")
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::temp_dir()
-    }
+    std::env::temp_dir()
 }
 
 #[cfg(test)]

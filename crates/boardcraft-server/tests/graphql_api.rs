@@ -9156,7 +9156,7 @@ fn workspace_chat_transport_permissions_retry_paging_and_reload() {
     assert_eq!(sent.deleted_at, None);
     assert!(sent.can_delete);
     let owner_detail = owner_client.workspace_chat(workspace, None, 50).unwrap();
-    assert_eq!(owner_detail.messages, [sent.clone()]);
+    assert_eq!(owner_detail.messages, std::slice::from_ref(&sent));
     assert!(owner_detail.messages[0].can_delete);
     let viewer_detail = viewer_client.workspace_chat(workspace, None, 50).unwrap();
     assert!(!viewer_detail.channel.can_send);
@@ -10744,9 +10744,11 @@ fn scheduled_publish_reuses_conversation_side_effects_and_current_mentions() {
                     kind: automation::ActionKind::Notify,
                     column_id: None,
                     value: None,
-                    person_ids: vec![if kind == automation::TriggerKind::PersonMentioned {
-                        peer.to_string()
-                    } else if kind == automation::TriggerKind::UpdatePosted {
+                    person_ids: vec![if matches!(
+                        kind,
+                        automation::TriggerKind::PersonMentioned
+                            | automation::TriggerKind::UpdatePosted
+                    ) {
                         peer.to_string()
                     } else {
                         owner.to_string()

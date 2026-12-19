@@ -2226,7 +2226,7 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
         cx: &mut gpui_kit::App,
     ) -> boardcraft_ui::workspace::WorkspaceFuture<String> {
         let s = self.clone();
-        let mut app = cx.to_async();
+        let app = cx.to_async();
         Box::pin(async move {
             let bytes: Vec<u8> = session::navigation_request(
                 &s.binding,

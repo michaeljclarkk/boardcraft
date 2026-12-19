@@ -1,3 +1,5 @@
+#![allow(dead_code)] // Each integration target uses a subset of these shared fixtures.
+
 mod account;
 pub use account::seed_account_on;
 use boardcraft_board::{Board, BoardId, ItemId, store};

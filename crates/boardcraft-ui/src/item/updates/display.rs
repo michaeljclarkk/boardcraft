@@ -234,8 +234,8 @@ impl Element for AcceptedBody {
                                 return String::new();
                             };
                             let range = state.selected(snapshot);
-                            let text = state.source.borrow().get(range).unwrap_or("").to_owned();
-                            text
+
+                            state.source.borrow().get(range).unwrap_or("").to_owned()
                         },
                         cx,
                     );

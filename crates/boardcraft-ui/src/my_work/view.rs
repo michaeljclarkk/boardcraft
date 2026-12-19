@@ -117,7 +117,7 @@ impl MyWork {
     ) -> impl IntoElement {
         let view_width = window.viewport_size().width;
         let width = f32::from(view_width);
-        let padding = (width * 0.03).max(16.).min(48.);
+        let padding = (width * 0.03).clamp(16., 48.);
         let content_width = (width - 2. * padding).min(1050.);
         let narrow = view_width <= px(680.);
         let mut rows: Vec<DesktopRow> = Vec::new();
@@ -987,6 +987,10 @@ impl MyWork {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn detail(
         &self,
         item: &MyWorkItem,

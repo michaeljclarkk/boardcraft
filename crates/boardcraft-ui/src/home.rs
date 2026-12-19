@@ -121,7 +121,7 @@ pub(crate) enum HomeAction {
 
 type HomeActionFn = Rc<dyn Fn(&HomeAction, &mut Window, &mut App)>;
 
-/// `HomeView.UpdateGreeting`: the greeting is the reader's local clock hour.
+/// The greeting follows the reader's local clock hour.
 pub(crate) fn greeting_label(hour: Option<u8>) -> &'static str {
     match hour {
         Some(hour) if hour < 12 => "Rise and shine,",
@@ -131,8 +131,8 @@ pub(crate) fn greeting_label(hour: Option<u8>) -> &'static str {
     }
 }
 
-/// First letter of the first and last whitespace-separated word, upper case.
-/// `PersonText.Initials`: "Alex · Owner" is AO, and one word is one letter.
+/// First letter of the first and last whitespace-separated word, uppercase.
+/// "Alex · Owner" is AO, and one word is one letter.
 pub(crate) fn initials(name: &str) -> String {
     let words: Vec<&str> = name.split_whitespace().collect();
     let (Some(first), Some(last)) = (words.first(), words.last()) else {

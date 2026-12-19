@@ -2,7 +2,7 @@
 mod caller;
 mod fixture;
 
-use boardcraft_board::{BoardId, ItemId, store};
+use boardcraft_board::{BoardId, ItemId, history};
 use boardcraft_client::{EditClient, EditError, NameEdit, SavedItem};
 use fixture::{FIRST, Fixture, SECOND};
 use uuid::Uuid;
@@ -45,20 +45,29 @@ fn rename_then_reconnect() {
     assert_eq!(fresh.rename(f.board, SECOND, &request).unwrap(), saved);
     f.check_store(&rows);
 
-    // A change committed through the Windows conditional-save path is visible on resume.
+    // A direct store rename is visible on the next authenticated read.
     let mut db = f.connect();
     let board = BoardId::new(f.board).unwrap();
     let item = ItemId::new(SECOND).unwrap();
-    assert!(matches!(
-        store::rename_item_if_current(&mut db, board, item, "Review", "Stale"),
-        Err(store::SaveError::Conflict { .. })
-    ));
-    f.check_store(&rows);
-    store::rename_item_if_current(&mut db, board, item, &saved.title, "Approved").unwrap();
+    let mut tx = db.transaction().unwrap();
+    let (approved, changed, before) = history::rename_item(
+        &mut tx,
+        board,
+        item,
+        saved.revision,
+        "Approved",
+        member.id,
+        "member",
+    )
+    .unwrap();
+    assert!(changed);
+    assert_eq!(before, saved.title);
+    assert_eq!(approved.title, "Approved");
+    tx.commit().unwrap();
     let after_desktop = fresh.read(f.board).unwrap();
     assert_eq!(after_desktop[0], rows[0]);
     assert_eq!(after_desktop[1].title, "Approved");
-    assert!(after_desktop[1].revision > saved.revision);
+    assert_eq!(after_desktop[1].revision, approved.revision);
     // An older known revision may also submit a different scalar value.
     let changed = fresh.rename(f.board, SECOND, &request).unwrap();
     assert_eq!(changed.title, saved.title);

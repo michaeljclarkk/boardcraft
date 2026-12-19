@@ -1534,7 +1534,6 @@ impl SettingsContent {
         };
         let back = {
             let run = self.on_event.clone();
-            let categories = categories;
             div()
                 .id("mobile-notification-settings-back")
                 .test_support()
@@ -2707,7 +2706,7 @@ mod tests {
                             window,
                             |modal: &mut ProfileModal, input, event, window, cx| {
                                 if let Some(SettingsEvent::ProfileTitle(event)) =
-                                    profile_title_input_event(&input, event, cx)
+                                    profile_title_input_event(input, event, cx)
                                 {
                                     modal.title_event(&event, window, cx);
                                 }
@@ -2736,7 +2735,7 @@ mod tests {
                 },
             )
             .unwrap();
-            (window.into(), modal)
+            (window, modal)
         })
     }
 

@@ -346,14 +346,13 @@ fn cell_value(
             number.map(|number| CellValue::Number(Some(number)))
         }
         Kind::Checkbox => {
-            let checked = parsed
-                .get("checked")
-                .and_then(|value| value.as_bool())
-                .or_else(|| match display.as_str() {
+            let checked = parsed.get("checked").and_then(|value| value.as_bool()).or(
+                match display.as_str() {
                     "v" | "true" | "1" => Some(true),
                     "false" | "0" | "" => Some(false),
                     _ => None,
-                })?;
+                },
+            )?;
             Some(CellValue::Checkbox(Some(checked)))
         }
         Kind::Date => {

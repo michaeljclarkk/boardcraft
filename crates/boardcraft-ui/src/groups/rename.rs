@@ -144,7 +144,7 @@ impl Table {
                 error,
                 EditError::SessionRejected | EditError::PermissionDenied
             ) {
-                cx.emit(AccessLost(error.clone()));
+                cx.emit(AccessLost(error));
             }
         }
         cx.notify();
@@ -199,7 +199,7 @@ impl Table {
                             error,
                             EditError::SessionRejected | EditError::PermissionDenied
                         ) {
-                            cx.emit(AccessLost(error.clone()));
+                            cx.emit(AccessLost(error));
                         }
                         cx.notify();
                     }
@@ -221,7 +221,6 @@ impl Table {
             failure.reason
         );
         crate::NameFailureNotice::new(key(format!("rename-notice-{item}")), message)
-            .compact()
             .action(
                 Button::new(key(format!("retry-name-{item}")))
                     .ghost()

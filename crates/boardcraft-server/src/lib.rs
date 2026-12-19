@@ -1,4 +1,5 @@
-//! Single-board host for a disposable database. No database configuration crosses HTTP.
+//! HTTP application host for authorized board, browser and GraphQL requests.
+//! No database configuration crosses HTTP.
 mod access;
 mod api_keys;
 mod mcp;
@@ -323,11 +324,7 @@ impl Host {
             None
         };
         let web = web.map(Arc::new);
-        let sessions = Arc::new(web_session::Sessions::new(
-            *bind.ip(),
-            port,
-            disposable_viewer,
-        ));
+        let sessions = Arc::new(web_session::Sessions::new(port, disposable_viewer));
         let mut workers = Vec::with_capacity(REQUEST_WORKERS);
         for mut db in connections {
             let listener = server.clone();
@@ -388,9 +385,7 @@ impl Host {
                     realtime::route(&mut db, req, &path, actor, &hub, true);
                     continue;
                 } else {
-                    dispatch(&config, &mut db, board, mode, &mut req, &hub, None)
-                        .map_err(ApiError::from)
-                };
+                    dispatch(&config, &mut db, board, mode, &mut req, &hub, None)};
                 let mut response = match result {
                     Ok((body, hint)) => {
                         let accepted = path=="/mcp" && body.is_empty();
@@ -737,7 +732,6 @@ fn dispatch(
 /// and this maps it onto the same route the server already implements. It is not
 /// reachable over HTTP.
 fn operation(
-    _config: &Config,
     db: &mut Client,
     scoped_board: BoardId,
     mode: Mode,
@@ -754,7 +748,8 @@ fn operation(
             .map_err(ApiError::Status)?,
     };
     let actor = || Ok(resolved_actor.clone());
-    let result = match path.as_str() {
+
+    match path.as_str() {
         "/navigation/directory" if navigation => {
             teams::directory(db, req, resolved_actor.clone(), hub).map_err(ApiError::from)
         }
@@ -873,10 +868,13 @@ fn operation(
             };
             handle(db, scoped_board, mode, req, &path, actor(), shape, hub).map_err(ApiError::from)
         }
-    };
-    result
+    }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The normalized route plan carries its explicit database, scope, request and event hub inputs"
+)]
 fn handle(
     db: &mut Client,
     scoped_board: BoardId,
@@ -1973,7 +1971,7 @@ fn view_settings_route(
         )
         .expect("serializable view facets"),
         Request::Principals(retained) => serde_json::to_vec(
-            &views::view_principals(&mut tx, board, account.id, &retained).map_err(map_error)?,
+            &views::view_principals(&mut tx, board, &retained).map_err(map_error)?,
         )
         .expect("serializable view principals"),
     };

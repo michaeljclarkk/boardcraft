@@ -1377,62 +1377,6 @@ const MAIN_TABLE_ROW_ORDER: &str = "g.position,g.id,coalesce(p.position,i.positi
     coalesce(p.created_at,i.created_at) NULLS FIRST,(i.parent_item_id IS NOT NULL),
     i.position,i.created_at NULLS FIRST,i.id";
 
-/// Cell edits can change the matching rows without a board revision change.
-/// Read this with the structure or window in the same snapshot.
-pub fn main_table_search_revision(
-    client: &mut impl postgres::GenericClient,
-    board: BoardId,
-    search: &str,
-) -> Result<Option<uuid::Uuid>, postgres::Error> {
-    main_table_filter_revision(client, board, search, &crate::views::ViewFilters::default())
-}
-
-pub fn main_table_filter_revision(
-    client: &mut impl postgres::GenericClient,
-    board: BoardId,
-    search: &str,
-    filters: &crate::views::ViewFilters,
-) -> Result<Option<uuid::Uuid>, postgres::Error> {
-    if search.is_empty() && *filters == crate::views::ViewFilters::default() {
-        return Ok(None);
-    }
-    let row = client.query_one(
-        format!(
-            "{PRIMARY_MAIN_TABLE_STATUS}
-             SELECT md5(coalesce(string_agg(jsonb_build_array(g.id,i.id,i.revision)::text, ''
-                        ORDER BY {MAIN_TABLE_ROW_ORDER}), ''))::uuid
-             FROM board_groups g
-             JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
-             LEFT JOIN board_items p ON (p.board_id,p.id)=(i.board_id,i.parent_item_id)
-             WHERE g.board_id=$1 AND g.active AND i.state=0
-               AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}"
-        )
-        .as_str(),
-        &[
-            &board.0,
-            &search,
-            &filters.status_values,
-            &filters.include_empty_status,
-            &filters.group_ids,
-        ],
-    )?;
-    row.try_get(0).map(Some)
-}
-
-/// Preserve the main table's order and matching extent without returning item values.
-pub fn load_main_table_structure(
-    client: &mut impl postgres::GenericClient,
-    board: BoardId,
-    search: &str,
-) -> Result<(i64, i64, Vec<ItemGroup>), GroupReadError> {
-    load_main_table_structure_with_filters(
-        client,
-        board,
-        search,
-        &crate::views::ViewFilters::default(),
-    )
-}
-
 pub fn load_main_table_structure_with_filters(
     client: &mut impl postgres::GenericClient,
     board: BoardId,
@@ -1492,26 +1436,6 @@ pub fn load_main_table_structure_with_filters(
         });
     }
     Ok((revision, view_revision, groups))
-}
-
-/// Read a bounded slice of the same active-item order used by the table structure.
-pub fn load_main_table_window(
-    client: &mut impl postgres::GenericClient,
-    board: BoardId,
-    offset: i64,
-    limit: i64,
-    search: &str,
-) -> Result<(i64, i64, Vec<StoredItem>), GroupReadError> {
-    let (board_revision, view_revision, _, items) = load_main_table_window_with_filters(
-        client,
-        board,
-        offset,
-        limit,
-        search,
-        &crate::views::ViewFilters::default(),
-        None,
-    )?;
-    Ok((board_revision, view_revision, items))
 }
 
 pub fn load_main_table_window_with_filters(
@@ -1591,195 +1515,6 @@ pub fn load_main_table_window_with_filters(
     Ok((version.get(0), version.get(1), offset, items))
 }
 
-/// Read the ordered root records the Main-table group checkbox selects.
-pub fn load_main_table_group_selection(
-    client: &mut impl postgres::GenericClient,
-    board: BoardId,
-    group: &str,
-    search: &str,
-) -> Result<(i64, i64, Vec<StoredItem>), GroupReadError> {
-    const LIMIT: i64 = 10_000;
-    let rows = client
-        .query(
-            format!(
-                "SELECT b.revision,coalesce(v.revision,1),i.id,i.title,i.revision,i.parent_item_id,
-                        coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0)
-                 FROM board_groups g
-                 JOIN boards b ON b.id=g.board_id
-                 LEFT JOIN main_tables v ON v.board_id=b.id
-                 LEFT JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
-                      AND i.state=0 AND i.parent_item_id IS NULL AND {MAIN_TABLE_SEARCH_MATCH}
-                 WHERE g.board_id=$1 AND g.id=$3 AND g.active
-                 ORDER BY i.position,i.created_at NULLS FIRST,i.id LIMIT $4"
-            )
-            .as_str(),
-            &[&board.0, &search, &group, &(LIMIT + 1)],
-        )
-        .map_err(GroupReadError::Database)?;
-    let first = rows.first().ok_or(GroupReadError::Missing)?;
-    if rows.len() > LIMIT as usize {
-        return Err(GroupReadError::TooLarge);
-    }
-    let items = rows
-        .iter()
-        .filter_map(|row| {
-            let id = row.get::<_, Option<uuid::Uuid>>(2)?;
-            Some(StoredItem {
-                id: ItemId(id),
-                title: row.get(3),
-                revision: row.get(4),
-                parent_item_id: row.get(5),
-                update_count: u32::try_from(row.get::<_, i32>(6)).unwrap_or(0),
-            })
-        })
-        .collect();
-    Ok((first.get(0), first.get(1), items))
-}
-
-pub enum SelectionRangeError {
-    Missing,
-    DifferentParents,
-    TooLarge,
-    Database(Error),
-}
-
-#[non_exhaustive]
-pub struct MainTableRangeSelection {
-    pub board_revision: i64,
-    pub view_revision: i64,
-    pub items: Vec<StoredItem>,
-    pub groups: Vec<(String, Vec<uuid::Uuid>)>,
-}
-
-/// Resolve both endpoints and the intervening active rows in display order.
-pub fn load_main_table_range_selection(
-    client: &mut impl postgres::GenericClient,
-    board: BoardId,
-    anchor: ItemId,
-    target: ItemId,
-    search: &str,
-) -> Result<MainTableRangeSelection, SelectionRangeError> {
-    use SelectionRangeError::*;
-    const LIMIT: i64 = 10_000;
-    let version = client
-        .query_opt(
-            "SELECT b.revision,coalesce(v.revision,1) FROM boards b
-             LEFT JOIN main_tables v ON v.board_id=b.id WHERE b.id=$1",
-            &[&board.0],
-        )
-        .map_err(Database)?
-        .ok_or(Missing)?;
-    let endpoints = client
-        .query(
-            "SELECT i.id,i.parent_item_id FROM board_items i
-             JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) AND g.active
-             WHERE i.board_id=$1 AND i.id=ANY($2) AND i.state=0",
-            &[&board.0, &vec![anchor.0, target.0]],
-        )
-        .map_err(Database)?;
-    let expected = if anchor == target { 1 } else { 2 };
-    if endpoints.len() != expected {
-        return Err(Missing);
-    }
-    let parent: Option<uuid::Uuid> = endpoints[0].get(1);
-    if endpoints
-        .iter()
-        .any(|row| row.get::<_, Option<uuid::Uuid>>(1) != parent)
-    {
-        return Err(DifferentParents);
-    }
-    let rows = client
-        .query(
-            format!(
-                "WITH ordered AS (
-                     SELECT i.id,i.title,i.revision,g.id AS group_id,
-                            coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) AS update_count,
-                            count(*) OVER (PARTITION BY g.id) AS group_count,
-                            row_number() OVER (ORDER BY
-                                CASE WHEN $5::uuid IS NULL THEN g.position END,
-                                CASE WHEN $5::uuid IS NULL THEN g.id END,
-                                i.position,i.created_at NULLS FIRST,i.id) AS ordinal
-                     FROM board_items i
-                     JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) AND g.active
-                     WHERE i.board_id=$1 AND i.state=0 AND i.parent_item_id IS NOT DISTINCT FROM $5
-                       AND ($5::uuid IS NOT NULL OR {MAIN_TABLE_SEARCH_MATCH})
-                       AND ($5::uuid IS NULL OR EXISTS (
-                           SELECT 1 FROM board_items p JOIN board_groups pg
-                             ON (pg.board_id,pg.id)=(p.board_id,p.group_id) AND pg.active
-                           WHERE p.board_id=$1 AND p.id=$5 AND p.state=0))
-                 ), bounds AS (
-                     SELECT min(ordinal) AS first,max(ordinal) AS last,count(*) AS found
-                     FROM ordered WHERE id IN ($3,$4)
-                 )
-                 SELECT id,title,revision,group_count,group_id,update_count FROM ordered,bounds
-                 WHERE found=$6 AND ordinal BETWEEN first AND last ORDER BY ordinal LIMIT $7"
-            )
-            .as_str(),
-            &[
-                &board.0,
-                &search,
-                &anchor.0,
-                &target.0,
-                &parent,
-                &(expected as i64),
-                &(LIMIT + 1),
-            ],
-        )
-        .map_err(Database)?;
-    if rows.is_empty() {
-        return Err(Missing);
-    }
-    if rows.len() > LIMIT as usize
-        || (parent.is_none() && rows.iter().any(|row| row.get::<_, i64>(3) > LIMIT))
-    {
-        return Err(TooLarge);
-    }
-    let items = rows
-        .iter()
-        .map(|row| StoredItem {
-            id: ItemId(row.get(0)),
-            title: row.get(1),
-            revision: row.get(2),
-            parent_item_id: parent,
-            update_count: u32::try_from(row.get::<_, i32>(5)).unwrap_or(0),
-        })
-        .collect();
-    let groups = if parent.is_none() {
-        let touched: Vec<String> = rows
-            .iter()
-            .map(|row| row.get(4))
-            .collect::<std::collections::HashSet<_>>()
-            .into_iter()
-            .collect();
-        // Only the two endpoint groups can contribute roots outside the range.
-        client
-            .query(
-                format!(
-                    "SELECT g.id,array_agg(i.id ORDER BY i.position,i.created_at NULLS FIRST,i.id)
-                     FROM board_groups g
-                     JOIN board_items i ON (i.board_id,i.group_id)=(g.board_id,g.id)
-                     WHERE g.board_id=$1 AND g.id=ANY($3) AND g.active AND i.state=0
-                       AND i.parent_item_id IS NULL AND {MAIN_TABLE_SEARCH_MATCH}
-                     GROUP BY g.id,g.position ORDER BY g.position,g.id"
-                )
-                .as_str(),
-                &[&board.0, &search, &touched],
-            )
-            .map_err(Database)?
-            .into_iter()
-            .map(|row| (row.get(0), row.get(1)))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    Ok(MainTableRangeSelection {
-        board_revision: version.get(0),
-        view_revision: version.get(1),
-        items,
-        groups,
-    })
-}
-
 #[derive(Debug)]
 pub enum SaveError {
     Rejected(RenameError),
@@ -1824,94 +1559,11 @@ pub fn current_item(
         .ok_or(SaveError::Rejected(RenameError::MissingItem(item)))
 }
 
-pub fn rename_item(
-    client: &mut Client,
-    board: BoardId,
-    item: ItemId,
-    draft: &str,
-) -> Result<String, SaveError> {
-    save_title(client, board, item, Condition::Any, draft).map(|row| row.title)
-}
-
-/// An inline editor must not silently overwrite a title changed since it loaded.
-pub fn rename_item_if_current(
-    client: &mut Client,
-    board: BoardId,
-    item: ItemId,
-    expected: &str,
-    draft: &str,
-) -> Result<String, SaveError> {
-    save_title(client, board, item, Condition::Title(expected), draft).map(|row| row.title)
-}
-
-/// An older positive revision is valid for a name-only edit; a future one is not.
-pub fn rename_item_at_revision(
-    client: &mut impl postgres::GenericClient,
-    board: BoardId,
-    item: ItemId,
-    revision: i64,
-    draft: &str,
-) -> Result<StoredItem, SaveError> {
-    save_title(
-        client,
-        board,
-        item,
-        Condition::KnownRevision(revision),
-        draft,
-    )
-}
-
-/// Finish a name-only edit from its entry revision, guarded by the last title
-/// actually loaded in this Windows view. Check both on the same locked row.
-pub fn finish_name_edit(
-    client: &mut Client,
-    board: BoardId,
-    item: ItemId,
-    revision: i64,
-    observed: &str,
-    raw: &str,
-) -> Result<StoredItem, SaveError> {
-    save_title(
-        client,
-        board,
-        item,
-        Condition::ObservedName(revision, observed),
-        raw,
-    )
-}
-
-enum Condition<'a> {
-    Any,
-    Title(&'a str),
-    KnownRevision(i64),
-    ObservedName(i64, &'a str),
-}
-
-fn save_title(
-    client: &mut impl postgres::GenericClient,
-    board: BoardId,
-    item: ItemId,
-    condition: Condition<'_>,
-    draft: &str,
-) -> Result<StoredItem, SaveError> {
-    save_title_with_previous(client, board, item, condition, draft).map(|(_, saved)| saved)
-}
-
 pub(crate) fn rename_with_previous(
-    tx: &mut postgres::Transaction<'_>,
-    board: BoardId,
-    item: ItemId,
-    revision: i64,
-    draft: &str,
-) -> Result<(String, StoredItem), SaveError> {
-    save_title_with_previous(tx, board, item, Condition::KnownRevision(revision), draft)
-}
-
-fn save_title_with_previous(
     client: &mut impl postgres::GenericClient,
     board: BoardId,
     item: ItemId,
-    condition: Condition<'_>,
+    expected_revision: i64,
     draft: &str,
 ) -> Result<(String, StoredItem), SaveError> {
     let title = interactive_title(draft).map_err(SaveError::Rejected)?;
@@ -1938,13 +1590,7 @@ fn save_title_with_previous(
         .ok_or(SaveError::Rejected(RenameError::MissingItem(item)))?;
     let current: String = row.try_get(0).map_err(fault)?;
     let revision: i64 = row.try_get(1).map_err(fault)?;
-    let allowed = match condition {
-        Condition::Any => true,
-        Condition::Title(expected) => expected == current,
-        Condition::KnownRevision(r) => (1..=revision).contains(&r),
-        Condition::ObservedName(r, observed) => observed == current && (1..=revision).contains(&r),
-    };
-    if !allowed {
+    if !(1..=revision).contains(&expected_revision) {
         return Err(SaveError::Conflict { current, revision });
     }
     let mut saved = StoredItem {

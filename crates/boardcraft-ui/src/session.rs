@@ -81,13 +81,14 @@ pub type FileOpenFuture = LocalBoxFuture<'static, Result<Option<Box<dyn std::any
 /// shared preview uses the pure-Rust decoder.
 pub type ImageDecodeFuture = LocalBoxFuture<'static, Result<DecodedImage, String>>;
 type SelectedFileRead = dyn Fn(u64) -> LocalBoxFuture<'static, Result<Vec<u8>, String>>;
+type SelectedFileRangeRead = dyn Fn(u64, usize) -> LocalBoxFuture<'static, Result<Vec<u8>, String>>;
 
 #[derive(Clone)]
 pub struct SelectedFile {
     name: String,
     size: u64,
     read: Rc<SelectedFileRead>,
-    range: Option<Rc<dyn Fn(u64, usize) -> LocalBoxFuture<'static, Result<Vec<u8>, String>>>>,
+    range: Option<Rc<SelectedFileRangeRead>>,
 }
 impl SelectedFile {
     pub fn new(
@@ -812,6 +813,8 @@ pub trait BoardTransport: AutomationTransport {
     ) -> BoardFuture<bool>;
 }
 
+type FileDropEvents = dyn Fn(FileDropCallback) -> Option<Box<dyn std::any::Any>>;
+
 #[derive(Clone)]
 pub struct Session {
     transport: Rc<dyn BoardTransport>,
@@ -833,7 +836,7 @@ pub struct Session {
     async_text_clipboard_writer: Option<Rc<AsyncTextClipboardWriter>>,
     rich_clipboard_reader: Option<Rc<RichClipboardReader>>,
     rich_paste_events: Option<Rc<RichPasteEvents>>,
-    file_drop_events: Option<Rc<dyn Fn(FileDropCallback) -> Option<Box<dyn std::any::Any>>>>,
+    file_drop_events: Option<Rc<FileDropEvents>>,
     rich_clipboard_writer: Option<Rc<RichClipboardWriter>>,
     rich_copy_events: Option<Rc<RichCopyEvents>>,
     image_decoder: Option<Rc<ImageDecoder>>,
@@ -953,6 +956,10 @@ async fn admit_item_write(state: EditState, board: Uuid) -> Result<ItemWritePerm
     .await
 }
 
+#[expect(
+    clippy::result_unit_err,
+    reason = "Draft-store adapters report an opaque storage failure; callers retain their draft"
+)]
 impl Session {
     pub(crate) fn post_seen(
         &self,
@@ -2262,7 +2269,10 @@ pub(crate) async fn publish_scheduled_post(
         .publish_scheduled_post(board, item, id, revision)
         .await
 }
-#[allow(dead_code)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+)]
 pub(crate) async fn edit_scheduled_post(
     binding: &Session,
     board: Uuid,
@@ -2278,7 +2288,6 @@ pub(crate) async fn edit_scheduled_post(
         .edit_scheduled_post(board, item, id, expected_revision, html, format)
         .await
 }
-#[allow(dead_code)]
 pub(crate) async fn schedule_post(
     binding: &Session,
     board: Uuid,

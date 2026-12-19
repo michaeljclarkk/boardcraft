@@ -976,7 +976,7 @@ impl Table {
                     error,
                     EditError::SessionRejected | EditError::PermissionDenied
                 ) {
-                    cx.emit(AccessLost(error.clone()));
+                    cx.emit(AccessLost(error));
                 }
             }
         }
@@ -1296,7 +1296,7 @@ impl Table {
             Err(error @ (EditError::SessionRejected | EditError::PermissionDenied)) => {
                 self.status.failed = true;
                 self.status.notice = Some("Status not saved. Checking current access.".into());
-                cx.emit(AccessLost(error.clone()));
+                cx.emit(AccessLost(error));
             }
             Err(error) => {
                 let confirmed = match reread {

@@ -37,18 +37,6 @@ fn platform_appearance(window: &Window) -> bool {
 
 #[cfg(windows)]
 fn local_clock() -> Option<(u8, u8, UserTimeFormat)> {
-    #[repr(C)]
-    #[derive(Default)]
-    struct SystemTime {
-        _year: u16,
-        _month: u16,
-        _day_of_week: u16,
-        _day: u16,
-        hour: u16,
-        minute: u16,
-        _second: u16,
-        _millisecond: u16,
-    }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         #[link_name = "GetLocalTime"]
@@ -140,8 +128,8 @@ struct SystemTime {
     _month: u16,
     _day_of_week: u16,
     _day: u16,
-    _hour: u16,
-    _minute: u16,
+    hour: u16,
+    minute: u16,
     _second: u16,
     _millisecond: u16,
 }
@@ -1058,7 +1046,7 @@ impl Connected {
                         if worker_stop.load(Ordering::Relaxed) {
                             return;
                         }
-                        match feed.next() {
+                        match feed.next_event() {
                             Ok(event) => {
                                 last = Some(event.seq);
                                 if sender.send(Ok(event)).is_err() {
@@ -1121,7 +1109,7 @@ fn open_with_client(
     marker: Option<String>,
     cx: &mut App,
 ) {
-    gpui_kit::open_window(window_options(), cx, |w, cx| {
+    let result = gpui_kit::open_window(window_options(), cx, |w, cx| {
         w.set_window_title(boardcraft_ui::PRODUCT_NAME);
         cx.new(|cx| {
             let mut view = Connected::new(address, Some(destination), w, cx);
@@ -1131,8 +1119,13 @@ fn open_with_client(
             }
             view
         })
-    })
-    .expect("open board window");
+    });
+    if let Err(error) = result {
+        eprintln!(
+            "{} could not open a board window: {error}",
+            boardcraft_ui::PRODUCT_NAME
+        );
+    }
 }
 impl Drop for Connected {
     fn drop(&mut self) {

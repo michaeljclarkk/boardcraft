@@ -89,7 +89,7 @@ pub(super) fn default_definition(
     db: &mut impl GenericClient,
     board: BoardId,
 ) -> Result<BoardFormDefinition, ViewError> {
-    let schema = query::Schema::read(db, board, Uuid::nil(), &[])?;
+    let schema = query::Schema::read(db, board, &[])?;
     let mut columns = schema
         .columns
         .values()
@@ -269,7 +269,7 @@ pub(super) fn issues(
             "This form has no saved configuration. Edit the form to configure it.".into(),
         ]);
     };
-    let schema = query::Schema::read(db, board, Uuid::nil(), &[])?;
+    let schema = query::Schema::read(db, board, &[])?;
     Ok(issues_with_schema(form, &schema))
 }
 fn issues_with_schema(form: &BoardFormDefinition, schema: &query::Schema) -> Vec<String> {
@@ -476,7 +476,7 @@ pub fn submit_board_form(
             "This form is no longer accepting responses. Your answers are retained.",
         ));
     }
-    let schema = query::Schema::read(db, board, actor, &[]).map_err(view_error)?;
+    let schema = query::Schema::read(db, board, &[]).map_err(view_error)?;
     validate_with_schema(&form, &schema).map_err(view_error)?;
     let issues = issues_with_schema(&form, &schema);
     if !issues.is_empty() {
@@ -632,7 +632,7 @@ pub fn submit_board_form(
             ));
         }
         if let Some(ids) = &answer.people {
-            let principals = super::view_principals(db, board, actor, ids).map_err(view_error)?;
+            let principals = super::view_principals(db, board, ids).map_err(view_error)?;
             if ids
                 .iter()
                 .any(|id| !principals.iter().any(|p| p.id == *id && p.eligible))

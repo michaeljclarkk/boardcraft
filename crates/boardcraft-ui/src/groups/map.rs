@@ -352,6 +352,10 @@ impl ViewScreen {
             cx,
         )
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     pub(super) fn accept_saved_definition(
         &mut self,
         board: Uuid,
@@ -521,15 +525,15 @@ impl ViewScreen {
         self.effective_settings().clone()
     }
     pub(super) fn current_search(&self) -> &str {
-        if self.is_table() {
-            if let Some(search) = &self.table_search {
-                return search;
-            }
+        if self.is_table()
+            && let Some(search) = &self.table_search
+        {
+            return search;
         }
-        if self.is_charts() {
-            if let Some(search) = &self.charts.query_search {
-                return search;
-            }
+        if self.is_charts()
+            && let Some(search) = &self.charts.query_search
+        {
+            return search;
         }
         &self.effective_settings().search
     }
@@ -722,6 +726,10 @@ impl ViewScreen {
         self.persist_draft(w, cx);
         self.reload(w, cx);
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     pub(super) fn new(
         owner: WeakEntity<Table>,
         binding: session::Session,
@@ -2850,68 +2858,66 @@ impl ViewScreen {
                     .child(error.clone()),
             );
         }
-        if !self.expanded {
-            if let Some(note) = self.configuration_note().filter(|note| !note.is_empty()) {
-                body = body.child(
-                    div()
-                        .id("map-view-configuration-note")
-                        .role(Role::Status)
-                        .test_support()
-                        .px_3()
-                        .py_2()
-                        .mb(rems(0.625))
-                        .border_l(px(3.))
-                        .border_color(colors.notice_border)
-                        .bg(colors.notice_background)
-                        .text_color(cx.theme().muted_foreground)
-                        .text_size(rems(0.8125))
-                        .child(div().py(rems(0.125)).child(note)),
-                );
-            }
+        if !self.expanded
+            && let Some(note) = self.configuration_note().filter(|note| !note.is_empty())
+        {
+            body = body.child(
+                div()
+                    .id("map-view-configuration-note")
+                    .role(Role::Status)
+                    .test_support()
+                    .px_3()
+                    .py_2()
+                    .mb(rems(0.625))
+                    .border_l(px(3.))
+                    .border_color(colors.notice_border)
+                    .bg(colors.notice_background)
+                    .text_color(cx.theme().muted_foreground)
+                    .text_size(rems(0.8125))
+                    .child(div().py(rems(0.125)).child(note)),
+            );
         }
-        if let Some(report) = &self.report {
-            if !report.issues.is_empty() {
-                let writable = self
-                    .owner
-                    .upgrade()
-                    .is_some_and(|owner| owner.read(cx).read.is_editable());
-                card = card.child(
-                    div()
-                        .id("map-widget-issues")
-                        .role(Role::Status)
-                        .test_support()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .px_3()
-                        .py_2()
-                        // The card contributes 8px; the source issue block's
-                        // following space totals 10px.
-                        .mb(rems(0.125))
-                        .rounded(rems(0.25))
-                        .bg(colors.notice_background)
-                        .text_xs()
-                        .children(report.issues.iter().enumerate().map(|(index, issue)| {
-                            div()
-                                .id(key(format!("map-issue-{index}")))
-                                .test_support()
+        if let Some(report) = &self.report
+            && !report.issues.is_empty()
+        {
+            let writable = self
+                .owner
+                .upgrade()
+                .is_some_and(|owner| owner.read(cx).read.is_editable());
+            card = card.child(
+                div()
+                    .id("map-widget-issues")
+                    .role(Role::Status)
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .px_3()
+                    .py_2()
+                    // The card contributes 8px; the source issue block's
+                    // following space totals 10px.
+                    .mb(rems(0.125))
+                    .rounded(rems(0.25))
+                    .bg(colors.notice_background)
+                    .text_xs()
+                    .children(report.issues.iter().enumerate().map(|(index, issue)| {
+                        div()
+                            .id(key(format!("map-issue-{index}")))
+                            .test_support()
+                            .py(rems(0.1875))
+                            .child(issue.clone())
+                    }))
+                    .when(writable && !self.expanded, |issues| {
+                        issues.child(
+                            map_button("map-open-settings", "Open settings")
+                                .link()
+                                .text_color(cx.theme().foreground)
+                                .px_0()
                                 .py(rems(0.1875))
-                                .child(issue.clone())
-                        }))
-                        .when(writable && !self.expanded, |issues| {
-                            issues.child(
-                                map_button("map-open-settings", "Open settings")
-                                    .link()
-                                    .text_color(cx.theme().foreground)
-                                    .px_0()
-                                    .py(rems(0.1875))
-                                    .on_click(
-                                        cx.listener(|map, _, w, cx| map.open_settings(w, cx)),
-                                    ),
-                            )
-                        }),
-                );
-            }
+                                .on_click(cx.listener(|map, _, w, cx| map.open_settings(w, cx))),
+                        )
+                    }),
+            );
         }
         if self.report.is_some() {
             card = card.child(self.render_map_viewport(w, cx));
@@ -3256,6 +3262,10 @@ struct MapSettings {
 }
 
 impl MapSettings {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn new(
         owner: WeakEntity<ViewScreen>,
         accepted: SavedView,
@@ -4031,7 +4041,19 @@ impl Render for MapSettings {
         if conflict {
             fields=fields.child(div().id("map-settings-conflict").role(Role::Status).text_sm()
                 .child(format!("This view changed after your draft started. Your draft uses revision {}; the latest saved revision is {}.",self.expected_revision,self.accepted.revision)))
-                .child(Button::new("map-settings-review").label(if self.review{"Hide latest settings"}else{"Review latest saved settings"}).disabled(self.saving).on_click(cx.listener(|settings,_,_,cx|{settings.review=!settings.review;cx.notify();})));
+                .child(
+                    Button::new("map-settings-review")
+                        .label(if self.review {
+                            "Hide latest settings"
+                        } else {
+                            "Review latest saved settings"
+                        })
+                        .disabled(self.saving)
+                        .on_click(cx.listener(|settings, _, _, cx| {
+                            settings.review = !settings.review;
+                            cx.notify();
+                        })),
+                );
             if self.review {
                 fields = fields
                     .child(div().font_semibold().child("Latest saved settings"))
@@ -7557,7 +7579,7 @@ mod tests {
         let mut strip = None;
         let strip_in_sheet = |w: &mut gpui_kit::Window| {
             let mut bounds = w.find("map-settings-sections").bounds();
-            bounds.origin = bounds.origin - w.find("map-native-settings-sheet").bounds().origin;
+            bounds.origin -= w.find("map-native-settings-sheet").bounds().origin;
             bounds
         };
         cx.update_window(handle, |_, w, cx| {

@@ -7220,12 +7220,11 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
             .value,
         raw
     );
-    assert_eq!(
-        store::rename_item_at_revision(&mut db, board, first, 1, "Sketch review")
-            .unwrap()
-            .revision,
-        3
-    );
+    let mut tx = db.transaction().unwrap();
+    let (renamed, _, _) =
+        history::rename_item(&mut tx, board, first, 1, "Sketch review", actor, "Owner").unwrap();
+    assert_eq!(renamed.revision, 3);
+    tx.commit().unwrap();
     let mut tx = db.transaction().unwrap();
     let (noop, _) = store::save_cell(&mut tx, board, column, first, 1, raw.clone()).unwrap();
     assert_eq!(noop.revision, 3);
@@ -7874,12 +7873,11 @@ fn status_shares_item_revision_and_commits_captured_history_atomically() {
     tx.commit().unwrap();
 
     // A different scalar field advances the same clock. Known older baselines remain valid.
-    assert_eq!(
-        store::rename_item_at_revision(&mut db, board, item, 1, "Ink wash")
-            .unwrap()
-            .revision,
-        3
-    );
+    let mut tx = db.transaction().unwrap();
+    let (renamed, _, _) =
+        history::rename_item(&mut tx, board, item, 1, "Ink wash", actor, "Owner").unwrap();
+    assert_eq!(renamed.revision, 3);
+    tx.commit().unwrap();
     let mut tx = db.transaction().unwrap();
     assert_eq!(
         columns::read_status(&mut tx, board).unwrap().cells[0].revision,
@@ -7977,6 +7975,7 @@ fn reconnect_after_save_rejection_and_failed_commit() {
     let first = ItemId::new(Uuid::from_u128(42)).unwrap();
     let second = ItemId::new(Uuid::from_u128(17)).unwrap();
     let foreign = ItemId::new(Uuid::from_u128(30)).unwrap();
+    let actor = Uuid::from_u128(43);
     let mut expected = Board::new(board);
     expected.add_item(first, "Outline").unwrap();
     expected.add_item(second, "Outline").unwrap();
@@ -7989,10 +7988,11 @@ fn reconnect_after_save_rejection_and_failed_commit() {
 
     let max_title = format!("{}!", "🪴".repeat(127)); // 255 UTF-16 units
     let draft = format!("\t{max_title}  ");
-    assert_eq!(
-        store::rename_item(&mut db, board, second, &draft).unwrap(),
-        max_title
-    );
+    let mut tx = db.transaction().unwrap();
+    let (renamed, _, _) =
+        history::rename_item(&mut tx, board, second, 1, &draft, actor, "Owner").unwrap();
+    assert_eq!(renamed.title, max_title);
+    tx.commit().unwrap();
     expected.rename_item(second, &max_title).unwrap();
     drop(db);
 
@@ -8011,7 +8011,9 @@ fn reconnect_after_save_rejection_and_failed_commit() {
             RenameError::MissingItem(foreign),
         ),
     ] {
-        assert!(matches!(store::rename_item(&mut db, board, item, &draft),
+        let mut tx = db.transaction().unwrap();
+        let renamed = history::rename_item(&mut tx, board, item, 2, &draft, actor, "Owner");
+        assert!(matches!(renamed,
             Err(SaveError::Rejected(actual)) if actual == error));
     }
 
@@ -8020,10 +8022,9 @@ fn reconnect_after_save_rejection_and_failed_commit() {
         "ALTER TABLE board_items ADD UNIQUE (board_id, title) DEFERRABLE INITIALLY DEFERRED",
     )
     .unwrap();
-    assert!(
-        matches!(store::rename_item(&mut db, board, second, "Outline"),
-        Err(SaveError::Database(e)) if e.code() == Some(&SqlState::UNIQUE_VIOLATION))
-    );
+    let mut tx = db.transaction().unwrap();
+    history::rename_item(&mut tx, board, second, 2, "Outline", actor, "Owner").unwrap();
+    assert!(matches!(tx.commit(), Err(e) if e.code() == Some(&SqlState::UNIQUE_VIOLATION)));
     drop(db);
 
     let mut db = reconnect(&config, &schema);
@@ -11895,7 +11896,7 @@ fn status_column_creation_saves_labels_and_archived_labels_stay_readable() {
         board,
         column,
         "working",
-        Some("Renamed".into()),
+        Some("Renamed"),
         None,
     );
     assert!(matches!(
@@ -12737,7 +12738,7 @@ fn duplicate_board_copies_structure_items_and_files() {
         .query_one("SELECT id FROM board_groups WHERE board_id=$1", &[&copy_id])
         .unwrap()
         .get(0);
-    assert_eq!(copied_view_groups, [copied_group.clone()]);
+    assert_eq!(copied_view_groups, [copied_group.as_str()]);
     let copied_map: boardcraft_board::views::ViewSettings = serde_json::from_str(
         &db.query_one(
             "SELECT settings::text FROM saved_views WHERE board_id=$1 AND name='Map copy'",
@@ -12817,8 +12818,8 @@ fn duplicate_board_copies_structure_items_and_files() {
         widget.value_column_id.as_deref(),
         Some(copied_number.to_string().as_str())
     );
-    assert_eq!(widget.group_ids, [copied_group.clone()]);
-    assert_eq!(widget.filters[0].values, [copied_group.clone()]);
+    assert_eq!(widget.group_ids, [copied_group.as_str()]);
+    assert_eq!(widget.filters[0].values, [copied_group.as_str()]);
     assert_eq!(
         copied_main.chart_widgets[1].breakdown_column_id.as_deref(),
         Some(copied_status.to_string().as_str())
@@ -12833,10 +12834,10 @@ fn duplicate_board_copies_structure_items_and_files() {
     assert_eq!(form.questions[2].column_id, "$files:standalone");
     assert_eq!(form.questions[3].column_id, "$signature:standalone");
     assert_eq!(copied_map.group_by_column_id, Some(copied_status));
-    assert_eq!(copied_map.group_ids, [copied_group.clone()]);
+    assert_eq!(copied_map.group_ids, [copied_group.as_str()]);
     assert_eq!(
         copied_map.filter_group.as_ref().unwrap().filters[0].values,
-        [copied_group.clone()]
+        [copied_group.as_str()]
     );
     assert_eq!(copied_map.sorts[0].column_id, copied_number.to_string());
     assert_eq!(

@@ -1,4 +1,4 @@
-//! The item-name control used by both connected and direct-store board screens.
+//! The item-name control shared by board screens.
 use crate::UiPresentation;
 use gpui_kit::{
     App, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
@@ -110,18 +110,14 @@ impl RenderOnce for ItemNameEditor {
             let complete = self.action.clone();
             content = content
                 .capture_action(move |_: &gpui_kit::component::input::Escape, w, cx| {
-                    if !disabled {
-                        if let Some(action) = &cancel {
-                            action(ItemNameAction::Cancel, w, cx);
-                        }
+                    if !disabled && let Some(action) = &cancel {
+                        action(ItemNameAction::Cancel, w, cx);
                     }
                     cx.stop_propagation();
                 })
                 .capture_action(move |_: &gpui_kit::component::input::Enter, w, cx| {
-                    if !disabled {
-                        if let Some(action) = &complete {
-                            action(ItemNameAction::Complete, w, cx);
-                        }
+                    if !disabled && let Some(action) = &complete {
+                        action(ItemNameAction::Complete, w, cx);
                     }
                     cx.stop_propagation();
                 })
@@ -166,13 +162,12 @@ impl RenderOnce for ItemNameEditor {
                         )
                         .on_click(move |event, w, cx| {
                             clicked.focus(w, cx);
-                            if event.click_count() == 2
+                            if (event.click_count() == 2
                                 || event.is_keyboard()
-                                || w.last_input_was_touch()
+                                || w.last_input_was_touch())
+                                && let Some(action) = &action
                             {
-                                if let Some(action) = &action {
-                                    action(ItemNameAction::Open, w, cx);
-                                }
+                                action(ItemNameAction::Open, w, cx);
                             }
                         }),
                 );

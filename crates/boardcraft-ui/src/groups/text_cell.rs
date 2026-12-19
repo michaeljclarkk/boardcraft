@@ -3053,18 +3053,17 @@ impl TextCell {
         self.native_validation = None;
         self.retain(w, cx);
         cx.notify();
-        if advance {
-            if let Some(next) = self
+        if advance
+            && let Some(next) = self
                 .hour_segments
                 .as_ref()
                 .and_then(|s| s.inputs.get(part + 1))
                 .cloned()
-            {
-                next.update(cx, |input, cx| {
-                    input.focus(w, cx);
-                    input.select_all(w, cx);
-                });
-            }
+        {
+            next.update(cx, |input, cx| {
+                input.focus(w, cx);
+                input.select_all(w, cx);
+            });
         }
     }
     fn commit_hour_segment_prefix(
@@ -4399,8 +4398,8 @@ impl TextCell {
                             }) =>
                     {
                         self.kind = draft.kind.unwrap_or(ColumnKind::Text);
-                        // Older builds retained submitted values after acknowledgement.
-                        // Only retire an exact match on a newer revision, never a failed edit.
+                        // Retire only an exact match acknowledged on a newer revision;
+                        // a failed edit remains visible.
                         let confirmed_submission =
                             matches!(self.kind, ColumnKind::People | ColumnKind::Doc)
                                 && !draft.failed
@@ -4497,6 +4496,10 @@ impl TextCell {
             )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     pub(super) fn idle(
         value: &CellValue,
         people: &[ViewPrincipal],
@@ -6474,6 +6477,10 @@ impl TextCell {
         cx.notify();
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn finish_checkbox(
         &mut self,
         generation: u64,
@@ -6494,6 +6501,10 @@ impl TextCell {
             cx,
         );
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn finish_intent(
         &mut self,
         generation: u64,
@@ -10443,9 +10454,7 @@ impl TextCell {
             let hour = ((degrees as f32 / 30.).round() as u8) % 12;
             (
                 0,
-                if picker.cycle == UserTimeFormat::TwelveHour {
-                    if hour == 0 { 12 } else { hour }
-                } else if distance <= 72. {
+                if picker.cycle == UserTimeFormat::TwelveHour || distance <= 72. {
                     if hour == 0 { 12 } else { hour }
                 } else if hour == 0 {
                     0
@@ -10613,7 +10622,7 @@ impl TextCell {
                 );
             }
         }
-        if minute_view && minute % 5 != 0 {
+        if minute_view && !minute.is_multiple_of(5) {
             dial = dial.child(
                 div()
                     .absolute()
@@ -10729,12 +10738,10 @@ impl TextCell {
                                 if matches!(
                                     event.phase,
                                     gpui_kit::TouchPhase::Ended | gpui_kit::TouchPhase::Cancelled
-                                ) {
-                                    if let Some(p) =
-                                        cell.hour_picker.as_mut().filter(|p| p.id == id)
-                                    {
-                                        p.drag_start = None;
-                                    }
+                                ) && let Some(p) =
+                                    cell.hour_picker.as_mut().filter(|p| p.id == id)
+                                {
+                                    p.drag_start = None;
                                 }
                             }
                         });
@@ -13513,9 +13520,9 @@ impl Render for TextCell {
                             }
                         }))
                         .child(
-                            // Source's 19px font star advances 15.5px, plus 1px
-                            // on each side. The SVG box uses that advance while
-                            // the Button keeps its 19px focus/hit frame.
+                            // The 19px star glyph advances 15.5px, plus 1px on
+                            // each side. The SVG box uses that advance while the
+                            // Button keeps its 19px focus/hit frame.
                             gpui_kit::component::Icon::new(gpui_kit::assets::IconName::StarFill)
                                 .size(rems(0.96875)),
                         )

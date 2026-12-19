@@ -92,7 +92,6 @@ const MAXIMUM_ACTION_GROUPS: usize = 8;
 /// The modal asked to close; the board keeps the visit and returns focus.
 pub struct AutomationClosed;
 /// A run's item button was pressed; the board selects that item.
-#[allow(dead_code)]
 pub struct AutomationItemOpened(pub String);
 /// The Button automation lookup completed and the shared composer is ready.
 pub struct AutomationButtonLookupReady;
@@ -158,7 +157,6 @@ impl AutomationHistoryRow {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 enum Pick {
     TriggerKind,
     TriggerColumn,
@@ -173,10 +171,6 @@ enum Pick {
     ActionBasis(u64),
     ActionRecipient(u64),
     ActionPerson(u64),
-    GroupMode(u64),
-    GroupActionKind(u64),
-    GroupPerson(u64),
-    HistoryRule,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -1176,20 +1170,6 @@ impl AutomationPanel {
                 }
                 self.ensure_days_input(slot, days_for(&kind), w, cx);
             }
-            Pick::GroupActionKind(slot) => {
-                let Ok(kind) = serde_json::from_value::<AutomationActionKind>(
-                    serde_json::Value::String(value.to_owned()),
-                ) else {
-                    return;
-                };
-                let blank = blank_action(kind);
-                if let Some(draft) = self.active_draft_mut()
-                    && let Some(action) = draft.action_mut(slot)
-                {
-                    action.action = blank;
-                }
-                self.ensure_days_input(slot, 0, w, cx);
-            }
             Pick::ActionColumn(slot) => {
                 if let Some(draft) = self.active_draft_mut()
                     && let Some(action) = draft.action_mut(slot)
@@ -1232,29 +1212,13 @@ impl AutomationPanel {
                     }
                 }
             }
-            Pick::ActionPerson(slot) | Pick::GroupPerson(slot) => {
+            Pick::ActionPerson(slot) => {
                 if let Some(draft) = self.active_draft_mut()
                     && let Some(action) = draft.action_mut(slot)
                     && !action.action.person_ids.iter().any(|id| id == value)
                 {
                     action.action.person_ids.push(value.to_owned());
                 }
-            }
-            Pick::GroupMode(slot) => {
-                let Ok(mode) = serde_json::from_value::<AutomationConditionMode>(
-                    serde_json::Value::String(value.to_owned()),
-                ) else {
-                    return;
-                };
-                if let Some(draft) = self.active_draft_mut()
-                    && let Some(group) = draft.groups.iter_mut().find(|group| group.slot == slot)
-                {
-                    group.mode = mode;
-                }
-            }
-            Pick::HistoryRule => {
-                self.choose_history_rule((!value.is_empty()).then(|| value.to_owned()), w, cx);
-                return;
             }
         }
         cx.notify();
@@ -1536,6 +1500,10 @@ fn mobile_recipe_field(button: Button, label: SharedString, size: f32, cx: &App)
 }
 
 impl AutomationPanel {
+    #[expect(
+        clippy::type_complexity,
+        reason = "The picker accepts one panel-specific choice callback without a one-use wrapper type"
+    )]
     fn picker(
         &self,
         cx: &mut Context<Self>,

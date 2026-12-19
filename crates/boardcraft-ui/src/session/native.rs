@@ -329,7 +329,9 @@ pub fn read_rich_clipboard(executor: &BackgroundExecutor) -> Option<super::Clipb
     .and_then(|data| clipboard_html_fragment(&data));
     let text = bytes(13, 8 * 1024 * 1024).map(|data| {
         let units: Vec<u16> = data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
             .take_while(|unit| *unit != 0)
             .collect();
@@ -406,10 +408,10 @@ fn clipboard_html_fragment(data: &[u8]) -> Option<String> {
             .parse()
             .ok()
     };
-    if let (Some(start), Some(end)) = (offset("StartFragment:"), offset("EndFragment:")) {
-        if let Some(fragment) = data.get(start..end) {
-            return String::from_utf8(fragment.to_vec()).ok();
-        }
+    if let (Some(start), Some(end)) = (offset("StartFragment:"), offset("EndFragment:"))
+        && let Some(fragment) = data.get(start..end)
+    {
+        return String::from_utf8(fragment.to_vec()).ok();
     }
     let document = std::str::from_utf8(data.split(|byte| *byte == 0).next()?).ok()?;
     let start = document.find("<!--StartFragment-->")? + "<!--StartFragment-->".len();
@@ -557,13 +559,15 @@ fn selected_path_file(
     })
 }
 
+type ConnectedAlert = std::rc::Rc<dyn Fn(&boardcraft_client::InboxNotification)>;
+
 pub struct NativeSessionTransport {
     client: EditClient,
     executor: BackgroundExecutor,
     automation: NativeAutomationTransport,
     drafts: Option<PathBuf>,
     notification_permission: Option<fn()>,
-    connected_alert: Option<std::rc::Rc<dyn Fn(&boardcraft_client::InboxNotification)>>,
+    connected_alert: Option<ConnectedAlert>,
     file_saver: fn(&mut gpui_kit::App, FileDownload) -> FileSaveFuture,
 }
 
@@ -613,7 +617,7 @@ impl NativeSessionTransport {
     ) -> LocalBoxFuture<'static, Result<T, E>> {
         let client = self.client.clone();
         let work = self.executor.spawn(async move { call(client) });
-        Box::pin(async move { work.await })
+        Box::pin(work)
     }
 
     fn draft_file(&self, key: &str) -> Result<PathBuf, EditError> {
@@ -1016,7 +1020,7 @@ impl BoardTransport for NativeSessionTransport {
         let work = self.executor.spawn(async move {
             stored_cell_drafts(&directory.ok_or(EditError::Transport)?, actor, board)
         });
-        Box::pin(async move { work.await })
+        Box::pin(work)
     }
     fn read_columns(&self, board: Uuid) -> BoardFuture<ColumnTable> {
         self.request(move |client| client.read_columns(board))
@@ -1510,7 +1514,7 @@ impl BoardTransport for NativeSessionTransport {
             }
             read_draft(&file)
         });
-        Box::pin(async move { work.await })
+        Box::pin(work)
     }
     fn update_label_draft(
         &self,
@@ -1522,7 +1526,7 @@ impl BoardTransport for NativeSessionTransport {
         let work = self
             .executor
             .spawn(async move { update_draft(&file?, expected, wanted) });
-        Box::pin(async move { work.await })
+        Box::pin(work)
     }
 }
 

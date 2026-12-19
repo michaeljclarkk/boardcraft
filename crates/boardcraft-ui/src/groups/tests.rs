@@ -1071,7 +1071,7 @@ fn a_reorder_acknowledgement_preserves_an_already_refreshed_live_projection(
 
 #[gpui_kit::test]
 fn moving_one_item_to_another_group_keeps_the_large_board_windowed(cx: &mut TestAppContext) {
-    use boardcraft_client::{SavedItem, TableCommand, TableWindow};
+    use boardcraft_client::{SavedItem, SelectionAction, TableCommand, TableWindow};
 
     let structure = |revision, moved: usize| {
         let groups = serde_json::from_value(json!([
@@ -1117,14 +1117,16 @@ fn moving_one_item_to_another_group_keeps_the_large_board_windowed(cx: &mut Test
                 structure(8, 1),
                 window(8),
                 vec![],
-                TableCommand::Move {
-                    id: first,
-                    group: "target".into(),
-                    revision: 1,
+                TableCommand::Selection {
+                    operation: Uuid::nil(),
+                    board_revision: 7,
+                    items: vec![(first, 1)],
+                    action: SelectionAction::Move("target".into()),
                 },
                 Ok(()),
             );
-            board.open_editor(super::Kind::Move(first), w, cx);
+            board.selection = vec![first];
+            board.open_editor(super::Kind::MoveSelection, w, cx);
         });
         w.render_frame(cx);
         w.click("confirm", cx);

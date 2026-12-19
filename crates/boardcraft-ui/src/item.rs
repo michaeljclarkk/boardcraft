@@ -209,10 +209,12 @@ pub(crate) enum ShareCopy {
     Failed(ShareTarget),
 }
 
+type BoardOpenHandler = Rc<dyn Fn(&mut gpui_kit::App)>;
+
 /// Shared read-only link, clipboard feedback and manual copy fallback.
 pub(crate) struct ShareLink {
     target: ShareTarget,
-    open_board: Option<Rc<dyn Fn(&mut gpui_kit::App)>>,
+    open_board: Option<BoardOpenHandler>,
     session: Session,
     title: String,
     address: String,
@@ -226,13 +228,17 @@ pub(crate) struct ShareLink {
 }
 
 impl ShareLink {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     pub(crate) fn board(
         session: Session,
         label: String,
         address: String,
         current_view: bool,
         feedback: Entity<ShareCopy>,
-        open: Option<Rc<dyn Fn(&mut gpui_kit::App)>>,
+        open: Option<BoardOpenHandler>,
         window: &mut Window,
         cx: &mut gpui_kit::App,
     ) -> Entity<Self> {
@@ -1565,13 +1571,13 @@ impl ItemScreen {
                 screen.file_journal.borrow_mut().loaded = true;
                 match loaded {
                     Ok(saved) => {
-                        if let Some(saved) = &saved {
-                            if let Ok(files) = serde_json::from_str::<Vec<PendingItemFile>>(saved) {
-                                screen.pending_files = files
-                                    .into_iter()
-                                    .filter(|file| !file.id.is_nil() && !file.name.is_empty())
-                                    .collect();
-                            }
+                        if let Some(saved) = &saved
+                            && let Ok(files) = serde_json::from_str::<Vec<PendingItemFile>>(saved)
+                        {
+                            screen.pending_files = files
+                                .into_iter()
+                                .filter(|file| !file.id.is_nil() && !file.name.is_empty())
+                                .collect();
                         }
                         screen.file_journal.borrow_mut().stored = saved;
                         screen.persist_file_draft(cx);
@@ -2976,12 +2982,8 @@ impl ItemScreen {
                                     .into_any_element()
                             }
                             NativeFilesRow::GroupError(group_index) => {
-                                let Some(group) = this.files.get(group_index) else {
-                                    return None;
-                                };
-                                let Some(error) = group.error.as_ref() else {
-                                    return None;
-                                };
+                                let group = this.files.get(group_index)?;
+                                let error = group.error.as_ref()?;
                                 div()
                                     .flex()
                                     .flex_col()
@@ -3019,9 +3021,7 @@ impl ItemScreen {
                                 .child("Loading files…")
                                 .into_any_element(),
                             NativeFilesRow::FileError => {
-                                let Some(error) = this.file_error.as_ref() else {
-                                    return None;
-                                };
+                                let error = this.file_error.as_ref()?;
                                 div()
                                     .id("mobile-item-files-error")
                                     .test_support()
@@ -3205,7 +3205,7 @@ impl ItemScreen {
                 .children(self.pending_file_controls(can_edit, cx))
                 .children(
                     (!self.desktop && !self.updates.read(cx).rich_composing())
-                        .then(|| self.files_empty_image.as_ref())
+                        .then_some(self.files_empty_image.as_ref())
                         .flatten()
                         .map(|image| {
                             use gpui_kit::StyledImage;
@@ -3243,7 +3243,7 @@ impl ItemScreen {
         if !self.desktop && !self.updates.read(cx).rich_composing() {
             return self.native_files_body(cx);
         }
-        return self.files_virtual_body(cx);
+        self.files_virtual_body(cx)
     }
 
     fn files_list_direct(&self, cx: &App) -> bool {
@@ -3354,12 +3354,8 @@ impl ItemScreen {
                                 header.into_any_element()
                             }
                             ItemFilesRow::GroupError(group_index) => {
-                                let Some(group) = this.files.get(group_index) else {
-                                    return None;
-                                };
-                                let Some(error) = group.error.as_ref() else {
-                                    return None;
-                                };
+                                let group = this.files.get(group_index)?;
+                                let error = group.error.as_ref()?;
                                 div()
                                     .id("item-files-page-error")
                                     .role(Role::Alert)
@@ -3384,9 +3380,7 @@ impl ItemScreen {
                                     .into_any_element()
                             }
                             ItemFilesRow::GroupLoading(group_index) => {
-                                let Some(group) = this.files.get(group_index) else {
-                                    return None;
-                                };
+                                let group = this.files.get(group_index)?;
                                 if group.page.is_some() || group.error.is_some() {
                                     return None;
                                 }

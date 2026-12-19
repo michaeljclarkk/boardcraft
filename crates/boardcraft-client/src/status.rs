@@ -62,6 +62,7 @@ pub struct SaveStatusDefaults {
     pub labels: Vec<StatusDefaultLabel>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn checked_status_defaults(defaults: StatusDefaults) -> Result<StatusDefaults, EditError> {
     let mut ids = std::collections::HashSet::new();
     if defaults.revision < 1

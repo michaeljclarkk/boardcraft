@@ -1288,7 +1288,7 @@ impl SettingsContent {
                 let mut cell = line().flex_1().min_w_0();
                 if i < count {
                     let (kind, label) = STATUSES[index];
-                    let symbol = symbols[index].clone();
+                    let symbol = symbols[index];
                     index += 1;
                     let run = self.on_event.clone();
                     cell = cell.child(

@@ -77,9 +77,7 @@ impl Table {
                 .columns
                 .accepted
                 .as_ref()
-                .map_or_else(Vec::new, |columns| {
-                    columns.columns.iter().cloned().collect::<Vec<_>>()
-                });
+                .map_or_else(Vec::new, |columns| columns.columns.to_vec());
             columns.sort_by_key(|column| (column.position, column.id));
             let owner = cx.weak_entity();
             let binding = self.binding.clone();

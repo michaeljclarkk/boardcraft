@@ -38,7 +38,7 @@ impl Personal {
                     s.end_date = Some(value)
                 }
             }
-            _ => return,
+            _ => (),
         }
     }
 
@@ -523,7 +523,7 @@ impl Workspace {
                 } {
                     return;
                 }
-                if (if first { &p.start } else { &p.end }).as_ref() != Some(&input) {
+                if (if first { &p.start } else { &p.end }).as_ref() != Some(input) {
                     return;
                 }
                 match event {
@@ -565,7 +565,7 @@ impl Workspace {
                     &p.end_picker
                 })
                 .as_ref()
-                    != Some(&picker)
+                    != Some(picker)
                 {
                     return;
                 }
@@ -680,7 +680,7 @@ impl Workspace {
                     let picker = calendar(&draft.value, None, w, cx);
                     cx.subscribe_in(&picker, w, move |view, picker, event, w, cx| {
                         let p = &mut view.settings.personal;
-                        if p.field_picker.as_ref() != Some(&picker) {
+                        if p.field_picker.as_ref() != Some(picker) {
                             return;
                         }
                         let DatePickerEvent::Change(date) = event;
@@ -702,7 +702,7 @@ impl Workspace {
                 }
                 cx.subscribe_in(&input, w, move |view, input, event, w, cx| {
                     let p = &mut view.settings.personal;
-                    if p.input.as_ref() != Some(&input) {
+                    if p.input.as_ref() != Some(input) {
                         return;
                     }
                     match event {

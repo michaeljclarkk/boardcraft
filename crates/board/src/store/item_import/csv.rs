@@ -8,6 +8,8 @@ const MAX_MATCH_VALUES: usize = 100;
 const QUOTING: &str =
     "Malformed CSV quoting. Check the quoted fields near the reported row and save as UTF-8 CSV.";
 
+type ExtractedSheet = (Vec<Vec<String>>, Vec<String>, String);
+
 pub(super) struct Table {
     pub sheets: Vec<String>,
     pub sheet: Option<String>,
@@ -221,7 +223,7 @@ fn read_sheet(
     bytes: &[u8],
     selected: Option<&str>,
     mut account: Option<&mut Workbook>,
-) -> Result<(Vec<Vec<String>>, Vec<String>, String), ItemImportError> {
+) -> Result<ExtractedSheet, ItemImportError> {
     use calamine::{Data, DataRef, Reader, Xlsx};
     use std::io::Cursor;
 
@@ -269,22 +271,21 @@ fn read_sheet(
                     .as_ref()
                     .and_then(|f| f.foreground_color.as_ref())
                     .map(|v| v.to_argb() & 0xffffff)
+                    && rgb != 0xffffff
+                    && rgb != 0
                 {
-                    if rgb != 0xffffff && rgb != 0 {
-                        book.fills.insert((r, c), rgb);
-                    }
+                    book.fills.insert((r, c), rgb);
                 }
-                if c == 0 {
-                    if let Some(rgb) = style
+                if c == 0
+                    && let Some(rgb) = style
                         .font
                         .as_ref()
                         .and_then(|f| f.color.as_ref())
                         .map(|v| v.to_argb() & 0xffffff)
-                    {
-                        if rgb != 0xffffff && rgb != 0 {
-                            book.fonts.insert(r, rgb);
-                        }
-                    }
+                    && rgb != 0xffffff
+                    && rgb != 0
+                {
+                    book.fonts.insert(r, rgb);
                 }
             }
         }

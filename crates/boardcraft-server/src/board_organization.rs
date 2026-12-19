@@ -98,21 +98,24 @@ pub(super) fn is_route(method: &Method, path: &str) -> bool {
         .split('/')
         .filter(|part| !part.is_empty())
         .collect();
-    match (method, parts.as_slice()) {
+    matches!(
+        (method, parts.as_slice()),
         (&Method::Get, ["navigation", "boards", _, "record"])
-        | (&Method::Get, ["navigation", "workspaces", _, "archived-boards"]) => true,
-        (
-            &Method::Put,
-            [
-                "navigation",
-                "boards",
-                _,
-                "name" | "state" | "folder" | "workspace" | "template" | "type",
-            ],
-        ) => true,
-        (&Method::Post, ["navigation", "boards", _, "duplicate"]) => true,
-        _ => false,
-    }
+            | (
+                &Method::Get,
+                ["navigation", "workspaces", _, "archived-boards"]
+            )
+            | (
+                &Method::Put,
+                [
+                    "navigation",
+                    "boards",
+                    _,
+                    "name" | "state" | "folder" | "workspace" | "template" | "type",
+                ],
+            )
+            | (&Method::Post, ["navigation", "boards", _, "duplicate"])
+    )
 }
 
 pub(super) fn route(

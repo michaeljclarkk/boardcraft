@@ -57,6 +57,10 @@ struct TabGeometry {
 }
 
 #[derive(Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "One short-lived dialog operation is consumed immediately by the dialog event loop"
+)]
 enum Operation {
     Read,
     Select(Uuid),
@@ -762,6 +766,10 @@ impl ViewsDialog {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn menu(
         view: SavedView,
         index: usize,

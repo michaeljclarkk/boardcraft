@@ -2336,7 +2336,7 @@ pub(super) fn grouped_number(value: usize) -> String {
     let digits = value.to_string();
     let mut formatted = String::new();
     for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             formatted.push(',');
         }
         formatted.push(digit);
@@ -2440,11 +2440,11 @@ impl ViewScreen {
             return;
         }
         let previous = self.settings_snapshot();
-        if let Ok(report) = &report {
-            if !self.accept_visual_definition(report, w, cx) {
-                cx.notify();
-                return;
-            }
+        if let Ok(report) = &report
+            && !self.accept_visual_definition(report, w, cx)
+        {
+            cx.notify();
+            return;
         }
         if previous != self.settings_snapshot() {
             self.calendar.date_page = 0;

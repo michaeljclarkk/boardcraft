@@ -192,8 +192,8 @@ pub struct Notification {
     pub item_name: String,
     pub automation_name: Option<String>,
     pub created_at: String,
-    /// The same instant with its UTC offset, so the phone can show the source's
-    /// relative time and date sections without guessing the server's zone.
+    /// The same instant with its UTC offset so clients can show relative time
+    /// and date sections without guessing the server's zone.
     pub created_at_iso: String,
     pub read_at: Option<String>,
     pub seen_at: Option<String>,

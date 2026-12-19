@@ -8,8 +8,8 @@ use std::{
 };
 
 const MARKER: &str = ".boardcraft-source";
-// Preserve the existing recipe identity while both entry points produce identical trees.
-const RECIPE: &str = "8F7C8385AF073742A7BB3357A45A90BEF9800A2903D56122ED6EA102D68B64CC";
+// Marker written into prepared sources; tree verification hashes their contents.
+const PREPARED_MARKER: &str = "8F7C8385AF073742A7BB3357A45A90BEF9800A2903D56122ED6EA102D68B64CC";
 
 struct Source {
     name: &'static str,
@@ -19,6 +19,7 @@ struct Source {
     patch: &'static [u8],
 }
 
+#[allow(dead_code)] // tools/android only prepares the native core sources.
 const WEB: Source = Source {
     name: "gpui-pre-web-0.3.14",
     directory: "gpui-pre-web",
@@ -77,6 +78,7 @@ fn need(command: &mut Command, action: &str) -> Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)] // tools/android only prepares the native core sources.
 pub(crate) fn prepare(root: &Path, cargo_home: Option<&Path>) -> Result<()> {
     prepare_source(root, cargo_home, &WEB)?;
     prepare_core(root, cargo_home)
@@ -107,7 +109,10 @@ fn prepare_source(root: &Path, cargo_home: Option<&Path>, recipe: &Source) -> Re
         Some(path) => path,
         None => {
             let path = work.path().join(&archive_name);
-            let (package, _) = recipe.name.rsplit_once('-').unwrap();
+            let (package, _) = recipe
+                .name
+                .rsplit_once('-')
+                .ok_or_else(|| anyhow::anyhow!("invalid prepared source name"))?;
             let url = format!("https://static.crates.io/crates/{package}/{archive_name}");
             need(
                 Command::new("curl")
@@ -149,7 +154,7 @@ fn prepare_source(root: &Path, cargo_home: Option<&Path>, recipe: &Source) -> Re
             .arg(patch),
         "apply pinned input compatibility patch",
     )?;
-    fs::write(source.join(MARKER), RECIPE)?;
+    fs::write(source.join(MARKER), PREPARED_MARKER)?;
     verify_tree(&source, recipe.tree)?;
     fs::rename(&source, &dest)
         .context("install prepared platform (another preparer may already have finished)")
@@ -162,8 +167,8 @@ fn verify_tree(dest: &Path, expected: &str) -> Result<()> {
         marker.trim().len() == 64 && marker.trim().bytes().all(|c| c.is_ascii_hexdigit()),
         "Invalid platform source marker"
     );
-    // Path + content digest for every file of the accepted public preparation.
-    // The marker itself used to hash a script, which varies with checkout EOL.
+    // Hash each prepared path and its contents. Excluding the fixed marker
+    // keeps the digest independent of checkout line endings.
     fn files(root: &Path, dir: &Path, names: &mut Vec<String>) -> Result<()> {
         for entry in dir.read_dir()? {
             let entry = entry?;
@@ -222,7 +227,7 @@ mod tests {
     }
     #[cfg(feature = "platform-smoke")]
     #[test]
-    fn fresh_public_preparation_matches_original_tree_and_reuses_it() -> Result<()> {
+    fn fresh_public_preparation_matches_expected_tree_and_reuses_it() -> Result<()> {
         let d = tempfile::tempdir()?;
         prepare(d.path(), None)?;
         prepare(d.path(), None)?;

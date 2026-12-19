@@ -214,11 +214,9 @@ impl Desktop {
             window,
             |view, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => view.submit_server(window, cx),
-                InputEvent::Change => {
-                    if !view.desktop.server_error.is_empty() {
-                        view.desktop.server_error.clear();
-                        cx.notify();
-                    }
+                InputEvent::Change if !view.desktop.server_error.is_empty() => {
+                    view.desktop.server_error.clear();
+                    cx.notify();
                 }
                 _ => {}
             },
@@ -577,7 +575,7 @@ impl Workspace {
     pub(super) fn prepare_server_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let label = self.services.server_label();
         let value = format!("http://{label}");
-        if self.desktop.server_input.read(cx).value().to_string() != value {
+        if self.desktop.server_input.read(cx).value() != value {
             self.desktop
                 .server_input
                 .update(cx, |input, cx| input.set_value(value, window, cx));

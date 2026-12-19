@@ -62,7 +62,9 @@ mod tests {
             raster
                 .as_bytes(0)
                 .unwrap()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|pixel| pixel[3] > 0)
         );
         for value in [
@@ -878,7 +880,7 @@ fn kanban_avatar_image(value: Option<&str>) -> Option<Arc<gpui_kit::Image>> {
     let value = value?;
     let encoded = value.strip_prefix("data:image/png;base64,")?;
     if encoded.is_empty()
-        || encoded.len() > (128 * 1024 + 2) / 3 * 4
+        || encoded.len() > (128usize * 1024).div_ceil(3) * 4
         || encoded.len() % 4 != 0
         || !encoded
             .trim_end_matches('=')
@@ -894,6 +896,10 @@ fn kanban_avatar_image(value: Option<&str>) -> Option<Arc<gpui_kit::Image>> {
     )))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+)]
 fn kanban_card_content(
     prefix: &str,
     card: &VisualItem,
@@ -1309,11 +1315,11 @@ impl ViewScreen {
         }
         self.request = None;
         self.loading = false;
-        if let Ok(report) = &report {
-            if !self.accept_visual_definition(report, w, cx) {
-                cx.notify();
-                return false;
-            }
+        if let Ok(report) = &report
+            && !self.accept_visual_definition(report, w, cx)
+        {
+            cx.notify();
+            return false;
         }
         let mut accepted = false;
         match report {
@@ -1494,12 +1500,12 @@ impl ViewScreen {
             cx.notify();
             return;
         }
-        if let Some(drafts) = &mut self.kanban.drafts {
-            if drafts.pending || !drafts.changed.is_empty() {
-                drafts.queued_create = Some(key);
-                cx.notify();
-                return;
-            }
+        if let Some(drafts) = &mut self.kanban.drafts
+            && (drafts.pending || !drafts.changed.is_empty())
+        {
+            drafts.queued_create = Some(key);
+            cx.notify();
+            return;
         }
         let Some(entry) = self.kanban.entries.get_mut(&key) else {
             return;

@@ -268,6 +268,10 @@ impl BulkStatusProjectionQuery {
     }
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The read result is moved directly into the table callback; boxing adds indirection to every row"
+)]
 pub(super) enum StatusRowRead {
     Present(MainTableRead, Box<TableWindow>),
     Removed(MainTableRead, ColumnTable, SavedItem),
@@ -691,7 +695,8 @@ impl Table {
         definition.revision = revisions.column_revision;
         columns.board_revision = revisions.board_revision;
         if revisions.board_revision != revisions.previous_board_revision {
-            // Keep cached rows and their scroll positions. Pending pages used the old revision.
+            // Keep cached rows and their scroll positions; discard pending
+            // pages so rows from the previous revision are not appended.
             self.row_windows.invalidate();
         }
     }
@@ -1191,6 +1196,10 @@ impl Table {
         true
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     pub(super) fn accept_status_removal(
         &mut self,
         item: Uuid,
@@ -2073,17 +2082,13 @@ mod tests {
         cx.update_window(handle, |_, w, cx| {
             table.update(cx, |table, cx| {
                 table.columns.menu = Some(("g-a".into(), column));
-                table.complete_window_in_test(page_window(&table, 0, first, "Ink", "1.25"), w, cx);
+                table.complete_window_in_test(page_window(table, 0, first, "Ink", "1.25"), w, cx);
                 assert_eq!(table.columns.menu, Some(("g-a".into(), column)));
                 assert_eq!(
                     table.accepted_value(column, first).unwrap().value.content(),
                     Some("1.25")
                 );
-                table.complete_window_in_test(
-                    page_window(&table, 1, second, "Sketch", "20"),
-                    w,
-                    cx,
-                );
+                table.complete_window_in_test(page_window(table, 1, second, "Sketch", "20"), w, cx);
                 assert_eq!(table.columns.menu, Some(("g-a".into(), column)));
                 assert_eq!(
                     table.accepted_value(column, first).unwrap().value.content(),
@@ -2110,7 +2115,7 @@ mod tests {
         let (handle, table, first, second, column) = mount_structure_pages(cx);
         cx.update_window(handle, |_, w, cx| {
             table.update(cx, |table, cx| {
-                table.complete_window_in_test(page_window(&table, 0, first, "Ink", "1.25"), w, cx);
+                table.complete_window_in_test(page_window(table, 0, first, "Ink", "1.25"), w, cx);
                 assert_eq!(table.columns.accepted.as_ref().unwrap().cells.len(), 1);
                 // Switching back to Main supplies the definitions without cells.
                 let structure = table.columns.accepted.as_ref().unwrap().clone();
@@ -2120,11 +2125,7 @@ mod tests {
                 };
                 table.set_column_structure(structure, None, w, cx);
                 assert!(table.columns.accepted.as_ref().unwrap().cells.is_empty());
-                table.complete_window_in_test(
-                    page_window(&table, 1, second, "Sketch", "20"),
-                    w,
-                    cx,
-                );
+                table.complete_window_in_test(page_window(table, 1, second, "Sketch", "20"), w, cx);
                 assert_eq!(table.columns.accepted.as_ref().unwrap().cells.len(), 1);
                 assert!(table.accepted_value(column, first).is_none());
                 assert_eq!(

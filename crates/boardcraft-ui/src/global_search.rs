@@ -71,6 +71,10 @@ const RELATIONS: [(SearchRelation, &str, IconName); 4] = [
 ];
 
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Search events are dispatched one at a time and consumed immediately by the screen"
+)]
 pub(crate) enum GlobalSearchEvent {
     Close,
     Export(GlobalSearchInput),
@@ -588,7 +592,7 @@ impl GlobalSearch {
         self.search_error = None;
         // Back restores the loaded range, but re-reads it under current access.
         let restore = (!append && !debounce)
-            .then(|| self.page.as_ref())
+            .then_some(self.page.as_ref())
             .flatten()
             .map(|page| {
                 (

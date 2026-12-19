@@ -4,10 +4,9 @@
 //! The transports name that operation, its variables and the JSON payload field;
 //! the host owns the operation's authorization and store rules.
 //!
-//! The operation table below is a temporary transport adapter: call sites still
-//! identify their work by the path they used before the migration. Retiring the
-//! path keys and building documents at each call site is a later cleanup; until
-//! then there is one table, not two implementations.
+//! The operation table maps each transport path and JSON body to one GraphQL
+//! operation. Both native and browser transports share this document
+//! construction, while the host owns authorization and store rules.
 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -84,7 +83,7 @@ pub fn post_upload(path: &str, input: &impl serde::Serialize) -> Result<(Call, S
     Ok((call, payload))
 }
 
-/// Response metadata the HTTP headers used to carry.
+/// Authorization and revision metadata decoded from GraphQL response extensions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Meta {
     pub editable: bool,
@@ -137,18 +136,16 @@ fn build(
     let segments = parts.as_slice();
     let method = method.to_ascii_uppercase();
     match (method.as_str(), segments) {
-        ("POST", ["navigation", "monday-account", "file"]) => call("mondayAccountFile", "query", &[("runId", "String!"), ("path", "String!")], &[], body.cloned()),
-        ("POST", ["navigation", "monday-account", "details"]) => call("mondayAccountDetails", "query", &[("runId", "String!"), ("team", "Boolean!"), ("search", "String!"), ("offset", "Int!")], &[], body.cloned()),
-        ("GET", ["navigation", "monday-account", "catalog"]) => call("mondayAccountCatalog", "query", &[], &[], None),
-        ("POST", ["navigation", "monday-account", "chunk"]) => call("uploadMondayAccountChunk", "mutation", &[("uploadId", "String!"), ("fileName", "String!"), ("offset", "String!"), ("total", "String!"), ("contentBase64", "String!"), ("cancel", "Boolean!")], &[], body.cloned()),
-        ("GET", ["navigation", "boards"]) => call("navigation", "query", &[], &[], None),
+        ("POST", ["navigation", "monday-account", "file"]) => call("mondayAccountFile", "query", &[("runId", "String!"), ("path", "String!")], body.cloned()),
+        ("POST", ["navigation", "monday-account", "details"]) => call("mondayAccountDetails", "query", &[("runId", "String!"), ("team", "Boolean!"), ("search", "String!"), ("offset", "Int!")], body.cloned()),
+        ("GET", ["navigation", "monday-account", "catalog"]) => call("mondayAccountCatalog", "query", &[], None),
+        ("POST", ["navigation", "monday-account", "chunk"]) => call("uploadMondayAccountChunk", "mutation", &[("uploadId", "String!"), ("fileName", "String!"), ("offset", "String!"), ("total", "String!"), ("contentBase64", "String!"), ("cancel", "Boolean!")], body.cloned()),
+        ("GET", ["navigation", "boards"]) => call("navigation", "query", &[], None),
         ("POST", ["navigation", "monday-account", "progress"]) => call(
             "mondayAccountProgress",
             "mutation",
             &[("cancel", "Boolean!"), ("paused", "Boolean")],
-            &[],
-            body.cloned(),
-        ),
+            body.cloned()),
         ("POST", ["navigation", "monday-account"]) => call(
             "importMondayAccount",
             "mutation",
@@ -157,9 +154,7 @@ fn build(
                 ("subdomain", "String!"),
                 ("skipExisting", "Boolean!"),
             ],
-            &[],
-            body.cloned(),
-        ),
+            body.cloned()),
         ("GET", ["navigation", "item-imports", board]) => {
             board_call(board, "csvImports", "query", "boardId")
         }
@@ -167,17 +162,14 @@ fn build(
             "csvImport",
             "query",
             &[("boardId", "UUID!"), ("id", "UUID!"), ("headerRow", "Int!"), ("sheet", "String")],
-            &[],
             Some(json!({
                 "boardId": board, "id": id, "headerRow": query.int("header_row", 1)?,
                 "sheet": query.get("sheet"),
-            })),
-        ),
+            }))),
         ("POST", ["navigation", "item-imports", board, id, "validate"]) => call(
             "validateItemImport",
             "mutation",
             &[("input", "ValidateItemImportInput!"), ("newBoardName", "String")],
-            &[],
             Some(json!({
                 "newBoardName": query.get("new_board_name"),
                 "input": {
@@ -186,55 +178,40 @@ fn build(
                     "revision": query.int("revision", 0)?,
                     "configuration": item_import_configuration(body)?,
                 }
-            })),
-        ),
+            }))),
         ("POST", ["navigation", "item-imports", board, id, "apply"]) => call(
             "importSpreadsheetItems",
             "mutation",
             &[("boardId", "UUID!"), ("id", "UUID!"), ("revision", "Int!")],
-            &[],
-            Some(json!({ "boardId": board, "id": id, "revision": query.int("revision", 0)? })),
-        ),
+            Some(json!({ "boardId": board, "id": id, "revision": query.int("revision", 0)? }))),
         ("POST", ["navigation", "conversations", "seen"]) => call(
             "postSeen", "mutation",
-            &[("boardId","UUID!"),("itemId","UUID!"),("postId","UUID!"),("offset","Int!"),("mark","Boolean!")],
-            &[],body.cloned(),
-        ),
+            &[("boardId","UUID!"),("itemId","UUID!"),("postId","UUID!"),("offset","Int!"),("mark","Boolean!")],body.cloned()),
         ("POST", ["navigation", "chats", "list"]) => call(
             "workspaceChats",
             "query",
             &[("skip", "Int!"), ("take", "Int!"), ("search", "String")],
-            &[],
-            body.cloned(),
-        ),
+            body.cloned()),
         ("POST", ["navigation", "chats", "read"]) => call(
             "workspaceChat",
             "query",
             &[("workspaceId", "UUID!"), ("beforeSequence", "Int"), ("take", "Int!")],
-            &[],
-            body.cloned(),
-        ),
+            body.cloned()),
         ("POST", ["navigation", "chats", "send"]) => call(
             "sendWorkspaceChatMessage",
             "mutation",
             &[("input", "SendWorkspaceChatMessageInput!")],
-            &[],
-            Some(json!({"input": body})),
-        ),
+            Some(json!({"input": body}))),
         ("POST", ["navigation", "chats", "delete"]) => call(
             "deleteWorkspaceChatMessage",
             "mutation",
             &[("workspaceId", "UUID!"), ("messageId", "UUID!")],
-            &[],
-            body.cloned(),
-        ),
+            body.cloned()),
         ("GET", ["navigation", "workspaces", workspace, "details"]) => call(
             "workspaceDetails",
             "query",
             &[("workspaceId", "UUID!")],
-            &[],
-            Some(json!({"workspaceId": workspace})),
-        ),
+            Some(json!({"workspaceId": workspace}))),
         ("POST", ["navigation", "workspaces", workspace, "boards"]) => {
             let input = typed_input(body, &[("workspace_id", "workspaceId")])?;
             if input["input"]["workspaceId"].as_str() != Some(*workspace) {
@@ -244,17 +221,13 @@ fn build(
                 "createBoard",
                 "mutation",
                 &[("input", "CreateBoardInput!")],
-                &[],
-                Some(input),
-            )
+                Some(input))
         }
         ("GET", ["navigation", "boards", board, "record"]) => call(
             "boardRecord",
             "query",
             &[("boardId", "UUID!")],
-            &[],
-            Some(json!({ "boardId": board })),
-        ),
+            Some(json!({ "boardId": board }))),
         ("GET", ["navigation", "boards", board, "integrations"]) => board_call(
             board,
             "boardIntegrations",
@@ -270,26 +243,21 @@ fn build(
             "archivedBoards",
             "query",
             &[("workspaceId", "UUID!")],
-            &[],
-            Some(json!({ "workspaceId": workspace })),
-        ),
-        ("GET", ["navigation", "home"]) => call("home", "query", &[], &[], None),
+            Some(json!({ "workspaceId": workspace }))),
+        ("GET", ["navigation", "home"]) => call("home", "query", &[], None),
         ("GET", ["navigation", "my-work"]) => call(
             "myWork",
             "query",
             &[("input", "MyWorkInput")],
-            &[],
             if input_text.is_some() {
                 Some(typed_input(body, &[("page_size", "pageSize")])?)
             } else {
                 None
-            },
-        ),
+            }),
         ("PUT", ["navigation", "my-work", "preferences"]) => call(
             "saveMyWorkPreferences",
             "mutation",
             &[("input", "SaveMyWorkPreferencesInput!")],
-            &[],
             Some(typed_input(
                 body,
                 &[
@@ -298,113 +266,87 @@ fn build(
                     ("person_ids", "personIds"),
                     ("hide_done", "hideDone"),
                 ],
-            )?),
-        ),
+            )?)),
         ("GET", ["navigation", "my-work", "boards", board, "groups"]) => call(
             "myWorkCreateGroups",
             "query",
             &[("boardId", "UUID!")],
-            &[],
-            Some(json!({"boardId": board})),
-        ),
+            Some(json!({"boardId": board}))),
         ("POST", ["navigation", "my-work", "items"]) => call(
             "createMyWorkItem",
             "mutation",
             &[("input", "CreateMyWorkItemInput!")],
-            &[],
             Some(typed_input(
                 body,
                 &[("board_id", "boardId"), ("group_id", "groupId")],
-            )?),
-        ),
+            )?)),
         ("POST", ["navigation", "search", "export"]) => call(
-            "exportGlobalSearchJson", "query", &[("input","String!")], &[],
-            Some(json!({"input": input_text})),
-        ),
+            "exportGlobalSearchJson", "query", &[("input","String!")],
+            Some(json!({"input": input_text}))),
         ("POST", ["navigation", "search"]) => call(
             "globalSearchJson",
             "query",
             &[("input", "String!"), ("auditStamps", "Boolean!")],
-            &[],
-            Some(json!({"input": input_text.clone().unwrap_or_else(|| "null".to_string()), "auditStamps": true})),
-        ),
-        ("GET", ["navigation", "search", "home"]) => call("searchHomeJson", "query", &[], &[], None),
+            Some(json!({"input": input_text.clone().unwrap_or_else(|| "null".to_string()), "auditStamps": true}))),
+        ("GET", ["navigation", "search", "home"]) => call("searchHomeJson", "query", &[], None),
         ("PUT", ["navigation", "search", "saved"]) => call(
             "saveGlobalSearchJson",
             "mutation",
             &[("input", "String!")],
-            &[],
-            Some(json!({"input": input_text.clone().unwrap_or_else(|| "null".to_string())})),
-        ),
+            Some(json!({"input": input_text.clone().unwrap_or_else(|| "null".to_string())}))),
         ("DELETE", ["navigation", "search", "saved", id]) => call(
             "deleteGlobalSearch",
             "mutation",
             &[("id", "UUID!")],
-            &[],
-            Some(json!({"id": id})),
-        ),
+            Some(json!({"id": id}))),
         ("PUT", ["navigation", "search", "recent"]) => call(
             "rememberGlobalSearchJson",
             "mutation",
             &[("input", "String!")],
-            &[],
-            Some(json!({"input": input_text.clone().unwrap_or_else(|| "null".to_string())})),
-        ),
+            Some(json!({"input": input_text.clone().unwrap_or_else(|| "null".to_string())}))),
         ("DELETE", ["navigation", "search", "recent"]) => {
-            call("clearRecentSearches", "mutation", &[], &[], None)
+            call("clearRecentSearches", "mutation", &[], None)
         }
         ("PUT", ["navigation", "search", "preference"]) => call(
             "setQuickSearchForToolbarJson",
             "mutation",
             &[("input", "String!")],
-            &[],
-            Some(json!({"input": input_text.clone().unwrap_or_else(|| "null".to_string())})),
-        ),
+            Some(json!({"input": input_text.clone().unwrap_or_else(|| "null".to_string())}))),
         ("GET", ["navigation", "search", "suggestions"]) => call(
             "searchSuggestionsJson",
             "query",
             &[("query", "String!")],
-            &[],
-            Some(json!({"query": query.get("query").unwrap_or_default()})),
-        ),
+            Some(json!({"query": query.get("query").unwrap_or_default()}))),
         ("GET", ["navigation", "search", "workspaces"]) => call(
             "searchWorkspaceChoicesJson",
             "query",
             &[("query", "String!"), ("offset", "Int!")],
-            &[],
             Some(
                 json!({"query": query.get("query").unwrap_or_default(), "offset": query.int("offset", 0)?}),
-            ),
-        ),
+            )),
         ("GET", ["navigation", "quick-search"]) => call(
             "quickSearch",
             "query",
             &[("query", "String!"), ("offset", "Int!")],
-            &[],
             Some(json!({
                 "query": query.get("query").unwrap_or_default(),
                 "offset": query.int("offset", 0)?,
-            })),
-        ),
+            }))),
         ("PUT", ["navigation", "quick-search", "visit"]) => call(
             "recordQuickSearchVisit",
             "mutation",
             &[("input", "String!")],
-            &[],
             Some(json!({
                 "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
-            })),
-        ),
+            }))),
         ("GET", ["navigation", "theme"]) => call(
             "theme",
             "query",
             &[("surface", "String"), ("appearance", "String")],
-            &[],
             Some(json!({
                 "surface": query.get("surface"),
                 "appearance": query.get("appearance"),
-            })),
-        ),
+            }))),
         ("PUT", ["navigation", "theme"]) => call(
             "setThemePreference",
             "mutation",
@@ -413,7 +355,6 @@ fn build(
                 ("preference", "String!"),
                 ("appearance", "String!"),
             ],
-            &[],
             Some(json!({
                 "surface": body
                     .and_then(|body| body.get("surface"))
@@ -427,41 +368,33 @@ fn build(
                     .and_then(|body| body.get("appearance"))
                     .and_then(Value::as_str)
                     .ok_or(EditError::InvalidDraft)?,
-            })),
-        ),
+            }))),
         ("POST", ["navigation", "pal-settings"]) => {
             let edit = body.and_then(Value::as_object).filter(|edit| edit.len() == 1)
                 .ok_or(EditError::InvalidDraft)?;
             let (kind, input) = edit.iter().next().ok_or(EditError::InvalidDraft)?;
             match kind.as_str() {
                 "read" => call(
-                    "sidekickSettings", "query", &[("refreshModels", "Boolean")], &[],
-                    Some(input.clone()),
-                ),
+                    "sidekickSettings", "query", &[("refreshModels", "Boolean")],
+                    Some(input.clone())),
                 "personal" => call(
-                    "savePersonalSidekick", "mutation", &[("input", "SavePersonalSidekickInput!")],
-                    &[], Some(json!({"input": {
+                    "savePersonalSidekick", "mutation", &[("input", "SavePersonalSidekickInput!")], Some(json!({"input": {
                         "name": input["name"], "personality": input["personality"],
                         "provider": input["provider"], "model": input["model"],
                         "reasoning": input["reasoning"], "tools": input["tools"],
                         "expectedRevision": input["revision"],
-                    }})),
-                ),
+                    }}))),
                 "provider" => call(
                     "saveSidekickProvider", "mutation",
                     &[("provider", "SidekickProvider!"), ("model", "String!"),
-                      ("apiKey", "String"), ("expectedRevision", "Long!")],
-                    &[], Some(input.clone()),
-                ),
+                      ("apiKey", "String"), ("expectedRevision", "Long!")], Some(input.clone())),
                 "remove" => call(
                     "removeSidekickProvider", "mutation",
-                    &[("provider", "SidekickProvider!"), ("expectedRevision", "Long!")],
-                    &[], Some(input.clone()),
-                ),
+                    &[("provider", "SidekickProvider!"), ("expectedRevision", "Long!")], Some(input.clone())),
                 _ => Err(EditError::InvalidDraft),
             }
         }
-        ("GET", ["navigation", "personal-settings"]) => call("currentUser", "query", &[], &[], None),
+        ("GET", ["navigation", "personal-settings"]) => call("currentUser", "query", &[], None),
         ("PUT", ["navigation", "personal-settings"]) => {
             let edit = body.and_then(Value::as_object).filter(|v|v.len()==1).ok_or(EditError::InvalidDraft)?;
             let (section,input)=edit.iter().next().ok_or(EditError::InvalidDraft)?;
@@ -474,50 +407,42 @@ fn build(
                 "channels" => ("saveUserNotificationChannels","SaveUserNotificationChannelsInput!"),
                 _ => return Err(EditError::InvalidDraft),
             };
-            call(field,"mutation",&[("input",ty)],&[],Some(json!({"input":input})))
+            call(field,"mutation",&[("input",ty)],Some(json!({"input":input})))
         }
-        ("GET", ["navigation", "profile"]) => call("personalProfile", "query", &[], &[], None),
+        ("GET", ["navigation", "profile"]) => call("personalProfile", "query", &[], None),
         ("PUT", ["navigation", "profile", "title"]) => call(
             "saveProfileTitle",
             "mutation",
             &[("input", "String!")],
-            &[],
             Some(json!({
                 "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
-            })),
-        ),
+            }))),
         ("GET", ["navigation", "notification-settings"]) => {
-            call("notificationSettings", "query", &[], &[], None)
+            call("notificationSettings", "query", &[], None)
         }
         ("PUT", ["navigation", "notification-settings"]) => call(
             "saveNotificationSettings",
             "mutation",
             &[("input", "String!")],
-            &[],
             Some(json!({
                 "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
-            })),
-        ),
+            }))),
         ("PUT", ["navigation", "boards", board, "favorite"]) => call(
             "setBoardFavorite",
             "mutation",
             &[("boardId", "UUID!"), ("favorite", "Boolean!")],
-            &[],
             Some(json!({
                 "boardId": board,
                 "favorite": body
                     .and_then(|body| body.get("favorite"))
                     .and_then(Value::as_bool)
                     .ok_or(EditError::InvalidDraft)?,
-            })),
-        ),
+            }))),
         ("PUT", ["navigation", "boards", board, "visit"]) => call(
             "recordBoardVisit",
             "mutation",
             &[("boardId", "UUID!")],
-            &[],
-            Some(json!({ "boardId": board })),
-        ),
+            Some(json!({ "boardId": board }))),
         ("PUT", ["navigation", "boards", board, "name"]) => board_input(
             "renameBoard",
             board,
@@ -638,37 +563,30 @@ fn build(
         ),
         ("GET", ["navigation", "boards", board, "views", "catalogue"]) => board_call(board,"viewCatalog","query","boardId"),
         ("PUT", ["navigation", "boards", board, "views"]) => board_input("saveBoardView",board,input_text.clone().ok_or(EditError::InvalidDraft)?),
-        ("POST", ["navigation", "boards", board, "views", view, "duplicate"]) => call("duplicateBoardView","mutation",&[("boardId","UUID!"),("viewId","UUID!"),("input","String!")],&[],Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?}))),
-        ("DELETE", ["navigation", "boards", board, "views", view]) => call("deleteBoardView","mutation",&[("boardId","UUID!"),("viewId","UUID!"),("input","String!")],&[],Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?}))),
-        ("POST", ["navigation", "boards", board, "views", view, "select"]) => call("selectBoardView","mutation",&[("boardId","UUID!"),("viewId","UUID!")],&[],Some(json!({"boardId":board,"viewId":view}))),
+        ("POST", ["navigation", "boards", board, "views", view, "duplicate"]) => call("duplicateBoardView","mutation",&[("boardId","UUID!"),("viewId","UUID!"),("input","String!")],Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?}))),
+        ("DELETE", ["navigation", "boards", board, "views", view]) => call("deleteBoardView","mutation",&[("boardId","UUID!"),("viewId","UUID!"),("input","String!")],Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?}))),
+        ("POST", ["navigation", "boards", board, "views", view, "select"]) => call("selectBoardView","mutation",&[("boardId","UUID!"),("viewId","UUID!")],Some(json!({"boardId":board,"viewId":view}))),
         ("POST", ["navigation", "boards", board, "views", "reorder"]) => board_input("reorderBoardViews",board,input_text.clone().ok_or(EditError::InvalidDraft)?),
         ("POST", ["navigation", "boards", board, "views", view, "form-submissions"]) => call(
             "submitBoardForm", "mutation",
-            &[("boardId", "UUID!"), ("viewId", "UUID!"), ("input", "String!")], &[],
-            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?})),
-        ),
+            &[("boardId", "UUID!"), ("viewId", "UUID!"), ("input", "String!")],
+            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?}))),
         ("GET", ["navigation", "conversations", board, item, "linked"]) => call(
-            "linkedUpdate", "query", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("postId", "UUID!")], &[],
-            Some(json!({"boardId":board,"itemId":item,"postId":query.required("post_id")?})),
-        ),
+            "linkedUpdate", "query", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("postId", "UUID!")],
+            Some(json!({"boardId":board,"itemId":item,"postId":query.required("post_id")?}))),
         ("GET", ["navigation", "conversations", board, item, "replies"]) => call(
             "conversationReplies", "query",
             &[("boardId", "UUID!"), ("itemId", "UUID!"), ("rootId", "UUID!"), ("offset", "Int!")],
-            &[],
-            Some(json!({"boardId":board,"itemId":item,"rootId":query.required("root_id")?,"offset":query.int("offset", 0)?})),
-        ),
+            Some(json!({"boardId":board,"itemId":item,"rootId":query.required("root_id")?,"offset":query.int("offset", 0)?}))),
         ("GET", ["navigation", "conversations", _board, item, "scheduled"]) => call(
             "scheduledPosts", "query",
             &[("itemId", "UUID!"), ("offset", "Int!")],
-            &[],
-            Some(json!({"itemId":item,"offset":query.int("offset", 0)?})),
-        ),
+            Some(json!({"itemId":item,"offset":query.int("offset", 0)?}))),
         ("POST", ["navigation", "conversations", _board, item, "scheduled"]) => {
             let body = body.ok_or(EditError::InvalidDraft)?;
             call(
                 "schedulePost", "mutation",
                 &[("input", "SchedulePostInput!")],
-                &[],
                 Some(json!({"input": {
                     "id": body.get("id").cloned().ok_or(EditError::InvalidDraft)?,
                     "itemId": item,
@@ -678,113 +596,92 @@ fn build(
                     "format": body.get("format").cloned().unwrap_or(json!("html")),
                     "scheduledAt": body.get("scheduled_at").cloned().ok_or(EditError::InvalidDraft)?,
                     "attachments": body.get("attachments").cloned().unwrap_or_else(|| json!([])),
-                }})),
-            )
+                }})))
         }
         ("POST", ["navigation", "conversations", _board, _item, "scheduled", "cancel"]) => {
             let body = body.ok_or(EditError::InvalidDraft)?;
             call(
                 "cancelScheduledPost", "mutation",
                 &[("id", "UUID!"), ("revision", "Int!")],
-                &[],
                 Some(json!({
                     "id": body.get("id").cloned().ok_or(EditError::InvalidDraft)?,
                     "revision": body.get("revision").cloned().ok_or(EditError::InvalidDraft)?,
-                })),
-            )
+                })))
         }
         ("POST", ["navigation", "conversations", _board, _item, "scheduled", "retry"]) => {
             let body = body.ok_or(EditError::InvalidDraft)?;
             call(
                 "retryScheduledPost", "mutation",
                 &[("id", "UUID!"), ("revision", "Int!"), ("scheduledAt", "String!")],
-                &[],
                 Some(json!({
                     "id": body.get("id").cloned().ok_or(EditError::InvalidDraft)?,
                     "revision": body.get("revision").cloned().ok_or(EditError::InvalidDraft)?,
                     "scheduledAt": body.get("scheduled_at").cloned().ok_or(EditError::InvalidDraft)?,
-                })),
-            )
+                })))
         }
         ("POST", ["navigation", "conversations", _board, _item, "scheduled", "publish"]) => {
             let body = body.ok_or(EditError::InvalidDraft)?;
             call(
                 "publishScheduledPost", "mutation",
                 &[("id", "UUID!"), ("revision", "Int!")],
-                &[],
                 Some(json!({
                     "id": body.get("id").cloned().ok_or(EditError::InvalidDraft)?,
                     "revision": body.get("revision").cloned().ok_or(EditError::InvalidDraft)?,
-                })),
-            )
+                })))
         }
         ("POST", ["navigation", "conversations", _board, _item, "scheduled", "edit"]) => {
             let body = body.ok_or(EditError::InvalidDraft)?;
             call(
                 "editScheduledPost", "mutation",
                 &[("input", "EditScheduledPostInput!")],
-                &[],
                 Some(json!({"input": {
                     "id": body.get("id").cloned().ok_or(EditError::InvalidDraft)?,
                     "expectedRevision": body.get("expected_revision").cloned().ok_or(EditError::InvalidDraft)?,
                     "html": body.get("html").cloned().ok_or(EditError::InvalidDraft)?,
                     "format": body.get("format").cloned().unwrap_or(json!("html")),
-                }})),
-            )
+                }})))
         }
         ("POST", ["navigation", "conversations", board, item, "email"]) => call(
-            "issueItemUpdateEmailAddress", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!")], &[],
-            Some(json!({"boardId":board,"itemId":item})),
-        ),
+            "issueItemUpdateEmailAddress", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!")],
+            Some(json!({"boardId":board,"itemId":item}))),
         ("GET", ["navigation", "conversations", board, item]) => call(
-            "itemConversation", "query", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("offset", "Int!")], &[],
-            Some(json!({"boardId":board,"itemId":item,"offset":query.int("offset", 0)?})),
-        ),
+            "itemConversation", "query", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("offset", "Int!")],
+            Some(json!({"boardId":board,"itemId":item,"offset":query.int("offset", 0)?}))),
         ("POST", ["navigation", "conversations", board, item]) => call(
-            "saveItemPost", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("input", "String!")], &[],
-            Some(json!({"boardId":board,"itemId":item,"input":input_text.clone().ok_or(EditError::InvalidDraft)?})),
-        ),
+            "saveItemPost", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("input", "String!")],
+            Some(json!({"boardId":board,"itemId":item,"input":input_text.clone().ok_or(EditError::InvalidDraft)?}))),
         ("POST", ["navigation", "conversations", board, item, "change"]) => call(
-            "changeItemPost", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("input", "String!")], &[],
-            Some(json!({"boardId":board,"itemId":item,"input":input_text.clone().ok_or(EditError::InvalidDraft)?})),
-        ),
+            "changeItemPost", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("input", "String!")],
+            Some(json!({"boardId":board,"itemId":item,"input":input_text.clone().ok_or(EditError::InvalidDraft)?}))),
         ("GET", ["navigation", "item-files", board, item]) => call(
-            "itemFiles", "query", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("offset", "Int!")], &[],
-            Some(json!({"boardId":board,"itemId":item,"offset":query.int("offset", 0)?})),
-        ),
+            "itemFiles", "query", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("offset", "Int!")],
+            Some(json!({"boardId":board,"itemId":item,"offset":query.int("offset", 0)?}))),
         ("DELETE", ["navigation", "item-files", board, item, file]) => call(
-            "removeItemFile", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("fileId", "UUID!"), ("input", "String!")], &[],
-            Some(json!({"boardId":board,"itemId":item,"fileId":file,"input":input_text.clone().ok_or(EditError::InvalidDraft)?})),
-        ),
+            "removeItemFile", "mutation", &[("boardId", "UUID!"), ("itemId", "UUID!"), ("fileId", "UUID!"), ("input", "String!")],
+            Some(json!({"boardId":board,"itemId":item,"fileId":file,"input":input_text.clone().ok_or(EditError::InvalidDraft)?}))),
         ("POST", ["navigation", "boards", board, "views", view, "map"]) => call(
             "mapReport", "query",
-            &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
-            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().unwrap_or_else(||"null".into())})),
-        ),
+            &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")],
+            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().unwrap_or_else(||"null".into())}))),
         ("POST", ["navigation", "boards", board, "views", view, "visual"]) => call(
             "visualReport", "query",
-            &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
-            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().unwrap_or_else(||"null".into())})),
-        ),
+            &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")],
+            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().unwrap_or_else(||"null".into())}))),
         ("POST", ["navigation", "boards", board, "views", view, "charts"]) => call(
             "chartReport", "query",
-            &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
-            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().unwrap_or_else(||"null".into())})),
-        ),
+            &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")],
+            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().unwrap_or_else(||"null".into())}))),
         ("POST", ["navigation", "boards", board, "views", view, "kanban", "items"]) => call(
             "createKanbanItem", "mutation",
-            &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")], &[],
-            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?})),
-        ),
+            &[("boardId","UUID!"),("viewId","UUID!"),("input","String!")],
+            Some(json!({"boardId":board,"viewId":view,"input":input_text.clone().ok_or(EditError::InvalidDraft)?}))),
         ("PUT", ["navigation", "boards", board, "visual-views"]) => board_input("saveVisualView",board,input_text.clone().ok_or(EditError::InvalidDraft)?),
         ("POST", ["navigation", "boards", board, "view-facets"]) => call(
-            "viewFacets", "query", &[("boardId","UUID!"),("input","String!")], &[],
-            Some(json!({"boardId":board,"input":input_text.clone().unwrap_or_else(||"null".into())})),
-        ),
+            "viewFacets", "query", &[("boardId","UUID!"),("input","String!")],
+            Some(json!({"boardId":board,"input":input_text.clone().unwrap_or_else(||"null".into())}))),
         ("POST", ["navigation", "boards", board, "view-principals"]) => call(
-            "viewPrincipals", "query", &[("boardId","UUID!"),("input","String!")], &[],
-            Some(json!({"boardId":board,"input":input_text.clone().unwrap_or_else(||"null".into())})),
-        ),
+            "viewPrincipals", "query", &[("boardId","UUID!"),("input","String!")],
+            Some(json!({"boardId":board,"input":input_text.clone().unwrap_or_else(||"null".into())}))),
         ("PUT", ["navigation", "boards", board, "map-views"]) => board_input("saveMapView",board,input_text.clone().ok_or(EditError::InvalidDraft)?),
         ("GET", ["navigation", "boards", board, "items", item, "name"]) => {
             item_read(board, item, "mainTableItem")
@@ -803,16 +700,14 @@ fn build(
                     ("archived", "Boolean!"),
                     ("offset", "Int!"),
                 ],
-                &[],
                 Some(json!({
                     "boardId": board,
                     "archived": archived,
                     "offset": offset,
-                })),
-            )
+                })))
         }
         ("GET", ["navigation", "columns", "extraction-availability"]) => {
-            call("extractionAvailability", "query", &[], &[], None)
+            call("extractionAvailability", "query", &[], None)
         }
         ("GET", ["navigation", "columns", board]) => {
             board_call(board, "columns", "query", "boardId")
@@ -821,9 +716,7 @@ fn build(
             "columns",
             "query",
             &[("boardId", "UUID!"), ("includeCells", "Boolean!")],
-            &[],
-            Some(json!({"boardId": board, "includeCells": false})),
-        ),
+            Some(json!({"boardId": board, "includeCells": false}))),
         ("GET", ["navigation", "columns", board, "structure", "selection"]) => call(
             "columns",
             "query",
@@ -832,22 +725,16 @@ fn build(
                 ("includeCells", "Boolean!"),
                 ("includeRetained", "Boolean!"),
             ],
-            &[],
-            Some(json!({"boardId": board, "includeCells": false, "includeRetained": true})),
-        ),
+            Some(json!({"boardId": board, "includeCells": false, "includeRetained": true}))),
         ("GET", ["navigation", "columns", board, connection, "mirror-choices"]) => call(
             "mirrorChoices",
             "query",
             &[("boardId", "UUID!"), ("connectionColumnId", "UUID!")],
-            &[],
-            Some(json!({"boardId": board, "connectionColumnId": connection})),
-        ),
+            Some(json!({"boardId": board, "connectionColumnId": connection}))),
         ("GET", ["navigation", "columns", board, column, item, "time-sessions"]) => call(
             "timeTrackingHistory", "query",
             &[("boardId", "UUID!"), ("itemId", "UUID!"), ("columnId", "UUID!"), ("offset", "Int!")],
-            &[],
-            Some(json!({"boardId": board, "itemId": item, "columnId": column, "offset": query.int("offset", 0)?})),
-        ),
+            Some(json!({"boardId": board, "itemId": item, "columnId": column, "offset": query.int("offset", 0)?}))),
         ("GET", ["navigation", "status", board]) => {
             board_call(board, "statusTable", "query", "boardId")
         }
@@ -855,33 +742,25 @@ fn build(
             "statusLabels",
             "query",
             &[("boardId", "UUID!"), ("columnId", "UUID!")],
-            &[],
-            Some(json!({"boardId": board, "columnId": column})),
-        ),
+            Some(json!({"boardId": board, "columnId": column}))),
         ("GET", ["navigation", "status-defaults"]) => {
-            call("accountStatusDefaults", "query", &[], &[], None)
+            call("accountStatusDefaults", "query", &[], None)
         }
         ("GET", ["navigation", "tags", board]) => call(
             "boardTagSuggestions",
             "query",
             &[("boardId", "UUID!"), ("search", "String")],
-            &[],
-            Some(json!({"boardId": board, "search": query.get("q")})),
-        ),
+            Some(json!({"boardId": board, "search": query.get("q")}))),
         ("POST", ["navigation", "directory"]) => call(
             "accountDirectory",
             "mutation",
             &[("input", "String!")],
-            &[],
-            Some(json!({"input": input_text.ok_or(EditError::InvalidDraft)?})),
-        ),
+            Some(json!({"input": input_text.ok_or(EditError::InvalidDraft)?}))),
         ("GET", ["navigation", "users"]) => call(
             "users",
             "query",
             &[("search", "String")],
-            &[],
-            Some(json!({"search": query.get("q")})),
-        ),
+            Some(json!({"search": query.get("q")}))),
         ("GET", ["navigation", "files", board, column, item]) => call(
             "boardFileColumn",
             "query",
@@ -891,30 +770,25 @@ fn build(
                 ("itemId", "UUID!"),
                 ("offset", "Int!"),
             ],
-            &[],
             Some(json!({
                 "boardId": board,
                 "columnId": column,
                 "itemId": item,
                 "offset": query.int("offset", 0)?,
-            })),
-        ),
+            }))),
         ("GET", ["navigation", "events", "items", board, item]) => {
             item_read(board, item, "mainTableItem")
         }
         ("GET", ["navigation", "captured-activity", board, item]) => call(
             "capturedItemActivity", "query",
-            &[("boardId","UUID!"),("itemId","UUID!"),("offset","Int!"),("search","String!")], &[],
-            Some(json!({"boardId":board,"itemId":item,"offset":query.int("offset",0)?,"search":query.get("search").unwrap_or_default()})),
-        ),
+            &[("boardId","UUID!"),("itemId","UUID!"),("offset","Int!"),("search","String!")],
+            Some(json!({"boardId":board,"itemId":item,"offset":query.int("offset",0)?,"search":query.get("search").unwrap_or_default()}))),
         ("POST", ["navigation", "board-log", board,id,"undo"]) => call(
-            "undoBoardLog","mutation",&[("boardId","UUID!"),("id","UUID!")],&[],
-            Some(json!({"boardId":board,"id":id})),
-        ),
+            "undoBoardLog","mutation",&[("boardId","UUID!"),("id","UUID!")],
+            Some(json!({"boardId":board,"id":id}))),
         ("GET", ["navigation", "board-log", board]) => call(
-            "boardLog","query",&[("boardId","UUID!"),("filters","String!"),("export","Boolean!")],&[],
-            Some(json!({"boardId":board,"filters":query.get("filters").unwrap_or_default(),"export":query.get("export").as_deref()==Some("true")})),
-        ),
+            "boardLog","query",&[("boardId","UUID!"),("filters","String!"),("export","Boolean!")],
+            Some(json!({"boardId":board,"filters":query.get("filters").unwrap_or_default(),"export":query.get("export").as_deref()==Some("true")}))),
         ("GET", ["navigation", "activity", board]) => call(
             "boardRevisionEntries",
             "query",
@@ -923,21 +797,17 @@ fn build(
                 ("offset", "Int!"),
                 ("limit", "Int!"),
             ],
-            &[],
             Some(json!({
                 "boardId": board,
                 "offset": query.int("offset", 0)?,
                 "limit": query.int("limit", 200)?,
-            })),
-        ),
+            }))),
         ("GET", ["navigation", "activity", board, item]) => item_read(board, item, "itemRevisionEntries"),
         ("GET", ["navigation", "notifications"]) => call(
             "notificationInbox",
             "query",
             &[("unreadOnly", "Boolean!"), ("before", "UUID")],
-            &[],
-            Some(json!({"unreadOnly": query.bool("unread", false), "before": query.get("before")})),
-        ),
+            Some(json!({"unreadOnly": query.bool("unread", false), "before": query.get("before")}))),
         ("GET", ["navigation", "connections", board, "preview", item]) => {
             item_read(board, item, "connectionPreview")
         }
@@ -949,13 +819,11 @@ fn build(
                 ("search", "String"),
                 ("offset", "Int!"),
             ],
-            &[],
             Some(json!({
                 "boardId": board,
                 "search": query.get("search"),
                 "offset": query.int("offset", 0)?,
-            })),
-        ),
+            }))),
         ("GET", ["navigation", "connections", board, column, "items"]) => call(
             "connectionItems",
             "query",
@@ -966,15 +834,13 @@ fn build(
                 ("search", "String"),
                 ("offset", "Int!"),
             ],
-            &[],
             Some(json!({
                 "boardId": board,
                 "columnId": column,
                 "targetBoardId": query.required("target_board")?,
                 "search": query.get("search"),
                 "offset": query.int("offset", 0)?,
-            })),
-        ),
+            }))),
         ("GET", ["navigation", "connections", board, column, item]) => call(
             "connectionCell",
             "query",
@@ -983,9 +849,7 @@ fn build(
                 ("columnId", "UUID!"),
                 ("itemId", "UUID!"),
             ],
-            &[],
-            Some(json!({"boardId": board, "columnId": column, "itemId": item})),
-        ),
+            Some(json!({"boardId": board, "columnId": column, "itemId": item}))),
 
         ("POST", ["navigation", "boards", board, "main-table", "items"]) => {
             item_write(board, None, "saveItem", &input_text)
@@ -1017,14 +881,12 @@ fn build(
                     ("state", "String!"),
                     ("input", "String!"),
                 ],
-                &[],
                 Some(json!({
                     "boardId": board,
                     "itemId": item,
                     "state": action.to_ascii_uppercase().replace('-', "_"),
                     "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
-                })),
-            )
+                })))
         }
         (
             "PUT",
@@ -1100,23 +962,19 @@ fn build(
                     ("action", "String!"),
                     ("input", "String!"),
                 ],
-                &[],
                 Some(json!({
                     "boardId": board,
                     "action": action,
                     "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
-                })),
-            )
+                })))
         }
         ("POST", ["navigation", "boards", board, "main-table-fold"]) => call(
             "setMainTableFold",
             "mutation",
             &[("boardId", "UUID!"), ("input", "String!")],
-            &[],
             Some(
                 json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
-            ),
-        ),
+            )),
         ("POST", ["navigation", "boards", board, "main-table", "groups"])
         | ("POST", ["navigation", "boards", board, "groups"]) => {
             group_write(board, None, "saveGroup", &input_text)
@@ -1149,7 +1007,6 @@ fn build(
                     ("state", "String!"),
                     ("input", "String!"),
                 ],
-                &[],
                 Some(json!({
                     "boardId": board,
                     "groupId": decode_segment(group)?,
@@ -1159,28 +1016,23 @@ fn build(
                         _ => "ACTIVE",
                     },
                     "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
-                })),
-            )
+                })))
         }
         ("POST", ["navigation", "boards", board, "main-table", "group-order"])
         | ("POST", ["navigation", "boards", board, "group-order"]) => call(
             "reorderGroups",
             "mutation",
             &[("boardId", "UUID!"), ("input", "String!")],
-            &[],
             Some(
                 json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
-            ),
-        ),
+            )),
         ("POST", ["navigation", "columns", board]) => call(
             "saveColumn",
             "mutation",
             &[("boardId", "UUID!"), ("input", "String!")],
-            &[],
             Some(
                 json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
-            ),
-        ),
+            )),
         ("PUT", ["navigation", "columns", board, column, "options"]) => call(
             "saveColumnOptions",
             "mutation",
@@ -1189,11 +1041,9 @@ fn build(
                 ("columnId", "UUID!"),
                 ("input", "String!"),
             ],
-            &[],
             Some(
                 json!({"boardId": board, "columnId": column, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
-            ),
-        ),
+            )),
         ("POST", ["navigation", "columns", board, column, item, "run"]) => {
             let click_id = body
                 .and_then(|body| body.get("click_id").cloned())
@@ -1207,38 +1057,30 @@ fn build(
                     ("itemId", "UUID!"),
                     ("clickId", "UUID!"),
                 ],
-                &[],
                 Some(json!({
                     "boardId": board,
                     "columnId": column,
                     "itemId": item,
                     "clickId": click_id,
-                })),
-            )
+                })))
         }
         ("POST", ["navigation", "columns", board, column, item, "time-sessions"]) => call(
             "changeTimeSession", "mutation",
             &[("boardId", "UUID!"), ("itemId", "UUID!"), ("columnId", "UUID!"), ("input", "String!")],
-            &[],
-            Some(json!({"boardId": board, "itemId": item, "columnId": column, "input": input_text.clone().unwrap_or_else(|| "null".to_string())})),
-        ),
+            Some(json!({"boardId": board, "itemId": item, "columnId": column, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}))),
         ("POST", ["navigation", "columns", board, column, item, "run-extraction"])
         | ("PUT", ["navigation", "columns", board, column, item, "extracted-value"]) => call(
             if method == "POST" { "runColumnExtraction" } else { "saveExtractedValue" },
             "mutation",
             &[("boardId", "UUID!"), ("itemId", "UUID!"), ("columnId", "UUID!"), ("input", "String!")],
-            &[],
-            Some(json!({"boardId": board, "itemId": item, "columnId": column, "input": input_text.clone().unwrap_or_else(|| "null".to_string())})),
-        ),
+            Some(json!({"boardId": board, "itemId": item, "columnId": column, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}))),
         ("POST", ["navigation", "columns", board, "order"]) => call(
             "reorderBoardResources",
             "mutation",
             &[("boardId", "UUID!"), ("input", "String!")],
-            &[],
             Some(
                 json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
-            ),
-        ),
+            )),
         ("POST", ["navigation", "columns", board, column, "state"]) => call(
             "changeColumnState",
             "mutation",
@@ -1247,11 +1089,9 @@ fn build(
                 ("columnId", "UUID!"),
                 ("input", "String!"),
             ],
-            &[],
             Some(
                 json!({"boardId": board, "columnId": column, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
-            ),
-        ),
+            )),
         ("PUT", ["navigation", "columns", board, column, item]) => call(
             "saveCell",
             "mutation",
@@ -1261,14 +1101,12 @@ fn build(
                 ("itemId", "UUID!"),
                 ("input", "String!"),
             ],
-            &[],
             Some(json!({
                 "boardId": board,
                 "columnId": column,
                 "itemId": item,
                 "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
-            })),
-        ),
+            }))),
         ("PUT", ["navigation", "status", board, column, item]) => call(
             "saveStatusCell",
             "mutation",
@@ -1278,14 +1116,12 @@ fn build(
                 ("itemId", "UUID!"),
                 ("input", "String!"),
             ],
-            &[],
             Some(json!({
                 "boardId": board,
                 "columnId": column,
                 "itemId": item,
                 "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
-            })),
-        ),
+            }))),
         ("PUT", ["navigation", "status", board, column, "labels", key]) => call(
             "saveStatusLabel",
             "mutation",
@@ -1295,23 +1131,19 @@ fn build(
                 ("key", "String!"),
                 ("input", "String!"),
             ],
-            &[],
             Some(json!({
                 "boardId": board,
                 "columnId": column,
                 "key": *key,
                 "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
-            })),
-        ),
+            }))),
         ("PUT", ["navigation", "status-defaults"]) => call(
             "saveAccountStatusDefaults",
             "mutation",
             &[("input", "String!")],
-            &[],
             Some(json!({
                 "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
-            })),
-        ),
+            }))),
         ("PUT", ["navigation", "connections", board, column, item]) => call(
             "saveBoardConnections",
             "mutation",
@@ -1321,14 +1153,12 @@ fn build(
                 ("itemId", "UUID!"),
                 ("input", "String!"),
             ],
-            &[],
             Some(json!({
                 "boardId": board,
                 "columnId": column,
                 "itemId": item,
                 "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
-            })),
-        ),
+            }))),
         ("DELETE", ["navigation", "files", board, column, item, file]) => call(
             "removeBoardColumnFile",
             "mutation",
@@ -1339,15 +1169,13 @@ fn build(
                 ("fileId", "UUID!"),
                 ("input", "String!"),
             ],
-            &[],
             Some(json!({
                 "boardId": board,
                 "columnId": column,
                 "itemId": item,
                 "fileId": file,
                 "input": input_text.clone().unwrap_or_else(|| "null".to_string()),
-            })),
-        ),
+            }))),
         ("POST", ["navigation", "boards", board, "automation", "history"]) => call(
             "automationHistory",
             "query",
@@ -1356,22 +1184,18 @@ fn build(
                 ("ruleId", "String"),
                 ("offset", "Int!"),
             ],
-            &[],
             Some(json!({
                 "boardId": board,
                 "ruleId": body.and_then(|body| body.get("rule_id").cloned()).unwrap_or(Value::Null),
                 "offset": body.and_then(|body| body.get("offset")).and_then(Value::as_i64).unwrap_or(0),
-            })),
-        ),
+            }))),
         ("POST", ["navigation", "boards", board, "automation", "rules"]) => call(
             "saveAutomationRule",
             "mutation",
             &[("boardId", "UUID!"), ("input", "String!")],
-            &[],
             Some(
                 json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
-            ),
-        ),
+            )),
         (
             "POST",
             [
@@ -1397,23 +1221,18 @@ fn build(
                 ("id", "String!"),
                 ("input", "String!"),
             ],
-            &[],
             Some(
                 json!({"boardId": board, "id": *id, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
-            ),
-        ),
+            )),
         ("POST", ["navigation", "notifications", id, "read"]) => call(
             "markNotificationRead",
             "mutation",
             &[("id", "UUID!"), ("input", "String!")],
-            &[],
             Some(
                 json!({"id": id, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
-            ),
-        ),
+            )),
         ("POST", ["navigation", "notifications", "read-batch"]) => call(
-            "readNotificationBatch","mutation",&[("ids","[UUID!]!"),("undo","String")],&[],body.cloned(),
-        ),
+            "readNotificationBatch","mutation",&[("ids","[UUID!]!"),("undo","String")],body.cloned()),
         ("POST", ["navigation", "notifications", "seen"]) => {
             let ids = body
                 .and_then(|body| body.get("ids"))
@@ -1423,20 +1242,16 @@ fn build(
                 "markNotificationsSeen",
                 "mutation",
                 &[("ids", "[UUID!]!")],
-                &[],
-                Some(json!({"ids": ids})),
-            )
+                Some(json!({"ids": ids})))
         }
         ("POST", ["navigation", "notifications", "read-all"]) => {
-            call("markAllNotificationsRead", "mutation", &[], &[], None)
+            call("markAllNotificationsRead", "mutation", &[], None)
         }
         ("DELETE", ["navigation", "notifications", id]) => call(
             "deleteNotification",
             "mutation",
             &[("id", "UUID!")],
-            &[],
-            Some(json!({"id": id})),
-        ),
+            Some(json!({"id": id}))),
         _ => Err(EditError::Transport),
     }
 }
@@ -1515,7 +1330,6 @@ fn call(
     field: &'static str,
     kind: &str,
     params: &[(&str, &str)],
-    _unused: &[(&str, &str)],
     variables: Option<Value>,
 ) -> Result<Call, EditError> {
     let mut document = String::new();
@@ -1535,7 +1349,7 @@ fn call(
     } else {
         document.push_str(kind);
     }
-    document.push_str("{");
+    document.push('{');
     document.push_str(field);
     if !params.is_empty() {
         document.push('(');
@@ -1874,7 +1688,6 @@ fn snapshot_call(board: &str) -> Result<Call, EditError> {
         "board",
         "query",
         &[("boardId", "UUID!")],
-        &[],
         Some(json!({ "boardId": board })),
     )
 }
@@ -1948,7 +1761,7 @@ fn board_call(board: &str, field: &'static str, kind: &str, arg: &str) -> Result
     } else {
         "UUID!"
     };
-    call(field, kind, &[(arg, ty)], &[], Some(json!({ arg: board })))
+    call(field, kind, &[(arg, ty)], Some(json!({ arg: board })))
 }
 
 fn board_input(field: &'static str, board: &str, input: String) -> Result<Call, EditError> {
@@ -1956,7 +1769,6 @@ fn board_input(field: &'static str, board: &str, input: String) -> Result<Call, 
         field,
         "mutation",
         &[("boardId", "UUID!"), ("input", "String!")],
-        &[],
         Some(json!({ "boardId": board, "input": input })),
     )
 }
@@ -1966,7 +1778,6 @@ fn item_read(board: &str, item: &str, field: &'static str) -> Result<Call, EditE
         field,
         "query",
         &[("boardId", "UUID!"), ("itemId", "UUID!")],
-        &[],
         Some(json!({"boardId": board, "itemId": item})),
     )
 }
@@ -1986,7 +1797,6 @@ fn item_write(
                 ("itemId", "UUID!"),
                 ("input", "String!"),
             ],
-            &[],
             Some(
                 json!({"boardId": board, "itemId": item, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
             ),
@@ -1995,7 +1805,6 @@ fn item_write(
             field,
             "mutation",
             &[("boardId", "UUID!"), ("input", "String!")],
-            &[],
             Some(
                 json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
             ),
@@ -2018,7 +1827,6 @@ fn group_write(
                 ("groupId", "String!"),
                 ("input", "String!"),
             ],
-            &[],
             Some(json!({
                 "boardId": board,
                 "groupId": decode_segment(group)?,
@@ -2029,7 +1837,6 @@ fn group_write(
             field,
             "mutation",
             &[("boardId", "UUID!"), ("input", "String!")],
-            &[],
             Some(
                 json!({"boardId": board, "input": input_text.clone().unwrap_or_else(|| "null".to_string())}),
             ),
@@ -2046,18 +1853,12 @@ fn lifecycle(
     let mut params = vec![("boardId", "UUID!"), ("state", "String!")];
     params.extend_from_slice(extra_params);
     let mut variables = json!({"boardId": board, "state": state});
-    if let Some(Value::Object(extra)) = extra {
-        if let Value::Object(map) = &mut variables {
-            map.extend(extra);
-        }
+    if let Some(Value::Object(extra)) = extra
+        && let Value::Object(map) = &mut variables
+    {
+        map.extend(extra);
     }
-    call(
-        "boardLifecycleItems",
-        "query",
-        &params,
-        &[],
-        Some(variables),
-    )
+    call("boardLifecycleItems", "query", &params, Some(variables))
 }
 
 fn int(value: &str) -> Result<i64, EditError> {
@@ -2420,8 +2221,8 @@ fn graphql_keys_to_snake(value: Value) -> Value {
 /// Turn a typed GraphQL cell payload back into the shared `CellValue` wire.
 ///
 /// The GraphQL `CellPayload` union carries the same values as the shared
-/// `CellValue` union, but GraphQL flattens each member into an object. The
-/// client DTO decoder is unchanged: this restores `{kind, value}` before it runs.
+/// `CellValue` union, but GraphQL flattens each member into an object. This
+/// projects each member back to `{kind, value}` for the shared DTO decoder.
 fn cell_payloads_to_client_wire(value: Value) -> Value {
     match value {
         Value::Array(values) => Value::Array(
@@ -2939,9 +2740,11 @@ mod tests {
         let item = Uuid::from_u128(704);
         let column = Uuid::from_u128(705);
         let fingerprint = Uuid::from_u128(706);
-        let mut preview = ViewSettings::default();
-        preview.search = "Preview search".into();
-        preview.group_by_column_id = Some(column);
+        let preview = ViewSettings {
+            search: "Preview search".into(),
+            group_by_column_id: Some(column),
+            ..ViewSettings::default()
+        };
         let query = TableViewQuery::preview(Some(view), preview);
         let body = serde_json::to_value(&query).unwrap();
         let structure = translate(
@@ -3019,7 +2822,7 @@ mod tests {
         assert!(preview_call.document.contains("calendarToday"));
         assert!(preview_call.document.contains("calendarWeekStart"));
         for suffix in [
-            format!("group-selection?group=%24status%3Abucket"),
+            "group-selection?group=%24status%3Abucket".to_string(),
             format!("range-selection?anchor={item}&target={item}"),
         ] {
             let call = translate(
@@ -3136,8 +2939,10 @@ mod tests {
                 .unwrap_err()
                 .uncertain()
         );
-        let mut form = BoardFormDefinition::default();
-        form.title = "Intake".into();
+        let form = BoardFormDefinition {
+            title: "Intake".into(),
+            ..BoardFormDefinition::default()
+        };
         let save = translate("PUT", &format!("/navigation/boards/{board}/visual-views"), Some(&json!({"id":view,"name":"Form","expected_revision":4,"kind":"form","settings":{"form":form}}))).unwrap();
         assert!(save.document.contains("showWhen{columnId values}"));
         assert!(save.document.contains("issues"));
@@ -3294,9 +3099,11 @@ mod tests {
             decode::<crate::VisualReport>(&read, &missing),
             Err(EditError::Transport)
         ));
-        let mut settings = crate::ViewSettings::default();
-        settings.date_column_id = Some(status);
-        settings.end_date_column_id = Some(Uuid::from_u128(4));
+        let settings = crate::ViewSettings {
+            date_column_id: Some(status),
+            end_date_column_id: Some(Uuid::from_u128(4)),
+            ..crate::ViewSettings::default()
+        };
         let calendar = serde_json::to_value(crate::SaveVisualView::new(
             view,
             "Calendar".into(),
@@ -3378,7 +3185,10 @@ mod tests {
         let mut response = json!({"data":{"saveStatusLabel":choice}});
         let (saved, _) = decode_status_label_save(&call, &response).unwrap();
         assert_eq!(saved.revisions, None);
-        assert_eq!(serde_json::to_value(saved).unwrap(), choice);
+        assert_eq!(
+            serde_json::to_value(saved).unwrap(),
+            json!({"key":"done","label":"Reviewed","color":"#123456","state":0})
+        );
 
         let revisions = StatusLabelRevisions {
             previous_board_revision: 12,

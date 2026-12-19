@@ -1030,32 +1030,32 @@ impl MapSettings {
                 }
             }
             Change::FilterOperator(path, ix) => {
-                if let Some(filter) = filters_mut(&mut next, &path).and_then(|f| f.get_mut(ix)) {
-                    if let Some(op) = parse(&value) {
-                        filter.operator = op;
-                        if matches!(
-                            op,
-                            ViewFilterOperator::IsEmpty | ViewFilterOperator::IsNotEmpty
-                        ) {
-                            filter.values.clear();
-                            filter.current_user = false;
-                            filter.relative_date = None;
-                        }
-                        if matches!(
-                            op,
-                            ViewFilterOperator::InLastDays | ViewFilterOperator::InNextDays
-                        ) {
-                            filter.values.clear();
-                            filter.relative_date = None;
-                        }
-                        if !matches!(
-                            op,
-                            ViewFilterOperator::IsEmpty | ViewFilterOperator::IsNotEmpty
-                        ) && filter.values.is_empty()
-                            && self.column_kind(&filter.column_id, cx) == ColumnKind::Checkbox
-                        {
-                            filter.values.push("true".into());
-                        }
+                if let Some(filter) = filters_mut(&mut next, &path).and_then(|f| f.get_mut(ix))
+                    && let Some(op) = parse(&value)
+                {
+                    filter.operator = op;
+                    if matches!(
+                        op,
+                        ViewFilterOperator::IsEmpty | ViewFilterOperator::IsNotEmpty
+                    ) {
+                        filter.values.clear();
+                        filter.current_user = false;
+                        filter.relative_date = None;
+                    }
+                    if matches!(
+                        op,
+                        ViewFilterOperator::InLastDays | ViewFilterOperator::InNextDays
+                    ) {
+                        filter.values.clear();
+                        filter.relative_date = None;
+                    }
+                    if !matches!(
+                        op,
+                        ViewFilterOperator::IsEmpty | ViewFilterOperator::IsNotEmpty
+                    ) && filter.values.is_empty()
+                        && self.column_kind(&filter.column_id, cx) == ColumnKind::Checkbox
+                    {
+                        filter.values.push("true".into());
                     }
                 }
             }
@@ -1132,11 +1132,11 @@ impl MapSettings {
                 next.collapsed_group_ids.clear();
             }
             Change::GroupSort => {
-                if let Some((order, direction)) = value.split_once(':') {
-                    if let (Some(order), Some(direction)) = (parse(order), parse(direction)) {
-                        next.group_by_status_sort = order;
-                        next.group_by_direction = direction;
-                    }
+                if let Some((order, direction)) = value.split_once(':')
+                    && let (Some(order), Some(direction)) = (parse(order), parse(direction))
+                {
+                    next.group_by_status_sort = order;
+                    next.group_by_direction = direction;
                 }
             }
             Change::Width(id) => {
@@ -2585,6 +2585,10 @@ impl MapSettings {
         );
         content.into_any_element()
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn filter_list(
         &self,
         path: Option<Vec<usize>>,

@@ -295,7 +295,7 @@ impl Workspace {
                                 .label("Discard")
                                 .disabled(saving)
                                 .on_click(move |_, w, cx| {
-                                    let _ = discard_view.update(cx, |view, cx| view.discard(w, cx));
+                                    discard_view.update(cx, |view, cx| view.discard(w, cx));
                                 }),
                         )
                         .child(
@@ -309,7 +309,7 @@ impl Workspace {
                                 })
                                 .disabled(saving || !can_save)
                                 .on_click(move |_, w, cx| {
-                                    let _ = save_view.update(cx, |view, cx| view.submit(w, cx));
+                                    save_view.update(cx, |view, cx| view.submit(w, cx));
                                 }),
                         ),
                 );
@@ -808,6 +808,10 @@ pub(super) struct BoardOrganizationDialog {
 }
 
 impl BoardOrganizationDialog {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn new(
         owner: WeakEntity<Workspace>,
         services: Rc<dyn WorkspaceTransport>,

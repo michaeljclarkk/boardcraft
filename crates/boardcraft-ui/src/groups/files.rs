@@ -197,8 +197,8 @@ enum PreviewState {
     Pdf(Arc<PdfPreview>),
     PdfLocked(Arc<PdfLocked>),
     Text(String),
-    Audio(Arc<AudioSession>),
-    Video(Arc<VideoSession>),
+    Audio(Rc<AudioSession>),
+    Video(Rc<VideoSession>),
     Archive(Arc<ArchivePreview>),
     Document(Arc<Vec<String>>),
     Note(String),
@@ -470,7 +470,7 @@ fn pdf_word_at(text: &str, glyph: Range<usize>) -> Range<usize> {
 /// preview, so it never decodes twice. `offset` moves the panel from its
 /// bottom-right resting place.
 struct PipVideo {
-    video: Arc<VideoSession>,
+    video: Rc<VideoSession>,
     offset: (f32, f32),
 }
 
@@ -770,7 +770,7 @@ fn raster_image(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<Arc<Render
     if width == 0 || height == 0 || rgba.len() != expected {
         return None;
     }
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let buffer = RgbaImage::from_raw(width, height, rgba)?;
@@ -863,7 +863,7 @@ fn pdf_failure(error: craft_pdf::OpenError, password: &str) -> PdfFailure {
 
 /// Rotate premultiplied BGRA pixels clockwise by 90, 180 or 270 degrees.
 fn rotate_bgra(pixels: &[u8], width: u32, height: u32, rotation: u16) -> (Vec<u8>, u32, u32) {
-    if rotation % 360 == 0 {
+    if rotation.is_multiple_of(360) {
         return (pixels.to_vec(), width, height);
     }
     let (w, h) = (width as usize, height as usize);
@@ -963,7 +963,7 @@ fn pdf_page_raster(
     .map_err(|_| PdfFailure::Render)?;
     let mut pixels = raster.bytes().to_vec();
     // craft-pdf returns premultiplied RGBA8; GPUI's image cache expects BGRA bytes.
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let (pixels, width, height) = rotate_bgra(&pixels, raster.width, raster.height, rotation);
@@ -1219,7 +1219,6 @@ pub(crate) struct FilesCell {
     wanted: Option<String>,
     storing: bool,
     storage_failed: bool,
-    scroll: ScrollHandle,
     manager_scroll: VirtualListScrollHandle,
     manager_row_heights: Rc<RefCell<HashMap<u64, f32>>>,
     request: Option<Task<()>>,
@@ -1435,7 +1434,6 @@ impl FilesCell {
             wanted: None,
             storing: false,
             storage_failed: false,
-            scroll: ScrollHandle::new(),
             manager_scroll: VirtualListScrollHandle::new(),
             manager_row_heights: Rc::new(RefCell::new(HashMap::new())),
             request: None,
@@ -2421,11 +2419,11 @@ impl FilesCell {
             let touch = owner
                 .read_with(cx, |cell, _| cell.presentation.is_touch())
                 .unwrap_or(false);
-            // The product's standalone FilePreview is min(1050px, 100vw - 24px);
-            // its Files manager is the wider structure dialog.
+            // The standalone preview is min(1050px, 100vw - 24px); the Files
+            // manager uses the wider structure dialog.
             let rem = w.rem_size();
             let width = if standalone {
-                (w.viewport_size().width - rem * if touch { 1.5 } else { 1.5 }).min(rem * 65.625)
+                (w.viewport_size().width - rem * 1.5).min(rem * 65.625)
             } else {
                 (w.viewport_size().width - rem * if touch { 2. } else { 6.25 }).min(rem * 73.75)
             }
@@ -3138,9 +3136,9 @@ impl FilesCell {
                             let audio = audio.and_then(|audio| {
                                 binding
                                     .audio_out()
-                                    .map(|out| Arc::new(AudioSession::new(audio, out)))
+                                    .map(|out| Rc::new(AudioSession::new(audio, out)))
                             });
-                            PreviewState::Video(Arc::new(VideoSession::new(clip, audio, first)))
+                            PreviewState::Video(Rc::new(VideoSession::new(clip, audio, first)))
                         }
                         Err(_) => PreviewState::Note(VIDEO_FAILED_NOTE.into()),
                     };
@@ -3245,7 +3243,7 @@ impl FilesCell {
                     let state = match decoded {
                         Ok(Some(clip)) => match binding.audio_out() {
                             Some(out) => {
-                                PreviewState::Audio(Arc::new(AudioSession::new(clip, out)))
+                                PreviewState::Audio(Rc::new(AudioSession::new(clip, out)))
                             }
                             None => PreviewState::Note(AUDIO_FAILED_NOTE.into()),
                         },
@@ -3373,7 +3371,7 @@ impl FilesCell {
         }));
         cx.notify();
     }
-    fn audio_session(&self) -> Option<Arc<AudioSession>> {
+    fn audio_session(&self) -> Option<Rc<AudioSession>> {
         match self.preview.as_ref()?.state {
             PreviewState::Audio(ref audio) => Some(audio.clone()),
             _ => None,
@@ -3399,7 +3397,7 @@ impl FilesCell {
         cx.notify();
     }
 
-    fn video_session(&self) -> Option<Arc<VideoSession>> {
+    fn video_session(&self) -> Option<Rc<VideoSession>> {
         match self.preview.as_ref().map(|preview| &preview.state) {
             Some(PreviewState::Video(video)) => Some(video.clone()),
             _ => self.pip.as_ref().map(|pip| pip.video.clone()),
@@ -8790,11 +8788,7 @@ mod tests {
                 cell.preview = Some(Preview {
                     original: None,
                     file,
-                    state: PreviewState::Video(Arc::new(VideoSession::new(
-                        clip,
-                        None,
-                        Some(first),
-                    ))),
+                    state: PreviewState::Video(Rc::new(VideoSession::new(clip, None, Some(first)))),
                 });
                 cell.loading = false;
                 cell.error = None;
@@ -8890,11 +8884,7 @@ mod tests {
                 cell.preview = Some(Preview {
                     original: None,
                     file,
-                    state: PreviewState::Video(Arc::new(VideoSession::new(
-                        clip,
-                        None,
-                        Some(first),
-                    ))),
+                    state: PreviewState::Video(Rc::new(VideoSession::new(clip, None, Some(first)))),
                 });
                 cell.loading = false;
                 cell.error = None;
@@ -8944,11 +8934,7 @@ mod tests {
                 cell.preview = Some(Preview {
                     original: None,
                     file,
-                    state: PreviewState::Video(Arc::new(VideoSession::new(
-                        clip,
-                        None,
-                        Some(first),
-                    ))),
+                    state: PreviewState::Video(Rc::new(VideoSession::new(clip, None, Some(first)))),
                 });
                 cell.loading = false;
                 cell.error = None;
@@ -9004,7 +8990,7 @@ mod tests {
                 cell.preview = Some(Preview {
                     original: None,
                     file,
-                    state: PreviewState::Video(Arc::new(video)),
+                    state: PreviewState::Video(Rc::new(video)),
                 });
                 cell.loading = false;
                 cell.error = None;
@@ -9141,7 +9127,7 @@ mod tests {
                 cell.preview = Some(Preview {
                     original: None,
                     file,
-                    state: PreviewState::Audio(Arc::new(AudioSession::new(
+                    state: PreviewState::Audio(Rc::new(AudioSession::new(
                         clip,
                         std::rc::Rc::new(TestOut(opened.clone())),
                     ))),

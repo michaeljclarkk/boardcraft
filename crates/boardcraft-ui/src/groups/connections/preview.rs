@@ -114,8 +114,8 @@ impl ConnectionPicker {
                 .on_close(move |_, w, cx| {
                     let _ = close.update(cx, |picker, cx| {
                         picker.linked_preview = None;
-                        // The picker is dismissed, but its ordered selection stays retained.
-                        // Its former name button is no longer mounted, so return to the cell.
+                        // Dismissing the picker retains its ordered selection but unmounts
+                        // its name button, so focus returns to the originating control.
                         if picker.open {
                             opener.focus(w, cx);
                         } else {

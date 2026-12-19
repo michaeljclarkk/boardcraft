@@ -155,7 +155,6 @@ fn forms_editor_retains_typed_draft_across_peer_revision_preview_and_remount(
             screen.read(cx).forms.selects["condition"]
                 .read(cx)
                 .selected_value()
-                .as_deref()
                 .map(String::as_str),
             Some(Uuid::from_u128(500).to_string().as_str())
         );
@@ -194,7 +193,6 @@ fn forms_editor_retains_typed_draft_across_peer_revision_preview_and_remount(
             screen.read(cx).forms.selects["condition"]
                 .read(cx)
                 .selected_value()
-                .as_deref()
                 .map(String::as_str),
             Some("")
         );

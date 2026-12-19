@@ -174,7 +174,6 @@ impl BoardDestination {
 #[derive(Clone)]
 pub(super) enum Kind {
     Group(Option<String>),
-    Move(Uuid),
     MoveSelection,
     DuplicateSelection,
     ConvertSelection,
@@ -279,11 +278,6 @@ impl Editor {
                 name: self.name.read(cx).value().to_string(),
                 colour: self.colour.clone(),
             },
-            Kind::Move(id) => TableCommand::Move {
-                id: *id,
-                group: self.target.read(cx).selected_value()?.to_string(),
-                revision: self.items.first()?.1,
-            },
             Kind::MoveSelection
             | Kind::DuplicateSelection
             | Kind::ConvertSelection
@@ -361,7 +355,7 @@ impl Editor {
     }
 
     fn chooses_group(&self) -> bool {
-        matches!(self.kind, Kind::Move(_) | Kind::MoveSelection)
+        matches!(self.kind, Kind::MoveSelection)
             || (matches!(self.kind, Kind::ConvertSelection) && self.convert_to_item)
     }
 
@@ -639,7 +633,7 @@ impl Table {
             Hsla::parse_hex(&colour).unwrap_or_else(|_| Hsla::parse_hex(GROUP_COLOURS[0]).unwrap());
         let colour_picker = cx.new(|cx| ColorPickerState::new(w, cx).default_value(shown_colour));
         let ids = match &kind {
-            Kind::Move(id) | Kind::ArchiveRoot(id) => vec![*id],
+            Kind::ArchiveRoot(id) => vec![*id],
             kind if kind.is_batch() => self.selection.clone(),
             _ => vec![],
         };
@@ -805,7 +799,7 @@ impl Table {
             let title = match d.kind {
                 Kind::Group(None) => "Add group",
                 Kind::Group(Some(_)) => "Edit group",
-                Kind::Move(_) | Kind::MoveSelection => "Move selected items",
+                Kind::MoveSelection => "Move selected items",
                 Kind::DuplicateSelection => "Duplicate selected items",
                 Kind::ConvertSelection if d.convert_to_item => "Convert to items",
                 Kind::ConvertSelection => "Convert to subitems",
@@ -1030,7 +1024,7 @@ impl Table {
                     }
                     Err(e) => {
                         if matches!(e, EditError::PermissionDenied | EditError::Missing) {
-                            cx.emit(AccessLost(e.clone()));
+                            cx.emit(AccessLost(e));
                         }
                         t.report(&e, cx);
                         let _ = editor.update(cx, |e, cx| {
@@ -1246,12 +1240,6 @@ impl Render for Editor {
                             .child("An Owner can move items between boards."),
                     )
                 });
-        } else if matches!(self.kind, Kind::Move(_)) {
-            body = body.child("Destination board").child(
-                Button::new("current-board")
-                    .label("Current board")
-                    .disabled(true),
-            );
         }
         if self.chooses_group() {
             let loading = self
@@ -1398,13 +1386,6 @@ impl Render for Editor {
         let label = match self.kind {
             Kind::Group(_) => "Save group",
             Kind::DeleteGroup(_) => "Delete group",
-            Kind::Move(_) => {
-                if pending {
-                    "Saving…"
-                } else {
-                    "Confirm move"
-                }
-            }
             Kind::MoveSelection
             | Kind::DuplicateSelection
             | Kind::ConvertSelection

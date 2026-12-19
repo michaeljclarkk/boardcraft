@@ -53,7 +53,7 @@ pub enum NotificationFilter {
 impl NotificationFilter {
     pub const ALL: [Self; 4] = [Self::All, Self::Unread, Self::Mentions, Self::Assignments];
 
-    /// `NotificationsView`'s chip copy.
+    /// Chip label presented for this notification filter.
     pub fn label(self) -> &'static str {
         match self {
             Self::All => "All",
@@ -63,7 +63,7 @@ impl NotificationFilter {
         }
     }
 
-    /// `NotificationInbox.Matches`: server filters keep their own semantics.
+    /// Filter local notifications by their server-provided kind and read state.
     pub fn matches(self, row: &InboxNotification) -> bool {
         match self {
             Self::All => true,
@@ -122,6 +122,8 @@ impl DontMissPosition {
     }
 }
 
+type DontMissHandler = Rc<dyn Fn(DontMissAction, &mut Window, &mut App)>;
+
 #[derive(IntoElement)]
 struct DontMissPager {
     roots: Vec<Uuid>,
@@ -129,7 +131,7 @@ struct DontMissPager {
     card: AnyElement,
     read: Button,
     pending: bool,
-    on_action: Rc<dyn Fn(DontMissAction, &mut Window, &mut App)>,
+    on_action: DontMissHandler,
 }
 
 impl RenderOnce for DontMissPager {
@@ -269,6 +271,10 @@ pub(crate) fn conversations(rows: &[InboxNotification]) -> Vec<(Uuid, Vec<&Inbox
     cards
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+)]
 pub(crate) fn dont_miss(
     rows: &[InboxNotification],
     touch: bool,
@@ -658,7 +664,7 @@ impl InboxSwipe {
         let Some(candidate) = &mut self.candidate else {
             return false;
         };
-        candidate.pointer = candidate.pointer + delta;
+        candidate.pointer += delta;
         let total = candidate.pointer - candidate.origin;
         self.advance(total)
     }
@@ -675,8 +681,8 @@ impl InboxSwipe {
             }
             candidate.active = true;
         }
-        let offset = (f32::from(candidate.start_offset) + f32::from(delta.x))
-            .clamp(-SWIPE_REVEAL, SWIPE_REVEAL);
+        let offset =
+            (candidate.start_offset + f32::from(delta.x)).clamp(-SWIPE_REVEAL, SWIPE_REVEAL);
         let id = candidate.id;
         self.revealed = (offset != 0.).then_some((id, offset));
         true
@@ -1186,7 +1192,7 @@ fn same_palette(a: Palette, b: Palette) -> bool {
         && same_color(a.art_red, b.art_red)
 }
 
-/// `MobileNotificationRow.TimeAt`: relative under a week, then whole units.
+/// Relative time under a week, then whole weeks, months or years.
 pub(crate) fn relative_time(created: Option<&str>, now: i64) -> String {
     let Some(created) = created.and_then(parse_instant) else {
         return String::new();
@@ -1215,7 +1221,7 @@ pub(crate) fn relative_time(created: Option<&str>, now: i64) -> String {
     format!("{value} {unit}{} ago", if value == 1 { "" } else { "s" })
 }
 
-/// `UserPresentation.DateSection`: local calendar date, not elapsed hours.
+/// Local calendar section label, based on date rather than elapsed hours.
 pub(crate) fn date_section(created: Option<&str>, now: i64, offset_minutes: i32) -> &'static str {
     let Some(created) = created.and_then(parse_instant) else {
         return "Older";
@@ -2854,8 +2860,7 @@ fn metadata(row: &InboxNotification, now: i64) -> String {
     }
 }
 
-/// `MobileNotificationRow.Context`: an assignment names the board, every other
-/// kind prefers the item and falls back to the board.
+/// Assignments name the board; other kinds prefer the item and fall back to the board.
 fn row_context(row: &InboxNotification) -> &str {
     if row.kind.eq_ignore_ascii_case("assignment") && !row.board_name.is_empty() {
         &row.board_name

@@ -21,7 +21,7 @@ use std::rc::Rc;
 pub(crate) const BOARD_FIND_DOCK_HEIGHT: f32 = 4.5;
 
 /// Native board quick find. The client owns the query, debounce and focus;
-/// this dock presents the MAUI board-search actions without a second view layer.
+/// this dock presents the shared search actions on every client.
 #[derive(IntoElement)]
 pub struct BoardFindDock {
     search: Entity<InputState>,
@@ -455,6 +455,8 @@ impl RenderOnce for BoardHeader {
     }
 }
 
+type ViewAction = Option<Rc<dyn Fn(&mut Window, &mut App)>>;
+
 /// The mobile application's view row: the current view picker and, for an editable
 /// board, the adjacent add-view button. The desktop tab strip is not shown on
 /// the phone, so this shared component carries the same saved-view commands.
@@ -463,8 +465,8 @@ pub struct BoardViewRow {
     name: SharedString,
     palette: Palette,
     can_add: bool,
-    on_views: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
-    on_add: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_views: ViewAction,
+    on_add: ViewAction,
 }
 
 impl BoardViewRow {
@@ -733,14 +735,14 @@ pub struct BoardRow {
 }
 
 enum BoardCell {
-    Wrapped(AnyElement, Option<f32>, Option<f32>),
+    Wrapped(AnyElement, f32, f32),
     Positioned(AnyElement),
 }
 
 impl BoardCell {
-    fn width(&self, fallback: f32) -> f32 {
+    fn width(&self) -> f32 {
         match self {
-            Self::Wrapped(_, width, _) => width.unwrap_or(fallback),
+            Self::Wrapped(_, width, _) => *width,
             Self::Positioned(_) => 0.,
         }
     }
@@ -781,20 +783,6 @@ impl BoardRow {
         self.leading = Some(leading.into_any_element());
         self
     }
-    pub fn cell(mut self, cell: impl IntoElement) -> Self {
-        self.cells
-            .push(BoardCell::Wrapped(cell.into_any_element(), None, None));
-        self
-    }
-    /// Saved column geometry is data; all presentations consume the same width.
-    pub fn cell_with_width(mut self, cell: impl IntoElement, width: i64) -> Self {
-        self.cells.push(BoardCell::Wrapped(
-            cell.into_any_element(),
-            Some(width.clamp(48, 800) as f32 / 16.),
-            None,
-        ));
-        self
-    }
     pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
         self.trailing = Some(trailing.into_any_element());
         self
@@ -830,11 +818,8 @@ impl BoardRow {
         self
     }
     pub(crate) fn positioned_cell(mut self, cell: impl IntoElement, left: f32, width: f32) -> Self {
-        self.cells.push(BoardCell::Wrapped(
-            cell.into_any_element(),
-            Some(width),
-            Some(left),
-        ));
+        self.cells
+            .push(BoardCell::Wrapped(cell.into_any_element(), width, left));
         self
     }
 
@@ -935,7 +920,7 @@ impl RenderOnce for BoardRow {
             let name_track = compact_name_track(viewport, self.name_width);
             let rail = 2.375;
             let extent = self.column_extent.unwrap_or_else(|| {
-                self.cells.iter().map(|cell| cell.width(8.75)).sum::<f32>()
+                self.cells.iter().map(BoardCell::width).sum::<f32>()
                     + if self.trailing.is_some() { 4.25 } else { 0. }
             });
             let width = rail + name_track + extent;
@@ -962,8 +947,8 @@ impl RenderOnce for BoardRow {
                     }
                     BoardCell::Wrapped(cell, width, left) => (cell, width, left),
                 };
-                let cell_width = width.unwrap_or(8.75);
-                let left = left.map_or(cell_left, |left| rail + name_track + left);
+                let cell_width = width;
+                let left = rail + name_track + left;
                 if self.column_extent.is_some()
                     || (left + cell_width > offset + rail + frozen && left < viewport_right)
                 {
@@ -1036,7 +1021,7 @@ impl RenderOnce for BoardRow {
             .child(self.name);
         let fixed_width = 3.5 + name_width;
         let extent = self.column_extent.unwrap_or_else(|| {
-            self.cells.iter().map(|cell| cell.width(10.)).sum::<f32>()
+            self.cells.iter().map(BoardCell::width).sum::<f32>()
                 + if self.trailing.is_some() { 4.25 } else { 0. }
         });
         let width = rems(fixed_width + extent);
@@ -1062,8 +1047,8 @@ impl RenderOnce for BoardRow {
                 }
                 BoardCell::Wrapped(cell, width, left) => (cell, width, left),
             };
-            let cell_width = width.unwrap_or(10.);
-            let left = left.map_or(cell_left, |left| fixed_width + left);
+            let cell_width = width;
+            let left = fixed_width + left;
             cell_left += cell_width;
             if self.column_extent.is_none()
                 && (left + cell_width <= offset + fixed_width || left >= viewport_right)
@@ -1352,13 +1337,17 @@ mod tests {
                 )
                 .child(
                     BoardRow::new(Button::new("header-name").label("Item").w_full())
-                        .cell(Button::new("header-status").label("Status").w_full())
+                        .positioned_cell(
+                            Button::new("header-status").label("Status").w_full(),
+                            0.,
+                            4.,
+                        )
                         .when_some(self.name_width, |row, width| row.name_width(width))
                         .header(),
                 )
                 .child(
                     BoardRow::new(Button::new("row-name").label("Review").w_full())
-                        .cell(Button::new("row-status").label("Done").w_full())
+                        .positioned_cell(Button::new("row-status").label("Done").w_full(), 0., 4.)
                         .when_some(self.name_width, |row, width| row.name_width(width)),
                 )
         }

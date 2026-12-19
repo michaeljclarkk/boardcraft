@@ -90,7 +90,7 @@ impl BoardDestination {
         Self { board_id, view_id }
     }
 
-    /// The application's `boardPath(boardId, viewId)` under the browser app root.
+    /// Browser path for this board and optional view under the web client root.
     pub fn web_path(self) -> String {
         match self.view_id {
             Some(view) => format!("/web/boards/{}/views/{view}", self.board_id),
@@ -98,8 +98,8 @@ impl BoardDestination {
         }
     }
 
-    /// Parse the browser route; an explicit malformed view never falls back to
-    /// the board-only route, matching application's invalid-destination rule.
+    /// Parse the browser route; malformed view segments are rejected rather than
+    /// falling back to the board-only route.
     pub fn parse_web_path(path: &str) -> Option<Self> {
         let mut parts = path.strip_prefix("/web/boards/")?.split('/');
         let board = Uuid::parse_str(parts.next()?).ok()?;
@@ -665,7 +665,7 @@ impl Workspace {
             |view, input, event, w, cx| {
                 if view.settings_visible()
                     && view.settings.section == SettingsSection::Profile
-                    && let Some(event) = profile_title_input_event(&input, event, cx)
+                    && let Some(event) = profile_title_input_event(input, event, cx)
                 {
                     view.settings_event(&event, w, cx);
                 }
@@ -1041,6 +1041,7 @@ impl Workspace {
         }
     }
 
+    #[cfg(test)]
     pub fn show_snapshot(
         &mut self,
         board: Uuid,
@@ -1135,7 +1136,7 @@ impl Workspace {
         self.events.push(cx.observe(table, |_, _, cx| cx.notify()));
         self.events.push(
             cx.subscribe_in(table, w, |view, _, event: &AccessLost, w, cx| {
-                view.table_access_lost(event.0.clone(), w, cx)
+                view.table_access_lost(event.0, w, cx)
             }),
         );
         self.events
@@ -1257,26 +1258,6 @@ impl Workspace {
             window,
             cx,
         );
-    }
-
-    pub fn open_linked_item_address(
-        &mut self,
-        destination: BoardDestination,
-        item: Uuid,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_board_item(destination, item, window, cx);
-    }
-
-    pub fn open_board_item(
-        &mut self,
-        destination: BoardDestination,
-        item: Uuid,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_board_item_target(destination, item, ItemPanelFocus::default(), window, cx);
     }
 
     pub fn open_board_item_target(
@@ -1425,20 +1406,18 @@ impl Workspace {
                     }
                 }
                 ItemScreenEvent::Close | ItemScreenEvent::ClosePane => {
-                    if matches!(view.page, Page::Item)
+                    if (matches!(view.page, Page::Item)
                         || (view.linked_item_open
                             || view.return_to_my_work
                             || view.global_search_return)
-                            && matches!(view.page, Page::Board)
-                    {
-                        if !matches!(event, ItemScreenEvent::ClosePane)
+                            && matches!(view.page, Page::Board))
+                        && (!matches!(event, ItemScreenEvent::ClosePane)
                             || view.item_screen.as_ref().is_none_or(|screen| {
                                 screen
                                     .update(cx, |screen, cx| screen.prepare_close_pane(window, cx))
-                            })
-                        {
-                            view.back(window, cx);
-                        }
+                            }))
+                    {
+                        view.back(window, cx);
                     }
                 }
                 ItemScreenEvent::CellSaved { board, cell } => {
@@ -3380,12 +3359,11 @@ impl Workspace {
         if self
             .destination
             .is_some_and(|destination| destination.board_id == event.board_id)
+            && let Some(table) = &self.table
         {
-            if let Some(table) = &self.table {
-                table.update(cx, |table, cx| {
-                    table.external_change(event.clone(), window, cx)
-                });
-            }
+            table.update(cx, |table, cx| {
+                table.external_change(event.clone(), window, cx)
+            });
         }
     }
 
@@ -3531,12 +3509,11 @@ impl Workspace {
             cx.notify();
             return true;
         }
-        if let Some(table) = &self.table {
-            if matches!(self.page, Page::Board)
-                && table.update(cx, |table, cx| table.dismiss_top(window, cx))
-            {
-                return true;
-            }
+        if let Some(table) = &self.table
+            && matches!(self.page, Page::Board)
+            && table.update(cx, |table, cx| table.dismiss_top(window, cx))
+        {
+            return true;
         }
         if self.return_to_my_work && matches!(self.page, Page::Board | Page::Loading | Page::Failed)
         {
@@ -3555,8 +3532,7 @@ impl Workspace {
             return true;
         }
         if matches!(self.page, Page::Inbox) {
-            // The application's `CloseTransient`: search, then the swipe tray, then
-            // leave the page.
+            // Back from Inbox closes search, then the swipe tray, then leaves the page.
             if self.inbox_search_open {
                 self.inbox_search_open = false;
                 self.inbox_search
@@ -4221,10 +4197,11 @@ impl Workspace {
             } else {
                 self.open_linked_item(board, item, title, window, cx);
             }
-            if let Some(screen) = &self.item_screen {
-                if screen.read(cx).board() == board && screen.read(cx).item() == item {
-                    screen.update(cx, |screen, cx| screen.open_activity(window, cx));
-                }
+            if let Some(screen) = &self.item_screen
+                && screen.read(cx).board() == board
+                && screen.read(cx).item() == item
+            {
+                screen.update(cx, |screen, cx| screen.open_activity(window, cx));
             }
             return;
         }
@@ -4706,7 +4683,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_1()
-                    // ShellTopBar's 64 dp row sits below the platform safe area.
+                    // Mobile top row height below the platform safe area.
                     .h(rems(4.))
                     .pl_1()
                     .pr_3()

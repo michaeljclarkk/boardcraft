@@ -254,6 +254,10 @@ impl ApiBoard {
 }
 #[graphql_object(context=Context,rename_all="none")]
 impl ApiGroup {
+    #[expect(
+        clippy::misnamed_getters,
+        reason = "GraphQL exposes the source alias as id while the native id remains the join key"
+    )]
     fn id(&self) -> &str {
         &self.exposed
     }

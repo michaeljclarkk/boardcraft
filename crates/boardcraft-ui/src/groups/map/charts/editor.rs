@@ -345,12 +345,12 @@ impl ViewScreen {
                 .timer(Duration::from_millis(300))
                 .await;
             let _ = screen.update_in(cx, |s, _, cx| {
-                if let Some(e) = &mut s.charts.editor {
-                    if e.generation == generation {
-                        e.loading = true;
-                        e.preview_error = None;
-                        cx.notify();
-                    }
+                if let Some(e) = &mut s.charts.editor
+                    && e.generation == generation
+                {
+                    e.loading = true;
+                    e.preview_error = None;
+                    cx.notify();
                 }
             });
             let report = session::read_chart_report(
@@ -429,13 +429,11 @@ impl ViewScreen {
         self.charts.dialog = Some(content.clone());
         if self.presentation.is_touch() {
             self.fullscreen_focus.focus(w, cx);
-            if editor {
-                if let Some(editor) = &self.charts.editor {
-                    let title = editor.title.clone();
-                    w.defer(cx, move |w, cx| {
-                        title.update(cx, |input, cx| input.focus(w, cx))
-                    });
-                }
+            if editor && let Some(editor) = &self.charts.editor {
+                let title = editor.title.clone();
+                w.defer(cx, move |w, cx| {
+                    title.update(cx, |input, cx| input.focus(w, cx))
+                });
             }
             cx.notify();
             return;
@@ -686,10 +684,10 @@ impl ViewScreen {
                     })
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.fullscreen_focus.focus(w, cx);
-                        if let Some(e) = &mut s.charts.editor {
-                            if !e.open_sections.remove(name) {
-                                e.open_sections.insert(name.into());
-                            }
+                        if let Some(e) = &mut s.charts.editor
+                            && !e.open_sections.remove(name)
+                        {
+                            e.open_sections.insert(name.into());
                         }
                         cx.notify();
                     })),

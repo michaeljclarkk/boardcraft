@@ -101,6 +101,8 @@ impl SelectItem for Choice {
         &self.id
     }
 }
+type DatePickerField = (Entity<DatePickerState>, Option<Arc<Mutex<Date>>>);
+
 pub(super) struct FormsState {
     actor: Option<Uuid>,
     editor: Option<Editor>,
@@ -121,7 +123,7 @@ pub(super) struct FormsState {
     input_events: Vec<Subscription>,
     textareas: BTreeMap<String, Entity<TextareaState>>,
     colors: BTreeMap<String, Entity<ColorPickerState>>,
-    dates: BTreeMap<String, (Entity<DatePickerState>, Option<Arc<Mutex<Date>>>)>,
+    dates: BTreeMap<String, DatePickerField>,
     desktop_dates: BTreeMap<String, DesktopDate>,
     native_date: Option<NativeDateDraft>,
     selects: BTreeMap<String, Entity<SelectState<Vec<Choice>>>>,
@@ -419,17 +421,16 @@ impl ViewScreen {
         self.error = None;
         let accepted = self.accepted_form().cloned();
         let mut reset_controls = false;
-        if let Some(editor) = &mut self.forms.editor {
-            if !editor.dirty {
-                if let Some(form) = accepted {
-                    editor.draft = FormDraft {
-                        form,
-                        revision: self.view.revision,
-                    };
-                    if changed {
-                        reset_controls = true;
-                    }
-                }
+        if let Some(editor) = &mut self.forms.editor
+            && !editor.dirty
+            && let Some(form) = accepted
+        {
+            editor.draft = FormDraft {
+                form,
+                revision: self.view.revision,
+            };
+            if changed {
+                reset_controls = true;
             }
         }
         if reset_controls {

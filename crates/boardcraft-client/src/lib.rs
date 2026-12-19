@@ -153,13 +153,6 @@ pub struct SavedItem {
 
 pub const BOARD_ACCESS_HEADER: &str = "boardcraft-board-access";
 
-/// One case-insensitive item-title filter rule shared by desktop, browser and
-/// Android. The stored filter is data, never a pattern.
-pub fn view_filter_matches(filter: &str, title: &str) -> bool {
-    let filter = filter.trim();
-    filter.is_empty() || title.to_lowercase().contains(&filter.to_lowercase())
-}
-
 /// Public request label, not a credential. Only the disposable loopback host accepts it.
 pub const DISPOSABLE_VIEWER: &str = "disposable-viewer";
 pub const VIEWER_BOARD_PATH: &str = "/viewer-board";

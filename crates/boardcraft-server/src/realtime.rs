@@ -217,6 +217,10 @@ impl Hub {
         );
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The event hub record carries explicit recipient, scope, board, item and cell data"
+    )]
     fn publish(
         &self,
         recipient: Option<Uuid>,
@@ -283,11 +287,11 @@ impl Hub {
         let history = state
             .history
             .iter()
-            .filter_map(|(recipient, event)| {
-                (receives(account, board_changes, *recipient)
-                    && after.is_none_or(|after| event.seq > after))
-                .then(|| event.clone())
+            .filter(|(recipient, event)| {
+                receives(account, board_changes, *recipient)
+                    && after.is_none_or(|after| event.seq > after)
             })
+            .map(|(_, event)| event.clone())
             .collect();
         (history, receiver)
     }

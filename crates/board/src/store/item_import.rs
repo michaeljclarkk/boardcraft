@@ -275,12 +275,15 @@ pub fn read_sheet(
     Ok(result)
 }
 
+/// One source row: source row number, cells, source group, and optional parent row.
+pub type CsvPreviewRow = (u32, Vec<String>, Option<String>, Option<u32>);
+
 pub struct CsvPreview {
     pub sheets: Vec<String>,
     pub sheet: Option<String>,
     pub file_name: String,
     pub delimiter: char,
-    pub rows: Vec<(u32, Vec<String>, Option<String>, Option<u32>)>,
+    pub rows: Vec<CsvPreviewRow>,
     pub columns: Vec<(String, &'static str, Vec<String>)>,
     pub total_rows: usize,
     pub excluded_rows: usize,
@@ -288,6 +291,10 @@ pub struct CsvPreview {
     pub warnings: Vec<String>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Carries the selected import settings and owning scope into one preview transaction"
+)]
 pub fn preview_delimited(
     tx: &mut Transaction<'_>,
     board: BoardId,

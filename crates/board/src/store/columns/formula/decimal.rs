@@ -132,7 +132,7 @@ impl Decimal {
             }
         }
         if unscale {
-            while scale > 0 && quotient % 10 == 0 {
+            while scale > 0 && quotient.is_multiple_of(10) {
                 quotient /= 10;
                 scale -= 1;
             }

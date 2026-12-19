@@ -13,4 +13,4 @@ path = "src/main.rs"
 gpui-kit.workspace = true
 boardcraft-ui = { path = "../boardcraft-ui" }
 boardcraft-client = { path = "../boardcraft-client" }
-uuid = "1"
+uuid = { version = "1", features = ["v4"] }

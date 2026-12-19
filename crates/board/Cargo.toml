@@ -17,6 +17,3 @@ html5ever = "=0.27.0"
 markup5ever_rcdom = "=0.3.0"
 markdown = "=1.0.0"
 calamine = { version = "0.40.0", features = ["dates"] }
-
-[dev-dependencies]
-uuid = { version = "1", features = ["v4"] }

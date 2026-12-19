@@ -44,9 +44,9 @@ pub fn search_recovery_items(
     read_recovery_items(tx, board, trash, offset, search, true)
 }
 
-/// The tab-scoped inventory behind the legacy archive/trash URL. It keeps the
-/// original inherited-state predicate, but now shares offset, source-id search
-/// and the same row projection as the recovery dialog.
+/// The recovery inventory behind the archive/trash URL shares the recovery
+/// dialog's offset, source-id search and row projection while retaining the
+/// inherited-state predicate.
 pub fn search_recovery_inventory(
     tx: &mut Transaction<'_>,
     board: BoardId,

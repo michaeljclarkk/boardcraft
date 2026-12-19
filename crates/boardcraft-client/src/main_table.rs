@@ -881,21 +881,6 @@ impl EditClient {
         self.create_main_table_item_under(board, group, id, title, None)
     }
 
-    /// Append one child under an accepted root row on the same board group.
-    pub fn create_main_table_subitem(
-        &self,
-        board: Uuid,
-        group: &str,
-        parent: Uuid,
-        id: Uuid,
-        title: &str,
-    ) -> Result<SavedItem, EditError> {
-        if parent.is_nil() {
-            return Err(EditError::InvalidDraft);
-        }
-        self.create_main_table_item_under(board, group, id, title, Some(parent))
-    }
-
     fn create_main_table_item_under(
         &self,
         board: Uuid,
@@ -1259,7 +1244,7 @@ mod tests {
             "after",
             &item
         ));
-        assert_eq!(read.groups()[0].items(), [item.clone()]);
+        assert_eq!(read.groups()[0].items(), std::slice::from_ref(&item));
         assert!(read.accept_projected_item_move(&next, "before", "after", &item));
         assert_eq!(read.groups()[0].item_count(), 1);
         assert!(read.groups()[0].items().is_empty());

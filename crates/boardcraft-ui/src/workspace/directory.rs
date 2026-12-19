@@ -440,6 +440,10 @@ fn directory_text_lines(
 }
 
 impl Directory {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn new(
         owner: WeakEntity<Workspace>,
         session: Session,
@@ -2280,7 +2284,8 @@ impl Directory {
         let row_sizes = sizes.clone();
         let rows = Rc::new(rows);
         let cache_in = cache.clone();
-        let list = v_virtual_list(
+
+        v_virtual_list(
             cx.entity(),
             "directory-team-detail-list",
             sizes,
@@ -2448,8 +2453,7 @@ impl Directory {
         .px(px(16.))
         .pt(px(16.))
         .pb(px(16.))
-        .into_any_element();
-        list
+        .into_any_element()
     }
 
     fn detail_prefix(&self, detail: &TeamDetail, narrow: bool, cx: &Context<Self>) -> AnyElement {

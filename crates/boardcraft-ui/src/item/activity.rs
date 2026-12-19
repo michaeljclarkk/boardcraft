@@ -182,16 +182,16 @@ impl Render for Activity {
                     )
                 }),
         );
-        if let Some(page) = &self.page {
-            if !page.notice.is_empty() {
-                body = body.child(
-                    Label::new(page.notice.clone())
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .text_color(muted)
-                        .my(px(16.)),
-                );
-            }
+        if let Some(page) = &self.page
+            && !page.notice.is_empty()
+        {
+            body = body.child(
+                Label::new(page.notice.clone())
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(muted)
+                    .my(px(16.)),
+            );
         }
         if self.loading {
             body = body.child(

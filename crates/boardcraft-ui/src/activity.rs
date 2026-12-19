@@ -107,6 +107,10 @@ impl ActivityContent {
         self.page = page;
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     pub(crate) fn panel<A: IntoElement, F: Fn(Action, &mut Window, &mut App) + 'static>(
         &self,
         title: &str,

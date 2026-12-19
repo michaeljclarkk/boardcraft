@@ -110,8 +110,8 @@ pub fn load_main_table_summaries(
 }
 
 /// The ordered groups and their filtered footer aggregates under one snapshot.
-/// One statement so the counts, the aggregates and `main_table_filter_revision`
-/// all describe the same matching roots. Groups without summaries still appear.
+/// One statement so the counts, aggregates and groups describe the same
+/// matching roots. Groups without summaries still appear.
 pub fn load_main_table_structure_summaries(
     db: &mut impl GenericClient,
     board: BoardId,

@@ -270,8 +270,8 @@ fn duplicate_view_settings(
         let mut settings: ViewSettings = serde_json::from_str(&row.get::<_,String>(3)).map_err(|_| ReorderError::Invalid)?;
         // Derived Status group identities include their column identity. Preserve
         // collapsed buckets by hashing the copied column and the same label key.
-        if let Some(old) = settings.group_by_column_id {
-            if let Some(new) = columns.get(&old.to_string()) {
+        if let Some(old) = settings.group_by_column_id
+            && let Some(new) = columns.get(&old.to_string()) {
                 let mut keys: Vec<String> = tx.query("SELECT key FROM status_labels WHERE column_id=$1", &[&old])?.into_iter().map(|r| r.get(0)).collect();
                 keys.push(String::new());
                 for key in keys {
@@ -280,7 +280,6 @@ fn duplicate_view_settings(
                     for collapsed in &mut settings.collapsed_group_ids { if *collapsed==before { *collapsed=after.clone(); } }
                 }
             }
-        }
         for value in &mut settings.filters { filter(value, &columns, &groups); }
         if let Some(group) = &mut settings.filter_group { tree(group, &columns, &groups); }
         for sort in &mut settings.sorts { remap(&mut sort.column_id, &columns); }
@@ -292,7 +291,7 @@ fn duplicate_view_settings(
             for value in values { remap(value, &groups); }
         }
         for id in [&mut settings.location_column_id, &mut settings.group_by_column_id,&mut settings.status_column_id,&mut settings.date_column_id,&mut settings.end_date_column_id] {
-            if let Some(old) = id { if let Some(new)=columns.get(&old.to_string()) { *old=Uuid::parse_str(new).map_err(|_|ReorderError::Invalid)?; } }
+            if let Some(old) = id && let Some(new)=columns.get(&old.to_string()) { *old=Uuid::parse_str(new).map_err(|_|ReorderError::Invalid)?; }
         }
         for widget in &mut settings.chart_widgets {
             for group in &mut widget.group_ids {remap(group,&groups);}

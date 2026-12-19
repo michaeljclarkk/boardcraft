@@ -661,15 +661,15 @@ impl GlobalSearch {
             for table_index in 0..tables.len() {
                 push(CrossRow::Gap, 16.);
                 push(CrossRow::Board(table_index), 32.);
-                for slot in 0..groups.len() {
-                    if groups[slot].table != table_index {
+                for (slot, group) in groups.iter().enumerate() {
+                    if group.table != table_index {
                         continue;
                     }
                     push(CrossRow::Gap, 8.);
-                    let heading_height = groups[slot].heading_height;
+                    let heading_height = group.heading_height;
                     push(CrossRow::Group(slot), heading_height);
                     push(CrossRow::Columns(slot), 32.);
-                    let count = groups[slot].items.len();
+                    let count = group.items.len();
                     for item in 0..count {
                         push(CrossRow::Item { group: slot, item }, 32.);
                     }
@@ -711,7 +711,7 @@ impl GlobalSearch {
                         table
                             .cells
                             .iter()
-                            .map(|cell| ((cell.item_id, cell.column_id.clone()), cell))
+                            .map(|cell| ((cell.item_id, cell.column_id), cell))
                             .collect()
                     })
                     .collect();
@@ -1697,7 +1697,9 @@ impl GlobalSearch {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .children(update.posts.is_empty().then(|| "This update is unavailable. Open the item to review its current conversation."))
+                .children(update.posts.is_empty().then_some(
+                    "This update is unavailable. Open the item to review its current conversation.",
+                ))
                 .children(update.posts.iter().map(|post| {
                     let mut destination = result.clone();
                     destination.post_id = Some(post.id);

@@ -148,7 +148,7 @@ mod tests {
             )
             .unwrap()
         });
-        cx.update_window(handle.into(), |_, w, cx| {
+        cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
             let source = w.find("Empty");
             assert_eq!(source.role(), Some(Role::Button));

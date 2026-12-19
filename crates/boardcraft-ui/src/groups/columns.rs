@@ -168,8 +168,10 @@ fn type_picker_id(choice: TypeChoice) -> String {
     }
 }
 
+type TypeSection<'a> = (&'a str, Vec<(String, TypeChoice, IconName)>);
+
 /// The application phone type picker's three icon-grid sections.
-fn touch_type_sections(query: &str) -> Vec<(&'static str, Vec<(String, TypeChoice, IconName)>)> {
+fn touch_type_sections(query: &str) -> Vec<TypeSection<'static>> {
     let essentials = [
         ColumnKind::Status,
         ColumnKind::Text,
@@ -193,7 +195,7 @@ fn touch_type_sections(query: &str) -> Vec<(&'static str, Vec<(String, TypeChoic
         .filter(|kind| !essentials.contains(kind) && !super_useful.contains(kind))
         .collect::<Vec<_>>();
     let matches = |label: &str| query.is_empty() || label.to_lowercase().contains(query);
-    let mut sections: Vec<(&str, Vec<(String, TypeChoice, IconName)>)> = Vec::new();
+    let mut sections: Vec<TypeSection<'_>> = Vec::new();
     sections.push((
         "Essentials",
         essentials
@@ -1337,6 +1339,10 @@ impl Table {
         let filters = self.view_filters.clone();
         self.saves.retain(|task| !task.is_ready());
         self.saves.push(cx.spawn_in(w, async move |table, cx| {
+            #[expect(
+                clippy::large_enum_variant,
+                reason = "Short-lived UI read result is matched immediately; boxing adds an allocation per row"
+            )]
             enum SavedRowRead {
                 Projected(row_windows::StatusRowRead),
                 Unfiltered(TableWindow),
@@ -2981,29 +2987,29 @@ impl Table {
                     .into_any_element(),
             );
         }
-        if let Some(read) = &self.columns.accepted {
-            if !read.hidden_columns.is_empty() {
-                let mut notice = div()
-                    .id("column-hidden-notice")
-                    .role(Role::Status)
-                    .aria_label("Hidden columns")
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child("Hidden columns:");
-                for column in &read.hidden_columns {
-                    let id = column.id;
-                    notice = notice.child(
-                        Button::new(key(format!("column-show-{id}")))
-                            .label(format!("Show {}", column.title))
-                            .on_click(
-                                cx.listener(move |table, _, w, cx| table.restore_column(id, w, cx)),
-                            ),
-                    );
-                }
-                notices.push(notice.into_any_element());
+        if let Some(read) = &self.columns.accepted
+            && !read.hidden_columns.is_empty()
+        {
+            let mut notice = div()
+                .id("column-hidden-notice")
+                .role(Role::Status)
+                .aria_label("Hidden columns")
+                .test_support()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child("Hidden columns:");
+            for column in &read.hidden_columns {
+                let id = column.id;
+                notice = notice.child(
+                    Button::new(key(format!("column-show-{id}")))
+                        .label(format!("Show {}", column.title))
+                        .on_click(
+                            cx.listener(move |table, _, w, cx| table.restore_column(id, w, cx)),
+                        ),
+                );
             }
+            notices.push(notice.into_any_element());
         }
         if self.columns.draft_error {
             notices.push(div().id("cell-draft-recovery-error").role(Role::Status).flex().items_center().gap_2().child("Some saved cell changes could not be read. Their saved contents have been kept.")
@@ -4723,6 +4729,10 @@ pub(super) struct DropdownOptionsEditor {
 }
 
 impl DropdownOptionsEditor {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn new(
         owner: WeakEntity<Table>,
         binding: session::Session,
@@ -5106,7 +5116,7 @@ impl Render for ColumnRemoval {
 const AUTO_NUMBER_SCOPE: [&str; 2] = ["Within each group", "Across the board"];
 const AUTO_NUMBER_ORDER: [&str; 2] = ["Ascending", "Descending"];
 
-/// One editable label row in the source's Add a column and Dropdown editors.
+/// One editable label row shared by the Add a column and Dropdown editors.
 struct LabelDraft {
     id: String,
     name: Entity<InputState>,
@@ -5116,7 +5126,7 @@ struct LabelDraft {
     is_done: bool,
 }
 
-/// The source's Add a column palette order.
+/// Color palette for new columns and dropdown labels.
 const STRUCTURE_COLORS: [&str; 12] = [
     "#579bfc", "#00c875", "#fdab3d", "#e2445c", "#a25ddc", "#ffcb00", "#0086c0", "#ff158a",
     "#9aadbd", "#784bd1", "#037f4c", "#c4c4c4",
@@ -5631,8 +5641,8 @@ impl ColumnEditor {
             .map_or(&[], |column| column.status_completion.as_slice())
     }
 
-    /// Form labels for a new Status or Dropdown column, mirroring the source's
-    /// `labels` array. `None` leaves existing columns and other kinds untouched.
+    /// Label payload for a new Status or Dropdown column. `None` leaves existing
+    /// columns and other kinds untouched.
     fn labels_input(&self, cx: &App) -> Option<Vec<ColumnLabelInput>> {
         if self.editing || !matches!(self.kind, ColumnKind::Status | ColumnKind::Dropdown) {
             return None;
@@ -5661,8 +5671,8 @@ impl ColumnEditor {
         )
     }
 
-    /// The source's Add a column label rows: colour, name, Move up and
-    /// Archive/Restore, followed by Add label and the retained note.
+    /// Editable label rows: colour, name, Move up, Archive/Restore, Add label
+    /// and the retained note.
     fn label_rows(&mut self, busy: bool, cx: &mut Context<Self>) -> AnyElement {
         let touch = self.presentation.is_touch();
         let mut rows = div().id("column-labels").flex().flex_col().w_full();
@@ -7307,7 +7317,41 @@ impl Render for ColumnEditor {
                     }
                     accepted
                 }))
-                .child(Button::new("column-use-revision").label("Keep my draft and use this revision").disabled(busy || incompatible).on_click(cx.listener(|editor,_,w,cx|{if editor.latest.as_ref().is_some_and(|read|read.columns.iter().any(|column|column.id==editor.id && !editor.review_kind_compatible(column.kind))){return;}if let Some(read)=editor.latest.take(){editor.column_revision=read.columns.iter().find(|column|column.id==editor.id).map_or(0,|column|column.revision);if editor.kind==ColumnKind::Formula{editor.formula.refresh_references(&read,editor.id,w,cx);}if editor.kind==ColumnKind::Mirror && let Some(draft)=&mut editor.mirror{draft.refresh_connections(&read,w,cx);draft.load(editor.binding.clone(),editor.board,w,cx);}editor.snapshot=read;editor.uncertain=false;editor.error=None;cx.notify();}}))));
+                .child(
+                    Button::new("column-use-revision")
+                        .label("Keep my draft and use this revision")
+                        .disabled(busy || incompatible)
+                        .on_click(cx.listener(|editor, _, w, cx| {
+                            if editor.latest.as_ref().is_some_and(|read| {
+                                read.columns.iter().any(|column| {
+                                    column.id == editor.id
+                                        && !editor.review_kind_compatible(column.kind)
+                                })
+                            }) {
+                                return;
+                            }
+                            if let Some(read) = editor.latest.take() {
+                                editor.column_revision = read
+                                    .columns
+                                    .iter()
+                                    .find(|column| column.id == editor.id)
+                                    .map_or(0, |column| column.revision);
+                                if editor.kind == ColumnKind::Formula {
+                                    editor.formula.refresh_references(&read, editor.id, w, cx);
+                                }
+                                if editor.kind == ColumnKind::Mirror
+                                    && let Some(draft) = &mut editor.mirror
+                                {
+                                    draft.refresh_connections(&read, w, cx);
+                                    draft.load(editor.binding.clone(), editor.board, w, cx);
+                                }
+                                editor.snapshot = read;
+                                editor.uncertain = false;
+                                editor.error = None;
+                                cx.notify();
+                            }
+                        })),
+                ));
         }
         div()
             .id("column-form-content")
@@ -8646,90 +8690,81 @@ pub(super) mod tests {
         let audit = Uuid::from_u128(501);
         let target = "g-a";
         let cell = format!("text-cell-{audit}-{item}");
-        for selected in [false, true] {
-            let (window, table) = visit(cx);
-            let groups = serde_json::from_value(serde_json::json!([
-                {"id":target,"name":"Work","colour":"#443322","revision":2,"collapsed":false,"items":[
-                    {"id":Uuid::from_u128(59),"revision":1,"title":"Ink"},
-                    {"id":item,"revision":2,"title":"Sketch"}]},
-                {"id":"g-b","name":"Work","colour":"#443322","revision":2,"collapsed":false,"items":[]}
-            ])).unwrap();
-            let moved = MainTableRead::from_response(groups, 8, 1, true, true).unwrap();
-            let mut read = snapshot(160);
-            read.columns[1].kind = ColumnKind::LastUpdated;
-            read.columns[1].title = "Last updated".into();
-            read.cells.remove(0);
-            let stamp = |actor: &str, date: &str| {
-                CellValue::LastUpdated(ItemAuditStamp {
-                    actor_id: Some(read.actor_id),
-                    actor_name: actor.into(),
-                    at: format!("{date}T00:15:00Z"),
-                    local_date: date.into(),
-                    local_time: "10:15".into(),
-                })
-            };
-            read.cells[0].value = stamp("Original actor", "2026-11-30");
-            let mut latest = read.clone();
-            latest.board_revision = 8;
-            latest.cells[0].revision = 2;
-            latest.cells[0].value = stamp("Move actor", "2026-12-01");
-            cx.update_window(window, |_, w, cx| {
-                table.update(cx, |table, cx| {
-                    table.accept_columns(read, w, cx);
-                    table.binding = session::Session::with_same_board_move_for_tests(
-                        moved, latest, item, target, selected,
-                    );
-                });
-                w.render_frame(cx);
-                assert_eq!(
-                    w.find(cell.clone()).label(),
-                    Some("Last updated for Sketch: Original actor · 30 November, 2026 at 10:15")
-                );
-                w.click("add-input-g-a", cx);
-                w.input("Retained entry draft", cx);
-                if selected {
-                    w.click(format!("check-{item}"), cx);
-                    w.click("move-selected", cx);
-                } else {
-                    table.update(cx, |table, cx| table.open_editor(Kind::Move(item), w, cx));
-                }
-                w.render_frame(cx);
-                assert_eq!(
-                    w.find("confirm").label(),
-                    Some(if selected { "Confirm" } else { "Confirm move" })
-                );
-                w.click("confirm", cx);
+        let (window, table) = visit(cx);
+        let groups = serde_json::from_value(serde_json::json!([
+            {"id":target,"name":"Work","colour":"#443322","revision":2,"collapsed":false,"items":[
+                {"id":Uuid::from_u128(59),"revision":1,"title":"Ink"},
+                {"id":item,"revision":2,"title":"Sketch"}]},
+            {"id":"g-b","name":"Work","colour":"#443322","revision":2,"collapsed":false,"items":[]}
+        ]))
+        .unwrap();
+        let moved = MainTableRead::from_response(groups, 8, 1, true, true).unwrap();
+        let mut read = snapshot(160);
+        read.columns[1].kind = ColumnKind::LastUpdated;
+        read.columns[1].title = "Last updated".into();
+        read.cells.remove(0);
+        let stamp = |actor: &str, date: &str| {
+            CellValue::LastUpdated(ItemAuditStamp {
+                actor_id: Some(read.actor_id),
+                actor_name: actor.into(),
+                at: format!("{date}T00:15:00Z"),
+                local_date: date.into(),
+                local_time: "10:15".into(),
             })
-            .unwrap();
-            cx.run_until_parked();
-            cx.update_window(window, |_, w, cx| {
-                let model = table.read(cx);
-                assert!(model.editor.is_none() && !model.pending && !model.reconcile);
-                assert_eq!(model.read.groups()[0].id(), target);
-                assert_eq!(model.read.groups()[0].items()[1].id, item);
-                assert!(model.read.groups()[1].items().is_empty());
-                // Production mount starts this read; the test mount suppresses automatic I/O.
-                table.update(cx, |table, cx| table.load_columns(w, cx));
-            })
-            .unwrap();
-            cx.run_until_parked();
-            cx.update_window(window, |_, w, cx| {
-                w.render_frame(cx);
-                assert_eq!(
-                    w.find(cell.clone()).label(),
-                    Some("Last updated for Sketch: Move actor · 1 December, 2026 at 10:15")
-                );
-                assert_eq!(
-                    w.find("add-input-g-a").value(),
-                    Some("Retained entry draft")
-                );
-                assert_eq!(
-                    table.read(cx).accepted_value(audit, item).unwrap().revision,
-                    2
-                );
-            })
-            .unwrap();
-        }
+        };
+        read.cells[0].value = stamp("Original actor", "2026-11-30");
+        let mut latest = read.clone();
+        latest.board_revision = 8;
+        latest.cells[0].revision = 2;
+        latest.cells[0].value = stamp("Move actor", "2026-12-01");
+        cx.update_window(window, |_, w, cx| {
+            table.update(cx, |table, cx| {
+                table.accept_columns(read, w, cx);
+                table.binding =
+                    session::Session::with_same_board_move_for_tests(moved, latest, item, target);
+            });
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(cell.clone()).label(),
+                Some("Last updated for Sketch: Original actor · 30 November, 2026 at 10:15")
+            );
+            w.click("add-input-g-a", cx);
+            w.input("Retained entry draft", cx);
+            w.click(format!("check-{item}"), cx);
+            w.click("move-selected", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("confirm").label(), Some("Confirm"));
+            w.click("confirm", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            let model = table.read(cx);
+            assert!(model.editor.is_none() && !model.pending && !model.reconcile);
+            assert_eq!(model.read.groups()[0].id(), target);
+            assert_eq!(model.read.groups()[0].items()[1].id, item);
+            assert!(model.read.groups()[1].items().is_empty());
+            // Production mount starts this read; the test mount suppresses automatic I/O.
+            table.update(cx, |table, cx| table.load_columns(w, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find(cell.clone()).label(),
+                Some("Last updated for Sketch: Move actor · 1 December, 2026 at 10:15")
+            );
+            assert_eq!(
+                w.find("add-input-g-a").value(),
+                Some("Retained entry draft")
+            );
+            assert_eq!(
+                table.read(cx).accepted_value(audit, item).unwrap().revision,
+                2
+            );
+        })
+        .unwrap();
     }
     #[gpui_kit::test]
     fn progress_tracking_settings_retain_exact_weights_and_calculated_cells_are_read_only(

@@ -14,9 +14,9 @@ pub(super) fn status_defaults_route(
     actor: Result<access::Actor, u16>,
 ) -> ApiResult {
     let actor = actor?;
-    let write = match req.method() {
-        &Method::Get => None,
-        &Method::Put => Some(read_json::<SaveStatusDefaults>(req)?),
+    let write = match *req.method() {
+        Method::Get => None,
+        Method::Put => Some(read_json::<SaveStatusDefaults>(req)?),
         _ => return Err(404),
     };
     let mut tx = db.transaction().map_err(|_| 503u16)?;

@@ -459,7 +459,7 @@ fn try_open_external_url(url: &str, address: ServerAddress) -> Result<bool, ()> 
                     &[JValue::Object(&package)],
                 )?;
             }
-            // Match MAUI 10.0.20 TryOpenAsync, including package visibility.
+            // Resolve through the caller's package visibility before starting the intent.
             let handler = env
                 .call_method(
                     &intent,

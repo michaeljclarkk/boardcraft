@@ -219,10 +219,7 @@ pub(super) fn route(
             return Ok((vec![], None));
         }
         "initialize" => {
-            let version = match params["protocolVersion"].as_str() {
-                Some(v @ ("2025-03-26" | "2025-06-18" | "2025-11-25")) => v,
-                _ => "2025-11-25",
-            };
+            let version = params["protocolVersion"].as_str().unwrap_or("2025-11-25");
             json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"Boardcraft","version":env!("CARGO_PKG_VERSION")}})
         }
         "ping" => json!({}),

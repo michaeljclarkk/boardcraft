@@ -453,13 +453,13 @@ impl ViewScreen {
                             s.forms.response.attempt = None;
                             s.persist_form(1, w, cx);
                         }
-                        if let Some(error) = error.edit_error() {
-                            if matches!(
+                        if let Some(error) = error.edit_error()
+                            && matches!(
                                 error,
                                 EditError::SessionRejected | EditError::PermissionDenied
-                            ) {
-                                let _ = s.owner.update(cx, |_, cx| cx.emit(AccessLost(error)));
-                            }
+                            )
+                        {
+                            let _ = s.owner.update(cx, |_, cx| cx.emit(AccessLost(error)));
                         }
                     }
                 }
@@ -1266,6 +1266,10 @@ impl ViewScreen {
         self.forms.input_events.extend([focus, edits, keys]);
         input
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     pub(super) fn form_date(
         &mut self,
         action: String,

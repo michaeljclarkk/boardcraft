@@ -99,8 +99,8 @@ pub(super) fn route(
     let mut tx = db.transaction().map_err(unavailable)?;
     let account = actor.resolve(&mut tx)?;
     access::authorize(&mut tx, &account, board, access::Operation::SelectedRead)?;
-    let body = match request.method() {
-        &Method::Get => {
+    let body = match *request.method() {
+        Method::Get => {
             owner(&account)?;
             let entries = integrations::list_integrations(&mut tx, board).map_err(unavailable)?;
             serde_json::to_vec(
@@ -111,7 +111,7 @@ pub(super) fn route(
             )
             .map_err(|_| 500u16)?
         }
-        &Method::Put => {
+        Method::Put => {
             owner(&account)?;
             let draft: SaveDraft = read_json(request)?;
             let kind = match draft.kind.as_str() {

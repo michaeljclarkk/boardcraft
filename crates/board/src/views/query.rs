@@ -42,7 +42,6 @@ impl Schema {
     pub(super) fn read(
         db: &mut impl GenericClient,
         board: BoardId,
-        actor: Uuid,
         retained: &[String],
     ) -> Result<Self, ViewError> {
         let mut columns = BTreeMap::new();
@@ -75,7 +74,6 @@ impl Schema {
             people: view_principals(
                 db,
                 board,
-                actor,
                 &retained
                     .iter()
                     .cloned()
@@ -108,7 +106,7 @@ fn query_kind(kind: &str) -> &str {
     }
 }
 
-fn leaves<'a>(settings: &'a ViewSettings) -> Result<Vec<&'a ViewFilter>, ViewError> {
+fn leaves(settings: &ViewSettings) -> Result<Vec<&ViewFilter>, ViewError> {
     let mut filters: Vec<_> = settings.filters.iter().collect();
     if filters.len() > 30 {
         return Err(rejected("view_filter_total"));
@@ -144,9 +142,7 @@ fn leaves<'a>(settings: &'a ViewSettings) -> Result<Vec<&'a ViewFilter>, ViewErr
 pub(super) fn validate(
     db: &mut impl GenericClient,
     board: BoardId,
-    actor: Uuid,
     settings: &ViewSettings,
-    saving: bool,
 ) -> Result<(), ViewError> {
     let filters = leaves(settings)?;
     let mut retained = filters
@@ -160,15 +156,14 @@ pub(super) fn validate(
                 .flat_map(|filter| filter.values.clone()),
         );
     }
-    let schema = Schema::read(db, board, actor, &retained)?;
-    validate_schema(&schema, settings, &filters, saving)
+    let schema = Schema::read(db, board, &retained)?;
+    validate_schema(&schema, settings, &filters)
 }
 
 fn validate_schema(
     schema: &Schema,
     settings: &ViewSettings,
     filters: &[&ViewFilter],
-    _saving: bool,
 ) -> Result<(), ViewError> {
     if let Some(form) = &settings.form {
         super::forms::validate_with_schema(form, schema)?;
@@ -218,7 +213,7 @@ fn validate_schema(
         }
         let widget_settings = widget.query_settings();
         let widget_filters = leaves(&widget_settings)?;
-        validate_schema(schema, &widget_settings, &widget_filters, _saving)?;
+        validate_schema(schema, &widget_settings, &widget_filters)?;
         if widget.kind == ChartWidgetKind::Map {
             if widget
                 .breakdown_column_id
@@ -240,10 +235,10 @@ fn validate_schema(
         if widget.aggregation != ChartAggregationKind::Count && widget.value_column_id.is_none() {
             return Err(rejected("view_chart_value"));
         }
-        if let Some(id) = &widget.value_column_id {
-            if !matches!(schema.kind(id)?, "number" | "formula") {
-                return Err(rejected("view_chart_value"));
-            }
+        if let Some(id) = &widget.value_column_id
+            && !matches!(schema.kind(id)?, "number" | "formula")
+        {
+            return Err(rejected("view_chart_value"));
         }
         if widget.kind != ChartWidgetKind::Number
             && widget.breakdown_column_id.is_none()
@@ -251,23 +246,23 @@ fn validate_schema(
         {
             return Err(rejected("view_chart_axis"));
         }
-        if let Some(id) = &widget.breakdown_column_id {
-            if matches!(schema.kind(id)?, "formula" | "files" | "doc") {
-                return Err(rejected("view_chart_axis"));
-            }
+        if let Some(id) = &widget.breakdown_column_id
+            && matches!(schema.kind(id)?, "formula" | "files" | "doc")
+        {
+            return Err(rejected("view_chart_axis"));
         }
-        if let Some(id) = &widget.date_column_id {
-            if schema.kind(id)? != "date" {
-                return Err(rejected("view_chart_date"));
-            }
+        if let Some(id) = &widget.date_column_id
+            && schema.kind(id)? != "date"
+        {
+            return Err(rejected("view_chart_date"));
         }
-        if let Some(id) = &widget.stack_column_id {
-            if !matches!(
+        if let Some(id) = &widget.stack_column_id
+            && !matches!(
                 schema.kind(id)?,
                 "people" | "status" | "dropdown" | "text" | "checkbox"
-            ) {
-                return Err(rejected("view_chart_stack"));
-            }
+            )
+        {
+            return Err(rejected("view_chart_stack"));
         }
     }
     for filter in filters {
@@ -497,7 +492,6 @@ fn validate_schema(
 pub fn view_principals(
     db: &mut impl GenericClient,
     board: BoardId,
-    _actor: Uuid,
     retained: &[String],
 ) -> Result<Vec<ViewPrincipal>, ViewError> {
     if retained.len() > 10_000 || retained.iter().any(|id| id.encode_utf16().count() > 1000) {
@@ -1056,9 +1050,9 @@ pub(super) fn visual_report(
         .iter()
         .flat_map(|filter| filter.values.iter().cloned())
         .collect::<Vec<_>>();
-    let schema = Schema::read(db, board, actor, &retained)?;
+    let schema = Schema::read(db, board, &retained)?;
     if preview {
-        validate_schema(&schema, settings, &filters, false)?;
+        validate_schema(&schema, settings, &filters)?;
     }
     let mut query = Query::new(&schema, actor);
     let predicate = query.where_clause(board, settings);
@@ -1111,7 +1105,7 @@ pub(super) fn visual_report(
         let digits = total.to_string();
         let mut formatted = String::new();
         for (index, digit) in digits.chars().enumerate() {
-            if index > 0 && (digits.len() - index) % 3 == 0 {
+            if index > 0 && (digits.len() - index).is_multiple_of(3) {
                 formatted.push(',');
             }
             formatted.push(digit);
@@ -1259,9 +1253,9 @@ pub(super) fn map_report(
         .iter()
         .flat_map(|filter| filter.values.iter().cloned())
         .collect::<Vec<_>>();
-    let schema = Schema::read(db, board, actor, &retained)?;
+    let schema = Schema::read(db, board, &retained)?;
     if preview {
-        validate_schema(&schema, settings, &filters, false)?;
+        validate_schema(&schema, settings, &filters)?;
     }
     let mut query = Query::new(&schema, actor);
     let predicate = query.where_clause(board, settings);
@@ -1373,8 +1367,8 @@ pub fn view_facets(
         .iter()
         .flat_map(|filter| filter.values.iter().cloned())
         .collect::<Vec<_>>();
-    let schema = Schema::read(db, board, actor, &retained)?;
-    validate_schema(&schema, &input.settings, &filters, false)?;
+    let schema = Schema::read(db, board, &retained)?;
+    validate_schema(&schema, &input.settings, &filters)?;
     let mut query = Query::new(&schema, actor);
     let predicate = query.where_clause(board, &input.settings);
     let mut facets = Vec::new();

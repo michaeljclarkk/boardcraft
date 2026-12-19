@@ -71,6 +71,10 @@ impl ListDraft {
     }
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The browse catalogue is a single retained screen state and is replaced as a whole"
+)]
 enum Catalogue {
     Loading,
     Ready {

@@ -119,6 +119,10 @@ impl ViewScreen {
         }
         cx.notify();
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn chart_pager(
         &self,
         key: &str,
@@ -727,6 +731,10 @@ impl ViewScreen {
         }
         body.into_any_element()
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn render_xy(
         &self,
         key: &str,

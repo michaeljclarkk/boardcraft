@@ -1,6 +1,4 @@
 //! Blocking operations for a trusted local caller.
-mod client;
-pub use client::{PasswordStep, SessionClient};
 pub mod users;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};

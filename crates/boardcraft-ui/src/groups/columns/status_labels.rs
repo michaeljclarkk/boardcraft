@@ -50,13 +50,12 @@ impl Host for ColumnEditor {
         false
     }
 
-    /// Column settings is 560px wide on desktop, so the source's auto-fit grid
-    /// shows three label fields per row there.
+    /// Column settings shows three label fields per row on desktop.
     fn labels_columns(&self) -> usize {
         if self.presentation.is_touch() { 2 } else { 3 }
     }
 
-    /// The settings form scrolls as a whole, like the application dialog body.
+    /// The settings form scrolls as a whole rather than an inner label pane.
     fn labels_scrollable(&self) -> bool {
         false
     }

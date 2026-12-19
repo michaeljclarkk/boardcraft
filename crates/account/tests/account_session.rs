@@ -1,7 +1,5 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use boardcraft_account::{
-    self as account, Account, Error, PasswordStep, Role, SessionClient, Token,
-};
+use boardcraft_account::{self as account, Account, Error, Role, Token};
 use postgres::{Client, Config, NoTls};
 use ring::{
     digest, pbkdf2,
@@ -121,37 +119,28 @@ impl Drop for Fixture {
 #[test]
 fn rejected_credentials_then_sign_in() {
     let f = Fixture::new();
-    let mut client = SessionClient::default();
-    let unknown = PasswordStep::advance("Missing").unwrap();
-    assert_eq!(
-        unknown.submit(&f.config, &f.password, &mut client),
-        Err(Error::Rejected)
-    );
-    // The password step sends the original input. Its raw limit precedes normalization.
+    // The identifier limit applies to raw input, before trimming and normalization.
     let login = format!("{}rEEd ", " ".repeat(315));
-    let step = PasswordStep::advance(&login).unwrap();
-    assert!(matches!(PasswordStep::advance(""), Err(Error::Rejected)));
-    for bad in [" \t", &format!("{login} "), &"🌱".repeat(161)] {
-        let invalid = PasswordStep::advance(bad).unwrap();
+    assert_eq!(
+        account::sign_in(&f.config, "Missing", &f.password).unwrap_err(),
+        Error::Rejected
+    );
+    for bad in ["", " \t", &format!("{login} "), &"🌱".repeat(161)] {
         assert_eq!(
-            invalid.submit(&f.config, &f.password, &mut client),
-            Err(Error::Rejected)
+            account::sign_in(&f.config, bad, &f.password).unwrap_err(),
+            Error::Rejected
         );
-        assert!(matches!(
-            account::sign_in(&f.config, bad, &f.password),
-            Err(Error::Rejected)
-        ));
     }
     for bad in [f.password.trim(), "", &format!("{} ", f.password)] {
         assert_eq!(
-            step.submit(&f.config, bad, &mut client),
-            Err(Error::Rejected)
+            account::sign_in(&f.config, &login, bad).unwrap_err(),
+            Error::Rejected
         );
     }
     f.sql("UPDATE accounts SET active=false");
     assert_eq!(
-        step.submit(&f.config, &f.password, &mut client),
-        Err(Error::Rejected)
+        account::sign_in(&f.config, &login, &f.password).unwrap_err(),
+        Error::Rejected
     );
     f.sql(
         "UPDATE accounts SET active=true;
@@ -159,14 +148,11 @@ fn rejected_credentials_then_sign_in() {
            ('00000000-0000-0000-0000-000000000011','Fern','fern@example.invalid','viewer',true)",
     );
     assert_eq!(
-        PasswordStep::advance("Fern")
-            .unwrap()
-            .submit(&f.config, &f.password, &mut client),
-        Err(Error::Rejected)
+        account::sign_in(&f.config, "Fern", &f.password).unwrap_err(),
+        Error::Rejected
     );
     let count: i64 = checked(f.db().query_one("SELECT count(*) FROM accounts", &[])).get(0);
     assert_eq!(count, 2);
-    assert!(client.token().is_none() && client.ready().is_none());
     f.sessions(&[]);
 
     // The insert succeeds but deferred constraint checking prevents commit.
@@ -176,82 +162,66 @@ fn rejected_credentials_then_sign_in() {
            REFERENCES allowed_fixture_accounts(id) DEFERRABLE INITIALLY DEFERRED",
     );
     assert_eq!(
-        step.submit(&f.config, &f.password, &mut client),
-        Err(Error::Unavailable)
+        account::sign_in(&f.config, &login, &f.password).unwrap_err(),
+        Error::Unavailable
     );
-    assert!(client.token().is_none() && client.ready().is_none());
     f.sessions(&[]);
     f.sql("ALTER TABLE account_sessions DROP CONSTRAINT fixture_commit");
 
-    step.submit(&f.config, &f.password, &mut client).unwrap();
+    let token = account::sign_in(&f.config, &login, &f.password).unwrap();
     let viewer = Account {
         id: f.id,
         role: Role::Viewer,
     };
-    assert_eq!(client.ready(), Some(&viewer));
-    assert!(client.ready().unwrap().role.is_read_only());
-    let token = client.token().unwrap();
-    assert_eq!(account::resolve(&f.config, token).unwrap(), viewer);
+    assert_eq!(account::resolve(&f.config, &token).unwrap(), viewer);
+    assert!(viewer.role.is_read_only());
     f.check_password();
-    f.sessions(&[token]);
+    f.sessions(&[&token]);
     let email = account::sign_in(&f.config, " REED@Example.Invalid\t", &f.password).unwrap();
     assert_eq!(account::resolve(&f.config, &email).unwrap(), viewer);
-    f.sessions(&[token, &email]);
+    f.sessions(&[&token, &email]);
 }
 
 #[test]
 fn resolve_retry_and_revoke() {
     let f = Fixture::new();
-    let step = PasswordStep::advance("Reed").unwrap();
-    let mut first = SessionClient::default();
     // Login can commit even if the subsequent role lookup is temporarily unavailable.
     f.sql("ALTER TABLE accounts RENAME COLUMN role TO unavailable_role");
+    let old = account::sign_in(&f.config, "Reed", &f.password).unwrap();
     assert_eq!(
-        step.submit(&f.config, &f.password, &mut first),
-        Err(Error::Unavailable)
+        account::resolve(&f.config, &old).unwrap_err(),
+        Error::Unavailable
     );
-    assert!(first.ready().is_none());
-    let encoded = first.token().unwrap().encoded().to_owned();
-    drop(first);
-    let old = Token::from_encoded(&encoded).unwrap();
     assert!(matches!(Token::from_encoded(""), Err(Error::Rejected)));
     f.sessions(&[&old]);
-    let mut reopened = SessionClient::reopen(old.clone());
-    assert!(reopened.ready().is_none());
-    assert_eq!(reopened.resume(&f.config), Err(Error::Unavailable));
-    assert!(reopened.token().is_some() && reopened.ready().is_none());
     f.sql("ALTER TABLE accounts RENAME COLUMN unavailable_role TO role");
-    reopened.resume(&f.config).unwrap();
-    assert_eq!(
-        reopened.ready(),
-        Some(&Account {
-            id: f.id,
-            role: Role::Viewer
-        })
-    );
+    let viewer = Account {
+        id: f.id,
+        role: Role::Viewer,
+    };
+    assert_eq!(account::resolve(&f.config, &old).unwrap(), viewer);
     f.sql("UPDATE accounts SET role='member'");
-    reopened.resume(&f.config).unwrap();
     let member = Account {
         id: f.id,
         role: Role::Member,
     };
-    assert_eq!(reopened.ready(), Some(&member));
+    assert_eq!(account::resolve(&f.config, &old).unwrap(), member);
 
-    let mut second = SessionClient::default();
-    step.submit(&f.config, &f.password, &mut second).unwrap();
-    let other = second.token().unwrap().clone();
-    assert!(old.encoded() != other.encoded());
+    let other = account::sign_in(&f.config, "Reed", &f.password).unwrap();
+    assert_ne!(old.encoded(), other.encoded());
     f.sessions(&[&old, &other]);
-    reopened.logout(&f.config).unwrap();
-    assert!(reopened.ready().is_none() && reopened.token().is_none());
+    account::revoke(&f.config, &old).unwrap();
+    assert_eq!(
+        account::resolve(&f.config, &old).unwrap_err(),
+        Error::Rejected
+    );
     f.sessions(&[&other]);
-    let mut stale = SessionClient::reopen(old);
-    assert_eq!(stale.resume(&f.config), Err(Error::Rejected));
-    assert!(stale.token().is_none() && stale.ready().is_none());
-    second.resume(&f.config).unwrap();
-    assert_eq!(second.ready(), Some(&member));
+    account::revoke(&f.config, &old).unwrap();
+    assert_eq!(account::resolve(&f.config, &other).unwrap(), member);
     f.sql("UPDATE accounts SET active=false");
-    assert_eq!(second.resume(&f.config), Err(Error::Rejected));
-    assert!(second.token().is_none() && second.ready().is_none());
+    assert_eq!(
+        account::resolve(&f.config, &other).unwrap_err(),
+        Error::Rejected
+    );
     f.sessions(&[&other]);
 }

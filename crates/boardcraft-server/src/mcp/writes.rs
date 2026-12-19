@@ -703,8 +703,8 @@ fn compound_batch(
         }
     } else {
         let group = input.destination_group_id.as_deref().ok_or(INVALID)?;
-        if let Some(parent) = input.parent_item_id {
-            if source != dest
+        if let Some(parent) = input.parent_item_id
+            && (source != dest
                 || tx
                     .query_one(
                         "SELECT count(*) FROM board_items i JOIN board_items p ON p.id=i.parent_item_id
@@ -713,11 +713,10 @@ fn compound_batch(
                     )
                     .map_err(failed)?
                     .get::<_, i64>(0)
-                    != ids.len() as i64
+                    != ids.len() as i64)
             {
                 return Err(CONFLICT.into());
             }
-        }
         if source == dest {
             store::move_selected_items(
                 &mut tx,

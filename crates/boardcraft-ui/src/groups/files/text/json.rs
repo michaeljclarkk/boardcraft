@@ -196,10 +196,9 @@ fn decode_values(source: &str, string_depth: usize) -> Result<String, JsonError>
         if value
             .trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
             .starts_with(['{', '['])
+            && let Ok(nested) = present(&value, true, string_depth + 1)
         {
-            if let Ok(nested) = present(&value, true, string_depth + 1) {
-                value = nested;
-            }
+            value = nested;
         }
         let line_start = source[..index]
             .rfind('\n')

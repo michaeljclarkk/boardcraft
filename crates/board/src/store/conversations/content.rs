@@ -173,13 +173,13 @@ fn element(name: &str) -> Handle {
 
 fn children(node: &Handle, next: Vec<Handle>) {
     for child in &next {
-        if let Some(parent) = child.parent.take().and_then(|parent| parent.upgrade()) {
-            if !Rc::ptr_eq(&parent, node) {
-                parent
-                    .children
-                    .borrow_mut()
-                    .retain(|candidate| !Rc::ptr_eq(candidate, child));
-            }
+        if let Some(parent) = child.parent.take().and_then(|parent| parent.upgrade())
+            && !Rc::ptr_eq(&parent, node)
+        {
+            parent
+                .children
+                .borrow_mut()
+                .retain(|candidate| !Rc::ptr_eq(candidate, child));
         }
         child.parent.set(Some(Rc::downgrade(node)));
     }
@@ -281,22 +281,20 @@ fn markdown(source: &str) -> String {
     let mut inserts = Vec::new();
     let mut tasks = HashMap::new();
     while let Some(node) = pending.pop() {
-        if let markdown::mdast::Node::ListItem(item) = node {
-            if let Some(checked) = item.checked {
-                if let Some(offset) = item
-                    .children
-                    .first()
-                    .and_then(|node| node.position())
-                    .map(|position| position.start.offset)
-                {
-                    let token = Uuid::new_v4().simple().to_string();
-                    inserts.push((
-                        offset,
-                        format!("<span data-reference-markdown-task=\"{token}\"></span>"),
-                    ));
-                    tasks.insert(token, checked);
-                }
-            }
+        if let markdown::mdast::Node::ListItem(item) = node
+            && let Some(checked) = item.checked
+            && let Some(offset) = item
+                .children
+                .first()
+                .and_then(|node| node.position())
+                .map(|position| position.start.offset)
+        {
+            let token = Uuid::new_v4().simple().to_string();
+            inserts.push((
+                offset,
+                format!("<span data-reference-markdown-task=\"{token}\"></span>"),
+            ));
+            tasks.insert(token, checked);
         }
         if let Some(children) = node.children() {
             pending.extend(children);
@@ -510,12 +508,13 @@ fn render_editor(parent: &Handle, depth: usize) -> Result<(), RenderError> {
         let rendered = document(&markdown(&source));
         restore_nodes(&rendered, &tokens);
         let output = take_children(&rendered);
-        if output.len() == 1 && tag(&output[0]) == Some("p") {
-            if let NodeData::Element { attrs, .. } = &node.data {
-                for attribute in attrs.borrow().iter() {
-                    if attribute.name.local.as_ref() != "data-type" {
-                        set_attr(&output[0], attribute.name.local.as_ref(), &attribute.value);
-                    }
+        if output.len() == 1
+            && tag(&output[0]) == Some("p")
+            && let NodeData::Element { attrs, .. } = &node.data
+        {
+            for attribute in attrs.borrow().iter() {
+                if attribute.name.local.as_ref() != "data-type" {
+                    set_attr(&output[0], attribute.name.local.as_ref(), &attribute.value);
                 }
             }
         }
@@ -837,10 +836,10 @@ pub fn render(
 
 fn source_document(source: &str, format: &str) -> Result<Handle, RenderError> {
     let root = match format {
-        "markdown" => document(&markdown(&source)),
-        "html" => document(&source),
+        "markdown" => document(&markdown(source)),
+        "html" => document(source),
         "editor" => {
-            let root = document(&source);
+            let root = document(source);
             check_depth(&root)?;
             render_editor(&root, 0)?;
             root
@@ -867,17 +866,17 @@ fn finish_render(
     if let Some(previous) = previous_html {
         let previous = document(previous);
         for node in walk(&previous) {
-            if attr(&node, "data-type").as_deref() == Some("mention") {
-                if let Some(id) = attr(&node, "data-id").filter(|id| {
+            if attr(&node, "data-type").as_deref() == Some("mention")
+                && let Some(id) = attr(&node, "data-id").filter(|id| {
                     id.strip_prefix("team:")
                         .and_then(|id| Uuid::parse_str(id).ok())
                         .is_some()
-                }) {
-                    historical
-                        .entry(id)
-                        .or_default()
-                        .push_back((text(&node), attr(&node, "data-label")));
-                }
+                })
+            {
+                historical
+                    .entry(id)
+                    .or_default()
+                    .push_back((text(&node), attr(&node, "data-label")));
             }
         }
     }
@@ -910,20 +909,21 @@ fn finish_render(
     let mut inline = false;
     normalize_files(&root, files, &mut inline)?;
     for node in walk(&root) {
-        if tag(&node) == Some("a") && attr(&node, "data-reference-attachment").is_none() {
-            if let Some(href) = attr(&node, "href") {
-                let lower = href.trim().to_ascii_lowercase();
-                let allowed = lower
-                    .strip_prefix("http://")
-                    .or_else(|| lower.strip_prefix("https://"))
-                    .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
-                    || lower.starts_with("mailto:");
-                if allowed && !href.chars().any(char::is_control) {
-                    set_attr(&node, "target", "_blank");
-                    set_attr(&node, "rel", "noopener noreferrer");
-                } else {
-                    remove_attr(&node, "href");
-                }
+        if tag(&node) == Some("a")
+            && attr(&node, "data-reference-attachment").is_none()
+            && let Some(href) = attr(&node, "href")
+        {
+            let lower = href.trim().to_ascii_lowercase();
+            let allowed = lower
+                .strip_prefix("http://")
+                .or_else(|| lower.strip_prefix("https://"))
+                .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+                || lower.starts_with("mailto:");
+            if allowed && !href.chars().any(char::is_control) {
+                set_attr(&node, "target", "_blank");
+                set_attr(&node, "rel", "noopener noreferrer");
+            } else {
+                remove_attr(&node, "href");
             }
         }
     }
@@ -949,32 +949,32 @@ pub fn render_legacy(
     fn upgrade(parent: &Handle, files: &HashMap<Uuid, LocalFile>) -> Result<(), RenderError> {
         let mut next = Vec::new();
         for node in parent.children.borrow().clone() {
-            if tag(&node) == Some("div") {
-                if let Some(marker) = attr(&node, "data-reference-attachment") {
-                    let id = marker
-                        .parse::<Uuid>()
-                        .ok()
-                        .filter(|id| files.contains_key(id))
-                        .ok_or(RenderError::InlineFileMissing)?;
-                    let file = &files[&id];
-                    let replacement = element(if file.content_type.starts_with("image/") {
-                        "img"
-                    } else {
-                        "a"
-                    });
-                    set_attr(&replacement, "data-reference-attachment", &id.to_string());
-                    if tag(&replacement) == Some("img") {
-                        set_attr(
-                            &replacement,
-                            "width",
-                            &attr(&node, "width")
-                                .or_else(|| attr(&node, "data-width"))
-                                .unwrap_or_else(|| "480".into()),
-                        );
-                    }
-                    next.push(replacement);
-                    continue;
+            if tag(&node) == Some("div")
+                && let Some(marker) = attr(&node, "data-reference-attachment")
+            {
+                let id = marker
+                    .parse::<Uuid>()
+                    .ok()
+                    .filter(|id| files.contains_key(id))
+                    .ok_or(RenderError::InlineFileMissing)?;
+                let file = &files[&id];
+                let replacement = element(if file.content_type.starts_with("image/") {
+                    "img"
+                } else {
+                    "a"
+                });
+                set_attr(&replacement, "data-reference-attachment", &id.to_string());
+                if tag(&replacement) == Some("img") {
+                    set_attr(
+                        &replacement,
+                        "width",
+                        &attr(&node, "width")
+                            .or_else(|| attr(&node, "data-width"))
+                            .unwrap_or_else(|| "480".into()),
+                    );
                 }
+                next.push(replacement);
+                continue;
             }
             upgrade(&node, files)?;
             next.push(node);
@@ -987,13 +987,13 @@ pub fn render_legacy(
     upgrade(&root, files)?;
     let mut legacy_names = names.clone();
     for node in walk(&root) {
-        if attr(&node, "data-type").as_deref() == Some("mention") {
-            if let Some(id) = attr(&node, "data-id") {
-                legacy_names.entry(id).or_insert_with(|| {
-                    attr(&node, "data-label")
-                        .unwrap_or_else(|| text(&node).trim_start_matches('@').to_owned())
-                });
-            }
+        if attr(&node, "data-type").as_deref() == Some("mention")
+            && let Some(id) = attr(&node, "data-id")
+        {
+            legacy_names.entry(id).or_insert_with(|| {
+                attr(&node, "data-label")
+                    .unwrap_or_else(|| text(&node).trim_start_matches('@').to_owned())
+            });
         }
     }
     if text(&root).trim().is_empty()

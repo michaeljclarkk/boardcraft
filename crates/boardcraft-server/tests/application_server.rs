@@ -1,5 +1,4 @@
 //! One listener must accept both the browser session and native bearer login.
-#[allow(dead_code)]
 #[path = "fixture/mod.rs"]
 mod fixture;
 
@@ -1397,7 +1396,7 @@ fn team_assignment_and_mentions_use_current_members_without_granting_access() {
         )
         .unwrap()
         .get::<_, Vec<String>>(0),
-        [principal.clone()]
+        std::slice::from_ref(&principal)
     );
     let post = |tx: &mut postgres::Transaction<'_>| {
         let item_revision = tx
@@ -1828,7 +1827,7 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
         serde_json::from_str::<Value>(&response.body).unwrap()
     };
     let read = "{accountProfile{displayName revision} accountUserDefaults{revision landingPage inbox{mentions}} accountPermissions{name rows{label detail admin member viewer guest}} managedAccountDirectory(offset:0){matchingCount} teams(take:1){totalCount}}";
-    let initial = graph(&session.encoded(), read);
+    let initial = graph(session.encoded(), read);
     let status = "{apiKey{id revision exists prefix createdAt lastUsedAt role userId}}";
     let encoded = session.encoded();
     let guest_token = boardcraft_account::sign_in(&schema.config, "guest", "password")
@@ -1907,46 +1906,42 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
         1
     );
     assert!(a.pal_settings(remove).is_err());
-    assert_eq!(graph(&encoded, status)["data"]["apiKey"]["exists"], false);
+    assert_eq!(graph(encoded, status)["data"]["apiKey"]["exists"], false);
     assert_eq!(
         graph(&key, status)["errors"][0]["extensions"]["code"],
         "ACCESS"
     );
     let issued = graph(
-        &encoded,
+        encoded,
         "mutation{createApiKey(expectedRevision:0){token key{id revision exists}}}",
     );
     let token = issued["data"]["createApiKey"]["token"].as_str().unwrap();
     assert_eq!(
-        graph(
-            &encoded,
-            "mutation{createApiKey(expectedRevision:1){token}}"
-        )["errors"][0]["extensions"]["code"],
+        graph(encoded, "mutation{createApiKey(expectedRevision:1){token}}")["errors"][0]["extensions"]
+            ["code"],
         "CONFLICT"
     );
     assert_eq!(
         graph(
-            &encoded,
+            encoded,
             "mutation{revealApiKey(expectedRevision:-1){token}}"
         )["errors"][0]["extensions"]["code"],
         "VALIDATION"
     );
     assert!(
-        graph(
-            &encoded,
-            "mutation{revealApiKey(expectedRevision:1){token}}"
-        )["data"]["revealApiKey"]["token"]
+        graph(encoded, "mutation{revealApiKey(expectedRevision:1){token}}")["data"]["revealApiKey"]
+            ["token"]
             == token
     );
     assert_eq!(
         graph(
-            &encoded,
+            encoded,
             "mutation{regenerateApiKey(expectedRevision:0){token}}"
         )["errors"][0]["extensions"]["code"],
         "CONFLICT"
     );
     let rotated = graph(
-        &encoded,
+        encoded,
         "mutation{regenerateApiKey(expectedRevision:1){token}}",
     );
     assert_eq!(use_key(token).status, 401);
@@ -1954,20 +1949,18 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
         .as_str()
         .unwrap();
     assert_eq!(use_key(current).status, 200);
-    assert!(graph(&encoded, status)["data"]["apiKey"]["lastUsedAt"].is_string());
+    assert!(graph(encoded, status)["data"]["apiKey"]["lastUsedAt"].is_string());
     assert_eq!(
         graph(
-            &encoded,
+            encoded,
             "mutation{revokeApiKey(expectedRevision:2){exists}}"
         )["data"]["revokeApiKey"]["exists"],
         false
     );
-    assert!(graph(&encoded, status)["data"]["apiKey"]["id"].is_null());
+    assert!(graph(encoded, status)["data"]["apiKey"]["id"].is_null());
     assert_eq!(
-        graph(
-            &encoded,
-            "mutation{revealApiKey(expectedRevision:3){token}}"
-        )["errors"][0]["extensions"]["code"],
+        graph(encoded, "mutation{revealApiKey(expectedRevision:3){token}}")["errors"][0]["extensions"]
+            ["code"],
         "NOT_FOUND"
     );
     assert_eq!(use_key(current).status, 401);
@@ -1979,28 +1972,28 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     assert!(graph(&key, read)["errors"].is_array());
     let rename = r#"mutation{saveAccountDisplayName(displayName:"  Testing  ",expectedRevision:1){displayName revision}}"#;
     assert_eq!(
-        graph(&session.encoded(), rename)["data"]["saveAccountDisplayName"]["displayName"],
+        graph(session.encoded(), rename)["data"]["saveAccountDisplayName"]["displayName"],
         "Testing"
     );
-    assert!(graph(&session.encoded(), rename)["errors"].is_array());
+    assert!(graph(session.encoded(), rename)["errors"].is_array());
     let change = "mutation{saveAccountUserDefaults(expectedRevision:1,landingPage:MY_WORK,inbox:{mentions:false,assignments:true,replies:true,reactions:true,automations:false,pushEnabled:true}){landingPage revision}}";
-    let saved = graph(&session.encoded(), change);
+    let saved = graph(session.encoded(), change);
     assert_eq!(
         saved["data"]["saveAccountUserDefaults"]["revision"], 2,
         "{saved}"
     );
-    assert!(graph(&session.encoded(), change)["errors"].is_array());
+    assert!(graph(session.encoded(), change)["errors"].is_array());
     let member_session = boardcraft_account::sign_in(&schema.config, "member", "password").unwrap();
     let imports = "{ csvImports { id ownerId format state } }";
-    assert!(graph(&session.encoded(), imports)["data"]["csvImports"].is_array());
-    assert!(graph(&member_session.encoded(), imports)["errors"].is_array());
+    assert!(graph(session.encoded(), imports)["data"]["csvImports"].is_array());
+    assert!(graph(member_session.encoded(), imports)["errors"].is_array());
     let attempt = format!(
         r#"mutation{{importMondayAccount(fileName:"missing-{}.zip",subdomain:"example",skipExisting:false)}}"#,
         Uuid::new_v4()
     );
-    let denied = graph(&member_session.encoded(), &attempt);
+    let denied = graph(member_session.encoded(), &attempt);
     assert_eq!(denied["errors"][0]["extensions"]["http"], 403, "{denied}");
-    let missing = graph(&session.encoded(), &attempt);
+    let missing = graph(session.encoded(), &attempt);
     assert_eq!(missing["errors"][0]["extensions"]["http"], 422, "{missing}");
     assert_eq!(
         missing["errors"][0]["message"],
@@ -2016,11 +2009,11 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
         0
     );
     assert_eq!(
-        graph(&member_session.encoded(), "{defaultLandingPage}")["data"]["defaultLandingPage"],
+        graph(member_session.encoded(), "{defaultLandingPage}")["data"]["defaultLandingPage"],
         "MY_WORK"
     );
-    assert!(graph(&member_session.encoded(), read)["errors"].is_array());
-    assert!(graph(&member_session.encoded(), rename)["errors"].is_array());
+    assert!(graph(member_session.encoded(), read)["errors"].is_array());
+    assert!(graph(member_session.encoded(), rename)["errors"].is_array());
     let ownership_page = |client: &EditClient, action: Option<OwnershipAction>| {
         client
             .directory(DirectoryRequest {
@@ -2052,7 +2045,7 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     let preview = format!(
         r#"{{boardOwnershipPreview(recipientId:"{owner}"){{boards{{boardId name revision}}}}}}"#
     );
-    let result = graph(&session.encoded(), &preview);
+    let result = graph(session.encoded(), &preview);
     let candidate = &result["data"]["boardOwnershipPreview"]["boards"][0];
     assert_eq!(
         candidate["boardId"],
@@ -2068,16 +2061,16 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     };
     let rev = candidate["revision"].as_i64().unwrap();
     assert_eq!(
-        graph(&session.encoded(), &assign(rev + 1))["data"]["addBoardOwner"]["skipped"],
+        graph(session.encoded(), &assign(rev + 1))["data"]["addBoardOwner"]["skipped"],
         1
     );
-    assert!(graph(&member_session.encoded(), &assign(rev))["errors"].is_array());
+    assert!(graph(member_session.encoded(), &assign(rev))["errors"].is_array());
     assert_eq!(
-        graph(&session.encoded(), &assign(rev))["data"]["addBoardOwner"]["changed"],
+        graph(session.encoded(), &assign(rev))["data"]["addBoardOwner"]["changed"],
         1
     );
     assert_eq!(
-        graph(&session.encoded(), &assign(rev))["data"]["addBoardOwner"]["skipped"],
+        graph(session.encoded(), &assign(rev))["data"]["addBoardOwner"]["skipped"],
         1
     );
     let context = rpc("get_user_context", json!({}));
@@ -2108,7 +2101,7 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
         r#"{{ selectedItems(boardId:"{0}",ids:["{source_item}"]){{name state}} subitems(boardId:"{0}",parentItemId:"{source_item}",offset:0,includeInactive:false){{hasMore}} groupItems(boardId:"{0}",groupId:"{source_group}",offset:0,includeInactiveItems:false,mine:false,includeChildren:true){{items{{id name}} totalCount}} }}"#,
         board.as_uuid()
     );
-    let selected_result = graph(&member_session.encoded(), &selected);
+    let selected_result = graph(member_session.encoded(), &selected);
     assert_eq!(
         selected_result["data"]["selectedItems"][0]["name"], "First",
         "{selected_result}"
@@ -2130,7 +2123,7 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
         "{selected_result}"
     );
     let denied = selected.replace(&board.as_uuid().to_string(), &Uuid::new_v4().to_string());
-    assert!(graph(&member_session.encoded(), &denied)["errors"].is_array());
+    assert!(graph(member_session.encoded(), &denied)["errors"].is_array());
     let vars = json!({"b":bid,"i":item});
     let single = v2(
         &member_key,
@@ -2629,8 +2622,8 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     db.execute("INSERT INTO notification_deliveries(id,board_id,item_id,recipient_id,kind,title,message,state,automatic_attempts,idempotency_key,error)
         VALUES($1,$2,$3,$4,'reply','Reply','Test','failed',5,'test:retry','Offline')",&[&failed,&board.as_uuid(),&source_item,&member]).unwrap();
     let deliveries = "{notificationDeliveries(failedOnly:true){deliveries{id state error automaticAttempts emailStatus} hasMore}}";
-    assert!(graph(&member_session.encoded(), deliveries)["errors"].is_array());
-    let page = graph(&session.encoded(), deliveries);
+    assert!(graph(member_session.encoded(), deliveries)["errors"].is_array());
+    let page = graph(session.encoded(), deliveries);
     assert_eq!(
         page["data"]["notificationDeliveries"]["deliveries"][0]["id"],
         failed.to_string(),
@@ -2639,12 +2632,12 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
     let retry = format!(
         r#"mutation{{retryNotification(id:"{failed}"){{state manualRetries automaticAttempts error}}}}"#
     );
-    assert!(graph(&member_session.encoded(), &retry)["errors"].is_array());
-    let retried = graph(&session.encoded(), &retry);
+    assert!(graph(member_session.encoded(), &retry)["errors"].is_array());
+    let retried = graph(session.encoded(), &retry);
     assert_eq!(
         retried["data"]["retryNotification"],
         json!({"state":"PENDING","manualRetries":1,"automaticAttempts":0,"error":null}),
         "{retried}"
     );
-    assert!(graph(&session.encoded(), &retry)["errors"].is_array());
+    assert!(graph(session.encoded(), &retry)["errors"].is_array());
 }

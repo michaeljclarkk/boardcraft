@@ -2,7 +2,7 @@
 use super::*;
 use crate::groups::labels::{Host as _, Workflow};
 #[cfg(all(test, not(target_family = "wasm")))]
-use boardcraft_client::{SavedStatusLabel, StatusLabelEdit};
+use boardcraft_client::StatusLabelEdit;
 use boardcraft_client::{StatusChoice, StatusLabelRevisions, StatusLabels};
 use gpui_kit::base::actions::Cancel;
 
@@ -199,33 +199,6 @@ impl Table {
             }
         }
     }
-
-    // Kept for the existing tests and the cell dialog's direct replies.
-    #[cfg(all(test, not(target_family = "wasm")))]
-    pub(super) fn finish_status_labels_read(
-        &mut self,
-        generation: Uuid,
-        result: Result<StatusLabels, EditError>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.finish_labels_read(generation, result, w, cx);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    #[cfg(all(test, not(target_family = "wasm")))]
-    pub(super) fn finish_status_label_save(
-        &mut self,
-        generation: Uuid,
-        key: String,
-        patch: StatusLabelEdit,
-        result: Result<SavedStatusLabel, EditError>,
-        reread: Option<Result<StatusLabels, EditError>>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.finish_label_save(generation, key, patch, result, reread, w, cx);
-    }
 }
 
 impl crate::groups::labels::Host for Table {
@@ -385,7 +358,7 @@ mod tests {
             // The platform UI requested its real transport; deliver the host's reply.
             table.status.labels.request = None;
             let generation = table.status.generation;
-            table.finish_status_labels_read(
+            table.finish_labels_read(
                 generation,
                 Ok(StatusLabels {
                     actor_id: Uuid::from_u128(700),
@@ -458,7 +431,7 @@ mod tests {
             assert_eq!(w.find("label-name-done").value(), Some("Recovered done"));
             table.update(cx, |table, cx| {
                 table.status.labels.request = None;
-                table.finish_status_label_save(
+                table.finish_label_save(
                     table.status.generation,
                     "working".into(),
                     StatusLabelEdit {
@@ -785,7 +758,7 @@ mod tests {
             table.update(cx, |table, cx| {
                 table.status.labels.request = None;
                 let generation = table.status.generation;
-                table.finish_status_label_save(
+                table.finish_label_save(
                     generation,
                     "working".into(),
                     StatusLabelEdit {

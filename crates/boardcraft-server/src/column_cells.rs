@@ -91,7 +91,7 @@ pub(super) fn route(
         ChangeTime(Uuid, ItemId, ChangeTimeSession),
         RunExtraction(Uuid, ItemId, ExtractionRequest),
         SaveExtraction(Uuid, ItemId, SaveExtractedValue),
-        Create(CreateColumn),
+        Create(Box<CreateColumn>),
         Reorder(ReorderColumns),
         State(Uuid, SetColumnState),
         Options(Uuid, SaveDropdownOptions),
@@ -142,7 +142,7 @@ pub(super) fn route(
                 read_json_limit(req, 1_200_000)?,
             )
         }
-        (&Method::Post, None, None, None) => Action::Create(read_json(req)?),
+        (&Method::Post, None, None, None) => Action::Create(Box::new(read_json(req)?)),
         (&Method::Post, Some("order"), None, None) => Action::Reorder(read_json(req)?),
         (&Method::Post, Some(column), Some("state"), None) => {
             Action::State(column.parse().map_err(|_| 404u16)?, read_json(req)?)

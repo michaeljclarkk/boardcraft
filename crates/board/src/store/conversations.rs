@@ -521,9 +521,8 @@ pub fn save(
             return Err(ConversationError::Forbidden);
         }
     }
-    if let Some(parent) = input.parent_id {
-        if db.query_opt("SELECT id FROM item_updates WHERE id=$1 AND board_id=$2 AND item_id=$3 AND parent_id IS NULL AND NOT deleted", &[&parent,&board.as_uuid(),&item.as_uuid()])?.is_none() { return Err(ConversationError::Invalid); }
-    }
+    if let Some(parent) = input.parent_id
+        && db.query_opt("SELECT id FROM item_updates WHERE id=$1 AND board_id=$2 AND item_id=$3 AND parent_id IS NULL AND NOT deleted", &[&parent,&board.as_uuid(),&item.as_uuid()])?.is_none() { return Err(ConversationError::Invalid); }
     let mut file_ids = std::collections::HashSet::new();
     let mut prepared = Vec::new();
     // Acquire upload identity locks in total order, including concurrent writes to other items.

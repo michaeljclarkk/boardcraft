@@ -198,7 +198,6 @@ impl GraphqlContext {
     fn run(&self, mut request: BufferedRequest) -> FieldResult<String> {
         let mut db = self.db.lock().map_err(|_| internal())?;
         let (bytes, metadata) = crate::operation(
-            &self.config,
             &mut db,
             self.board,
             self.mode,
@@ -265,6 +264,10 @@ impl GraphqlContext {
         Ok(result)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The read combines the explicit board scope, projection and saved-view inputs"
+    )]
     fn read_board(
         &self,
         requested: Uuid,
@@ -458,7 +461,7 @@ impl GraphqlContext {
                     color: group.colour,
                     item_count: i32::try_from(group.item_count).map_err(|_| internal())?,
                     subitem_count: i32::try_from(group.subitem_count).map_err(|_| internal())?,
-                    subitem_counts: subitem_counts,
+                    subitem_counts,
                     summaries,
                 })
             })
@@ -1239,6 +1242,10 @@ impl Query {
         )?)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "GraphQL field arguments mirror the wire contract and are supplied by name"
+    )]
     fn board(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -1265,6 +1272,10 @@ impl Query {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "GraphQL field arguments mirror the wire contract and are supplied by name"
+    )]
     fn group_items(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -1351,6 +1362,10 @@ impl Query {
         })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "GraphQL field arguments mirror the wire contract and are supplied by name"
+    )]
     fn main_table_window(
         context: &GraphqlContext,
         board_id: Uuid,
@@ -2032,6 +2047,10 @@ impl Query {
         activity_api::item(context, board_id, item_id, offset, search)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "GraphQL field arguments mirror the wire contract and are supplied by name"
+    )]
     fn board_activity(
         context: &GraphqlContext,
         offset: Option<i32>,
@@ -2063,6 +2082,10 @@ impl Query {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "GraphQL field arguments mirror the wire contract and are supplied by name"
+    )]
     fn export_board_activity(
         context: &GraphqlContext,
         board_id: Option<Uuid>,
@@ -4922,7 +4945,7 @@ fn execute(
         status_label_revisions: Mutex::new(Vec::new()),
     };
     let response = request.execute_sync(&schema, &context);
-    let mut body = serde_json::to_value(&response).unwrap_or_else(|_| Value::Null);
+    let mut body = serde_json::to_value(&response).unwrap_or(Value::Null);
     if let Value::Object(ref mut map) = body {
         let mut boardcraft = serde_json::Map::new();
         if let Some(metadata) = context
@@ -5067,135 +5090,6 @@ fn is_large_map_request(request: &GraphQLRequest<DefaultScalarValue>, schema: &S
                 | "rangeSelection"
         )
     )
-}
-
-#[cfg(test)]
-mod map_admission_tests {
-    use super::*;
-
-    #[test]
-    fn account_import_progress_can_run_during_publication_but_mixed_writes_serialize() {
-        let schema = schema();
-        for (query, expected) in [
-            (
-                "mutation { importMondayAccount(fileName:\"export.zip\",subdomain:\"demo\",skipExisting:false) }",
-                true,
-            ),
-            (
-                "mutation { status:mondayAccountProgress(cancel:true) }",
-                true,
-            ),
-            (
-                "mutation { mondayAccountProgress(cancel:false) ...Changes } fragment Changes on Mutation { setBoardFavorite }",
-                false,
-            ),
-        ] {
-            let request = GraphQLRequest::new(query.into(), None, None);
-            assert!(is_mutation_request(&request, &schema));
-            assert_eq!(account_import_only(&request, &schema), expected);
-        }
-    }
-
-    #[test]
-    fn mutation_lane_uses_the_selected_operation_and_ignores_query_text() {
-        let schema = schema();
-        let document = "query Read { __typename } mutation Write { __typename }";
-        for (query, operation, expected) in [
-            ("{ __typename }", None, false),
-            ("query { __typename } # mutation", None, false),
-            ("mutation { __typename }", None, true),
-            (document, Some("Read"), false),
-            (document, Some("Write"), true),
-            (document, None, true),
-            (document, Some("Missing"), false),
-            (
-                "mutation { ...Write } fragment Write on Mutation { __typename }",
-                None,
-                true,
-            ),
-            ("mutation {", None, false),
-        ] {
-            let request = GraphQLRequest::new(query.into(), operation.map(str::to_owned), None);
-            assert_eq!(is_mutation_request(&request, &schema), expected, "{query}");
-        }
-    }
-
-    #[test]
-    fn composer_attachment_envelopes_only_admit_one_post_save() {
-        let schema = schema();
-        let save = "saveItemPost(boardId: \"00000000-0000-4000-8000-000000000001\", itemId: \"00000000-0000-4000-8000-000000000002\", input: \"{}\") { itemId }";
-        assert!(is_composer_request(
-            &GraphQLRequest::new(format!("mutation {{ {save} }}"), None, None),
-            &schema
-        ));
-        for document in [
-            format!("mutation {{ {save} other: {save} }}"),
-            format!("query {{ {save} }}"),
-            format!("mutation {{ ...Write }} fragment Write on Mutation {{ {save} }}"),
-        ] {
-            assert!(!is_composer_request(
-                &GraphQLRequest::new(document, None, None),
-                &schema
-            ));
-        }
-    }
-
-    #[test]
-    fn larger_graphql_envelopes_only_admit_a_single_view_settings_operation() {
-        let schema = schema();
-        for document in [
-            "mutation { saveBoardView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
-            "query { board(boardId: \"00000000-0000-4000-8000-000000000001\", viewSettings: \"{}\") { issues } }",
-            "query { mainTableWindow(boardId: \"00000000-0000-4000-8000-000000000001\", offset:0, limit:1, viewSettings: \"{}\") { offset } }",
-            "query { groupSelection(boardId: \"00000000-0000-4000-8000-000000000001\", groupId: \"main\", viewSettings: \"{}\") { groupId } }",
-            "query { rangeSelection(boardId: \"00000000-0000-4000-8000-000000000001\", anchorId: \"00000000-0000-4000-8000-000000000002\", targetId: \"00000000-0000-4000-8000-000000000003\", viewSettings: \"{}\") { anchorId } }",
-            "query { chartReport(boardId: \"00000000-0000-4000-8000-000000000001\", viewId: \"00000000-0000-4000-8000-000000000002\", input: \"{}\") { viewId } }",
-            "mutation { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
-            "query { mapReport(boardId: \"00000000-0000-4000-8000-000000000001\", viewId: \"00000000-0000-4000-8000-000000000002\", input: \"{}\") { matchedItems } }",
-            "query { viewFacets(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { matchedItems } }",
-        ] {
-            assert!(is_large_map_request(
-                &GraphQLRequest::new(document.into(), None, None),
-                &schema
-            ));
-        }
-        for document in [
-            "query { viewPrincipals(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
-            "mutation { renameItem(boardId: \"00000000-0000-4000-8000-000000000001\", itemId: \"00000000-0000-4000-8000-000000000002\", input: \"{}\") { id } }",
-            "mutation { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } other: saveBoardView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
-            "mutation { ...Write } fragment Write on Mutation { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
-            "mutation A { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } } query B { __typename }",
-        ] {
-            assert!(!is_large_map_request(
-                &GraphQLRequest::new(document.into(), None, None),
-                &schema
-            ));
-        }
-
-        for (field, expected) in [("mapReport", true), ("viewPrincipals", false)] {
-            let document = format!(
-                "query($input:String!) {{ {field}(boardId: \"00000000-0000-4000-8000-000000000001\", {}input: $input) {{ {} }} }}",
-                if field == "mapReport" {
-                    "viewId: \"00000000-0000-4000-8000-000000000002\", "
-                } else {
-                    ""
-                },
-                if field == "mapReport" {
-                    "matchedItems"
-                } else {
-                    "id"
-                }
-            );
-            let envelope = serde_json::json!({"query": document, "variables": {"input": "x".repeat(1024 * 1024)}});
-            let mut request = BufferedRequest::post("/graphql").json(&envelope).unwrap();
-            let result = read_request(&mut request, &schema);
-            if expected {
-                assert!(result.is_ok());
-            } else {
-                assert_eq!(result.unwrap_err(), 413);
-            }
-        }
-    }
 }
 
 impl GraphqlContext {
@@ -5452,4 +5346,133 @@ pub(super) fn matches_operation(query: &str, name: Option<&str>, write: bool) ->
             OperationType::Query
         })
         && operations.next().is_none()
+}
+
+#[cfg(test)]
+mod map_admission_tests {
+    use super::*;
+
+    #[test]
+    fn account_import_progress_can_run_during_publication_but_mixed_writes_serialize() {
+        let schema = schema();
+        for (query, expected) in [
+            (
+                "mutation { importMondayAccount(fileName:\"export.zip\",subdomain:\"demo\",skipExisting:false) }",
+                true,
+            ),
+            (
+                "mutation { status:mondayAccountProgress(cancel:true) }",
+                true,
+            ),
+            (
+                "mutation { mondayAccountProgress(cancel:false) ...Changes } fragment Changes on Mutation { setBoardFavorite }",
+                false,
+            ),
+        ] {
+            let request = GraphQLRequest::new(query.into(), None, None);
+            assert!(is_mutation_request(&request, &schema));
+            assert_eq!(account_import_only(&request, &schema), expected);
+        }
+    }
+
+    #[test]
+    fn mutation_lane_uses_the_selected_operation_and_ignores_query_text() {
+        let schema = schema();
+        let document = "query Read { __typename } mutation Write { __typename }";
+        for (query, operation, expected) in [
+            ("{ __typename }", None, false),
+            ("query { __typename } # mutation", None, false),
+            ("mutation { __typename }", None, true),
+            (document, Some("Read"), false),
+            (document, Some("Write"), true),
+            (document, None, true),
+            (document, Some("Missing"), false),
+            (
+                "mutation { ...Write } fragment Write on Mutation { __typename }",
+                None,
+                true,
+            ),
+            ("mutation {", None, false),
+        ] {
+            let request = GraphQLRequest::new(query.into(), operation.map(str::to_owned), None);
+            assert_eq!(is_mutation_request(&request, &schema), expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn composer_attachment_envelopes_only_admit_one_post_save() {
+        let schema = schema();
+        let save = "saveItemPost(boardId: \"00000000-0000-4000-8000-000000000001\", itemId: \"00000000-0000-4000-8000-000000000002\", input: \"{}\") { itemId }";
+        assert!(is_composer_request(
+            &GraphQLRequest::new(format!("mutation {{ {save} }}"), None, None),
+            &schema
+        ));
+        for document in [
+            format!("mutation {{ {save} other: {save} }}"),
+            format!("query {{ {save} }}"),
+            format!("mutation {{ ...Write }} fragment Write on Mutation {{ {save} }}"),
+        ] {
+            assert!(!is_composer_request(
+                &GraphQLRequest::new(document, None, None),
+                &schema
+            ));
+        }
+    }
+
+    #[test]
+    fn larger_graphql_envelopes_only_admit_a_single_view_settings_operation() {
+        let schema = schema();
+        for document in [
+            "mutation { saveBoardView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
+            "query { board(boardId: \"00000000-0000-4000-8000-000000000001\", viewSettings: \"{}\") { issues } }",
+            "query { mainTableWindow(boardId: \"00000000-0000-4000-8000-000000000001\", offset:0, limit:1, viewSettings: \"{}\") { offset } }",
+            "query { groupSelection(boardId: \"00000000-0000-4000-8000-000000000001\", groupId: \"main\", viewSettings: \"{}\") { groupId } }",
+            "query { rangeSelection(boardId: \"00000000-0000-4000-8000-000000000001\", anchorId: \"00000000-0000-4000-8000-000000000002\", targetId: \"00000000-0000-4000-8000-000000000003\", viewSettings: \"{}\") { anchorId } }",
+            "query { chartReport(boardId: \"00000000-0000-4000-8000-000000000001\", viewId: \"00000000-0000-4000-8000-000000000002\", input: \"{}\") { viewId } }",
+            "mutation { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
+            "query { mapReport(boardId: \"00000000-0000-4000-8000-000000000001\", viewId: \"00000000-0000-4000-8000-000000000002\", input: \"{}\") { matchedItems } }",
+            "query { viewFacets(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { matchedItems } }",
+        ] {
+            assert!(is_large_map_request(
+                &GraphQLRequest::new(document.into(), None, None),
+                &schema
+            ));
+        }
+        for document in [
+            "query { viewPrincipals(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
+            "mutation { renameItem(boardId: \"00000000-0000-4000-8000-000000000001\", itemId: \"00000000-0000-4000-8000-000000000002\", input: \"{}\") { id } }",
+            "mutation { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } other: saveBoardView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
+            "mutation { ...Write } fragment Write on Mutation { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } }",
+            "mutation A { saveMapView(boardId: \"00000000-0000-4000-8000-000000000001\", input: \"{}\") { id } } query B { __typename }",
+        ] {
+            assert!(!is_large_map_request(
+                &GraphQLRequest::new(document.into(), None, None),
+                &schema
+            ));
+        }
+
+        for (field, expected) in [("mapReport", true), ("viewPrincipals", false)] {
+            let document = format!(
+                "query($input:String!) {{ {field}(boardId: \"00000000-0000-4000-8000-000000000001\", {}input: $input) {{ {} }} }}",
+                if field == "mapReport" {
+                    "viewId: \"00000000-0000-4000-8000-000000000002\", "
+                } else {
+                    ""
+                },
+                if field == "mapReport" {
+                    "matchedItems"
+                } else {
+                    "id"
+                }
+            );
+            let envelope = serde_json::json!({"query": document, "variables": {"input": "x".repeat(1024 * 1024)}});
+            let mut request = BufferedRequest::post("/graphql").json(&envelope).unwrap();
+            let result = read_request(&mut request, &schema);
+            if expected {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result.unwrap_err(), 413);
+            }
+        }
+    }
 }

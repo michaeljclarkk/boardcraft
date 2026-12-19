@@ -143,7 +143,6 @@ impl TableReadCache {
             items,
         };
         if let Some(entry) = self.entries.iter().find(|entry| entry.key.as_ref() == &key) {
-            log::debug!("table projection reused board={board:?}");
             return Ok(entry.clone());
         }
         let plan = plan(db, board, actor, input)?;
@@ -193,7 +192,6 @@ impl TableReadCache {
             Vec::new()
         };
         let projection = projection(&plan, summaries);
-        log::debug!("table projection built board={board:?}");
         Ok(PreparedTableRead {
             key: Arc::new(key),
             accepted: Arc::new(AcceptedTableRead {
@@ -396,9 +394,9 @@ fn plan_for_page(
                 *id = "$name".into();
             }
         }
-        validate(db, board, actor, &settings, false)?;
+        validate(db, board, &settings)?;
     }
-    let schema = Schema::read(db, board, actor, &[])?;
+    let schema = Schema::read(db, board, &[])?;
     let mut query = Query::new(&schema, actor);
     query
         .issues
@@ -586,8 +584,7 @@ fn plan_for_page(
         "i.root_group_id".into()
     };
     // Each accepted root contributes itself and its active direct children.
-    // Keeping those branches separate lets both engines use equality joins;
-    // the former OR join rescanned the board for every root on pgrust.
+    // Separate branches let both engines use equality joins for these lookups.
     let cte = format!(
         "WITH roots AS({roots}), members AS(
             SELECT r.id,r.title,r.revision,r.group_id,r.parent_item_id,r.position,r.created_at,
@@ -811,6 +808,10 @@ pub fn table_range_selection(
 }
 
 /// The table pages and offsets parent items independently of expanded children.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The table window and query scope are explicit inputs to the shared SQL plan"
+)]
 pub fn parent_item_page(
     db: &mut Transaction<'_>,
     board: BoardId,

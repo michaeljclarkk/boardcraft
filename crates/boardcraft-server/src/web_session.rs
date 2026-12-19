@@ -33,7 +33,7 @@ pub(super) struct Sessions {
 }
 
 impl Sessions {
-    pub(super) fn new(_host: std::net::Ipv4Addr, port: u16, disposable_viewer: bool) -> Self {
+    pub(super) fn new(port: u16, disposable_viewer: bool) -> Self {
         Self {
             port,
             cookie: format!("boardcraft-{port}"),
@@ -115,6 +115,10 @@ impl Sessions {
         Token::from_encoded(&URL_SAFE_NO_PAD.encode(hash.finalize()))
             .map_err(access::account_status)
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The browser request is bound to its explicit origin, listener, database and event hub"
+    )]
     pub(super) fn dispatch(
         &self,
         req: &mut Request,

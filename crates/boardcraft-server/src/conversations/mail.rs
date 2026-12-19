@@ -159,10 +159,9 @@ impl Listener {
                             if socket.set_nonblocking(false).is_ok()
                                 && socket.set_read_timeout(timeout).is_ok()
                                 && socket.set_write_timeout(timeout).is_ok()
+                                && let Err(error) = session(socket, &addresses, tls, &db, &hub)
                             {
-                                if let Err(error) = session(socket, &addresses, tls, &db, &hub) {
-                                    eprintln!("SMTP connection ended with {:?}", error.kind());
-                                }
+                                eprintln!("SMTP connection ended with {:?}", error.kind());
                             }
                         }));
                     }

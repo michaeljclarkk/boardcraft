@@ -123,8 +123,8 @@ fn photo_uri(accepted: &[&str]) -> Result<Option<String>, String> {
         let activity = host_jni::activity(env)?;
         let helper = host_jni::find_app_class(env, "dev.gpui.mobile.GpuiFilePicker")?;
         let result: jni::errors::Result<_> = env.with_local_frame(32, |env| {
-            // MAUI uses WebView's single-file CreateIntent contract, wrapped
-            // in a chooser. Let Android choose its Photos/Documents route.
+            // A single-file intent wrapped in a chooser lets Android choose
+            // its Photos/Documents route.
             let action = env.new_string(if accepted == ["application/zip"] {
                 "android.intent.action.OPEN_DOCUMENT"
             } else {
@@ -142,8 +142,8 @@ fn photo_uri(accepted: &[&str]) -> Result<Option<String>, String> {
                 jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"),
                 &[JValue::Object(&category)],
             )?;
-            // WebView uses the first accepted MIME as the primary type and
-            // carries the complete accepted list in EXTRA_MIME_TYPES.
+            // The first accepted MIME is the primary type; the complete
+            // accepted list travels in EXTRA_MIME_TYPES.
             let kind = env.new_string(accepted[0])?;
             env.call_method(
                 &intent,
@@ -175,9 +175,8 @@ fn photo_uri(accepted: &[&str]) -> Result<Option<String>, String> {
                     &[JValue::Object(&intent), JValue::Object(&null)],
                 )?
                 .l()?;
-            // The unchanged upstream bridge already starts its generic proxy,
-            // awaits its latch and returns/cancels its URI list. JNI can invoke
-            // this existing static method without another Java implementation.
+            // Invoke the upstream bridge's existing static picker method so the
+            // Android shell does not need another Java implementation.
             let result = env
                 .call_static_method(
                     &helper,

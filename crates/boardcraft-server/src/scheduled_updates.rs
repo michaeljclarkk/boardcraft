@@ -458,6 +458,10 @@ pub fn cancel(
     load_post(tx, id)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Retry carries the explicit transaction, schedule target, author and access scope"
+)]
 pub fn retry(
     tx: &mut Transaction<'_>,
     board: Uuid,
@@ -501,6 +505,10 @@ pub fn retry(
     load_post(tx, id)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Edit carries the explicit transaction, schedule target, content and access scope"
+)]
 pub fn edit(
     tx: &mut Transaction<'_>,
     board: Uuid,

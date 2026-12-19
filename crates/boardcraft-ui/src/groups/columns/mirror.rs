@@ -867,10 +867,10 @@ impl Cell {
                     }
                     Err(error) => {
                         panel.saving = false;
-                        if matches!(error, EditError::Conflict | EditError::Transport) {
-                            if let Some(edit) = &mut panel.edit {
-                                edit.revision = None;
-                            }
+                        if matches!(error, EditError::Conflict | EditError::Transport)
+                            && let Some(edit) = &mut panel.edit
+                        {
+                            edit.revision = None;
                         }
                         panel.error = Some(crate::home::reason(&error).into());
                     }

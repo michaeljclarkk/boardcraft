@@ -2452,7 +2452,7 @@ impl Table {
                         error @ (EditError::SessionRejected | EditError::PermissionDenied),
                     )) => {
                         denied = true;
-                        Err(error.clone())
+                        Err(*error)
                     }
                     _ => saved,
                 };
@@ -2620,7 +2620,7 @@ impl Table {
                     EditError::SessionRejected | EditError::PermissionDenied
                 ) {
                     self.status.failed = true;
-                    cx.emit(AccessLost(error.clone()));
+                    cx.emit(AccessLost(error));
                 }
                 let name = self.rows.get(&target.item).map_or_else(
                     || {

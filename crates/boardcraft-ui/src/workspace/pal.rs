@@ -168,7 +168,7 @@ impl Pal {
             let input = cx.new(|cx| InputState::new(w, cx).masked(true).placeholder(placeholder));
             let id = row.provider.clone();
             cx.subscribe_in(&input, w, move |s, i, e, _, cx| {
-                if s.keys.get(&id) != Some(&i) {
+                if s.keys.get(&id) != Some(i) {
                     return;
                 }
                 if matches!(e, InputEvent::PressEnter { .. }) {

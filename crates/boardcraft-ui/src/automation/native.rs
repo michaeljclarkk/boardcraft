@@ -19,7 +19,7 @@ impl NativeAutomationTransport {
     ) -> AutomationFuture<T> {
         let client = self.client.clone();
         let task = self.executor.spawn(async move { call(client) });
-        Box::pin(async move { task.await })
+        Box::pin(task)
     }
 }
 

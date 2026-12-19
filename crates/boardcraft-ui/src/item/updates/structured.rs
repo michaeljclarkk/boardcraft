@@ -374,7 +374,7 @@ impl Document {
                 .filter_map(|mark| {
                     let start = at(mark.start);
                     let end = at(mark.end);
-                    (start < end).then(|| composer::Mark {
+                    (start < end).then_some(composer::Mark {
                         start,
                         end,
                         kind: mark.kind,
@@ -522,6 +522,10 @@ impl Document {
         let mut text = Vec::new();
         let mut started = false;
         let mut finished = false;
+        #[expect(
+            clippy::too_many_arguments,
+            reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+        )]
         fn clip(
             node: &Node,
             blocks: &[(Uuid, usize)],
@@ -886,10 +890,10 @@ impl Document {
                 nodes.remove(index);return true;
             }
             for node in nodes {
-                if let Node::Container { children, .. } = node {
-                    if walk(children, id) {
-                        return true;
-                    }
+                if let Node::Container { children, .. } = node
+                    && walk(children, id)
+                {
+                    return true;
                 }
             }
             false
@@ -1149,13 +1153,12 @@ impl Document {
             .find_map(|node| node.find_mut(self.active))
         {
             if tag == next {
-                if tag == "pre" {
-                    if let Some(code) = inner
+                if tag == "pre"
+                    && let Some(code) = inner
                         .strip_prefix("<code>")
                         .and_then(|code| code.strip_suffix("</code>"))
-                    {
-                        *inner = code.to_owned();
-                    }
+                {
+                    *inner = code.to_owned();
                 }
                 *tag = "p".into();
             } else {
@@ -1241,22 +1244,18 @@ impl Document {
                 composer::attribute(&format!("ul{attrs}"), "data-type") == Some("taskList");
             if current != tag || current_task != task {
                 for child in &mut children {
-                    if let Node::Container { tag, attrs, .. } = child {
-                        if tag == "li" {
-                            *attrs = if task {
-                                set_attribute(attrs, "data-type", "taskItem")
-                            } else {
-                                remove_attribute(
-                                    &remove_attribute(attrs, "data-type"),
-                                    "data-checked",
-                                )
-                            };
-                            if task
-                                && composer::attribute(&format!("li{attrs}"), "data-checked")
-                                    .is_none()
-                            {
-                                *attrs = set_attribute(attrs, "data-checked", "false");
-                            }
+                    if let Node::Container { tag, attrs, .. } = child
+                        && tag == "li"
+                    {
+                        *attrs = if task {
+                            set_attribute(attrs, "data-type", "taskItem")
+                        } else {
+                            remove_attribute(&remove_attribute(attrs, "data-type"), "data-checked")
+                        };
+                        if task
+                            && composer::attribute(&format!("li{attrs}"), "data-checked").is_none()
+                        {
+                            *attrs = set_attribute(attrs, "data-checked", "false");
                         }
                     }
                 }
@@ -1330,10 +1329,10 @@ impl Document {
                     );
                     return true;
                 }
-                if let Node::Container { children, .. } = &mut nodes[i] {
-                    if wrap(children, active, tag, task) {
-                        return true;
-                    }
+                if let Node::Container { children, .. } = &mut nodes[i]
+                    && wrap(children, active, tag, task)
+                {
+                    return true;
                 }
             }
             false
@@ -1436,53 +1435,49 @@ impl Document {
                     attrs,
                     inner,
                 } = &mut nodes[i]
+                    && *id == active
                 {
-                    if *id == active {
-                        *inner = left.into();
-                        let key = Uuid::new_v4();
-                        let node = Node::Text {
-                            id: key,
-                            tag: if tag.starts_with('h') {
-                                "p".into()
-                            } else {
-                                tag.clone()
-                            },
-                            attrs: attrs.clone(),
-                            inner: right.into(),
-                        };
-                        nodes.insert(i + 1, node);
-                        *next = Some(key);
-                        return true;
-                    }
+                    *inner = left.into();
+                    let key = Uuid::new_v4();
+                    let node = Node::Text {
+                        id: key,
+                        tag: if tag.starts_with('h') {
+                            "p".into()
+                        } else {
+                            tag.clone()
+                        },
+                        attrs: attrs.clone(),
+                        inner: right.into(),
+                    };
+                    nodes.insert(i + 1, node);
+                    *next = Some(key);
+                    return true;
                 }
                 if let Node::Container { tag, children, .. } = &mut nodes[i] {
-                    if matches!(tag.as_str(), "ul" | "ol") {
-                        if let Some(position) = children
+                    if matches!(tag.as_str(), "ul" | "ol")
+                        && let Some(position) = children
                             .iter()
                             .position(|child| child.find(active).is_some())
-                        {
-                            if let Node::Container {
-                                tag: li,
-                                attrs,
-                                children: content,
-                            } = &mut children[position]
-                            {
-                                if li == "li" && content.len() == 1 {
-                                    if let Node::Text { inner, .. } = &mut content[0] {
-                                        *inner = left.into();
-                                    }
-                                    let paragraph = Node::paragraph(right.into());
-                                    *next = paragraph.first();
-                                    let item = Node::Container {
-                                        tag: "li".into(),
-                                        attrs: attrs.clone(),
-                                        children: vec![paragraph],
-                                    };
-                                    children.insert(position + 1, item);
-                                    return true;
-                                }
-                            }
+                        && let Node::Container {
+                            tag: li,
+                            attrs,
+                            children: content,
+                        } = &mut children[position]
+                        && li == "li"
+                        && content.len() == 1
+                    {
+                        if let Node::Text { inner, .. } = &mut content[0] {
+                            *inner = left.into();
                         }
+                        let paragraph = Node::paragraph(right.into());
+                        *next = paragraph.first();
+                        let item = Node::Container {
+                            tag: "li".into(),
+                            attrs: attrs.clone(),
+                            children: vec![paragraph],
+                        };
+                        children.insert(position + 1, item);
+                        return true;
                     }
                     if split_nodes(children, active, left, right, next) {
                         return true;
@@ -1706,8 +1701,11 @@ impl Document {
             });
             return true;
         }
-        let outer=(1..path.len()).rev().find_map(|depth|{
-            matches!(at(&self.nodes,&path[..depth]),Some(Node::Container{tag,..})if matches!(tag.as_str(),"ul"|"ol")).then_some(depth)
+        let outer = (1..path.len()).rev().find(|&depth| {
+            matches!(
+                at(&self.nodes, &path[..depth]),
+                Some(Node::Container { tag, .. }) if matches!(tag.as_str(), "ul" | "ol")
+            )
         });
         let Some(outer_depth) = outer else {
             let Some(Node::Container { tag, attrs, .. }) = at(&self.nodes, &path) else {
@@ -1749,14 +1747,14 @@ impl Document {
                 },
             );
         }
-        if !trailing.is_empty() {
-            if let Node::Container { children, .. } = &mut item {
-                children.push(Node::Container {
-                    tag,
-                    attrs,
-                    children: trailing,
-                });
-            }
+        if !trailing.is_empty()
+            && let Node::Container { children, .. } = &mut item
+        {
+            children.push(Node::Container {
+                tag,
+                attrs,
+                children: trailing,
+            });
         }
         let Some(nodes) = parent(&mut self.nodes, &path[..outer_depth]) else {
             return false;
@@ -1784,37 +1782,36 @@ impl Document {
                 children: cells,
                 ..
             }) = children.last()
+                && tag == "tr"
             {
-                if tag == "tr" {
-                    let mut next = None;
-                    let new_cells = cells
-                        .iter()
-                        .filter_map(|cell| {
-                            let Node::Container { tag, attrs, .. } = cell else {
-                                return None;
-                            };
-                            if !matches!(tag.as_str(), "td" | "th") {
-                                return None;
-                            }
-                            let paragraph = Node::paragraph(String::new());
-                            if next.is_none() {
-                                next = paragraph.first();
-                            }
-                            Some(Node::Container {
-                                tag: "td".into(),
-                                attrs: attrs.clone(),
-                                children: vec![paragraph],
-                            })
+                let mut next = None;
+                let new_cells = cells
+                    .iter()
+                    .filter_map(|cell| {
+                        let Node::Container { tag, attrs, .. } = cell else {
+                            return None;
+                        };
+                        if !matches!(tag.as_str(), "td" | "th") {
+                            return None;
+                        }
+                        let paragraph = Node::paragraph(String::new());
+                        if next.is_none() {
+                            next = paragraph.first();
+                        }
+                        Some(Node::Container {
+                            tag: "td".into(),
+                            attrs: attrs.clone(),
+                            children: vec![paragraph],
                         })
-                        .collect();
-                    if next.is_some() {
-                        children.push(Node::Container {
-                            tag: "tr".into(),
-                            attrs: String::new(),
-                            children: new_cells,
-                        });
-                        return next;
-                    }
+                    })
+                    .collect();
+                if next.is_some() {
+                    children.push(Node::Container {
+                        tag: "tr".into(),
+                        attrs: String::new(),
+                        children: new_cells,
+                    });
+                    return next;
                 }
             }
             if let Some(Node::Container { children, .. }) = children.last_mut() {
@@ -1851,23 +1848,25 @@ impl Document {
         }
         fn merge(nodes: &mut Vec<Node>, active: Uuid) -> Option<(Uuid, usize)> {
             for i in 0..nodes.len() {
-                if let Node::Text { id, .. } = &nodes[i] {
-                    if *id == active && i > 0 && matches!(nodes[i - 1], Node::Text { .. }) {
-                        let Node::Text { inner: current, .. } = nodes.remove(i) else {
-                            unreachable!()
-                        };
-                        let Node::Text { id, inner, .. } = &mut nodes[i - 1] else {
-                            unreachable!()
-                        };
-                        let caret = composer::from_html(inner).0.len();
-                        inner.push_str(&current);
-                        return Some((*id, caret));
-                    }
+                if let Node::Text { id, .. } = &nodes[i]
+                    && *id == active
+                    && i > 0
+                    && matches!(nodes[i - 1], Node::Text { .. })
+                {
+                    let Node::Text { inner: current, .. } = nodes.remove(i) else {
+                        unreachable!()
+                    };
+                    let Node::Text { id, inner, .. } = &mut nodes[i - 1] else {
+                        unreachable!()
+                    };
+                    let caret = composer::from_html(inner).0.len();
+                    inner.push_str(&current);
+                    return Some((*id, caret));
                 }
                 if let Node::Container { tag, children, .. } = &mut nodes[i] {
-                    if matches!(tag.as_str(), "ul" | "ol") {
-                        if let Some(position)=children.iter().position(|node| matches!(node,Node::Container{tag,children,..} if tag=="li" && matches!(children.first(),Some(Node::Text{id,..}) if *id==active))) {
-                            if position>0 {
+                    if matches!(tag.as_str(), "ul" | "ol")
+                        && let Some(position)=children.iter().position(|node| matches!(node,Node::Container{tag,children,..} if tag=="li" && matches!(children.first(),Some(Node::Text{id,..}) if *id==active)))
+                            && position>0 {
                                 let previous=last(&children[position-1])?;
                                 let Node::Container{children:mut current,..}=children.remove(position) else{return None;};
                                 let Node::Text{inner:current_inner,..}=current.remove(0) else{return None;};
@@ -1877,8 +1876,6 @@ impl Document {
                                 if let Node::Container{children,..}=previous_item {children.extend(current);}
                                 return Some((key,caret));
                             }
-                        }
-                    }
                     if let Some(joined) = merge(children, active) {
                         return Some(joined);
                     }
@@ -2147,10 +2144,10 @@ fn remove_attribute(attrs: &str, key: &str) -> String {
     let mut result = attrs.to_owned();
     for quote in ['"', '\''] {
         let marker = format!("{key}={quote}");
-        if let Some(start) = result.find(&marker) {
-            if let Some(end) = result[start + marker.len()..].find(quote) {
-                result.replace_range(start..start + marker.len() + end + 1, "");
-            }
+        if let Some(start) = result.find(&marker)
+            && let Some(end) = result[start + marker.len()..].find(quote)
+        {
+            result.replace_range(start..start + marker.len() + end + 1, "");
         }
     }
     result
@@ -2160,10 +2157,10 @@ fn set_attribute(attrs: &str, key: &str, value: &str) -> String {
     let mut result = attrs.to_owned();
     for quote in ['"', '\''] {
         let marker = format!("{key}={quote}");
-        if let Some(start) = result.find(&marker) {
-            if let Some(end) = result[start + marker.len()..].find(quote) {
-                result.replace_range(start..start + marker.len() + end + 1, "");
-            }
+        if let Some(start) = result.find(&marker)
+            && let Some(end) = result[start + marker.len()..].find(quote)
+        {
+            result.replace_range(start..start + marker.len() + end + 1, "");
         }
     }
     format!(

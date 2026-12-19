@@ -248,6 +248,10 @@ pub fn prepare_form_file(id: Uuid, name: &str, content: &[u8]) -> Result<String,
     sanitized_name(name)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Persists the explicit file identity, owner, target and content in one transaction"
+)]
 pub(crate) fn attach_form_file(
     db: &mut Transaction<'_>,
     board: BoardId,

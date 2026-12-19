@@ -448,6 +448,10 @@ impl Table {
     /// The active groups and columns the Integrate editor offers as
     /// destinations. Read from the accepted table snapshot so the dialog never
     /// presents a group or column the board no longer has.
+    #[expect(
+        clippy::type_complexity,
+        reason = "The Integrate editor consumes the two accepted destination lists directly"
+    )]
     pub(crate) fn integration_destinations(
         &self,
     ) -> (
@@ -1874,10 +1878,14 @@ impl Table {
             _ => "Result unconfirmed. Reload before choosing again.",
         };
         if error == &EditError::SessionRejected {
-            cx.emit(AccessLost(error.clone()));
+            cx.emit(AccessLost(*error));
         }
         cx.notify();
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The GPUI helper keeps its explicit layout, state and context inputs in one call"
+    )]
     fn item_options(
         &self,
         menu: PopupMenu,
@@ -2178,7 +2186,8 @@ impl Table {
         let uncertain: Vec<_> = self
             .entries
             .iter()
-            .filter_map(|(group, entry)| entry.uncertain.then(|| (group.clone(), entry.proposed)))
+            .filter(|&(_group, entry)| entry.uncertain)
+            .map(|(group, entry)| (group.clone(), entry.proposed))
             .collect();
         let search = self.window_search().to_owned();
         let filters = self.view_filters.clone();
