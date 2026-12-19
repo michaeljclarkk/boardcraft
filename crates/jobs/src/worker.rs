@@ -120,7 +120,11 @@ impl Worker {
         self
     }
 
-    pub fn register(mut self, name: impl Into<String>, handler: impl Fn(&mut Context<'_>) -> Result<(), JobError> + Send + 'static) -> Self {
+    pub fn register(
+        mut self,
+        name: impl Into<String>,
+        handler: impl Fn(&mut Context<'_>) -> Result<(), JobError> + Send + 'static,
+    ) -> Self {
         self.handlers.insert(name.into(), Box::new(handler));
         self
     }

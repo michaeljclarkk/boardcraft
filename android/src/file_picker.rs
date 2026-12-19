@@ -1,5 +1,5 @@
 //! Android's filtered photo picker. Shared Forms owns answers and validation.
-use boardcraft_mobile_edit_client::MAXIMUM_FILE_BYTES;
+use boardcraft_client::MAXIMUM_FILE_BYTES;
 use boardcraft_ui::session::{FilePickFuture, FilePickOptions, SelectedFile};
 use gpui_mobile::android::jni as host_jni;
 use jni::{
@@ -50,26 +50,35 @@ pub(super) fn pick(options: FilePickOptions, cx: &mut gpui_kit::App) -> FilePick
     if !options.multiple && types == ["application/zip"] {
         let executor = cx.background_executor().clone();
         let selection = executor.spawn(async move {
-            let Some(uri) = photo_uri(types)? else { return Ok(None); };
+            let Some(uri) = photo_uri(types)? else {
+                return Ok(None);
+            };
             let document = std::sync::Arc::new(open_zip(&uri)?);
             let (name, size) = clipboard_metadata(&uri)?;
             Ok::<_, String>(Some((document, name, size)))
         });
         return Box::pin(async move {
-            let Some((document, name, size)) = selection.await? else { return Ok(None); };
+            let Some((document, name, size)) = selection.await? else {
+                return Ok(None);
+            };
             let whole = document.clone();
             let background = executor.clone();
             let file = SelectedFile::with_bounded_read(name, size, move |limit| {
                 let file = whole.clone();
                 Box::pin(background.spawn(async move {
-                    if size > limit { return Err("Selected file is too large.".into()); }
+                    if size > limit {
+                        return Err("Selected file is too large.".into());
+                    }
                     let len = usize::try_from(size).map_err(|_| "Selected file is too large.")?;
                     read_zip(&file, 0, len)
                 }))
-            }).with_range_reader(move |offset, len| {
+            })
+            .with_range_reader(move |offset, len| {
                 let file = document.clone();
                 Box::pin(executor.spawn(async move {
-                    if len > 1024 * 1024 || offset.checked_add(len as u64).is_none_or(|end| end > size) {
+                    if len > 1024 * 1024
+                        || offset.checked_add(len as u64).is_none_or(|end| end > size)
+                    {
                         return Err("Invalid file range.".into());
                     }
                     read_zip(&file, offset, len)
@@ -374,21 +383,46 @@ fn open_zip(uri: &str) -> Result<std::fs::File, String> {
     host_jni::with_env(|env| {
         let activity = host_jni::activity(env)?;
         let result: jni::errors::Result<_> = env.with_local_frame(16, |env| {
-            let resolver = env.call_method(&activity, jni_str!("getContentResolver"),
-                jni_sig!("()Landroid/content/ContentResolver;"), &[])?.l()?;
+            let resolver = env
+                .call_method(
+                    &activity,
+                    jni_str!("getContentResolver"),
+                    jni_sig!("()Landroid/content/ContentResolver;"),
+                    &[],
+                )?
+                .l()?;
             let text = env.new_string(uri)?;
-            let parsed = env.call_static_method(jni_str!("android/net/Uri"), jni_str!("parse"),
-                jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"), &[JValue::Object(&text)])?.l()?;
+            let parsed = env
+                .call_static_method(
+                    jni_str!("android/net/Uri"),
+                    jni_str!("parse"),
+                    jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
+                    &[JValue::Object(&text)],
+                )?
+                .l()?;
             let mode = env.new_string("r")?;
-            let descriptor = env.call_method(&resolver, jni_str!("openFileDescriptor"),
-                jni_sig!("(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;"),
-                &[JValue::Object(&parsed), JValue::Object(&mode)])?.l()?;
-            let fd = env.call_method(&descriptor, jni_str!("detachFd"), jni_sig!("()I"), &[])?.i()?;
-            if fd < 0 { return Err(jni::errors::Error::NullPtr("selected ZIP")); }
+            let descriptor = env
+                .call_method(
+                    &resolver,
+                    jni_str!("openFileDescriptor"),
+                    jni_sig!(
+                        "(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;"
+                    ),
+                    &[JValue::Object(&parsed), JValue::Object(&mode)],
+                )?
+                .l()?;
+            let fd = env
+                .call_method(&descriptor, jni_str!("detachFd"), jni_sig!("()I"), &[])?
+                .i()?;
+            if fd < 0 {
+                return Err(jni::errors::Error::NullPtr("selected ZIP"));
+            }
             // SAFETY: detachFd transfers sole ownership to us. File closes it on drop.
             Ok(unsafe { std::fs::File::from_raw_fd(fd) })
         });
-        if result.is_err() { env.exception_clear(); }
+        if result.is_err() {
+            env.exception_clear();
+        }
         result.map_err(|_| "Could not open this ZIP. Choose a local copy.".to_owned())
     })
 }

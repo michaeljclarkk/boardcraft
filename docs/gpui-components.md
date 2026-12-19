@@ -19,7 +19,7 @@ A control that exists on only one client is a missing shared control, not an acc
 
 - `crates/boardcraft-ui` as a library, listed in the [register](#register).
 - Its public API accepts display values, state and events.
-- It MUST NOT depend on `crates/desktop`, `crates/board`, the database, routing, services, fixtures or product names.
+- It MUST NOT depend on `crates/desktop`, `crates/board`, the database, routing, services, test data or product names.
 - The calling client maps control events to boardcraft operations. Domain mapping stays with the client.
 - If behaviour cannot be fully generic, split the generic interaction into the control and keep the domain decision outside it.
 
@@ -64,4 +64,4 @@ Reject a change that:
 - depends on domain entities, storage, routing or services;
 - claims wasm support without a recorded build or run.
 
-An upstream contribution is **not** required in a packet. The requirement is that the control is generic, documented and verified on the targets in use, so someone can share or propose it later without rewriting it.
+An upstream contribution is **not** required for a feature. The requirement is that the control is generic, documented and verified on the targets in use, so someone can share or propose it later without rewriting it.

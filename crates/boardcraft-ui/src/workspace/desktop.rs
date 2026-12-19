@@ -1,8 +1,6 @@
 //! The desktop presentation shared by the native window and browser.
 use super::*;
-use boardcraft_mobile_edit_client::{
-    HomeWorkspace, UserDateFormat, WorkspaceAsset, WorkspaceCollaborator,
-};
+use boardcraft_client::{HomeWorkspace, UserDateFormat, WorkspaceAsset, WorkspaceCollaborator};
 use gpui_kit::{
     Anchor, AnyElement, ListSizingBehavior, Pixels, ScrollHandle, Size, TestSupportExt, WeakEntity,
     assets::IconName,
@@ -576,11 +574,7 @@ impl Workspace {
 
     /// Fill the connection entry from the accepted server origin whenever the
     /// top-bar popover is opened. The field is the only editor of this origin.
-    pub(super) fn prepare_server_input(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn prepare_server_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let label = self.services.server_label();
         let value = format!("http://{label}");
         if self.desktop.server_input.read(cx).value().to_string() != value {
@@ -665,7 +659,7 @@ impl Workspace {
             )
     }
 
-    /// Commands from the reference Windows title-bar menu. The return value is
+    /// Commands from the Windows title-bar menu. The return value is
     /// false when the shared application did not consume the command (so the
     /// native shell may navigate its own board history for Back/Forward).
     pub fn desktop_menu(
@@ -782,7 +776,7 @@ impl Workspace {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(concat!("boardcraft ", env!("CARGO_PKG_VERSION"))),
+                            .child(concat!("Boardcraft ", env!("CARGO_PKG_VERSION"))),
                     ),
             )
             .child(

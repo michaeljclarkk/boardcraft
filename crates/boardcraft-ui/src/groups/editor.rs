@@ -1,6 +1,6 @@
 //! Stock Kit dialog composition. Raw fields and reviewed baselines belong to this editor.
 use super::*;
-use boardcraft_mobile_edit_client::{BoardColumn, ColumnMapping};
+use boardcraft_client::{BoardColumn, ColumnMapping};
 use futures::{StreamExt, TryStreamExt};
 use gpui_kit::{
     Hsla,
@@ -128,7 +128,7 @@ fn group_choices(read: &MainTableRead) -> Vec<Destination> {
         .collect()
 }
 
-/// The reference keeps items with the deleted group unless a destination is
+/// The application keeps items with the deleted group unless a destination is
 /// chosen; the empty id is that keep option.
 fn delete_group_choices(read: &MainTableRead, deleting: &str) -> Vec<Destination> {
     let mut choices = vec![Destination {
@@ -1182,7 +1182,7 @@ impl Render for Editor {
         }
         if !self.items.is_empty() {
             let count = self.items.len();
-            // The reference groups every batch action behind this same summary
+            // The application groups every batch action behind this same summary
             // and keeps the names as compact chips rather than revision rows.
             let summary = format!(
                 "{count} selected item{}. Any subitems move with their parent.",

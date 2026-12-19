@@ -1,6 +1,6 @@
 //! Platform storage boundary. Only pass validated bearers across JNI, never credentials.
 use super::{Connection, session_store};
-use boardcraft_mobile_edit_client::{EditClient, EditError, ServerAddress};
+use boardcraft_client::{EditClient, EditError, ServerAddress};
 use gpui_mobile::android::jni::{activity, with_env};
 
 pub enum SessionError {

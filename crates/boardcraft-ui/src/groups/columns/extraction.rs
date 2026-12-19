@@ -1,5 +1,5 @@
 use super::*;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ExtractionAvailability, ExtractionError, ExtractionMode, ExtractionRequest, ExtractionResult,
     ExtractionSettings, SaveExtractedValue,
 };

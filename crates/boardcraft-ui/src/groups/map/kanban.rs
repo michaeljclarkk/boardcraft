@@ -1,8 +1,6 @@
 //! The shared status-lane presentation; platform shells only mount ViewScreen.
 use super::*;
-use boardcraft_mobile_edit_client::{
-    CreateKanbanItem, KanbanLane, VisualItem, VisualQuery, VisualReport,
-};
+use boardcraft_client::{CreateKanbanItem, KanbanLane, VisualItem, VisualQuery, VisualReport};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -11,7 +9,7 @@ pub(super) struct KanbanState {
     scope: Option<ViewSettings>,
     pages: HashMap<String, usize>,
     entries: HashMap<String, LaneEntry>,
-    people: HashMap<String, boardcraft_mobile_edit_client::ViewPrincipal>,
+    people: HashMap<String, boardcraft_client::ViewPrincipal>,
     avatars: HashMap<String, Arc<gpui_kit::Image>>,
     focuses: HashMap<Uuid, FocusHandle>,
     scroll: gpui_kit::ScrollHandle,
@@ -249,7 +247,7 @@ mod tests {
             w.click("map-settings-discard", cx);
             assert!(screen.read(cx).draft.is_none());
             screen.update(cx, |screen, cx| {
-                // Keep the accepted fixture available while the unavailable test transport reloads.
+                // Keep the accepted board available while the unavailable test transport reloads.
                 screen.request = None;
                 screen.loading = false;
                 cx.notify();
@@ -593,13 +591,13 @@ mod tests {
                 table.update(cx, |table, _| {
                     let mut columns = crate::groups::columns::tests::snapshot(160);
                     columns.cells.clear();
-                    let window = boardcraft_mobile_edit_client::TableWindow {
+                    let window = boardcraft_client::TableWindow {
                         offset: 0, board_revision: columns.board_revision, view_revision: 1,
                         search_revision: None, items: Vec::new(), columns, status: None,
                     };
                     table.binding = session::Session::with_windowed_status_for_tests(
                         table.read.clone(), window, None,
-                        (Uuid::from_u128(502), Uuid::from_u128(1), boardcraft_mobile_edit_client::StatusEdit {
+                        (Uuid::from_u128(502), Uuid::from_u128(1), boardcraft_client::StatusEdit {
                             revision: 9, value: None, operation_id: None,
                         }), Err(EditError::Conflict), writes.clone(),
                     );
@@ -824,7 +822,7 @@ struct DragCard {
     card: VisualItem,
     lane: KanbanLane,
     people_column: Option<String>,
-    people: HashMap<String, boardcraft_mobile_edit_client::ViewPrincipal>,
+    people: HashMap<String, boardcraft_client::ViewPrincipal>,
     avatars: HashMap<String, Arc<gpui_kit::Image>>,
     width: Rc<RefCell<Pixels>>,
 }
@@ -873,7 +871,7 @@ impl Render for KanbanDragImage {
     }
 }
 
-// The reference app's profile contract accepts bounded PNG data URLs. Let the existing
+// The application's profile contract accepts bounded PNG data URLs. Let the existing
 // Rust SVG image loader decode that inert raster; no remote image request or
 // separate Base64/image stack is needed on any host.
 fn kanban_avatar_image(value: Option<&str>) -> Option<Arc<gpui_kit::Image>> {
@@ -901,7 +899,7 @@ fn kanban_card_content(
     card: &VisualItem,
     lane: &str,
     people_column: Option<&str>,
-    principals: &HashMap<String, boardcraft_mobile_edit_client::ViewPrincipal>,
+    principals: &HashMap<String, boardcraft_client::ViewPrincipal>,
     avatars: &HashMap<String, Arc<gpui_kit::Image>>,
     title: AnyElement,
     updates: AnyElement,

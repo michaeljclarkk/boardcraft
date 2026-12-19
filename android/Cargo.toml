@@ -2,9 +2,12 @@
 resolver = "3"
 exclude = [".deps/gpui-mobile"]
 
-[package]
-name = "boardcraft-kit-fixture"
+[workspace.package]
 version = "0.1.0"
+
+[package]
+name = "boardcraft-android"
+version.workspace = true
 edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
@@ -14,7 +17,7 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["native-activity"] }
-boardcraft-mobile-edit-client = { path = "../crates/mobile-edit-client" }
+boardcraft-client = { path = "../crates/boardcraft-client" }
 boardcraft-ui = { path = "../crates/boardcraft-ui" }
 jni = "0.22"
 uuid = { version = "1", features = ["serde"] }

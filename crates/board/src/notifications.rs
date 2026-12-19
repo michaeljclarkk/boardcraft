@@ -139,7 +139,7 @@ pub fn complete_delivery(
     )? == 1)
 }
 
-/// Record a failed attempt: retry after the reference's 1, 2, 4, 8 minute
+/// Record a failed attempt: retry after the product's 1, 2, 4, 8 minute
 /// backoff, or become terminal on the fifth automatic attempt.
 pub fn fail_delivery(
     db: &mut impl GenericClient,

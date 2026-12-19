@@ -29,7 +29,7 @@ pub(super) fn save(_: &mut gpui_kit::App, download: FileDownload) -> FileSaveFut
             .map_err(|_| "The browser blocked the download.".to_owned())?;
         anchor.set_download(&name);
         anchor.set_href(&url);
-        // The reference opens the authenticated file URL in a new tab; a named
+        // The application opens the authenticated file URL in a new tab; a named
         // object URL instead keeps the original name and never leaves the app.
         anchor.click();
         web_sys::Url::revoke_object_url(&url)

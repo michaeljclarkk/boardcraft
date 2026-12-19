@@ -11,12 +11,12 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const ADMIN: &str = "rustday_admin";
-const APP: &str = "rustday_test";
+const ADMIN: &str = "boardcraft_admin";
+const APP: &str = "boardcraft_test";
 const PORT: &str = "55437";
 const PGRUST_PORT: &str = "55438";
 const PGRUST_CONTAINER: &str = "boardcraft-pgrust";
-pub(crate) const URL_ENV: &str = "RUSTDAY_TEST_DATABASE_URL";
+pub(crate) const URL_ENV: &str = "BOARDCRAFT_TEST_DATABASE_URL";
 
 fn credential(root: &Path, role: &str) -> Result<Zeroizing<String>> {
     use windows_dpapi::{Scope, decrypt_data, encrypt_data};
@@ -86,7 +86,7 @@ fn root() -> Result<PathBuf> {
     Ok(PathBuf::from(
         env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is required for the local cluster")?,
     )
-    .join("Rustday/postgres-dev"))
+    .join("Boardcraft/postgres-dev"))
 }
 fn pg_command(dev: &Dev, bin: &str) -> Result<Command> {
     let mut cmd = dev.command(bin)?;
@@ -172,7 +172,7 @@ fn pgrust_login(dev: &Dev, password: &str) -> Result<bool> {
         return Ok(false);
     }
     ensure!(
-        std::str::from_utf8(&output.stdout)?.trim() == "t|rustday_test|rustday_test|off",
+        std::str::from_utf8(&output.stdout)?.trim() == "t|boardcraft_test|boardcraft_test|off",
         "Port 55438 is not the migrated pgrust database with the unprivileged application login"
     );
     Ok(true)
@@ -212,9 +212,9 @@ fn start_pgrust(dev: &Dev, distro: &OsStr) -> Result<Zeroizing<String>> {
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
     }
-    eprintln!("Connected to pgrust as rustday_test");
+    eprintln!("Connected to pgrust as boardcraft_test");
     Ok(Zeroizing::new(format!(
-        "postgresql://rustday_test:{}@127.0.0.1:{PGRUST_PORT}/rustday_test",
+        "postgresql://boardcraft_test:{}@127.0.0.1:{PGRUST_PORT}/boardcraft_test",
         *app
     )))
 }
@@ -271,7 +271,7 @@ fn start_local(dev: &Dev, root: &Path, port: &str) -> Result<Zeroizing<String>> 
         "Unexpected database instance"
     );
     let sql = Zeroizing::new(format!(
-        "SELECT 'CREATE ROLE rustday_test LOGIN PASSWORD ''{}''' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'rustday_test') \\gexec\nSELECT 'CREATE DATABASE rustday_test OWNER rustday_test' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'rustday_test') \\gexec\n",
+        "SELECT 'CREATE ROLE boardcraft_test LOGIN PASSWORD ''{}''' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'boardcraft_test') \\gexec\nSELECT 'CREATE DATABASE boardcraft_test OWNER boardcraft_test' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'boardcraft_test') \\gexec\n",
         *app
     ));
     input(
@@ -287,12 +287,12 @@ fn start_local(dev: &Dev, root: &Path, port: &str) -> Result<Zeroizing<String>> 
         .output()?;
     ensure!(
         login.status.success()
-            && std::str::from_utf8(&login.stdout)?.trim() == "rustday_test|rustday_test|off",
+            && std::str::from_utf8(&login.stdout)?.trim() == "boardcraft_test|boardcraft_test|off",
         "Test login did not resolve to the unprivileged test role and database"
     );
-    eprintln!("Connected to rustday_test as rustday_test");
+    eprintln!("Connected to boardcraft_test as boardcraft_test");
     Ok(Zeroizing::new(format!(
-        "postgresql://rustday_test:{}@127.0.0.1:{port}/rustday_test",
+        "postgresql://boardcraft_test:{}@127.0.0.1:{port}/boardcraft_test",
         *app
     )))
 }
@@ -318,7 +318,7 @@ fn stop_local(dev: &Dev, root: &Path) -> Result<()> {
 
 pub(crate) fn scope(cmd: &mut Command, url: &str) {
     cmd.env_remove("PGPASSWORD")
-        .env("RUSTDAY_DATABASE_URL", OsStr::new(url))
+        .env("BOARDCRAFT_DATABASE_URL", OsStr::new(url))
         .env(URL_ENV, OsStr::new(url));
 }
 
@@ -330,7 +330,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let original = credential(root, ADMIN).unwrap();
-        let path = root.join("rustday_admin.protected");
+        let path = root.join("boardcraft_admin.protected");
         let saved = fs::read_to_string(&path).unwrap();
         assert!(!saved.contains(&*original));
         let bom: Vec<u8> = [0xff, 0xfe]
@@ -344,7 +344,7 @@ mod tests {
         fs::create_dir(root.join("data")).unwrap();
         fs::write(root.join("data/PG_VERSION"), "17").unwrap();
         assert!(credential(root, APP).is_err());
-        assert!(!root.join("rustday_test.protected").exists());
+        assert!(!root.join("boardcraft_test.protected").exists());
     }
 
     #[cfg(feature = "postgres-smoke")]

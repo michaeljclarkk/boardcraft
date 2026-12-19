@@ -398,7 +398,13 @@ impl GlobalSearch {
                         } else {
                             view.criteria.query.clone()
                         };
-                        crate::item::ShareLink::search(view.session.clone(), title, view.services.search_link(&view.criteria), window, cx);
+                        crate::item::ShareLink::search(
+                            view.session.clone(),
+                            title,
+                            view.services.search_link(&view.criteria),
+                            window,
+                            cx,
+                        );
                     }))
             }))
             .children(has_filters(&self.criteria).then(|| {
@@ -1072,7 +1078,7 @@ impl GlobalSearch {
                         let style = crate::groups::date_caption(
                             &date,
                             self.date_months >= 16,
-                            boardcraft_mobile_edit_client::UserDateFormat::DayFirst,
+                            boardcraft_client::UserDateFormat::DayFirst,
                         );
                         div().child(style)
                     })),

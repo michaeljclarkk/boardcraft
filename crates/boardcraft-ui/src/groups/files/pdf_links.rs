@@ -153,7 +153,7 @@ fn named_destination<'a>(pages: &Pages<'a>, name: &[u8]) -> Option<Array<'a>> {
     None
 }
 /// Decode a PDF text string: UTF-16BE with a byte-order mark, UTF-8 with one, or
-/// the single-byte code page URLs are written in. Trimming matches the reference
+/// the single-byte code page URLs are written in. Trimming follows the PDF
 /// reader, which ignores whitespace around a target.
 fn pdf_uri(bytes: &[u8]) -> Option<String> {
     let text = if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {

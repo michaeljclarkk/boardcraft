@@ -1,6 +1,6 @@
 //! Shared profile, regional preferences, schedule and notification controls.
 use super::*;
-use boardcraft_mobile_edit_client::{PersonalEdit, PersonalSettings, UserNotificationChannels};
+use boardcraft_client::{PersonalEdit, PersonalSettings, UserNotificationChannels};
 use gpui_kit::component::{
     checkbox::Checkbox,
     date_picker::{DatePicker, DatePickerState},
@@ -713,9 +713,11 @@ impl SettingsContent {
         let p = &self.settings.personal;
         let mut body = column()
             .max_w(px(690.))
-            .child(heading("Language & region").when(self.desktop_focus.is_some(), |d| {
-                d.text_size(px(32.)).line_height(px(40.))
-            }))
+            .child(
+                heading("Language & region").when(self.desktop_focus.is_some(), |d| {
+                    d.text_size(px(32.)).line_height(px(40.))
+                }),
+            )
             .child(self.personal_notice());
         let Some(user) = &p.user else { return body };
         let r = &user.regional_preferences;
@@ -742,7 +744,8 @@ impl SettingsContent {
                             .map_or(&r.time_zone, |draft| &draft.value),
                     ),
                     PersonalEvent::Zones,
-                ).max_w(px(304.)),
+                )
+                .max_w(px(304.)),
             );
         if let Some(search) = &p.zone_search {
             let term = p.zone_term.to_lowercase().replace('_', " ");

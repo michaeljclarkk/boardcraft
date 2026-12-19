@@ -1,7 +1,7 @@
 //! Accepted update bodies share the editor's measured rich text. They never
 //! register editable input or mutate a composer draft.
 use super::{Updates, UpdatesEvent, composer, editor, structured};
-use boardcraft_mobile_edit_client::{ConversationPost, FileEntry};
+use boardcraft_client::{ConversationPost, FileEntry};
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, GlobalElementId,
     HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId, LongPressEvent,

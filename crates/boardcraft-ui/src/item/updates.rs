@@ -1,6 +1,6 @@
 //! The one item conversation surface, with explicit desktop and phone presentation.
 use super::{Session, UPDATES_EMPTY_BODY, UPDATES_EMPTY_TITLE};
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ChangePost, ConversationPage, ConversationPost, DirectoryUser, EditError, FileEntry,
     LinkedUpdate, MAX_POST_ATTACHMENTS, MAXIMUM_FILE_BYTES, POST_ATTACHMENTS_LIMIT,
     POST_BODY_LIMIT, POST_PAGE_SIZE, PostAction, PostAttachment, PostMentionTarget, SavePost,
@@ -83,7 +83,11 @@ pub(super) fn post_text_style(native: bool, cx: &gpui_kit::App) -> TextViewStyle
     }
 }
 
-pub(crate) fn search_post_body(post: &ConversationPost, touch: bool, cx: &gpui_kit::App) -> AnyElement {
+pub(crate) fn search_post_body(
+    post: &ConversationPost,
+    touch: bool,
+    cx: &gpui_kit::App,
+) -> AnyElement {
     let source = post.html.as_deref().unwrap_or(&post.body);
     let text = display::without_attachment_links(source, &post.files);
     if post.html.is_none() && post.body_format == "markdown" {
@@ -101,8 +105,14 @@ pub(crate) fn search_post_body(post: &ConversationPost, touch: bool, cx: &gpui_k
 #[test]
 fn search_preview_keeps_formatting_without_repeating_the_attachment_button() {
     let file = FileEntry::new(
-        Uuid::from_u128(17), "cobalt.txt".into(), 12, "text/plain".into(),
-        Uuid::from_u128(1), String::new(), Some(Uuid::from_u128(2)), false,
+        Uuid::from_u128(17),
+        "cobalt.txt".into(),
+        12,
+        "text/plain".into(),
+        Uuid::from_u128(1),
+        String::new(),
+        Some(Uuid::from_u128(2)),
+        false,
     );
     let html = format!(
         r##"<p>Review &amp; <strong>reply</strong></p><p><a data-reference-attachment="{}" href="#">cobalt.txt</a></p>"##,
@@ -2052,16 +2062,23 @@ impl Updates {
     pub(crate) fn board_log_card(
         &mut self,
         post: &ConversationPost,
-        entry: &boardcraft_mobile_edit_client::BoardLogEntry,
-        page: &boardcraft_mobile_edit_client::BoardLogPage,
+        entry: &boardcraft_client::BoardLogEntry,
+        page: &boardcraft_client::BoardLogPage,
         board_name: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.log_root = Some(post.id);
         self.log_clock = crate::activity::ActivityClock::from_page(page);
-        self.log_path = [board_name, entry.group_name.as_str(), entry.item_name.as_str()]
-            .into_iter().filter(|name| !name.is_empty()).collect::<Vec<_>>().join("  ›  ");
+        self.log_path = [
+            board_name,
+            entry.group_name.as_str(),
+            entry.item_name.as_str(),
+        ]
+        .into_iter()
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join("  ›  ");
         self.desktop = true;
         self.item_title = entry.item_name.clone();
         self.board_title = board_name.to_string();
@@ -2294,7 +2311,12 @@ impl Updates {
 
     fn journal_key(&self) -> Option<String> {
         if let Some(root) = self.log_root {
-            return self.actor.map(|actor| format!("board-log-reply:{actor}:{}:{}:{root}",self.board,self.item));
+            return self.actor.map(|actor| {
+                format!(
+                    "board-log-reply:{actor}:{}:{}:{root}",
+                    self.board, self.item
+                )
+            });
         }
         if let Some(root) = self.dont_miss_root {
             return self
@@ -3136,7 +3158,11 @@ impl Updates {
         {
             return false;
         }
-        if self.document_editable.is_some() && (!paste.files.is_empty() || paste.deferred_files.is_some()) { return false; }
+        if self.document_editable.is_some()
+            && (!paste.files.is_empty() || paste.deferred_files.is_some())
+        {
+            return false;
+        }
         if !paste.files.is_empty() {
             self.accept_pasted_files(Box::pin(async move { Ok(Some(paste.files)) }), window, cx);
             return true;
@@ -4143,7 +4169,9 @@ impl Updates {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.document_editable.is_some() { return; }
+        if self.document_editable.is_some() {
+            return;
+        }
         if self.scheduled_edit.is_some() && self.editor == self.scheduled_edit.as_ref().unwrap().key
         {
             self.submit_scheduled_edit(window, cx);
@@ -4172,7 +4200,7 @@ impl Updates {
                 },
             ) else {
                 self.error = Some(
-                    boardcraft_mobile_edit_client::PostContentError::MentionUnavailable
+                    boardcraft_client::PostContentError::MentionUnavailable
                         .message()
                         .into(),
                 );
@@ -7195,7 +7223,9 @@ impl Updates {
             .filter_map(|part| part.chars().next())
             .collect::<String>()
             .to_uppercase();
-        let now = self.log_clock.map_or_else(crate::inbox::now_millis, |clock| clock.now());
+        let now = self
+            .log_clock
+            .map_or_else(crate::inbox::now_millis, |clock| clock.now());
         let time = crate::inbox::relative_time(Some(&post.created_at), now / 1000);
         let pin = post.pinned;
         let edit_post = post.clone();
@@ -7353,13 +7383,22 @@ impl Updates {
                                     .when(post.pinned, |row| row.child(" · Pinned")),
                             ),
                     )
-                    .when(post.can_edit && self.log_root.is_none(), |header| header.child(options)),
+                    .when(post.can_edit && self.log_root.is_none(), |header| {
+                        header.child(options)
+                    }),
             )
-            .when(self.log_root.is_some(), |card| card.child(
-                Button::new(SharedString::from(format!("activity-path-{id}")))
-                    .ghost().small().label(self.log_path.clone()).tooltip("Open update")
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(UpdatesEvent::OpenPost(id))))
-            ))
+            .when(self.log_root.is_some(), |card| {
+                card.child(
+                    Button::new(SharedString::from(format!("activity-path-{id}")))
+                        .ghost()
+                        .small()
+                        .label(self.log_path.clone())
+                        .tooltip("Open update")
+                        .on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(UpdatesEvent::OpenPost(id))),
+                        ),
+                )
+            })
             .child(
                 if self.rich_presentation()
                     && self.expanded
@@ -7391,7 +7430,9 @@ impl Updates {
                         .when(self.rich_presentation() && is_reply, |content| {
                             content.bg(cx.theme().muted).rounded_b_lg()
                         })
-                        .when(self.log_root.is_some() && !self.log_expanded, |d| d.max_h(px(250.)).overflow_hidden())
+                        .when(self.log_root.is_some() && !self.log_expanded, |d| {
+                            d.max_h(px(250.)).overflow_hidden()
+                        })
                         .child({
                             let body = self.accepted_body(
                                 SharedString::from(format!("update-html-{id}")),
@@ -7402,36 +7443,72 @@ impl Updates {
                             if self.log_root.is_some() {
                                 let owner = cx.weak_entity();
                                 let clipped = self.log_clipped;
-                                div().relative().flex_shrink_0().child(body).child(canvas(
-                                    move |bounds, w, _| {
-                                        let needed = bounds.size.height > px(250.);
-                                        if needed != clipped {
-                                            w.on_next_frame(move |_, cx| {
-                                                _ = owner.update(cx, |view, cx| {
-                                                    view.log_clipped = needed;
-                                                    cx.notify();
-                                                });
-                                            });
-                                        }
-                                    },
-                                    |_, _, _, _| {},
-                                ).absolute().inset_0()).into_any_element()
-                            } else { body }
+                                div()
+                                    .relative()
+                                    .flex_shrink_0()
+                                    .child(body)
+                                    .child(
+                                        canvas(
+                                            move |bounds, w, _| {
+                                                let needed = bounds.size.height > px(250.);
+                                                if needed != clipped {
+                                                    w.on_next_frame(move |_, cx| {
+                                                        _ = owner.update(cx, |view, cx| {
+                                                            view.log_clipped = needed;
+                                                            cx.notify();
+                                                        });
+                                                    });
+                                                }
+                                            },
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                body
+                            }
                         })
                         .into_any_element()
                 },
             )
-            .when(long_update, |card| card.child(
-                Button::new(SharedString::from(format!("activity-expand-{id}")))
-                    .ghost().small().label(if self.log_expanded { "See less" } else { "… See more" })
-                    .on_click(cx.listener(|view, _, _, cx| { view.log_expanded = !view.log_expanded; cx.notify(); }))
-            ))
+            .when(long_update, |card| {
+                card.child(
+                    Button::new(SharedString::from(format!("activity-expand-{id}")))
+                        .ghost()
+                        .small()
+                        .label(if self.log_expanded {
+                            "See less"
+                        } else {
+                            "… See more"
+                        })
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.log_expanded = !view.log_expanded;
+                            cx.notify();
+                        })),
+                )
+            })
             .children(self.post_attachments(post, cx))
-            .when(self.log_root.is_some() && post.reply_count > 0, |card| card.child(
-                Button::new(SharedString::from(format!("activity-replies-{id}")))
-                    .ghost().small().label(format!("{} {}", post.reply_count, if post.reply_count == 1 {"reply"} else {"replies"}))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(UpdatesEvent::OpenPost(id))))
-            ))
+            .when(self.log_root.is_some() && post.reply_count > 0, |card| {
+                card.child(
+                    Button::new(SharedString::from(format!("activity-replies-{id}")))
+                        .ghost()
+                        .small()
+                        .label(format!(
+                            "{} {}",
+                            post.reply_count,
+                            if post.reply_count == 1 {
+                                "reply"
+                            } else {
+                                "replies"
+                            }
+                        ))
+                        .on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(UpdatesEvent::OpenPost(id))),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -7492,9 +7569,10 @@ impl Updates {
                                                   event: &gpui_kit::ClickEvent,
                                                   window,
                                                   cx| {
-                                                if view.log_root.is_none() && (!view.desktop
-                                                    || event.is_keyboard()
-                                                    || window.last_input_was_touch())
+                                                if view.log_root.is_none()
+                                                    && (!view.desktop
+                                                        || event.is_keyboard()
+                                                        || window.last_input_was_touch())
                                                 {
                                                     view.toggle_reactions(id, window, cx);
                                                 } else {
@@ -7823,18 +7901,48 @@ impl Render for Updates {
             if self.mention_query.is_some() {
                 field = field.child(self.composer_mentions(!editable, cx));
             }
-            let scope = self.controls.get("document").map(|control| control.scope.clone());
+            let scope = self
+                .controls
+                .get("document")
+                .map(|control| control.scope.clone());
             let focused = self.input_focused(window, cx);
-            return self.composer_surface("document", "doc-rich-editor".into(), true, false, false,
-                scope, focused, vec![field.child(self.retained_document_input(cx)).into_any_element()], cx);
+            return self.composer_surface(
+                "document",
+                "doc-rich-editor".into(),
+                true,
+                false,
+                false,
+                scope,
+                focused,
+                vec![
+                    field
+                        .child(self.retained_document_input(cx))
+                        .into_any_element(),
+                ],
+                cx,
+            );
         }
         if let Some(root) = self.log_root {
-            let mut card = div().id(SharedString::from(format!("board-update-{root}")))
-                .flex().flex_col().gap_2().min_w_0().w_full().py_2()
-                .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" && view.dismiss(window, cx) { cx.stop_propagation(); }
-                }));
-            if let Some(post) = self.page.as_ref().and_then(|page| page.posts.iter().find(|p| p.id == root)) {
+            let mut card = div()
+                .id(SharedString::from(format!("board-update-{root}")))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .min_w_0()
+                .w_full()
+                .py_2()
+                .on_key_down(
+                    cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" && view.dismiss(window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }),
+                );
+            if let Some(post) = self
+                .page
+                .as_ref()
+                .and_then(|page| page.posts.iter().find(|p| p.id == root))
+            {
                 let mut children = Vec::new();
                 if self.can_write() {
                     children.push(self.composer(&format!("reply-{root}"), window, cx));
@@ -7844,10 +7952,14 @@ impl Render for Updates {
             if let Some(error) = &self.error {
                 card = card.child(div().text_color(cx.theme().danger).child(error.clone()));
             }
-            return card.child(self.retained_document_input(cx)).into_any_element();
+            return card
+                .child(self.retained_document_input(cx))
+                .into_any_element();
         }
         if let Some(root) = self.dont_miss_root {
-            return self.dont_miss_conversation(root, window, cx).into_any_element();
+            return self
+                .dont_miss_conversation(root, window, cx)
+                .into_any_element();
         }
         let mut feed = div().flex().flex_col().gap_4().min_w_0().w_full();
         if self.linked_post.is_some() {
@@ -7959,7 +8071,8 @@ impl Render for Updates {
                 )
                 .child(feed)
                 .child(self.composer(&self.editor, window, cx))
-                .child(self.retained_document_input(cx)).into_any_element();
+                .child(self.retained_document_input(cx))
+                .into_any_element();
         }
         if self.rich_presentation() && self.can_write() {
             feed = feed.child(self.composer(self.root_editor(), window, cx));
@@ -8211,7 +8324,9 @@ impl Render for Updates {
                     .child("Your draft is retained here, but could not be saved on this device."),
             );
         }
-        surface.child(self.retained_document_input(cx)).into_any_element()
+        surface
+            .child(self.retained_document_input(cx))
+            .into_any_element()
     }
 }
 
@@ -8220,7 +8335,7 @@ mod tests {
     use super::*;
     use crate::automation::{AutomationFuture, AutomationTransport};
     use crate::session::{BoardFuture, BoardTransport};
-    use boardcraft_mobile_edit_client::{
+    use boardcraft_client::{
         AutomationCatalog, AutomationHistory, AutomationRule, ConversationReplies,
         SaveAutomationRule,
     };
@@ -8306,13 +8421,23 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn embedded_document_preserves_html_edits_and_has_no_conversation_journal(cx: &mut TestAppContext) {
+    fn embedded_document_preserves_html_edits_and_has_no_conversation_journal(
+        cx: &mut TestAppContext,
+    ) {
         use gpui_kit::EntityInputHandler;
         let (window, updates) = visit(cx);
         let original = "<p>Plain <strong>bold</strong> &amp; text</p><p><em>second</em></p>";
         cx.update_window(window, |_, window, cx| {
             updates.update(cx, |view, cx| {
-                *view = Updates::new_document(view.session.clone(), view.board, view.item, original.into(), true, window, cx);
+                *view = Updates::new_document(
+                    view.session.clone(),
+                    view.board,
+                    view.item,
+                    original.into(),
+                    true,
+                    window,
+                    cx,
+                );
                 assert_eq!(view.document_html(), original);
                 assert!(view.page.is_none());
                 assert!(view.request.is_none());
@@ -8320,7 +8445,8 @@ mod tests {
                 view.focus_document(window, cx);
                 view.replace_text_in_range(Some(0..5), "Edited ", window, cx);
             });
-        }).unwrap();
+        })
+        .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             updates.update(cx, |view, cx| {
@@ -8334,7 +8460,8 @@ mod tests {
                 assert_eq!(view.document_html(), html);
             });
             window.render_frame(cx);
-        }).unwrap();
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -8342,8 +8469,15 @@ mod tests {
         let (window, updates) = visit(cx);
         cx.update_window(window, |_, window, cx| {
             updates.update(cx, |view, cx| {
-                *view = Updates::new_document(view.session.clone(), view.board, view.item,
-                    "<p>before sapphire after</p>".into(), true, window, cx);
+                *view = Updates::new_document(
+                    view.session.clone(),
+                    view.board,
+                    view.item,
+                    "<p>before sapphire after</p>".into(),
+                    true,
+                    window,
+                    cx,
+                );
             });
             window.render_frame(cx);
             let position = {
@@ -8351,34 +8485,63 @@ mod tests {
                 let geometry = view.block_geometries.values().next().unwrap();
                 geometry.caret(10).center()
             };
-            window.dispatch_event(gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
-                button: gpui_kit::MouseButton::Left, position, click_count: 2, ..Default::default()
-            }), cx);
-            window.dispatch_event(gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
-                button: gpui_kit::MouseButton::Left, position, click_count: 2, ..Default::default()
-            }), cx);
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                    button: gpui_kit::MouseButton::Left,
+                    position,
+                    click_count: 2,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                    button: gpui_kit::MouseButton::Left,
+                    position,
+                    click_count: 2,
+                    ..Default::default()
+                }),
+                cx,
+            );
             assert_eq!(updates.read(cx).input.read(cx).selected_range(), 7..15);
             {
                 let view = updates.read(cx);
                 let active = view.drafts["document"].document.as_ref().unwrap().active;
-                let (anchor, head) = view.editor_selection.expect("word selection must survive command focus structurally");
+                let (anchor, head) = view
+                    .editor_selection
+                    .expect("word selection must survive command focus structurally");
                 assert_eq!(anchor.block, active);
                 assert_eq!(head.block, active);
                 assert_eq!((anchor.offset, head.offset), (7, 15));
             }
             window.render_frame(cx);
-            window.click(Updates::composer_control_id("updates-format-bold", "document"), cx);
-        }).unwrap();
+            window.click(
+                Updates::composer_control_id("updates-format-bold", "document"),
+                cx,
+            );
+        })
+        .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
-            assert_eq!(updates.read(cx).document_html(), "<p>before <strong>sapphire</strong> after</p>");
+            assert_eq!(
+                updates.read(cx).document_html(),
+                "<p>before <strong>sapphire</strong> after</p>"
+            );
             window.render_frame(cx);
-            window.click(Updates::composer_control_id("updates-format-bold", "document"), cx);
-        }).unwrap();
+            window.click(
+                Updates::composer_control_id("updates-format-bold", "document"),
+                cx,
+            );
+        })
+        .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, _, cx| {
-            assert_eq!(updates.read(cx).document_html(), "<p>before sapphire after</p>");
-        }).unwrap();
+            assert_eq!(
+                updates.read(cx).document_html(),
+                "<p>before sapphire after</p>"
+            );
+        })
+        .unwrap();
     }
 
     const REPLY_ROOT: u128 = 100;
@@ -8454,30 +8617,52 @@ mod tests {
         let (window, updates) = visit(cx);
         let post = reply_root(2);
         let root = post.id;
-        let row = boardcraft_mobile_edit_client::BoardLogEntry {
-            revision: 7, item_name: "Deal".into(), group_name: "Qualified".into(),
+        let row = boardcraft_client::BoardLogEntry {
+            revision: 7,
+            item_name: "Deal".into(),
+            group_name: "Qualified".into(),
             ..Default::default()
         };
-        let mut page = boardcraft_mobile_edit_client::BoardLogPage {
-            actor_id: Uuid::from_u128(3), can_write: true, ..Default::default()
+        let mut page = boardcraft_client::BoardLogPage {
+            actor_id: Uuid::from_u128(3),
+            can_write: true,
+            ..Default::default()
         };
         cx.update_window(window, |_, window, cx| {
-            updates.update(cx, |view, cx| view.board_log_card(&post, &row, &page, "CRM", window, cx));
+            updates.update(cx, |view, cx| {
+                view.board_log_card(&post, &row, &page, "CRM", window, cx)
+            });
             window.render_frame(cx);
             assert!(window.try_find(format!("activity-path-{root}")).is_some());
-            assert!(window.try_find(format!("activity-replies-{root}")).is_some());
+            assert!(
+                window
+                    .try_find(format!("activity-replies-{root}"))
+                    .is_some()
+            );
             assert!(window.try_find(format!("seen-{root}")).is_some());
-            assert_ne!(window.find(format!("update-like-{root}")).disabled(), Some(true));
+            assert_ne!(
+                window.find(format!("update-like-{root}")).disabled(),
+                Some(true)
+            );
             window.click(format!("update-reply-{root}"), cx);
             window.render_frame(cx);
             let view = updates.read(cx);
             assert_eq!(view.drafts[&view.editor].parent_id, Some(root));
             page.can_write = false;
-            updates.update(cx, |view, cx| view.board_log_card(&post, &row, &page, "CRM", window, cx));
+            updates.update(cx, |view, cx| {
+                view.board_log_card(&post, &row, &page, "CRM", window, cx)
+            });
             window.render_frame(cx);
-            assert_eq!(window.find(format!("update-like-{root}")).disabled(), Some(true));
-            assert_eq!(window.find(format!("update-reply-{root}")).disabled(), Some(true));
-        }).unwrap();
+            assert_eq!(
+                window.find(format!("update-like-{root}")).disabled(),
+                Some(true)
+            );
+            assert_eq!(
+                window.find(format!("update-reply-{root}")).disabled(),
+                Some(true)
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -8605,39 +8790,31 @@ mod tests {
     }
 
     impl BoardTransport for RepliesTransport {
-        fn table(&self, _: Uuid) -> BoardFuture<boardcraft_mobile_edit_client::MainTableRead> {
+        fn table(&self, _: Uuid) -> BoardFuture<boardcraft_client::MainTableRead> {
             Box::pin(async { Err(EditError::Transport) })
         }
-        fn command(
-            &self,
-            _: Uuid,
-            _: boardcraft_mobile_edit_client::TableCommand,
-        ) -> BoardFuture<()> {
+        fn command(&self, _: Uuid, _: boardcraft_client::TableCommand) -> BoardFuture<()> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn recovery(
             &self,
             _: Uuid,
-            _: boardcraft_mobile_edit_client::RecoveryRequest,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::ArchiveRead> {
+            _: boardcraft_client::RecoveryRequest,
+        ) -> BoardFuture<boardcraft_client::ArchiveRead> {
             Box::pin(async { Err(EditError::Transport) })
         }
-        fn name_for_retry(
-            &self,
-            _: Uuid,
-            _: Uuid,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedItem> {
+        fn name_for_retry(&self, _: Uuid, _: Uuid) -> BoardFuture<boardcraft_client::SavedItem> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn rename(
             &self,
             _: Uuid,
             _: Uuid,
-            _: boardcraft_mobile_edit_client::NameEdit,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedItem> {
+            _: boardcraft_client::NameEdit,
+        ) -> BoardFuture<boardcraft_client::SavedItem> {
             Box::pin(async { Err(EditError::Transport) })
         }
-        fn read_status(&self, _: Uuid) -> BoardFuture<boardcraft_mobile_edit_client::StatusTable> {
+        fn read_status(&self, _: Uuid) -> BoardFuture<boardcraft_client::StatusTable> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn set_status(
@@ -8645,15 +8822,15 @@ mod tests {
             _: Uuid,
             _: Uuid,
             _: Uuid,
-            _: boardcraft_mobile_edit_client::StatusEdit,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::StatusCell> {
+            _: boardcraft_client::StatusEdit,
+        ) -> BoardFuture<boardcraft_client::StatusCell> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn read_status_labels(
             &self,
             _: Uuid,
             _: Uuid,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::StatusLabels> {
+        ) -> BoardFuture<boardcraft_client::StatusLabels> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn save_status_label(
@@ -8661,8 +8838,8 @@ mod tests {
             _: Uuid,
             _: Uuid,
             _: String,
-            _: boardcraft_mobile_edit_client::StatusLabelEdit,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedStatusLabel> {
+            _: boardcraft_client::StatusLabelEdit,
+        ) -> BoardFuture<boardcraft_client::SavedStatusLabel> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn read_label_draft(&self, _: String) -> BoardFuture<Option<String>> {
@@ -11715,7 +11892,7 @@ mod tests {
 
     struct ScheduleTransport {
         scheduled: RefCell<Vec<SchedulePostInput>>,
-        results: RefCell<VecDeque<Result<boardcraft_mobile_edit_client::ScheduledPost, EditError>>>,
+        results: RefCell<VecDeque<Result<boardcraft_client::ScheduledPost, EditError>>>,
         pages: RefCell<usize>,
     }
 
@@ -11729,10 +11906,8 @@ mod tests {
         }
     }
 
-    fn synthetic_scheduled(
-        input: &SchedulePostInput,
-    ) -> boardcraft_mobile_edit_client::ScheduledPost {
-        boardcraft_mobile_edit_client::ScheduledPost {
+    fn synthetic_scheduled(input: &SchedulePostInput) -> boardcraft_client::ScheduledPost {
+        boardcraft_client::ScheduledPost {
             id: input.id,
             item_id: Uuid::from_u128(2),
             parent_id: input.parent_id,
@@ -11741,7 +11916,7 @@ mod tests {
             body_source: String::new(),
             body_format: input.format.clone(),
             scheduled_at: input.scheduled_at.clone(),
-            state: boardcraft_mobile_edit_client::ScheduledPostState::Pending,
+            state: boardcraft_client::ScheduledPostState::Pending,
             revision: 1,
             created_at: "2026-12-16T00:00:00Z".into(),
             published_at: None,
@@ -11792,39 +11967,31 @@ mod tests {
     }
 
     impl BoardTransport for ScheduleTransport {
-        fn table(&self, _: Uuid) -> BoardFuture<boardcraft_mobile_edit_client::MainTableRead> {
+        fn table(&self, _: Uuid) -> BoardFuture<boardcraft_client::MainTableRead> {
             Box::pin(async { Err(EditError::Transport) })
         }
-        fn command(
-            &self,
-            _: Uuid,
-            _: boardcraft_mobile_edit_client::TableCommand,
-        ) -> BoardFuture<()> {
+        fn command(&self, _: Uuid, _: boardcraft_client::TableCommand) -> BoardFuture<()> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn recovery(
             &self,
             _: Uuid,
-            _: boardcraft_mobile_edit_client::RecoveryRequest,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::ArchiveRead> {
+            _: boardcraft_client::RecoveryRequest,
+        ) -> BoardFuture<boardcraft_client::ArchiveRead> {
             Box::pin(async { Err(EditError::Transport) })
         }
-        fn name_for_retry(
-            &self,
-            _: Uuid,
-            _: Uuid,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedItem> {
+        fn name_for_retry(&self, _: Uuid, _: Uuid) -> BoardFuture<boardcraft_client::SavedItem> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn rename(
             &self,
             _: Uuid,
             _: Uuid,
-            _: boardcraft_mobile_edit_client::NameEdit,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedItem> {
+            _: boardcraft_client::NameEdit,
+        ) -> BoardFuture<boardcraft_client::SavedItem> {
             Box::pin(async { Err(EditError::Transport) })
         }
-        fn read_status(&self, _: Uuid) -> BoardFuture<boardcraft_mobile_edit_client::StatusTable> {
+        fn read_status(&self, _: Uuid) -> BoardFuture<boardcraft_client::StatusTable> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn set_status(
@@ -11832,15 +11999,15 @@ mod tests {
             _: Uuid,
             _: Uuid,
             _: Uuid,
-            _: boardcraft_mobile_edit_client::StatusEdit,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::StatusCell> {
+            _: boardcraft_client::StatusEdit,
+        ) -> BoardFuture<boardcraft_client::StatusCell> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn read_status_labels(
             &self,
             _: Uuid,
             _: Uuid,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::StatusLabels> {
+        ) -> BoardFuture<boardcraft_client::StatusLabels> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn save_status_label(
@@ -11848,8 +12015,8 @@ mod tests {
             _: Uuid,
             _: Uuid,
             _: String,
-            _: boardcraft_mobile_edit_client::StatusLabelEdit,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedStatusLabel> {
+            _: boardcraft_client::StatusLabelEdit,
+        ) -> BoardFuture<boardcraft_client::SavedStatusLabel> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn read_label_draft(&self, _: String) -> BoardFuture<Option<String>> {
@@ -11884,7 +12051,7 @@ mod tests {
             _: Uuid,
             _: Uuid,
             input: SchedulePostInput,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        ) -> BoardFuture<boardcraft_client::ScheduledPost> {
             let result = self
                 .results
                 .borrow_mut()
@@ -12347,13 +12514,12 @@ mod tests {
             let id = Uuid::from_u128(REPLY_ROOT);
             updates.update(cx, |view, cx| {
                 let mut post = reply_root(0);
-                post.reactions
-                    .push(boardcraft_mobile_edit_client::PostReaction {
-                        people: vec!["Alice".into()],
-                        count: 1,
-                        kind: "like".into(),
-                        selected: false,
-                    });
+                post.reactions.push(boardcraft_client::PostReaction {
+                    people: vec!["Alice".into()],
+                    count: 1,
+                    kind: "like".into(),
+                    selected: false,
+                });
                 let page = view.page.as_mut().unwrap();
                 page.can_write = false;
                 page.posts = vec![post];
@@ -12373,7 +12539,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn reaction_catalog_includes_choices_beyond_first_page(cx: &mut TestAppContext) {
-        use boardcraft_mobile_edit_client::REACTIONS;
+        use boardcraft_client::REACTIONS;
         assert!(REACTIONS.len() > 60);
         let (window, updates) = visit_with_session(cx, Session::unavailable());
         let id = Uuid::from_u128(REPLY_ROOT);

@@ -1,34 +1,33 @@
-# Documentation strategy
+# Documentation guide
 
-Documents answer questions. They are not a second task list.
+Documents answer current product and engineering questions. Git history is the record of how the project reached its present state.
 
 ## Which document answers which question
 
 | Question | Read or update |
 |---|---|
-| What do I do next, and what counts as done? | [Roadmap](roadmap.md). |
-| What is still missing or unverified? | [Current gaps](gaps.md). |
-| How do I open a board or recover the environment? | [Rust browser viewer](development.md#browser-viewer) and [development runbook](development.md). Run commands from the repository root. |
-| Where does the behaviour live? | [Architecture and owner map](architecture.md). Link to the smallest useful implementation entry point. |
-| What stack does the browser client use? | [Browser client stack](web-client-stack.md). Decision, shared controls, migration notes and risks. |
-| How is it deployed for clients? | [Deployment shape](deployment.md). Two containers, app on 5078, database private. |
-| What do I do when GPUI Kit lacks an interaction? | [Shared GPUI components](gpui-components.md). No-fallback rule, required artifacts and the control register. |
-| What is implemented, verified or unknown? | [Workflow register](workflows.md). Track automated checks, desktop observations and unresolved questions separately. |
-| What is parked until later? | [Deferred work](deferred.md). Owner decisions with entry criteria; not scheduled. |
-| How must a worker behave? | [AGENTS.md](../AGENTS.md). |
+| What is the product, and how do I run it? | [README](../README.md). |
+| How do I set up, build, run and verify a client? | [Development](development.md). |
+| Where do product behaviour and verification live? | [Workflow register](workflows.md). |
+| What is missing, excluded or unverified? | [Known gaps](gaps.md). |
+| What are the current priorities? | [Roadmap](roadmap.md). |
+| Where does a behaviour live? | [Architecture and owner map](architecture.md). Link to the smallest useful implementation entry point. |
+| How does the browser client work? | [Browser client stack](web-client-stack.md). |
+| How is the server intended to be deployed? | [Deployment shape](deployment.md). |
+| What do I do when GPUI Kit lacks an interaction? | [Shared GPUI components](gpui-components.md). |
+| What is parked until later? | [Deferred work](deferred.md). |
+| How must a contributor work? | [AGENTS.md](../AGENTS.md). |
 
 ## Rules
 
-1. **One owner per question.** A fact lives in one document and the others link to it. Do not restate the delivery order in a feature note, or the workflow register in a scratch note.
-2. **Three statuses only:** implemented, verified, unknown. A row may be implemented and unverified; it may never be verified without a named check or observation behind it.
-3. **Evidence next to the claim.** Link the test or observation that proves a row. A check that did not run is `unknown`, never `verified`.
-4. **One place per delivery.** Do not write a second task list. A delivery updates its workflow row; once it outgrows a row, add a feature note.
-5. **Feature notes on growth, not on creation.** When a workflow outgrows its register row, add `docs/features/<workflow>.md` and link it from the register. Describe the user action, the success and recoverable failure, the rule owner, and how to reproduce the check with synthetic data.
-6. **Decisions live beside their behaviour.** Record a consequential design decision in the document that explains that behaviour and date it. Replace obsolete guidance in place; never leave two versions.
-7. **Name only what we own.** The internal tool is our own product. Do not name it, its files or its screenshots in a committed document; local details stay in `plan/internal-tool.md` (ignored). Do not name, link or copy a third-party product's assets, code, wording or screenshots either.
-8. **Private material stays private.** Captures, records, transcripts, absolute paths and credentials never enter `docs/`. `plan/` is the gitignored notebook.
-9. **Keep documents small.** Shorter than the code they describe, and a table row with a link beats a restated paragraph.
+1. **One owner per question.** State each fact in one place and link to it from others.
+2. **Separate implemented from verified.** Say what exists, what a test covers and what was observed in the running application.
+3. **Put evidence beside the claim.** Link the test or observation that proves it. An unexecuted check is unknown, not verified.
+4. **Update in place.** Replace obsolete guidance rather than keeping parallel current and historical versions.
+5. **Name only what we own.** Do not include private material, credentials, captures or machine-specific paths in committed documents. Name third-party products only when describing an integration or attribution.
+6. **Keep documents short.** A table row with a link is better than a restated paragraph.
+7. **Private material stays private.** Captures, transcripts, absolute paths and credentials never enter `docs/`.
 
 ## Ownership
 
-`docs/architecture.md`, `docs/development.md`, `docs/workflows.md`, `docs/web-client-stack.md`, `docs/gpui-components.md` and this file change at milestone close, with The Owner or when the change is the task. A feature session updates its own workflow row, its shared-control register row, and any feature note it was asked to write.
+`architecture.md`, `development.md`, `workflows.md`, `web-client-stack.md`, `gpui-components.md` and this file describe shared structure. Update them with the change that alters their subject. Feature work updates the matching workflow row, the shared-control register row and any focused feature note it adds.

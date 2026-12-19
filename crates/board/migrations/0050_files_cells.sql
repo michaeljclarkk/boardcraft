@@ -1,5 +1,5 @@
 -- Files are assets, never scalar item_cells. A post association is reserved for
--- imported shared assets; posts have not been ported and no fictional FK is added.
+-- imported shared assets; post associations use their own table and no fictional FK is added.
 ALTER TABLE board_columns DROP CONSTRAINT board_columns_kind_check;
 ALTER TABLE board_columns ADD CONSTRAINT board_columns_kind_check CHECK (kind IN ('text','long_text','status','number','rating','checkbox','date','color_picker','link','email','phone','hour','country','week','location','timeline','world_clock','doc','vote','item_id','creation_log','last_updated','auto_number','button','people','dropdown','tags','files'));
 CREATE TABLE column_files (

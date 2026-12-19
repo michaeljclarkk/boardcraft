@@ -13,9 +13,9 @@ use std::{
 
 // Development-only identity. The private directory is ignored by the checkout.
 const SIGNING_KEY_ENV: &str = "BOARDCRAFT_ANDROID_SIGNING_KEY";
-const DEFAULT_SIGNING_KEY: &str = ".private/boardcraft-phone-debug.p12";
+const DEFAULT_SIGNING_KEY: &str = ".private/boardcraft-android-development.p12";
 // `android` is deliberately conventional and is not a production secret.
-const SIGNING_ALIAS: &str = "fixture";
+const SIGNING_ALIAS: &str = "boardcraft";
 const SIGNING_PASSWORD: &str = "android";
 
 // Official AndroidX bytecode only; no application-authored Java or product UI.
@@ -160,7 +160,7 @@ pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
     let payload = work.path().join("payload");
     let lib = payload.join(format!("lib/{lib_abi}"));
     fs::create_dir_all(&lib)?;
-    fs::copy(library, lib.join("libboardcraft_kit_fixture.so"))?;
+    fs::copy(library, lib.join("libboardcraft_android.so"))?;
     let classes = work.path().join("classes");
     fs::create_dir(&classes)?;
     // Android OS bridges remain byte-for-byte from the prepared GPUI host.
@@ -350,7 +350,7 @@ fn class_files(path: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
 pub(crate) fn sdk() -> Result<PathBuf> {
     std::env::var_os("ANDROID_HOME")
         .map(PathBuf::from)
-        .context("set ANDROID_HOME to the fixture SDK")
+        .context("set ANDROID_HOME to the Android SDK")
 }
 
 fn artifacts(lines: &str) -> Result<(PathBuf, PathBuf)> {
@@ -367,7 +367,7 @@ fn artifacts(lines: &str) -> Result<(PathBuf, PathBuf)> {
                 .as_str()
                 .context("mobile artifact manifest")?;
             proxy = Some(Path::new(manifest).parent().context("mobile manifest parent")?.join("example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputActivity.java"));
-        } else if record["target"]["name"] == "boardcraft_kit_fixture" {
+        } else if record["target"]["name"] == "boardcraft_android" {
             library = record["filenames"].as_array().and_then(|files| {
                 files
                     .iter()
@@ -375,13 +375,13 @@ fn artifacts(lines: &str) -> Result<(PathBuf, PathBuf)> {
                     .map(PathBuf::from)
                     .find(|p| {
                         p.file_name()
-                            .is_some_and(|n| n == "libboardcraft_kit_fixture.so")
+                            .is_some_and(|n| n == "libboardcraft_android.so")
                     })
             });
         }
     }
     Ok((
-        library.context("missing current fixture library artifact")?,
+        library.context("missing current Boardcraft Android library artifact")?,
         proxy.context("missing current mobile host artifact")?,
     ))
 }
@@ -408,15 +408,34 @@ mod tests {
     #[test]
     fn rejects_relative_or_existing_apk_before_preparing_or_compiling() {
         let work = tempfile::tempdir().unwrap();
-        let existing = work.path().join("fixture.apk");
+        let existing = work.path().join("existing.apk");
         fs::write(&existing, b"preserve this output").unwrap();
         for output in [Path::new("relative.apk"), existing.as_path()] {
             assert_eq!(
-                build(work.path(), output).unwrap_err().to_string(),
+                build(work.path(), output, "x86_64")
+                    .unwrap_err()
+                    .to_string(),
                 "output-apk must be a new absolute file path"
             );
         }
         assert_eq!(fs::read(existing).unwrap(), b"preserve this output");
         assert!(!work.path().join("android/.deps").exists());
+    }
+
+    #[test]
+    fn android_manifest_keeps_the_permanent_identity_and_shared_version() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cargo = fs::read_to_string(root.join("android/Cargo.toml")).unwrap();
+        let version = cargo
+            .lines()
+            .find_map(|line| line.strip_prefix("version = \""))
+            .and_then(|line| line.strip_suffix('"'))
+            .expect("Android workspace version");
+        let manifest = fs::read_to_string(root.join("android/AndroidManifest.xml")).unwrap();
+        assert!(manifest.contains("package=\"com.mjc.boardcraft\""));
+        assert!(manifest.contains(&format!("android:versionName=\"{version}\"")));
+        assert!(manifest.contains("android:label=\"Boardcraft\""));
+        assert!(manifest.contains("android:value=\"boardcraft_android\""));
+        assert!(manifest.contains("android:authorities=\"com.mjc.boardcraft.fileprovider\""));
     }
 }

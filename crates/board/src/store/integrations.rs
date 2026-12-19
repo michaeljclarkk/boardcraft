@@ -1,4 +1,4 @@
-//! Saved board integrations: the reference's per-board Aircall setup with an
+//! Saved board integrations: the product's per-board Aircall setup with an
 //! accepted revision, destination group, typed destination columns and a hashed
 //! webhook token. Delivery to the provider belongs to the integration service,
 //! not the board rules.
@@ -102,7 +102,7 @@ fn integration(row: postgres::Row) -> Integration {
     }
 }
 
-/// Newest first, bounded like the reference's 50-entry board list.
+/// Newest first, bounded like the product's 50-entry board list.
 pub fn list_integrations(
     client: &mut impl GenericClient,
     board: BoardId,
@@ -120,8 +120,7 @@ pub fn list_integrations(
         .collect())
 }
 
-/// Text is trimmed and bounded; control characters are refused, exactly like the
-/// reference's `Text` helper.
+/// Text is trimmed and bounded; control characters are refused.
 fn text(value: &str, maximum: usize, required: bool) -> Result<Option<String>, IntegrationError> {
     if value.chars().any(char::is_control) || value.encode_utf16().count() > maximum {
         return Err(IntegrationError::Invalid);

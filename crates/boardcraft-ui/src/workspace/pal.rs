@@ -1,6 +1,6 @@
 //! Shared My Pal settings. Provider secrets never enter the retained personal draft.
 use super::*;
-use boardcraft_mobile_edit_client::{PalEdit, PalModel, PalPersonal, PalProvider, PalSettings};
+use boardcraft_client::{PalEdit, PalModel, PalPersonal, PalProvider, PalSettings};
 use gpui_kit::{
     WeakEntity,
     component::{
@@ -187,7 +187,11 @@ impl Pal {
         if storage.writing {
             return;
         }
-        let wanted = if self.settings.as_ref().is_some_and(|v| v.personal == self.draft) {
+        let wanted = if self
+            .settings
+            .as_ref()
+            .is_some_and(|v| v.personal == self.draft)
+        {
             None
         } else {
             serde_json::to_string(&self.draft).ok()
@@ -267,7 +271,10 @@ impl Pal {
                             return;
                         }
                         s.reload = false;
-                        let clean = s.settings.as_ref().is_some_and(|old| old.personal == s.draft);
+                        let clean = s
+                            .settings
+                            .as_ref()
+                            .is_some_and(|old| old.personal == s.draft);
                         let mut draft = if initial || personal || clean {
                             value.personal.clone()
                         } else {

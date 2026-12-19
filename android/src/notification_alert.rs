@@ -1,5 +1,5 @@
 //! Android notification adapter for the shared connected inbox.
-use boardcraft_mobile_edit_client::InboxNotification;
+use boardcraft_client::InboxNotification;
 use gpui_mobile::android::jni as host_jni;
 use jni::{JValue, jni_sig, jni_str};
 

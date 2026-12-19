@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{env, ffi::OsString, path::Path, process::Command};
 
 #[cfg(not(windows))]
-const URL: &str = "RUSTDAY_TEST_DATABASE_URL";
+const URL: &str = "BOARDCRAFT_TEST_DATABASE_URL";
 const USAGE: &str = "boardcraft-tools prepare-web | dev -- PROGRAM [ARG...] | postgres start|stop|exec -- PROGRAM [ARG...] | viewer [--for-seconds N]";
 
 pub(crate) fn run() -> Result<()> {
@@ -80,7 +80,7 @@ fn viewer(dev: &Dev, args: &[OsString]) -> Result<()> {
         "run",
         "--locked",
         "-p",
-        "boardcraft-mobile-edit-host",
+        "boardcraft-server",
         "--example",
         "web_board_view",
         "--",

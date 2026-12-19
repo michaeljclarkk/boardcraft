@@ -1,5 +1,5 @@
 use super::*;
-use boardcraft_mobile_edit_client::Credentials;
+use boardcraft_client::Credentials;
 use boardcraft_ui::{LoginForm, SignIn, SignInFailure, SignInSubmitted};
 use session::{Open, SessionError};
 
@@ -85,7 +85,10 @@ impl BoardView {
         // remembered and used for this attempt and every later launch.
         let address = event.take_server().unwrap_or(connection.address);
         let connection = if address != connection.address {
-            let changed = Connection { board: None, address };
+            let changed = Connection {
+                board: None,
+                address,
+            };
             self.connection = Some(changed);
             connection::remember_server(address);
             changed
@@ -93,9 +96,9 @@ impl BoardView {
             connection
         };
         if let Some(login) = event.take_reset_login() {
-            let work = cx.background_executor().spawn(async move {
-                EditClient::request_password_reset(address, login)
-            });
+            let work = cx
+                .background_executor()
+                .spawn(async move { EditClient::request_password_reset(address, login) });
             cx.spawn_in(window, async move |view, cx| {
                 let sent = matches!(work.await, Ok(true));
                 let _ = view.update_in(cx, |view, window, cx| {

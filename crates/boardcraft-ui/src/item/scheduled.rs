@@ -1,7 +1,7 @@
 //! Scheduled item updates and replies, managed from their own shared item tab.
 use super::updates;
 use crate::session::{self, Session};
-use boardcraft_mobile_edit_client::{EditError, ScheduledPost, ScheduledPostState};
+use boardcraft_client::{EditError, ScheduledPost, ScheduledPostState};
 use gpui_kit::component::{
     ActiveTheme, Disableable, WindowExt,
     button::Button,
@@ -735,7 +735,7 @@ mod tests {
     use super::*;
     use crate::automation::{AutomationFuture, AutomationTransport};
     use crate::session::{BoardFuture, BoardTransport};
-    use boardcraft_mobile_edit_client::{
+    use boardcraft_client::{
         AutomationCatalog, AutomationHistory, AutomationRule, ConversationPage, SaveAutomationRule,
         ScheduledPostPage,
     };
@@ -819,39 +819,31 @@ mod tests {
     }
 
     impl BoardTransport for Transport {
-        fn table(&self, _: Uuid) -> BoardFuture<boardcraft_mobile_edit_client::MainTableRead> {
+        fn table(&self, _: Uuid) -> BoardFuture<boardcraft_client::MainTableRead> {
             Box::pin(async { Err(EditError::Transport) })
         }
-        fn command(
-            &self,
-            _: Uuid,
-            _: boardcraft_mobile_edit_client::TableCommand,
-        ) -> BoardFuture<()> {
+        fn command(&self, _: Uuid, _: boardcraft_client::TableCommand) -> BoardFuture<()> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn recovery(
             &self,
             _: Uuid,
-            _: boardcraft_mobile_edit_client::RecoveryRequest,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::ArchiveRead> {
+            _: boardcraft_client::RecoveryRequest,
+        ) -> BoardFuture<boardcraft_client::ArchiveRead> {
             Box::pin(async { Err(EditError::Transport) })
         }
-        fn name_for_retry(
-            &self,
-            _: Uuid,
-            _: Uuid,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedItem> {
+        fn name_for_retry(&self, _: Uuid, _: Uuid) -> BoardFuture<boardcraft_client::SavedItem> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn rename(
             &self,
             _: Uuid,
             _: Uuid,
-            _: boardcraft_mobile_edit_client::NameEdit,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedItem> {
+            _: boardcraft_client::NameEdit,
+        ) -> BoardFuture<boardcraft_client::SavedItem> {
             Box::pin(async { Err(EditError::Transport) })
         }
-        fn read_status(&self, _: Uuid) -> BoardFuture<boardcraft_mobile_edit_client::StatusTable> {
+        fn read_status(&self, _: Uuid) -> BoardFuture<boardcraft_client::StatusTable> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn set_status(
@@ -859,15 +851,15 @@ mod tests {
             _: Uuid,
             _: Uuid,
             _: Uuid,
-            _: boardcraft_mobile_edit_client::StatusEdit,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::StatusCell> {
+            _: boardcraft_client::StatusEdit,
+        ) -> BoardFuture<boardcraft_client::StatusCell> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn read_status_labels(
             &self,
             _: Uuid,
             _: Uuid,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::StatusLabels> {
+        ) -> BoardFuture<boardcraft_client::StatusLabels> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn save_status_label(
@@ -875,8 +867,8 @@ mod tests {
             _: Uuid,
             _: Uuid,
             _: String,
-            _: boardcraft_mobile_edit_client::StatusLabelEdit,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::SavedStatusLabel> {
+            _: boardcraft_client::StatusLabelEdit,
+        ) -> BoardFuture<boardcraft_client::SavedStatusLabel> {
             Box::pin(async { Err(EditError::Transport) })
         }
         fn read_label_draft(&self, _: String) -> BoardFuture<Option<String>> {
@@ -1755,7 +1747,7 @@ mod tests {
         let transport = Transport::new();
         let file_id = Uuid::from_u128(700);
         let mut row = post(10, None, ScheduledPostState::Pending);
-        row.files = vec![boardcraft_mobile_edit_client::FileEntry::new(
+        row.files = vec![boardcraft_client::FileEntry::new(
             file_id,
             "photo.png".into(),
             4,

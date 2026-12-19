@@ -1,7 +1,7 @@
 //! Transport boundary used by the single shared board UI.
 use crate::automation::{AutomationFuture, AutomationTransport};
-pub use boardcraft_mobile_edit_client::ItemImportError;
-use boardcraft_mobile_edit_client::{
+pub use boardcraft_client::ItemImportError;
+use boardcraft_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     CellValue, ChangeTimeSession, ChartReport, ColumnTable, CreateColumn, CreateKanbanItem,
     DirectoryUser, EditError, FileEntry, FilePage, GroupSelection, MainTableRead, MapQuery,
@@ -12,18 +12,18 @@ use boardcraft_mobile_edit_client::{
     TrackedHistory, TypedCell, UploadColumnFile, UploadItemFile, UserPresentation, UserTimeFormat,
     ViewFacets, ViewFacetsQuery, ViewFilters, ViewPrincipal, VisualQuery, VisualReport,
 };
-pub use boardcraft_mobile_edit_client::{ColumnSaveError, ExtractionError};
-use boardcraft_mobile_edit_client::{
+pub use boardcraft_client::{ColumnSaveError, ExtractionError};
+use boardcraft_client::{
     ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview, MirrorBoardChoice,
     SaveBoardConnections,
 };
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     DeleteView, DuplicateView, ReorderViews, SaveBoardView, TableViewQuery, ViewCatalog,
 };
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ExtractionAvailability, ExtractionRequest, ExtractionResult, SaveExtractedValue,
 };
-use boardcraft_mobile_edit_client::{ItemImportConfig, ItemImportRecord, MAXIMUM_FILE_BYTES};
+use boardcraft_client::{ItemImportConfig, ItemImportRecord, MAXIMUM_FILE_BYTES};
 use futures::{
     FutureExt,
     future::{LocalBoxFuture, Shared, poll_fn},
@@ -56,13 +56,10 @@ pub type ExtractionFuture<T> = LocalBoxFuture<'static, Result<T, ExtractionError
 pub type ItemImportFuture<T> = LocalBoxFuture<'static, Result<T, ItemImportError>>;
 pub type FormSubmitFuture = LocalBoxFuture<
     'static,
-    Result<
-        boardcraft_mobile_edit_client::BoardFormResult,
-        boardcraft_mobile_edit_client::BoardFormError,
-    >,
+    Result<boardcraft_client::BoardFormResult, boardcraft_client::BoardFormError>,
 >;
 pub type FormSaveFuture =
-    LocalBoxFuture<'static, Result<SavedView, boardcraft_mobile_edit_client::BoardFormError>>;
+    LocalBoxFuture<'static, Result<SavedView, boardcraft_client::BoardFormError>>;
 pub type SelectionExportFuture = LocalBoxFuture<'static, Result<Vec<u8>, String>>;
 
 /// The picker starts in the pointer/keyboard gesture; reading bytes stays lazy.
@@ -112,18 +109,33 @@ impl SelectedFile {
             range: None,
         }
     }
-    pub fn with_range_reader(mut self, read: impl Fn(u64, usize) -> LocalBoxFuture<'static, Result<Vec<u8>, String>> + 'static) -> Self {
-        self.range = Some(Rc::new(read)); self
+    pub fn with_range_reader(
+        mut self,
+        read: impl Fn(u64, usize) -> LocalBoxFuture<'static, Result<Vec<u8>, String>> + 'static,
+    ) -> Self {
+        self.range = Some(Rc::new(read));
+        self
     }
-    pub fn read_range(&self, offset: u64, len: usize) -> LocalBoxFuture<'static, Result<Vec<u8>, String>> {
-        if let Some(read) = &self.range { return read(offset, len); }
+    pub fn read_range(
+        &self,
+        offset: u64,
+        len: usize,
+    ) -> LocalBoxFuture<'static, Result<Vec<u8>, String>> {
+        if let Some(read) = &self.range {
+            return read(offset, len);
+        }
         let read = self.read.clone();
         let size = self.size;
         Box::pin(async move {
-            if size > MAXIMUM_FILE_BYTES { return Err("This file cannot be read in ranges. Select it again.".into()); }
+            if size > MAXIMUM_FILE_BYTES {
+                return Err("This file cannot be read in ranges. Select it again.".into());
+            }
             let bytes = read(MAXIMUM_FILE_BYTES).await?;
             let start = usize::try_from(offset).map_err(|_| "Invalid file offset.".to_owned())?;
-            let end = start.checked_add(len).filter(|end| *end <= bytes.len()).ok_or_else(|| "Invalid file range.".to_owned())?;
+            let end = start
+                .checked_add(len)
+                .filter(|end| *end <= bytes.len())
+                .ok_or_else(|| "Invalid file range.".to_owned())?;
             Ok(bytes[start..end].to_vec())
         })
     }
@@ -229,12 +241,58 @@ pub trait BoardTransport: AutomationTransport {
         String::new()
     }
 
-    fn monday_account_details(&self, _: String, _: bool, _: String, _: i32) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportDetails> { Box::pin(async { Err(boardcraft_mobile_edit_client::ItemImportError::Request(boardcraft_mobile_edit_client::EditError::Transport)) }) }
-    fn monday_account_file(&self, _: String, _: String) -> ItemImportFuture<String> { Box::pin(async { Err(boardcraft_mobile_edit_client::ItemImportError::Request(boardcraft_mobile_edit_client::EditError::Transport)) }) }
+    fn monday_account_details(
+        &self,
+        _: String,
+        _: bool,
+        _: String,
+        _: i32,
+    ) -> ItemImportFuture<boardcraft_client::AccountImportDetails> {
+        Box::pin(async {
+            Err(boardcraft_client::ItemImportError::Request(
+                boardcraft_client::EditError::Transport,
+            ))
+        })
+    }
+    fn monday_account_file(&self, _: String, _: String) -> ItemImportFuture<String> {
+        Box::pin(async {
+            Err(boardcraft_client::ItemImportError::Request(
+                boardcraft_client::EditError::Transport,
+            ))
+        })
+    }
     #[cfg(windows)]
-    fn save_account_entry(&self, _: &mut gpui_kit::App, _: String, _: String, _: String) -> ItemImportFuture<bool> { Box::pin(async { Err(boardcraft_mobile_edit_client::EditError::Transport.into()) }) }
-    fn monday_account_catalog(&self) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportCatalog> { Box::pin(async { Err(boardcraft_mobile_edit_client::ItemImportError::Request(boardcraft_mobile_edit_client::EditError::Transport)) }) }
-    fn upload_monday_account_chunk(&self, _: Uuid, _: String, _: u64, _: u64, _: Vec<u8>, _: bool) -> ItemImportFuture<String> { Box::pin(async { Err(boardcraft_mobile_edit_client::ItemImportError::Request(boardcraft_mobile_edit_client::EditError::Transport)) }) }
+    fn save_account_entry(
+        &self,
+        _: &mut gpui_kit::App,
+        _: String,
+        _: String,
+        _: String,
+    ) -> ItemImportFuture<bool> {
+        Box::pin(async { Err(boardcraft_client::EditError::Transport.into()) })
+    }
+    fn monday_account_catalog(&self) -> ItemImportFuture<boardcraft_client::AccountImportCatalog> {
+        Box::pin(async {
+            Err(boardcraft_client::ItemImportError::Request(
+                boardcraft_client::EditError::Transport,
+            ))
+        })
+    }
+    fn upload_monday_account_chunk(
+        &self,
+        _: Uuid,
+        _: String,
+        _: u64,
+        _: u64,
+        _: Vec<u8>,
+        _: bool,
+    ) -> ItemImportFuture<String> {
+        Box::pin(async {
+            Err(boardcraft_client::ItemImportError::Request(
+                boardcraft_client::EditError::Transport,
+            ))
+        })
+    }
     fn monday_account_progress(&self, _: bool, _: Option<bool>) -> ItemImportFuture<String> {
         Box::pin(async { Err(EditError::Transport.into()) })
     }
@@ -250,7 +308,12 @@ pub trait BoardTransport: AutomationTransport {
     ) -> ItemImportFuture<ItemImportRecord> {
         Box::pin(async { Err(EditError::Transport.into()) })
     }
-    fn read_item_import(&self, board: Uuid, id: Uuid, header_row: u32) -> ItemImportFuture<ItemImportRecord> {
+    fn read_item_import(
+        &self,
+        board: Uuid,
+        id: Uuid,
+        header_row: u32,
+    ) -> ItemImportFuture<ItemImportRecord> {
         self.read_item_import_sheet(board, id, header_row, None)
     }
     fn read_item_import_sheet(
@@ -354,13 +417,13 @@ pub trait BoardTransport: AutomationTransport {
         _: Uuid,
         _: u32,
         _: String,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::CapturedActivityPage> {
+    ) -> BoardFuture<boardcraft_client::CapturedActivityPage> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn post_seen(
         &self,
-        _: boardcraft_mobile_edit_client::PostSeenRequest,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::PostSeenPage> {
+        _: boardcraft_client::PostSeenRequest,
+    ) -> BoardFuture<boardcraft_client::PostSeenPage> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn read_conversation(
@@ -368,7 +431,7 @@ pub trait BoardTransport: AutomationTransport {
         _: Uuid,
         _: Uuid,
         _: u32,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+    ) -> BoardFuture<boardcraft_client::ConversationPage> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn read_conversation_replies(
@@ -377,7 +440,7 @@ pub trait BoardTransport: AutomationTransport {
         _: Uuid,
         _: Uuid,
         _: u32,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationReplies> {
+    ) -> BoardFuture<boardcraft_client::ConversationReplies> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn read_scheduled_updates(
@@ -385,7 +448,7 @@ pub trait BoardTransport: AutomationTransport {
         _: Uuid,
         _: Uuid,
         _: u32,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPostPage> {
+    ) -> BoardFuture<boardcraft_client::ScheduledPostPage> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn cancel_scheduled_post(
@@ -394,7 +457,7 @@ pub trait BoardTransport: AutomationTransport {
         _: Uuid,
         _: Uuid,
         _: u32,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+    ) -> BoardFuture<boardcraft_client::ScheduledPost> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn retry_scheduled_post(
@@ -404,7 +467,7 @@ pub trait BoardTransport: AutomationTransport {
         _: Uuid,
         _: u32,
         _: String,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+    ) -> BoardFuture<boardcraft_client::ScheduledPost> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn publish_scheduled_post(
@@ -413,7 +476,7 @@ pub trait BoardTransport: AutomationTransport {
         _: Uuid,
         _: Uuid,
         _: u32,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+    ) -> BoardFuture<boardcraft_client::ScheduledPost> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn edit_scheduled_post(
@@ -424,24 +487,24 @@ pub trait BoardTransport: AutomationTransport {
         _: u32,
         _: String,
         _: String,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+    ) -> BoardFuture<boardcraft_client::ScheduledPost> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn schedule_post(
         &self,
         _: Uuid,
         _: Uuid,
-        _: boardcraft_mobile_edit_client::SchedulePostInput,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        _: boardcraft_client::SchedulePostInput,
+    ) -> BoardFuture<boardcraft_client::ScheduledPost> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn schedule_post_with_progress(
         &self,
         board: Uuid,
         item: Uuid,
-        input: boardcraft_mobile_edit_client::SchedulePostInput,
+        input: boardcraft_client::SchedulePostInput,
         _progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+    ) -> BoardFuture<boardcraft_client::ScheduledPost> {
         self.schedule_post(board, item, input)
     }
     fn item_update_email(&self, _: Uuid, _: Uuid) -> BoardFuture<String> {
@@ -452,32 +515,32 @@ pub trait BoardTransport: AutomationTransport {
         _: Uuid,
         _: Uuid,
         _: Uuid,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::LinkedUpdate> {
+    ) -> BoardFuture<boardcraft_client::LinkedUpdate> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn save_post(
         &self,
         _: Uuid,
         _: Uuid,
-        _: boardcraft_mobile_edit_client::SavePost,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        _: boardcraft_client::SavePost,
+    ) -> BoardFuture<boardcraft_client::ConversationPage> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn save_post_with_progress(
         &self,
         board: Uuid,
         item: Uuid,
-        input: boardcraft_mobile_edit_client::SavePost,
+        input: boardcraft_client::SavePost,
         _progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+    ) -> BoardFuture<boardcraft_client::ConversationPage> {
         self.save_post(board, item, input)
     }
     fn change_post(
         &self,
         _: Uuid,
         _: Uuid,
-        _: boardcraft_mobile_edit_client::ChangePost,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        _: boardcraft_client::ChangePost,
+    ) -> BoardFuture<boardcraft_client::ConversationPage> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn read_item_files(&self, _: Uuid, _: Uuid, _: u32) -> BoardFuture<FilePage> {
@@ -496,8 +559,8 @@ pub trait BoardTransport: AutomationTransport {
         &self,
         _: Uuid,
         _: Uuid,
-        _: boardcraft_mobile_edit_client::SubmitBoardForm,
-        _: Vec<boardcraft_mobile_edit_client::BoardFormUpload>,
+        _: boardcraft_client::SubmitBoardForm,
+        _: Vec<boardcraft_client::BoardFormUpload>,
     ) -> FormSubmitFuture {
         Box::pin(async { Err(EditError::Transport.into()) })
     }
@@ -534,10 +597,7 @@ pub trait BoardTransport: AutomationTransport {
     }
     fn export_selection(&self, _: Uuid, _: Vec<Uuid>) -> SelectionExportFuture {
         Box::pin(async {
-            Err(
-                boardcraft_mobile_edit_client::SelectionExportError::from(EditError::Transport)
-                    .into_message(),
-            )
+            Err(boardcraft_client::SelectionExportError::from(EditError::Transport).into_message())
         })
     }
     fn stored_cell_drafts(&self, _: Uuid, _: Uuid) -> BoardFuture<Vec<StoredCellDraft>> {
@@ -657,7 +717,7 @@ pub trait BoardTransport: AutomationTransport {
         edit: StatusLabelEdit,
     ) -> BoardFuture<SavedStatusLabel>;
     /// The account template copied into a new Status column. Transports that do
-    /// not serve settings leave the form's built-in reference labels in place.
+    /// not serve settings leave the form's built-in default labels in place.
     fn read_status_defaults(&self) -> BoardFuture<StatusDefaults> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -896,8 +956,8 @@ async fn admit_item_write(state: EditState, board: Uuid) -> Result<ItemWritePerm
 impl Session {
     pub(crate) fn post_seen(
         &self,
-        input: boardcraft_mobile_edit_client::PostSeenRequest,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::PostSeenPage> {
+        input: boardcraft_client::PostSeenRequest,
+    ) -> BoardFuture<boardcraft_client::PostSeenPage> {
         self.transport.post_seen(input)
     }
     pub fn map_report(&self, board: Uuid, view: Uuid, query: MapQuery) -> BoardFuture<MapReport> {
@@ -906,7 +966,9 @@ impl Session {
     pub fn save_map_view(&self, board: Uuid, input: SaveMapView) -> BoardFuture<SavedView> {
         self.transport.save_map_view(board, input)
     }
-    pub(crate) fn web_origin(&self) -> String { self.transport.web_origin() }
+    pub(crate) fn web_origin(&self) -> String {
+        self.transport.web_origin()
+    }
     pub(crate) fn workspace_chat_link(&self, id: Uuid) -> String {
         format!("{}/web/chats/workspaces/{id}", self.transport.web_origin())
     }
@@ -940,8 +1002,8 @@ impl Session {
         &self,
         board: Uuid,
         view: Uuid,
-        input: boardcraft_mobile_edit_client::SubmitBoardForm,
-        uploads: Vec<boardcraft_mobile_edit_client::BoardFormUpload>,
+        input: boardcraft_client::SubmitBoardForm,
+        uploads: Vec<boardcraft_client::BoardFormUpload>,
     ) -> FormSubmitFuture {
         self.transport
             .submit_board_form(board, view, input, uploads)
@@ -967,13 +1029,51 @@ impl Session {
     pub fn save_status_defaults(&self, input: SaveStatusDefaults) -> BoardFuture<StatusDefaults> {
         self.transport.save_status_defaults(input)
     }
-    pub fn monday_account_details(&self, run_id: String, team: bool, search: String, offset: i32) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportDetails> { self.transport.monday_account_details(run_id, team, search, offset) }
-    pub fn monday_account_file(&self, run_id: String, path: String) -> ItemImportFuture<String> { self.transport.monday_account_file(run_id, path) }
+    pub fn monday_account_details(
+        &self,
+        run_id: String,
+        team: bool,
+        search: String,
+        offset: i32,
+    ) -> ItemImportFuture<boardcraft_client::AccountImportDetails> {
+        self.transport
+            .monday_account_details(run_id, team, search, offset)
+    }
+    pub fn monday_account_file(&self, run_id: String, path: String) -> ItemImportFuture<String> {
+        self.transport.monday_account_file(run_id, path)
+    }
     #[cfg(windows)]
-    pub fn save_account_entry(&self, cx: &mut gpui_kit::App, run_id: String, path: String, name: String) -> ItemImportFuture<bool> { self.transport.save_account_entry(cx, run_id, path, name) }
-    pub fn monday_account_catalog(&self) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportCatalog> { self.transport.monday_account_catalog() }
-    pub fn upload_monday_account_chunk(&self, upload_id: Uuid, file_name: String, offset: u64, total: u64, bytes: Vec<u8>, cancel: bool) -> ItemImportFuture<String> { self.transport.upload_monday_account_chunk(upload_id, file_name, offset, total, bytes, cancel) }
-    pub fn monday_account_progress(&self, cancel: bool, paused: Option<bool>) -> ItemImportFuture<String> {
+    pub fn save_account_entry(
+        &self,
+        cx: &mut gpui_kit::App,
+        run_id: String,
+        path: String,
+        name: String,
+    ) -> ItemImportFuture<bool> {
+        self.transport.save_account_entry(cx, run_id, path, name)
+    }
+    pub fn monday_account_catalog(
+        &self,
+    ) -> ItemImportFuture<boardcraft_client::AccountImportCatalog> {
+        self.transport.monday_account_catalog()
+    }
+    pub fn upload_monday_account_chunk(
+        &self,
+        upload_id: Uuid,
+        file_name: String,
+        offset: u64,
+        total: u64,
+        bytes: Vec<u8>,
+        cancel: bool,
+    ) -> ItemImportFuture<String> {
+        self.transport
+            .upload_monday_account_chunk(upload_id, file_name, offset, total, bytes, cancel)
+    }
+    pub fn monday_account_progress(
+        &self,
+        cancel: bool,
+        paused: Option<bool>,
+    ) -> ItemImportFuture<String> {
         self.transport.monday_account_progress(cancel, paused)
     }
     pub fn import_monday_account(
@@ -982,7 +1082,8 @@ impl Session {
         subdomain: String,
         skip_existing: bool,
     ) -> ItemImportFuture<String> {
-        self.transport.import_monday_account(file_name, subdomain, skip_existing)
+        self.transport
+            .import_monday_account(file_name, subdomain, skip_existing)
     }
     pub fn upload_item_import(
         &self,
@@ -1008,7 +1109,8 @@ impl Session {
         header_row: u32,
         sheet: Option<String>,
     ) -> ItemImportFuture<ItemImportRecord> {
-        self.transport.read_item_import_sheet(board, id, header_row, sheet)
+        self.transport
+            .read_item_import_sheet(board, id, header_row, sheet)
     }
     pub fn recent_item_imports(&self, board: Uuid) -> ItemImportFuture<Vec<ItemImportRecord>> {
         self.transport.recent_item_imports(board)
@@ -1196,9 +1298,9 @@ impl Session {
             .unwrap_or_default()
     }
 
-    /// Supplies the device zone's offset from UTC. The native reference reads
-    /// date sections in the person's zone; boardcraft has no server-side zone
-    /// preference, so the shell reports the device's current offset.
+    /// Supplies the device zone's offset from UTC so date sections render in
+    /// the person's zone. Boardcraft has no server-side zone preference, so
+    /// the shell reports the device's current offset.
     pub fn with_local_offset(mut self, read: impl Fn() -> Option<i32> + 'static) -> Self {
         self.local_offset = Some(Rc::new(read));
         self
@@ -1248,7 +1350,13 @@ impl Session {
         self
     }
     pub(crate) fn pick_account_zip(&self, cx: &mut gpui_kit::App) -> FilePickFuture {
-        self.pick_files(FilePickOptions { multiple: false, accepted_mime_types: &["application/zip"] }, cx)
+        self.pick_files(
+            FilePickOptions {
+                multiple: false,
+                accepted_mime_types: &["application/zip"],
+            },
+            cx,
+        )
     }
     pub(crate) fn pick_column_files(&self, cx: &mut gpui_kit::App) -> FilePickFuture {
         self.pick_files(
@@ -1593,9 +1701,8 @@ impl Session {
         } else if target != ExternalUrlTarget::CurrentContext || !url.starts_with("mailto:") {
             cx.open_url(url);
         }
-        // Email encodes the whole address, including '@'. The native reference
-        // rejects that mailto URI before its external confirmation helper, so
-        // its current-context Email action does not invoke an OS application.
+        // The external URL opener handles mail links, including the encoded
+        // address and '@'.
     }
 
     pub(crate) fn pick_screen_color(&self) -> Option<LocalBoxFuture<'static, Option<String>>> {
@@ -1755,7 +1862,11 @@ impl AutomationTransport for Session {
     fn save(&self, board: Uuid, input: SaveAutomationRule) -> AutomationFuture<AutomationRule> {
         self.transport.save(board, input)
     }
-    fn resolve(&self, board: Uuid, input: boardcraft_mobile_edit_client::ResolveAutomationRule) -> AutomationFuture<AutomationRule> {
+    fn resolve(
+        &self,
+        board: Uuid,
+        input: boardcraft_client::ResolveAutomationRule,
+    ) -> AutomationFuture<AutomationRule> {
         self.transport.resolve(board, input)
     }
     fn set_enabled(
@@ -2067,7 +2178,7 @@ pub(crate) async fn captured_item_activity(
     item: Uuid,
     offset: u32,
     search: String,
-) -> Result<boardcraft_mobile_edit_client::CapturedActivityPage, EditError> {
+) -> Result<boardcraft_client::CapturedActivityPage, EditError> {
     binding
         .transport
         .captured_item_activity(board, item, offset, search)
@@ -2080,7 +2191,7 @@ pub(crate) async fn read_conversation(
     item: Uuid,
     offset: u32,
     _: &BackgroundExecutor,
-) -> Result<boardcraft_mobile_edit_client::ConversationPage, EditError> {
+) -> Result<boardcraft_client::ConversationPage, EditError> {
     binding
         .transport
         .read_conversation(board, item, offset)
@@ -2093,7 +2204,7 @@ pub(crate) async fn read_conversation_replies(
     root: Uuid,
     offset: u32,
     _: &BackgroundExecutor,
-) -> Result<boardcraft_mobile_edit_client::ConversationReplies, EditError> {
+) -> Result<boardcraft_client::ConversationReplies, EditError> {
     binding
         .transport
         .read_conversation_replies(board, item, root, offset)
@@ -2105,7 +2216,7 @@ pub(crate) async fn read_scheduled_updates(
     item: Uuid,
     offset: u32,
     _: &BackgroundExecutor,
-) -> Result<boardcraft_mobile_edit_client::ScheduledPostPage, EditError> {
+) -> Result<boardcraft_client::ScheduledPostPage, EditError> {
     binding
         .transport
         .read_scheduled_updates(board, item, offset)
@@ -2118,7 +2229,7 @@ pub(crate) async fn cancel_scheduled_post(
     id: Uuid,
     revision: u32,
     _: &BackgroundExecutor,
-) -> Result<boardcraft_mobile_edit_client::ScheduledPost, EditError> {
+) -> Result<boardcraft_client::ScheduledPost, EditError> {
     binding
         .transport
         .cancel_scheduled_post(board, item, id, revision)
@@ -2132,7 +2243,7 @@ pub(crate) async fn retry_scheduled_post(
     revision: u32,
     scheduled_at: String,
     _: &BackgroundExecutor,
-) -> Result<boardcraft_mobile_edit_client::ScheduledPost, EditError> {
+) -> Result<boardcraft_client::ScheduledPost, EditError> {
     binding
         .transport
         .retry_scheduled_post(board, item, id, revision, scheduled_at)
@@ -2145,7 +2256,7 @@ pub(crate) async fn publish_scheduled_post(
     id: Uuid,
     revision: u32,
     _: &BackgroundExecutor,
-) -> Result<boardcraft_mobile_edit_client::ScheduledPost, EditError> {
+) -> Result<boardcraft_client::ScheduledPost, EditError> {
     binding
         .transport
         .publish_scheduled_post(board, item, id, revision)
@@ -2161,7 +2272,7 @@ pub(crate) async fn edit_scheduled_post(
     html: String,
     format: String,
     _: &BackgroundExecutor,
-) -> Result<boardcraft_mobile_edit_client::ScheduledPost, EditError> {
+) -> Result<boardcraft_client::ScheduledPost, EditError> {
     binding
         .transport
         .edit_scheduled_post(board, item, id, expected_revision, html, format)
@@ -2172,9 +2283,9 @@ pub(crate) async fn schedule_post(
     binding: &Session,
     board: Uuid,
     item: Uuid,
-    input: boardcraft_mobile_edit_client::SchedulePostInput,
+    input: boardcraft_client::SchedulePostInput,
     progress: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
-) -> Result<boardcraft_mobile_edit_client::ScheduledPost, EditError> {
+) -> Result<boardcraft_client::ScheduledPost, EditError> {
     match progress {
         Some(progress) => {
             binding
@@ -2191,7 +2302,7 @@ pub(crate) async fn read_linked_update(
     item: Uuid,
     post: Uuid,
     _: &BackgroundExecutor,
-) -> Result<boardcraft_mobile_edit_client::LinkedUpdate, EditError> {
+) -> Result<boardcraft_client::LinkedUpdate, EditError> {
     binding
         .transport
         .read_linked_update(board, item, post)
@@ -2202,9 +2313,9 @@ pub(crate) async fn save_post(
     binding: &Session,
     board: Uuid,
     item: Uuid,
-    input: boardcraft_mobile_edit_client::SavePost,
+    input: boardcraft_client::SavePost,
     progress: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
-) -> Result<boardcraft_mobile_edit_client::ConversationPage, EditError> {
+) -> Result<boardcraft_client::ConversationPage, EditError> {
     match progress {
         Some(progress) => {
             binding
@@ -2219,9 +2330,9 @@ pub(crate) async fn change_post(
     binding: &Session,
     board: Uuid,
     item: Uuid,
-    input: boardcraft_mobile_edit_client::ChangePost,
+    input: boardcraft_client::ChangePost,
     _: &BackgroundExecutor,
-) -> Result<boardcraft_mobile_edit_client::ConversationPage, EditError> {
+) -> Result<boardcraft_client::ConversationPage, EditError> {
     binding.transport.change_post(board, item, input).await
 }
 pub(crate) async fn read_item_files(
@@ -2272,13 +2383,10 @@ pub(crate) async fn submit_board_form(
     binding: &Session,
     board: Uuid,
     view: Uuid,
-    input: &boardcraft_mobile_edit_client::SubmitBoardForm,
-    uploads: &[boardcraft_mobile_edit_client::BoardFormUpload],
+    input: &boardcraft_client::SubmitBoardForm,
+    uploads: &[boardcraft_client::BoardFormUpload],
     _: &BackgroundExecutor,
-) -> Result<
-    boardcraft_mobile_edit_client::BoardFormResult,
-    boardcraft_mobile_edit_client::BoardFormError,
-> {
+) -> Result<boardcraft_client::BoardFormResult, boardcraft_client::BoardFormError> {
     binding
         .submit_board_form(board, view, input.clone(), uploads.to_vec())
         .await
@@ -2288,7 +2396,7 @@ pub(crate) async fn save_board_form(
     board: Uuid,
     input: &SaveVisualView,
     _: &BackgroundExecutor,
-) -> Result<SavedView, boardcraft_mobile_edit_client::BoardFormError> {
+) -> Result<SavedView, boardcraft_client::BoardFormError> {
     binding.save_board_form(board, input.clone()).await
 }
 pub(crate) async fn read_files(
@@ -2552,7 +2660,7 @@ pub(crate) use synthetic::ButtonTestState;
 
 #[cfg(test)]
 impl Session {
-    /// A transport fixture for exercising the real shared Files controls.
+    /// A test transport for exercising the real shared Files controls.
     pub(crate) fn with_file_fixture_for_tests(
         read: MainTableRead,
         page: FilePage,
@@ -2585,7 +2693,11 @@ impl AutomationTransport for FileFixtureTransport {
     fn save(&self, b: Uuid, i: SaveAutomationRule) -> AutomationFuture<AutomationRule> {
         self.fallback.save(b, i)
     }
-    fn resolve(&self, board: Uuid, input: boardcraft_mobile_edit_client::ResolveAutomationRule) -> AutomationFuture<AutomationRule> {
+    fn resolve(
+        &self,
+        board: Uuid,
+        input: boardcraft_client::ResolveAutomationRule,
+    ) -> AutomationFuture<AutomationRule> {
         self.fallback.resolve(board, input)
     }
     fn set_enabled(&self, b: Uuid, i: String, r: i64, e: bool) -> AutomationFuture<AutomationRule> {
@@ -2611,7 +2723,7 @@ impl BoardTransport for FileFixtureTransport {
         b: Uuid,
         i: Uuid,
         o: u32,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+    ) -> BoardFuture<boardcraft_client::ConversationPage> {
         self.fallback.read_conversation(b, i, o)
     }
     fn read_conversation_replies(
@@ -2620,13 +2732,13 @@ impl BoardTransport for FileFixtureTransport {
         i: Uuid,
         root: Uuid,
         o: u32,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationReplies> {
+    ) -> BoardFuture<boardcraft_client::ConversationReplies> {
         self.fallback.read_conversation_replies(b, i, root, o)
     }
     fn post_seen(
         &self,
-        input: boardcraft_mobile_edit_client::PostSeenRequest,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::PostSeenPage> {
+        input: boardcraft_client::PostSeenRequest,
+    ) -> BoardFuture<boardcraft_client::PostSeenPage> {
         self.fallback.post_seen(input)
     }
     fn item_update_email(&self, b: Uuid, i: Uuid) -> BoardFuture<String> {
@@ -2637,23 +2749,23 @@ impl BoardTransport for FileFixtureTransport {
         b: Uuid,
         i: Uuid,
         post: Uuid,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::LinkedUpdate> {
+    ) -> BoardFuture<boardcraft_client::LinkedUpdate> {
         self.fallback.read_linked_update(b, i, post)
     }
     fn save_post(
         &self,
         b: Uuid,
         i: Uuid,
-        p: boardcraft_mobile_edit_client::SavePost,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        p: boardcraft_client::SavePost,
+    ) -> BoardFuture<boardcraft_client::ConversationPage> {
         self.fallback.save_post(b, i, p)
     }
     fn change_post(
         &self,
         b: Uuid,
         i: Uuid,
-        p: boardcraft_mobile_edit_client::ChangePost,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        p: boardcraft_client::ChangePost,
+    ) -> BoardFuture<boardcraft_client::ConversationPage> {
         self.fallback.change_post(b, i, p)
     }
     fn read_item_files(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<FilePage> {
@@ -2672,8 +2784,8 @@ impl BoardTransport for FileFixtureTransport {
         &self,
         b: Uuid,
         v: Uuid,
-        i: boardcraft_mobile_edit_client::SubmitBoardForm,
-        u: Vec<boardcraft_mobile_edit_client::BoardFormUpload>,
+        i: boardcraft_client::SubmitBoardForm,
+        u: Vec<boardcraft_client::BoardFormUpload>,
     ) -> FormSubmitFuture {
         self.fallback.submit_board_form(b, v, i, u)
     }
@@ -3041,7 +3153,7 @@ mod write_tests {
 
     #[test]
     fn personal_presentation_keeps_newer_revision_across_clones_and_resets_for_another_actor() {
-        use boardcraft_mobile_edit_client::{UserDateFormat, UserTimeFormat};
+        use boardcraft_client::{UserDateFormat, UserTimeFormat};
         let session = Session::unavailable();
         let same_session = session.clone();
         let first = Uuid::from_u128(700);

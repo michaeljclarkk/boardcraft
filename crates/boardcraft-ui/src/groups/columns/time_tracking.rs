@@ -1,5 +1,5 @@
 use super::*;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ChangeTimeSession, TimeSessionAction, TimeSessionOutcome, TimeTrackingValue, TrackedHistory,
     TrackedSession, UserPresentation,
 };

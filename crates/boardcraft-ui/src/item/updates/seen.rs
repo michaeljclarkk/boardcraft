@@ -1,5 +1,5 @@
 use super::*;
-use boardcraft_mobile_edit_client::{PostSeenPage, PostSeenRequest};
+use boardcraft_client::{PostSeenPage, PostSeenRequest};
 
 #[derive(Default)]
 pub(super) struct Receipt {

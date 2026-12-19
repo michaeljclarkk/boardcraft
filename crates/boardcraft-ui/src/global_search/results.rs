@@ -1,8 +1,6 @@
 //! Search result layout and previews for the records returned by the search operation.
 use super::*;
-use boardcraft_mobile_edit_client::{
-    BoardColumn, CellValue, ColumnKind, SearchBoardTable, TypedCell,
-};
+use boardcraft_client::{BoardColumn, CellValue, ColumnKind, SearchBoardTable, TypedCell};
 use gpui_kit::{
     Hsla, Image, ImageFormat, ListSizingBehavior, ObjectFit, Pixels, ScrollStrategy, Size,
     StyledImage,
@@ -944,11 +942,11 @@ impl GlobalSearch {
                                         row.bg(cx.theme().selection)
                                     })
                                     .on_hover(cx.listener(move |view, hovered, _, cx| {
-                                            if *hovered && view.active_result != row_index {
-                                                view.active_result = row_index;
-                                                view.reveal_active.set(false);
-                                                cx.notify();
-                                            }
+                                        if *hovered && view.active_result != row_index {
+                                            view.active_result = row_index;
+                                            view.reveal_active.set(false);
+                                            cx.notify();
+                                        }
                                     }))
                                     .child(
                                         div()
@@ -1999,7 +1997,7 @@ fn archived_badge(cx: &App) -> impl IntoElement {
         .child("Archived")
 }
 
-fn date_label(value: &str, format: boardcraft_mobile_edit_client::UserDateFormat) -> String {
+fn date_label(value: &str, format: boardcraft_client::UserDateFormat) -> String {
     crate::groups::date_caption(value.get(..10).unwrap_or(value), true, format)
 }
 

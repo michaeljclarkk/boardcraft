@@ -1,8 +1,6 @@
 //! Browser binding, history and transport adapter. Product screens live in boardcraft-ui.
 use crate::{binding, board_transport::BrowserSessionTransport, session};
-use boardcraft_mobile_edit_client::{
-    CellValue, Credentials, EditError, MY_WORK_WEB_PATH, UserTimeFormat,
-};
+use boardcraft_client::{CellValue, Credentials, EditError, MY_WORK_WEB_PATH, UserTimeFormat};
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
     session::{DateFieldOrder, ExternalUrlTarget, Session},
@@ -214,13 +212,21 @@ impl Shell {
                         if address != BrowserAddress::Search {
                             view.update(cx, |view, cx| view.dismiss_search_address(w, cx));
                         }
-                        if !address.is_directory() || matches!(address, BrowserAddress::PersonalSettings(_)) {
+                        if !address.is_directory()
+                            || matches!(address, BrowserAddress::PersonalSettings(_))
+                        {
                             view.update(cx, |view, cx| view.dismiss_directory(cx));
                         }
                         view.update(cx, |view, cx| match address {
-                            BrowserAddress::Search => view.open_search_address(search_input(), w, cx),
-                            BrowserAddress::Notification(id) => view.activate_notification(id, w, cx),
-                            BrowserAddress::Notifications(dont_miss) => view.open_notification_address(dont_miss,w,cx),
+                            BrowserAddress::Search => {
+                                view.open_search_address(search_input(), w, cx)
+                            }
+                            BrowserAddress::Notification(id) => {
+                                view.activate_notification(id, w, cx)
+                            }
+                            BrowserAddress::Notifications(dont_miss) => {
+                                view.open_notification_address(dont_miss, w, cx)
+                            }
                             BrowserAddress::MyWork => view.open_my_work(w, cx),
                             BrowserAddress::Workspace(id) => view.manage_workspace(id, w, cx),
                             BrowserAddress::Teams(id) => view.open_teams(id, w, cx),
@@ -567,7 +573,9 @@ impl Shell {
             }));
         match address {
             BrowserAddress::Search => {
-                workspace.update(cx, |view, cx| view.open_search_address(search_input(), w, cx));
+                workspace.update(cx, |view, cx| {
+                    view.open_search_address(search_input(), w, cx)
+                });
             }
             BrowserAddress::Workspace(id) => {
                 workspace.update(cx, |view, cx| view.manage_workspace(id, w, cx));
@@ -597,7 +605,9 @@ impl Shell {
                 workspace.update(cx, |view, cx| view.activate_notification(id, w, cx));
             }
             BrowserAddress::Notifications(dont_miss) => {
-                workspace.update(cx,|view,cx|view.open_notification_address(dont_miss,w,cx));
+                workspace.update(cx, |view, cx| {
+                    view.open_notification_address(dont_miss, w, cx)
+                });
             }
             BrowserAddress::Chats(id) => {
                 workspace.update(cx, |view, cx| view.open_workspace_chats(id, w, cx));
@@ -749,8 +759,8 @@ fn browser_address() -> BrowserAddress {
     parse_browser_address(&path, &search)
 }
 
-fn search_input() -> Option<boardcraft_mobile_edit_client::GlobalSearchInput> {
-    boardcraft_mobile_edit_client::parse_search_path(&current_address(&web_sys::window()?))
+fn search_input() -> Option<boardcraft_client::GlobalSearchInput> {
+    boardcraft_client::parse_search_path(&current_address(&web_sys::window()?))
 }
 
 fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
@@ -777,8 +787,14 @@ fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
     }
     if let Some(section) = path.strip_prefix("/web/settings/")
         && let Some(section) = [
-            "profile", "schedule", "working-status", "notifications",
-            "language-region", "sidekick", "password", "sessions",
+            "profile",
+            "schedule",
+            "working-status",
+            "notifications",
+            "language-region",
+            "sidekick",
+            "password",
+            "sessions",
         ]
         .into_iter()
         .find(|name| *name == section)
@@ -797,11 +813,14 @@ fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
     if let Some(id) = path.strip_prefix("/web/teams/").and_then(address_uuid) {
         return BrowserAddress::Teams(Some(id));
     }
-    if let Some(id) = path.strip_prefix("/web/notifications/").and_then(address_uuid) {
+    if let Some(id) = path
+        .strip_prefix("/web/notifications/")
+        .and_then(address_uuid)
+    {
         return BrowserAddress::Notification(id);
     }
     if matches!(path, "/web/notifications" | "/web/dont-miss") {
-        return BrowserAddress::Notifications(path!="/web/notifications");
+        return BrowserAddress::Notifications(path != "/web/notifications");
     }
     if path == "/web/chats" {
         return BrowserAddress::Chats(None);

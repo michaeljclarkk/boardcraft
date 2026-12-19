@@ -1,4 +1,4 @@
--- One saved board integration. The reference keeps the Aircall setup per board
+-- One saved board integration. The Aircall setup is stored per board
 -- with an accepted revision, a destination group, typed destination columns and
 -- a hashed webhook token; delivery itself belongs to the integration service.
 CREATE TABLE board_integrations (

@@ -1,6 +1,6 @@
 [package]
 name = "boardcraft-web"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 [target.'cfg(target_family = "wasm")'.dependencies]
 gpui-kit.workspace = true
 boardcraft-ui = { path = "../boardcraft-ui" }
-boardcraft-mobile-edit-client = { path = "../mobile-edit-client" }
+boardcraft-client = { path = "../boardcraft-client" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["serde", "v4", "js"] }

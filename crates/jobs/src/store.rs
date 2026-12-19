@@ -45,22 +45,36 @@ impl From<postgres::Error> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Apply the queue schema. The advisory lock and the version row commit with
-/// the schema so two processes cannot race the same migration.
+/// the schema so two processes cannot race the same migration. The legacy
+/// migration table is renamed in place to retain its applied versions.
 pub fn migrate(client: &mut Client) -> Result<()> {
     let mut tx = client.transaction()?;
     tx.batch_execute(
-        "SELECT pg_advisory_xact_lock(hashtext('rustday.jobs.migrations'));
-         CREATE TABLE IF NOT EXISTS rustday_jobs_migrations (version integer PRIMARY KEY)",
+        "SELECT pg_advisory_xact_lock(hashtext('boardcraft.jobs.migrations'));
+         DO $$
+         BEGIN
+             IF to_regclass('rustday_jobs_migrations') IS NOT NULL THEN
+                 IF to_regclass('boardcraft_jobs_migrations') IS NULL THEN
+                     ALTER TABLE rustday_jobs_migrations RENAME TO boardcraft_jobs_migrations;
+                 ELSE
+                     INSERT INTO boardcraft_jobs_migrations
+                         SELECT version FROM rustday_jobs_migrations
+                         ON CONFLICT (version) DO NOTHING;
+                     DROP TABLE rustday_jobs_migrations;
+                 END IF;
+             END IF;
+         END $$;
+         CREATE TABLE IF NOT EXISTS boardcraft_jobs_migrations (version integer PRIMARY KEY)",
     )?;
     if tx
         .query_opt(
-            "SELECT version FROM rustday_jobs_migrations WHERE version = 1",
+            "SELECT version FROM boardcraft_jobs_migrations WHERE version = 1",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0001_jobs.sql"))?;
-        tx.execute("INSERT INTO rustday_jobs_migrations VALUES (1)", &[])?;
+        tx.execute("INSERT INTO boardcraft_jobs_migrations VALUES (1)", &[])?;
     }
     tx.commit()?;
     Ok(())

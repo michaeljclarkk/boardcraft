@@ -1,7 +1,7 @@
 //! Rename recovery belongs to the board visit, even when the item's group is folded.
 use super::{AccessLost, Rename, Table, key};
 use crate::session;
-use boardcraft_mobile_edit_client::{EditError, SavedItem};
+use boardcraft_client::{EditError, SavedItem};
 use gpui_kit::{
     Context, IntoElement, Window,
     base::Disableable,

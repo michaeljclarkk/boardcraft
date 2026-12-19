@@ -25,12 +25,12 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let url = std::env::var("RUSTDAY_TEST_DATABASE_URL")
-            .expect("RUSTDAY_TEST_DATABASE_URL is required");
+        let url = std::env::var("BOARDCRAFT_TEST_DATABASE_URL")
+            .expect("BOARDCRAFT_TEST_DATABASE_URL is required");
         let mut config: Config = checked(url.parse());
         assert!(
-            config.get_dbname() == Some("rustday_test"),
-            "expected explicit rustday_test"
+            config.get_dbname() == Some("boardcraft_test"),
+            "expected explicit boardcraft_test"
         );
         let schema = format!("account_test_{}", Uuid::new_v4().simple());
         config

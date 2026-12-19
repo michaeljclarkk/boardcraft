@@ -1,5 +1,5 @@
 use super::*;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     StatusChoice, ViewColumnWidth, ViewFacets, ViewFacetsQuery, ViewPresentation, ViewPrincipal,
     ViewRelativeDate, ViewSort, ViewSortDirection,
 };
@@ -1943,7 +1943,10 @@ impl MapSettings {
             .map_or_else(String::new, |v| format!(" {}", v.count))
     }
     fn filter_badge(&self, id: &str) -> Option<AnyElement> {
-        self.editors.principals.iter().find(|p| p.id == id)
+        self.editors
+            .principals
+            .iter()
+            .find(|p| p.id == id)
             .map(|p| crate::groups::text_cell::person_badge(id, Some(p)))
     }
 
@@ -2092,7 +2095,8 @@ impl MapSettings {
                         self.actor_id(cx).map_or_else(String::new, |actor| {
                             self.count_label(&id, &actor.to_string())
                         }),
-                        self.actor_id(cx).and_then(|actor| self.filter_badge(&actor.to_string())),
+                        self.actor_id(cx)
+                            .and_then(|actor| self.filter_badge(&actor.to_string())),
                         cx,
                     )
                     .selected(dynamic)

@@ -4,7 +4,7 @@ use serde::{Deserialize, de::IgnoredAny};
 
 const MAX_DEPTH: usize = 128;
 const MAX_RENDERED: usize = 2 * 1024 * 1024;
-// Per-BMP-scalar WillEncode results from the reference Android runtime's
+// Per-BMP-scalar WillEncode results from the application Android runtime's
 // System.Text.Encodings.Web10.0.16 UnsafeRelaxedJsonEscaping encoder. Its global
 // blocklist includes unassigned/private-use scalars and non-ASCII separators.
 // Supplementary scalars are always written as uppercase UTF-16 escape pairs.
@@ -53,7 +53,7 @@ fn present(text: &str, decode_strings: bool, string_depth: usize) -> Result<Stri
                 let end = string_end(bytes, index)?;
                 let token = &source[index..end];
                 if decode_strings {
-                    // The reference desktop app keeps key escapes, then decodes value
+                    // The application desktop app keeps key escapes, then decodes value
                     // strings as a separate, explicitly readable presentation.
                     output.push(token)?;
                 } else {
@@ -304,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn native_uses_the_reference_unicode_escapes_for_keys_and_values() {
+    fn native_uses_the_expected_unicode_escapes_for_keys_and_values() {
         let source = "{\"🙂\":\"é<>&+\u{a0}\u{2028}\u{2029}\u{200b}\u{e000}\u{378}\\u000b\\u007f\",\"emoji\":\"\\ud83d\\ude42\"}";
         let native = format(source, false).unwrap();
         assert!(native.contains(r#""\uD83D\uDE42": "é<>&+\u00A0\u2028\u2029"#));

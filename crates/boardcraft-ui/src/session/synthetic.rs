@@ -1,9 +1,7 @@
 //! Unavailable I/O for existing interaction tests that finish before a write.
 use super::*;
 #[cfg(test)]
-use boardcraft_mobile_edit_client::{
-    ColumnKind, ExtractionSettings, FormulaSettings, StatusLabelRevisions,
-};
+use boardcraft_client::{ColumnKind, ExtractionSettings, FormulaSettings, StatusLabelRevisions};
 use std::{cell::RefCell, collections::VecDeque};
 #[derive(Default)]
 struct Unavailable {
@@ -134,7 +132,7 @@ struct DependencyTestState {
 struct TimeTrackingTestState {
     history: RefCell<TrackedHistory>,
     changes: RefCell<VecDeque<(ChangeTimeSession, TimeSessionOutcome, TrackedHistory)>>,
-    retry: Cell<Option<(boardcraft_mobile_edit_client::TimeSessionAction, Uuid)>>,
+    retry: Cell<Option<(boardcraft_client::TimeSessionAction, Uuid)>>,
 }
 
 #[cfg(test)]
@@ -238,7 +236,7 @@ impl Unavailable {
             for item in group.items() {
                 (item.id, item.revision).hash(&mut hash);
             }
-            groups.push(serde_json::from_value::<boardcraft_mobile_edit_client::TableViewGroup>(serde_json::json!({"id":group.id(),"name":group.name(),"color":group.colour(),"total_count":group.root_count(),"subitem_count":group.subitem_count(),"source_group_id":group.id(),"status_column_id":null,"status_label_id":null})).unwrap());
+            groups.push(serde_json::from_value::<boardcraft_client::TableViewGroup>(serde_json::json!({"id":group.id(),"name":group.name(),"color":group.colour(),"total_count":group.root_count(),"subitem_count":group.subitem_count(),"source_group_id":group.id(),"status_column_id":null,"status_label_id":null})).unwrap());
             for summary in group.summaries().unwrap_or_default() {
                 let mut summary = summary.clone();
                 summary.group_id = Some(group.id().into());
@@ -995,12 +993,8 @@ impl BoardTransport for Unavailable {
             && *id == root.item
             && Some(*board_revision) == self.table.as_ref().map(|table| table.revision() - 1)
             && match action {
-                boardcraft_mobile_edit_client::RootAction::Archive => {
-                    root.archiving && *revision == 1
-                }
-                boardcraft_mobile_edit_client::RootAction::Restore => {
-                    !root.archiving && *revision == 2
-                }
+                boardcraft_client::RootAction::Archive => root.archiving && *revision == 1,
+                boardcraft_client::RootAction::Restore => !root.archiving && *revision == 2,
                 _ => false,
             }
         {
@@ -1011,7 +1005,7 @@ impl BoardTransport for Unavailable {
         }
         #[cfg(test)]
         if let Some((item, target, selected)) = &self.same_board_move {
-            use boardcraft_mobile_edit_client::SelectionAction;
+            use boardcraft_client::SelectionAction;
 
             let confirmed = match _command {
                 TableCommand::Move {

@@ -1,7 +1,7 @@
 //! One retained civil-calendar presentation, including the phone's horizontal grid.
 use super::super::text_cell::{civil_date, civil_days, civil_key, week_parts};
 use super::*;
-use boardcraft_mobile_edit_client::{UserWeekStart, VisualItem, VisualQuery, VisualReport};
+use boardcraft_client::{UserWeekStart, VisualItem, VisualQuery, VisualReport};
 use gpui_kit::base::{CalendarState as MonthPickerState, CalendarView, Date};
 use gpui_kit::component::calendar::Calendar as MonthPicker;
 use gpui_kit::component::input::InputEditsEvent;
@@ -1380,8 +1380,8 @@ mod tests {
                 );
                 let (screen, saved) = cx.update_window(window, |_, w, cx| {
                     let saved: SavedView = serde_json::from_value(json!({"id":Uuid::from_u128(905),"name":format!("{kind:?}"),"filter":"","shared":false,"owner":Uuid::from_u128(1),"filters":{},"kind":kind,"settings":{"date_column_id":Uuid::from_u128(502)},"revision":1})).unwrap();
-                    let columns = serde_json::from_value::<boardcraft_mobile_edit_client::ColumnTable>(json!({
-                        "actor_id":Uuid::from_u128(1),"user_presentation":boardcraft_mobile_edit_client::UserPresentation::default().with_calendar_today("2024-02-15".into()).with_calendar_week_start(week_start),
+                    let columns = serde_json::from_value::<boardcraft_client::ColumnTable>(json!({
+                        "actor_id":Uuid::from_u128(1),"user_presentation":boardcraft_client::UserPresentation::default().with_calendar_today("2024-02-15".into()).with_calendar_week_start(week_start),
                         "board_revision":1,"can_manage":true,"columns":[{"id":Uuid::from_u128(502),"title":"Date","kind":"date","position":0,"width":150,"revision":1}],"hidden_columns":[],"cells":[]
                     })).unwrap().checked_structure().unwrap();
                     table.update(cx, |table, cx| {
@@ -1597,7 +1597,7 @@ mod tests {
                         assert!(w.try_find("calendar-grid").is_none());
                     }
                     if kind==ViewKind::Calendar && !presentation.is_touch() {
-                        let legacy=serde_json::from_value::<boardcraft_mobile_edit_client::ColumnTable>(json!({"actor_id":Uuid::from_u128(1),"user_presentation":boardcraft_mobile_edit_client::UserPresentation::default().with_calendar_today("2024-02-15".into()),"board_revision":1,"can_manage":true,"columns":[{"id":Uuid::from_u128(502),"title":"Date","kind":"date","position":0,"width":150,"revision":1}],"cells":[]})).unwrap().checked_structure().unwrap();
+                        let legacy=serde_json::from_value::<boardcraft_client::ColumnTable>(json!({"actor_id":Uuid::from_u128(1),"user_presentation":boardcraft_client::UserPresentation::default().with_calendar_today("2024-02-15".into()),"board_revision":1,"can_manage":true,"columns":[{"id":Uuid::from_u128(502),"title":"Date","kind":"date","position":0,"width":150,"revision":1}],"cells":[]})).unwrap().checked_structure().unwrap();
                         table.update(cx,|table,cx|table.mount_saved_view(&saved,Some(legacy.clone()),None,w,cx));
                         let screen=table.read(cx).map_view.clone().unwrap();
                         screen.update(cx,|screen,cx| {
@@ -1609,7 +1609,7 @@ mod tests {
                         assert!(screen.read(cx).calendar.week_start.is_none());
                         assert!(screen.read(cx).calendar.report.is_none());
                         assert!(w.try_find("calendar-grid").is_none(),"legacy context without week start cannot invent Monday");
-                        let mut no_context=legacy;no_context.user_presentation=boardcraft_mobile_edit_client::UserPresentation::default();
+                        let mut no_context=legacy;no_context.user_presentation=boardcraft_client::UserPresentation::default();
                         table.update(cx,|table,cx|table.mount_saved_view(&saved,Some(no_context),None,w,cx));
                         let screen=table.read(cx).map_view.clone().unwrap();
                         screen.update(cx,|screen,_|screen.initialize_date_month(Some("not-a-date"),None,Some(2)));

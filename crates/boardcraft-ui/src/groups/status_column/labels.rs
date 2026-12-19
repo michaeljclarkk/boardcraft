@@ -2,8 +2,8 @@
 use super::*;
 use crate::groups::labels::{Host as _, Workflow};
 #[cfg(all(test, not(target_family = "wasm")))]
-use boardcraft_mobile_edit_client::{SavedStatusLabel, StatusLabelEdit};
-use boardcraft_mobile_edit_client::{StatusChoice, StatusLabelRevisions, StatusLabels};
+use boardcraft_client::{SavedStatusLabel, StatusLabelEdit};
+use boardcraft_client::{StatusChoice, StatusLabelRevisions, StatusLabels};
 use gpui_kit::base::actions::Cancel;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -288,7 +288,7 @@ mod tests {
     use crate::groups::labels::recover;
     use crate::groups::status_column::tests::{large_status_structure_with_counts, status_window};
     use crate::groups::tests::visit_titles;
-    use boardcraft_mobile_edit_client::StatusLabelRevisions;
+    use boardcraft_client::StatusLabelRevisions;
     use gpui_kit::{
         TestAppContext,
         test::{TestEventExt, TestQueryExt, TestWindowExt},

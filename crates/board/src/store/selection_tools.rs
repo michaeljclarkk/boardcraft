@@ -157,7 +157,7 @@ pub fn change_selection(
         SelectionTool::Duplicate => duplicate(tx, source, actor, &ids, &all_rows)?,
         SelectionTool::ConvertToItem(group) => {
             require_group(tx, source, group)?;
-            // The reference app keeps the group's current position when promoting a subitem.
+            // Boardcraft keeps the group's current position when promoting a subitem.
             tx.execute(
                 "UPDATE board_items SET parent_item_id=NULL,revision=revision+1
                  WHERE id=ANY($1)",
@@ -609,15 +609,20 @@ pub fn export_selection(
 }
 
 pub fn export_board_file(
-    tx: &mut Transaction<'_>, board: BoardId,
-    person_names: &HashMap<String, String>, excel: bool,
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    person_names: &HashMap<String, String>,
+    excel: bool,
 ) -> Result<Vec<u8>> {
     export_rows(tx, board, &[], person_names, Some(excel))
 }
 
 fn export_rows(
-    tx: &mut Transaction<'_>, board: BoardId, selected: &[Uuid],
-    person_names: &HashMap<String, String>, whole_board: Option<bool>,
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    selected: &[Uuid],
+    person_names: &HashMap<String, String>,
+    whole_board: Option<bool>,
 ) -> Result<Vec<u8>> {
     if (whole_board.is_none() && !(1..=LIMIT).contains(&selected.len()))
         || selected.iter().collect::<HashSet<_>>().len() != selected.len()
@@ -637,7 +642,9 @@ fn export_rows(
     )?;
     let ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
     let found: HashSet<_> = ids.iter().copied().collect();
-    if !selected.iter().all(|id| found.contains(id)) || (whole_board.is_none() && rows.len() > selected.len() + LIMIT) {
+    if !selected.iter().all(|id| found.contains(id))
+        || (whole_board.is_none() && rows.len() > selected.len() + LIMIT)
+    {
         return Err(SelectionToolError::Rejected(
             "Every selected item must belong to this board, with at most 10,000 contained subitems.",
         ));
@@ -722,8 +729,12 @@ fn export_rows(
             csv_row(&mut csv, fields);
         }
     };
-    write_row(["Item ID", "Parent item ID", "Name", "Group", "State"]
-        .into_iter().chain(columns.iter().map(|(_, name)| name.as_str())).collect());
+    write_row(
+        ["Item ID", "Parent item ID", "Name", "Group", "State"]
+            .into_iter()
+            .chain(columns.iter().map(|(_, name)| name.as_str()))
+            .collect(),
+    );
     for row in rows {
         let id: Uuid = row.get(0);
         let parent: Option<Uuid> = row.get(1);
@@ -740,16 +751,20 @@ fn export_rows(
             state.to_owned(),
         ];
         write_row(
-            fixed.iter().map(String::as_str).chain(
-                columns
-                    .iter()
-                    .map(|(column, _)| values.get(&(id, *column)).map_or("", String::as_str)),
-            ).collect(),
+            fixed
+                .iter()
+                .map(String::as_str)
+                .chain(
+                    columns
+                        .iter()
+                        .map(|(column, _)| values.get(&(id, *column)).map_or("", String::as_str)),
+                )
+                .collect(),
         );
     }
     if whole_board == Some(true) {
-        return crate::history::search_workbook(&[("Board".to_owned(),sheet)])
-            .map_err(|_|SelectionToolError::Rejected("Could not create the Excel workbook."));
+        return crate::history::search_workbook(&[("Board".to_owned(), sheet)])
+            .map_err(|_| SelectionToolError::Rejected("Could not create the Excel workbook."));
     }
     Ok(csv.into_bytes())
 }

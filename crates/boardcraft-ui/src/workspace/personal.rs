@@ -1,7 +1,7 @@
 //! The signed-in user's settings and revision-bound drafts.
 use super::*;
 use crate::settings::personal::{Field, FieldDraft, Personal, PersonalEvent as Event, Retained};
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     NotificationPreferences, PersonalEdit as Edit, PersonalSettings, UserDateFormat,
     UserPresentation, UserTimeFormat, UserWeekStart,
 };

@@ -1,5 +1,5 @@
 use super::*;
-use boardcraft_mobile_edit_client::REACTIONS;
+use boardcraft_client::REACTIONS;
 
 impl Updates {
     pub(super) fn hover_reactions(&mut self, id: Uuid, over: bool, cx: &mut Context<Self>) {

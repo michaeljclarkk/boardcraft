@@ -194,8 +194,7 @@ impl AudioSession {
         true
     }
 
-    /// Pauses without releasing the device, matching the reference player's
-    /// Play/Pause toggle.
+    /// Pauses without releasing the device, matching the Play/Pause toggle.
     pub fn pause(&self) -> bool {
         if self.phase.get() != AudioPhase::Playing {
             return false;
@@ -531,7 +530,7 @@ struct VideoSample {
 
 impl VideoClip {
     /// Demux the first video track of an MP4/MOV. Only H.264 is built into this
-    /// preview; another codec or container returns the reference's playback note.
+    /// preview; another codec or container returns the product's playback note.
     pub fn open(bytes: Vec<u8>, name: &str) -> Result<Self, String> {
         let extension = name
             .rsplit('.')
@@ -1037,7 +1036,7 @@ fn clamp_sample(value: f32) -> u8 {
 }
 
 /// ITU-T H.273 matrix coefficients for the colours a preview decodes, defaulting
-/// to Rec. 709 at HD sizes and Rec. 601 below, like the reference's browser.
+/// to Rec. 709 at HD sizes and Rec. 601 below, like the browser.
 fn matrix_coefficients(matrix: u8, width: u32, height: u32) -> (f32, f32) {
     match matrix {
         1 => (0.2126, 0.0722),

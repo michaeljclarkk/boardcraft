@@ -8,7 +8,7 @@ use crate::{
     board_view::{NameRow, OpenItemRequest, Rename},
     session,
 };
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ArchiveRead, ChangeEvent, ChangeKind, ColumnTable, EditError, GroupSelection, ItemReorder,
     MainTableRead, RootAction, SavedItem, SelectionAction, StatusTable, TableCommand, TableWindow,
     UserDateFormat, ViewFilters,
@@ -242,8 +242,8 @@ pub struct Table {
     automation_events: Vec<Subscription>,
     automation_focus: FocusHandle,
     read: MainTableRead,
-    presented_groups: Option<Vec<boardcraft_mobile_edit_client::MainTableGroup>>,
-    accepted_table_query: Option<boardcraft_mobile_edit_client::TableViewQuery>,
+    presented_groups: Option<Vec<boardcraft_client::MainTableGroup>>,
+    accepted_table_query: Option<boardcraft_client::TableViewQuery>,
     row_windows: row_windows::RowWindows,
     status: StatusColumn,
     columns: columns::Columns,
@@ -440,7 +440,7 @@ impl Table {
 
     pub(crate) fn item_import_source(
         &self,
-    ) -> Option<(&MainTableRead, &boardcraft_mobile_edit_client::ColumnTable)> {
+    ) -> Option<(&MainTableRead, &boardcraft_client::ColumnTable)> {
         let columns = self.columns.accepted.as_ref()?;
         (self.read.is_manageable() && columns.can_manage).then_some((&self.read, columns))
     }
@@ -452,11 +452,7 @@ impl Table {
         &self,
     ) -> (
         Vec<(String, String)>,
-        Vec<(
-            uuid::Uuid,
-            String,
-            boardcraft_mobile_edit_client::ColumnKind,
-        )>,
+        Vec<(uuid::Uuid, String, boardcraft_client::ColumnKind)>,
     ) {
         let groups = self
             .read
@@ -488,7 +484,7 @@ impl Table {
     #[cfg(test)]
     pub(crate) fn set_column_structure(
         &mut self,
-        columns: boardcraft_mobile_edit_client::ColumnTable,
+        columns: boardcraft_client::ColumnTable,
         first_window: Option<row_windows::InitialRows>,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -503,20 +499,21 @@ impl Table {
     pub(crate) async fn saved_view_snapshot(
         binding: &session::Session,
         board: Uuid,
-        view: &boardcraft_mobile_edit_client::SavedView,
+        view: &boardcraft_client::SavedView,
     ) -> Result<
         (
             MainTableRead,
             Option<ColumnTable>,
-            Option<boardcraft_mobile_edit_client::TableWindow>,
+            Option<boardcraft_client::TableWindow>,
         ),
         EditError,
     > {
-        let query = boardcraft_mobile_edit_client::TableViewQuery::saved(Some(view.id));
+        let query = boardcraft_client::TableViewQuery::saved(Some(view.id));
         let (read, columns) = session::read_table_structure(binding, board, &query).await?;
-        let first = if let Some(columns) = columns.as_ref().filter(|_| {
-            read.is_structure() && view.kind == boardcraft_mobile_edit_client::ViewKind::Table
-        }) {
+        let first = if let Some(columns) = columns
+            .as_ref()
+            .filter(|_| read.is_structure() && view.kind == boardcraft_client::ViewKind::Table)
+        {
             row_windows::first_table_view_window(binding, board, &query, &read, columns).await?
         } else {
             None
@@ -567,7 +564,9 @@ impl Table {
     }
 
     pub(crate) fn focus_item(&mut self, item: Uuid, w: &mut Window, cx: &mut Context<Self>) {
-        if self.automation_panel.take().is_some() { cx.emit(AutomationVisibilityChanged); }
+        if self.automation_panel.take().is_some() {
+            cx.emit(AutomationVisibilityChanged);
+        }
         self._automation_subscription = None;
         self.automation_events.clear();
         if !self.rows.contains_key(&item) {
@@ -637,7 +636,10 @@ impl Table {
             // columns. This is the SignalR equivalent — no board data is in
             // the event.
             ChangeKind::BoardChanged | ChangeKind::ItemCreated => self.external_board_change(w, cx),
-            ChangeKind::ProfileTitleChanged | ChangeKind::MyWorkPreferences | ChangeKind::NotificationsChanged | ChangeKind::NotificationDelivered(_) => {}
+            ChangeKind::ProfileTitleChanged
+            | ChangeKind::MyWorkPreferences
+            | ChangeKind::NotificationsChanged
+            | ChangeKind::NotificationDelivered(_) => {}
         }
     }
 
@@ -669,9 +671,10 @@ impl Table {
             );
             let status = match &columns {
                 Ok(columns)
-                    if columns.columns.iter().any(|column| {
-                        column.kind == boardcraft_mobile_edit_client::ColumnKind::Status
-                    }) =>
+                    if columns
+                        .columns
+                        .iter()
+                        .any(|column| column.kind == boardcraft_client::ColumnKind::Status) =>
                 {
                     session::read_status(&binding, board, &executor).await.ok()
                 }
@@ -1008,8 +1011,7 @@ impl Table {
             .disabled(
                 self.busy()
                     || self.read.saved_view().is_some_and(|view| {
-                        view.kind == boardcraft_mobile_edit_client::ViewKind::Table
-                            && view.settings.is_none()
+                        view.kind == boardcraft_client::ViewKind::Table && view.settings.is_none()
                     }),
             )
             .focused(focused)
@@ -1042,7 +1044,7 @@ impl Table {
     }
     fn search_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.read.saved_view().is_some_and(|view| {
-            view.kind == boardcraft_mobile_edit_client::ViewKind::Table && view.settings.is_none()
+            view.kind == boardcraft_client::ViewKind::Table && view.settings.is_none()
         }) {
             return;
         }
@@ -1176,7 +1178,7 @@ impl Table {
     fn search_is_current(
         &self,
         read: &MainTableRead,
-        first: Option<&boardcraft_mobile_edit_client::TableWindow>,
+        first: Option<&boardcraft_client::TableWindow>,
     ) -> bool {
         read.revision() >= self.read.revision()
             && read.view_revision() >= self.read.view_revision()
@@ -1282,7 +1284,7 @@ impl Table {
         let can_import = self.item_import_source().is_some();
         let busy = self.busy();
         let search_readonly = self.read.saved_view().is_some_and(|view| {
-            view.kind == boardcraft_mobile_edit_client::ViewKind::Table && view.settings.is_none()
+            view.kind == boardcraft_client::ViewKind::Table && view.settings.is_none()
         });
         let view_blocked = self.view_actions_blocked(cx);
         let reload_blocked =
@@ -1760,7 +1762,7 @@ impl Table {
     fn mount_snapshot(
         &mut self,
         values: Option<(ColumnTable, Option<StatusTable>)>,
-        first: Option<boardcraft_mobile_edit_client::TableWindow>,
+        first: Option<boardcraft_client::TableWindow>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1775,7 +1777,7 @@ impl Table {
     }
     fn retain_name_row(
         &mut self,
-        saved: &boardcraft_mobile_edit_client::SavedItem,
+        saved: &boardcraft_client::SavedItem,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2045,10 +2047,7 @@ impl Table {
         }
     }
 
-    pub(super) fn accept_kanban_report(
-        &mut self,
-        report: &boardcraft_mobile_edit_client::VisualReport,
-    ) {
+    pub(super) fn accept_kanban_report(&mut self, report: &boardcraft_client::VisualReport) {
         if report.board_id != self.board {
             return;
         }
@@ -2076,7 +2075,7 @@ impl Table {
     pub(super) fn kanban_item_menu(
         &mut self,
         menu: PopupMenu,
-        card: &boardcraft_mobile_edit_client::VisualItem,
+        card: &boardcraft_client::VisualItem,
         cx: &mut Context<Self>,
     ) -> PopupMenu {
         self.selection_records.insert(
@@ -2110,7 +2109,7 @@ impl Table {
 
     pub(super) fn kanban_change_status(
         &mut self,
-        card: &boardcraft_mobile_edit_client::VisualItem,
+        card: &boardcraft_client::VisualItem,
         column: Uuid,
         label: Option<String>,
         w: &mut Window,
@@ -2128,9 +2127,9 @@ impl Table {
                 board,
                 column,
                 item,
-                &boardcraft_mobile_edit_client::CellEdit {
+                &boardcraft_client::CellEdit {
                     revision,
-                    value: boardcraft_mobile_edit_client::CellValue::Status(label),
+                    value: boardcraft_client::CellValue::Status(label),
                 },
                 cx.background_executor(),
             )
@@ -3398,10 +3397,10 @@ impl Table {
         self.open_automation_for(None, w, cx);
     }
 
-    pub(crate) fn open_automation_history(&mut self, w:&mut Window, cx:&mut Context<Self>) {
-        self.open_automation(w,cx);
-        if let Some(panel)=&self.automation_panel {
-            panel.update(cx,|panel,cx| panel.open_history(None,w,cx));
+    pub(crate) fn open_automation_history(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_automation(w, cx);
+        if let Some(panel) = &self.automation_panel {
+            panel.update(cx, |panel, cx| panel.open_history(None, w, cx));
         }
     }
 
@@ -3424,7 +3423,7 @@ impl Table {
             return;
         }
         let panel = cx.new(|cx| {
-            let mut panel=AutomationPanel::new(
+            let mut panel = AutomationPanel::new(
                 Rc::new(self.binding.clone()),
                 self.board,
                 self.board_name.clone(),
@@ -3433,8 +3432,8 @@ impl Table {
                 w,
                 cx,
             );
-            if let Some(columns)=&self.columns.accepted {
-                panel.recover_drafts(self.binding.clone(),columns.actor_id,w,cx);
+            if let Some(columns) = &self.columns.accepted {
+                panel.recover_drafts(self.binding.clone(), columns.actor_id, w, cx);
             }
             panel
         });
@@ -3457,9 +3456,13 @@ impl Table {
             w,
             |table, _, item: &AutomationItemOpened, w, cx| {
                 if let Ok(item) = Uuid::parse_str(&item.0) {
-                    let title = table.item_title(item,cx).unwrap_or_default();
+                    let title = table.item_title(item, cx).unwrap_or_default();
                     table.focus_item(item, w, cx);
-                    cx.emit(OpenLinkedItem { board: table.board, item, title });
+                    cx.emit(OpenLinkedItem {
+                        board: table.board,
+                        item,
+                        title,
+                    });
                 }
             },
         ));
@@ -3488,7 +3491,7 @@ impl Table {
                 |table, _, error: &AutomationButtonLookupFailed, _w, cx| {
                     let message = error.0.clone();
                     table.automation_panel = None;
-            cx.emit(AutomationVisibilityChanged);
+                    cx.emit(AutomationVisibilityChanged);
                     table._automation_subscription = None;
                     if let Some(editor) = &table.columns.editor {
                         editor.update(cx, |editor, cx| {
@@ -3765,7 +3768,9 @@ impl Render for Table {
             .flex_col()
             .size_full()
             .min_h_0()
-            .when(self.presentation.is_touch() && show_dock, |body| body.pb(self.safe_bottom))
+            .when(self.presentation.is_touch() && show_dock, |body| {
+                body.pb(self.safe_bottom)
+            })
             // Keep commands in the available workspace width. The grid can
             // pan independently without carrying the toolbar off screen.
             .children((!self.presentation.is_touch()).then(|| {
@@ -3888,14 +3893,16 @@ impl Render for Table {
                         .right_0()
                         .bottom_0()
                         .when(self.presentation.is_touch() && show_dock, |footer| {
-                            footer
-                                .bottom(w.rem_size() * crate::board_chrome::BOARD_FIND_DOCK_HEIGHT + self.safe_bottom)
+                            footer.bottom(
+                                w.rem_size() * crate::board_chrome::BOARD_FIND_DOCK_HEIGHT
+                                    + self.safe_bottom,
+                            )
                         })
                         .flex()
                         .px_3()
                         .py_3()
                         .child(self.selection_bar(cx));
-                    // The reference app's compact bar starts beside the collapsed workspace rail.
+                    // The application's compact bar starts beside the collapsed workspace rail.
                     if w.viewport_size().width <= gpui_kit::px(700.) {
                         footer.justify_start()
                     } else {

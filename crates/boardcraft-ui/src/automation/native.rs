@@ -1,6 +1,6 @@
 //! The native HTTP adapter shared by desktop and Android.
 use super::*;
-use boardcraft_mobile_edit_client::EditClient;
+use boardcraft_client::EditClient;
 use gpui_kit::BackgroundExecutor;
 
 pub struct NativeAutomationTransport {
@@ -50,7 +50,11 @@ impl AutomationTransport for NativeAutomationTransport {
         self.request(move |client| client.save_automation_rule(board, &input))
     }
 
-    fn resolve(&self, board: Uuid, input: boardcraft_mobile_edit_client::ResolveAutomationRule) -> AutomationFuture<AutomationRule> {
+    fn resolve(
+        &self,
+        board: Uuid,
+        input: boardcraft_client::ResolveAutomationRule,
+    ) -> AutomationFuture<AutomationRule> {
         self.request(move |client| client.resolve_automation_rule(board, &input))
     }
 

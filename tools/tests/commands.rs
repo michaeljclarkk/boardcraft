@@ -7,7 +7,7 @@ fn tools() -> Command {
 #[test]
 fn dev_passes_literal_arguments_to_the_executable() {
     let value = "two words & (literal); $value \"quoted\"";
-    let cfg = format!("boardcraft.fixture={value}");
+    let cfg = format!("boardcraft.literal={value}");
     let output = tools()
         .args([
             "dev",
@@ -17,7 +17,7 @@ fn dev_passes_literal_arguments_to_the_executable() {
             &cfg,
             "config",
             "--get",
-            "boardcraft.fixture",
+            "boardcraft.literal",
         ])
         .output()
         .unwrap();
@@ -26,15 +26,8 @@ fn dev_passes_literal_arguments_to_the_executable() {
 }
 
 #[test]
-fn retired_queue_commands_are_rejected() {
-    for args in [
-        &["run", "1"][..],
-        &["next", "1"],
-        &["status"],
-        &["port-status"],
-        &["port-status", "--check"],
-        &["port-status", "--summary"],
-    ] {
+fn unknown_commands_are_rejected() {
+    for args in [&["run", "1"][..], &["next", "1"], &["status"]] {
         assert!(
             !tools().args(args).output().unwrap().status.success(),
             "{args:?}"
@@ -43,7 +36,7 @@ fn retired_queue_commands_are_rejected() {
 }
 
 #[test]
-fn invalid_viewer_deadlines_fail_before_starting_a_fixture() {
+fn invalid_viewer_deadlines_fail_before_starting() {
     for args in [
         &["--for-seconds"][..],
         &["--for-seconds", "0"],

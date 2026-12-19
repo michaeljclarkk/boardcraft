@@ -1,4 +1,4 @@
-use boardcraft_mobile_edit_client::ServerAddress;
+use boardcraft_client::ServerAddress;
 use gpui_mobile::android::jni::{activity, get_string, with_env};
 use jni::{jni_sig, jni_str, objects::JValue};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -54,7 +54,7 @@ pub struct Connection {
 /// No arguments browse the persistent development server at loopback:5085, or
 /// the build-configured `BOARDCRAFT_ANDROID_SERVER` IPv4 address. Malformed
 /// configuration or arguments fail closed. An explicit `host` or `server` extra
-/// selects a numeric IPv4 listener; without one the port keeps its historical
+/// selects a numeric IPv4 listener; without one the port keeps its existing
 /// loopback meaning.
 pub fn launch_connection() -> Result<Option<Connection>, String> {
     let stored = stored_server();
@@ -93,7 +93,8 @@ pub fn launch_connection() -> Result<Option<Connection>, String> {
                     &[],
                 )?
                 .l()?;
-            let browse = !action.is_null() && get_string(env, &action) == "dev.boardcraft.BROWSE";
+            let browse =
+                !action.is_null() && get_string(env, &action) == "com.mjc.boardcraft.BROWSE";
             if !browse && !has_board && !has_port && !has_host {
                 return Ok(None);
             }

@@ -1,6 +1,6 @@
 //! Shared sign-in controls. Session and credential handling stay with the host shell.
 use crate::UiPresentation;
-use boardcraft_mobile_edit_client::{Credentials, ServerAddress};
+use boardcraft_client::{Credentials, ServerAddress};
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, EventEmitter, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, RenderOnce, SharedString, StatefulInteractiveElement,
@@ -102,7 +102,7 @@ impl SignIn {
             presentation,
             _events: events,
         };
-        // Android's reference shell reaches a PC server over the LAN, so the
+        // The Android shell reaches a PC server over the LAN, so the
         // mobile sign-in offers the Boardcraft origin beside the account.
         if presentation.is_touch() {
             view.ensure_server(window, cx);
@@ -115,9 +115,8 @@ impl SignIn {
         if let Some(server) = &self.server {
             return server.clone();
         }
-        let server = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("http://192.168.1.20:5085")
-        });
+        let server =
+            cx.new(|cx| InputState::new(window, cx).placeholder("http://192.168.1.20:5085"));
         let subscription = cx.subscribe_in(&server, window, |view, _, event, window, cx| {
             if view.pending || view.step != SignInStep::Identifier {
                 return;
@@ -842,9 +841,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn mobile_sign_in_rejects_an_invalid_server_and_keeps_the_typed_value(
-        cx: &mut TestAppContext,
-    ) {
+    fn mobile_sign_in_rejects_an_invalid_server_and_keeps_the_typed_value(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (handle, view) = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {

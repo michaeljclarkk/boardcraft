@@ -1,6 +1,6 @@
 //! The existing Map viewport supplied by a Charts aggregate result.
 use super::*;
-use boardcraft_mobile_edit_client::{ChartReport, ChartWidgetKind, ChartWidgetResult};
+use boardcraft_client::{ChartReport, ChartWidgetKind, ChartWidgetResult};
 
 impl ViewScreen {
     pub(super) fn new_chart_map(

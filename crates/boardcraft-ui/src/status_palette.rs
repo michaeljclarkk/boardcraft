@@ -1,7 +1,7 @@
 //! One Status palette for cell and selected-item edits on every client.
 //! The caller owns the accepted value and maps selection to its transport.
 use crate::UiPresentation;
-use boardcraft_mobile_edit_client::StatusChoice;
+use boardcraft_client::StatusChoice;
 use gpui_kit::{
     App, ClickEvent, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,

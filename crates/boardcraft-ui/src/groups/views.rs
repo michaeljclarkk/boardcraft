@@ -1,17 +1,17 @@
 //! Canonical board-view mounting and the shared catalogue.
 use super::*;
-use boardcraft_mobile_edit_client::{ColumnKind, SavedView, TableWindow};
+use boardcraft_client::{ColumnKind, SavedView, TableWindow};
 use gpui_kit::{AnyElement, base::StyledExt, component::button::ButtonVariants};
 
 mod catalogue;
 pub(super) use catalogue::ViewsDialog;
 
 fn new_visual_settings(
-    kind: boardcraft_mobile_edit_client::ViewKind,
+    kind: boardcraft_client::ViewKind,
     view: Uuid,
-    columns: &[boardcraft_mobile_edit_client::BoardColumn],
-) -> boardcraft_mobile_edit_client::ViewSettings {
-    use boardcraft_mobile_edit_client::{ViewKind, ViewSettings};
+    columns: &[boardcraft_client::BoardColumn],
+) -> boardcraft_client::ViewSettings {
+    use boardcraft_client::{ViewKind, ViewSettings};
     let mut settings = ViewSettings::default();
     let source = columns
         .iter()
@@ -33,12 +33,12 @@ fn new_visual_settings(
             settings.date_column_id = source
         }
         ViewKind::Charts => {
-            let mut widget = boardcraft_mobile_edit_client::ChartWidgetDefinition::default();
+            let mut widget = boardcraft_client::ChartWidgetDefinition::default();
             widget.id = format!("{view}-chart");
             widget.name = "Chart".into();
-            widget.kind = boardcraft_mobile_edit_client::ChartWidgetKind::Bar;
-            widget.aggregation = boardcraft_mobile_edit_client::ChartAggregationKind::Count;
-            widget.date_bucket = boardcraft_mobile_edit_client::ChartDateBucket::Week;
+            widget.kind = boardcraft_client::ChartWidgetKind::Bar;
+            widget.aggregation = boardcraft_client::ChartAggregationKind::Count;
+            widget.date_bucket = boardcraft_client::ChartDateBucket::Week;
             widget.breakdown_column_id =
                 Some(source.map_or_else(|| "$name".to_owned(), |id| id.to_string()));
             settings.chart_widgets.push(widget);
@@ -68,7 +68,7 @@ impl Table {
         cx: &mut Context<Self>,
     ) {
         self.set_accepted_view(Some(view), w, cx);
-        if view.kind != boardcraft_mobile_edit_client::ViewKind::Table {
+        if view.kind != boardcraft_client::ViewKind::Table {
             self.row_windows.invalidate();
             if let Some(columns) = columns {
                 self.columns.accepted = Some(columns);
@@ -241,7 +241,7 @@ impl Table {
 
     pub(crate) fn accept_view_catalog(
         &mut self,
-        catalog: boardcraft_mobile_edit_client::ViewCatalog,
+        catalog: boardcraft_client::ViewCatalog,
         active: Uuid,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn date_view_creation_uses_first_date_or_timeline_and_keeps_missing_setup_explicit() {
-        use boardcraft_mobile_edit_client::{BoardColumn, ViewKind};
+        use boardcraft_client::{BoardColumn, ViewKind};
         let column = |id: u128, kind: &str, position: i64| -> BoardColumn {
             serde_json::from_value(serde_json::json!({"id":Uuid::from_u128(id),"title":kind,"kind":kind,"position":position,"width":160,"revision":1})).unwrap()
         };
@@ -423,11 +423,9 @@ mod tests {
 
     #[test]
     fn chart_creation_uses_one_stable_bar_widget_and_canonical_name_breakdown() {
-        use boardcraft_mobile_edit_client::{
-            ChartAggregationKind, ChartDateBucket, ChartWidgetKind, ViewKind,
-        };
+        use boardcraft_client::{ChartAggregationKind, ChartDateBucket, ChartWidgetKind, ViewKind};
         let view = Uuid::from_u128(29);
-        let columns: Vec<boardcraft_mobile_edit_client::BoardColumn> = serde_json::from_value(serde_json::json!([
+        let columns: Vec<boardcraft_client::BoardColumn> = serde_json::from_value(serde_json::json!([
             {"id":Uuid::from_u128(3),"title":"Later status","kind":"status","position":3,"width":160,"revision":1},
             {"id":Uuid::from_u128(4),"title":"First status","kind":"status","position":1,"width":160,"revision":1}
         ])).unwrap();

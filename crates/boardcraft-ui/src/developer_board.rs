@@ -111,7 +111,7 @@ impl RenderOnce for DeveloperBoard {
             .flex()
             .flex_col()
             .gap_3()
-            .child("boardcraft · Board items")
+            .child("Boardcraft · Board items")
             .child(Label::new(self.message))
             .children(self.retry)
             .children(self.failures)

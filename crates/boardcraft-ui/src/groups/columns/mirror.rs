@@ -1,7 +1,5 @@
 use super::*;
-use boardcraft_mobile_edit_client::{
-    CellEdit, ConnectionPreview, DateValue, MirrorValue, MirroredValue,
-};
+use boardcraft_client::{CellEdit, ConnectionPreview, DateValue, MirrorValue, MirroredValue};
 use futures::StreamExt as _;
 use gpui_kit::{
     base::StyledExt as _,
@@ -1088,7 +1086,7 @@ impl Render for Cell {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
-    use boardcraft_mobile_edit_client::{MirrorBoardChoice, MirrorColumnChoice, SavedItem};
+    use boardcraft_client::{MirrorBoardChoice, MirrorColumnChoice, SavedItem};
     use gpui_kit::{TestAppContext, test::TestWindowExt};
 
     #[gpui_kit::test]

@@ -204,7 +204,13 @@ fn take_children(parent: &Handle) -> Vec<Handle> {
 }
 
 pub(crate) fn excerpt(html: &str) -> String {
-    text(&document(html)).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(320).collect()
+    text(&document(html))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(320)
+        .collect()
 }
 
 fn text(node: &Handle) -> String {
@@ -630,7 +636,7 @@ fn sanitize(parent: &Handle, depth: usize) -> Result<(), RenderError> {
                 sanitize(&child, depth + 1)?;
                 next.push(child.clone());
             }
-            _ => {} // The reference sanitizer removes disallowed nodes with their children.
+            _ => {} // The application sanitizer removes disallowed nodes with their children.
         }
     }
     children(parent, next);

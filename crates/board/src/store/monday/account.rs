@@ -32,9 +32,11 @@ impl AccountArchive {
         name: &str,
         send: impl FnOnce(&mut dyn Read, u64),
     ) -> Result<(), ItemImportError> {
-        let mut archive = ZipArchive::new(File::open(path).map_err(|_| invalid())?)
-            .map_err(|_| invalid())?;
-        let entry = archive.by_name(name).map_err(|_| rejected("The exported file is unavailable."))?;
+        let mut archive =
+            ZipArchive::new(File::open(path).map_err(|_| invalid())?).map_err(|_| invalid())?;
+        let entry = archive
+            .by_name(name)
+            .map_err(|_| rejected("The exported file is unavailable."))?;
         let size = entry.size();
         if !entry.is_file() || entry.name() != name || size > 4 * GIB {
             return Err(rejected("Choose an exported file up to 4 GiB."));
@@ -46,17 +48,25 @@ impl AccountArchive {
     /// Read a single original entry by its exact ZIP name. Never extract to disk.
     pub fn download(path: &Path, name: &str) -> Result<Vec<u8>, ItemImportError> {
         const LIMIT: u64 = 50 * MIB;
-        let mut archive = ZipArchive::new(File::open(path).map_err(|_| invalid())?).map_err(|_| invalid())?;
-        let entry = archive.by_name(name).map_err(|_| rejected("The exported file is unavailable."))?;
+        let mut archive =
+            ZipArchive::new(File::open(path).map_err(|_| invalid())?).map_err(|_| invalid())?;
+        let entry = archive
+            .by_name(name)
+            .map_err(|_| rejected("The exported file is unavailable."))?;
         let size = entry.size();
         if !entry.is_file() || entry.name() != name {
             return Err(rejected("Select a file in the export."));
         }
         if size > LIMIT {
-            return Err(rejected("Export downloads support individual files up to 50 MiB."));
+            return Err(rejected(
+                "Export downloads support individual files up to 50 MiB.",
+            ));
         }
         let mut bytes = Vec::with_capacity(size as usize);
-        entry.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|_| invalid())?;
+        entry
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| invalid())?;
         if bytes.len() as u64 != size {
             return Err(invalid());
         }
@@ -68,8 +78,13 @@ impl AccountArchive {
     }
 
     /// Read only ZIP directory metadata, without decompressing the export.
-    pub fn files(path: &Path, search: &str, offset: usize) -> Result<Vec<(String, u64)>, ItemImportError> {
-        let mut archive = ZipArchive::new(File::open(path).map_err(|_| invalid())?).map_err(|_| invalid())?;
+    pub fn files(
+        path: &Path,
+        search: &str,
+        offset: usize,
+    ) -> Result<Vec<(String, u64)>, ItemImportError> {
+        let mut archive =
+            ZipArchive::new(File::open(path).map_err(|_| invalid())?).map_err(|_| invalid())?;
         let mut rows = Vec::new();
         let mut skip = offset;
         let needle = search.to_lowercase();
@@ -797,7 +812,7 @@ impl AccountArchive {
     }
 }
 
-// Tuesday's Monday export uses Brisbane wall time, including in winter.
+// Monday exports use Brisbane wall time, including in winter.
 fn export_date(value: &str) -> Option<String> {
     let mut words = value.split_whitespace();
     let mut date = words.next()?.split('/');
@@ -1050,15 +1065,19 @@ mod tests {
     fn streams_large_account_entry_without_buffering_the_file() {
         let file = std::env::temp_dir().join(format!("{}.zip", Uuid::new_v4()));
         let mut zip = ZipWriter::new(File::create_new(&file).unwrap());
-        zip.start_file("assets/60.bin", SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)).unwrap();
+        zip.start_file(
+            "assets/60.bin",
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+        )
+        .unwrap();
         let length = 60 * MIB;
         io::copy(&mut io::repeat(0).take(length), &mut zip).unwrap();
         drop(zip.finish().unwrap());
         AccountArchive::stream_entry(&file, "assets/60.bin", |reader, size| {
             assert_eq!(size, length);
             assert_eq!(io::copy(reader, &mut io::sink()).unwrap(), length);
-        }).unwrap();
+        })
+        .unwrap();
         std::fs::remove_file(file).unwrap();
     }
 
@@ -1192,9 +1211,15 @@ mod tests {
         assert!(AccountArchive::open(&file, |_, _| false).is_err());
         let mut archive = AccountArchive::open(&file, |_, _| true).unwrap();
         assert_eq!(archive.roster[0]["Email"], "sam@example.invalid");
-        assert_eq!(AccountArchive::files(&file, "NOTE", 0).unwrap(), vec![("assets/33_note.txt".to_string(), 8)]);
+        assert_eq!(
+            AccountArchive::files(&file, "NOTE", 0).unwrap(),
+            vec![("assets/33_note.txt".to_string(), 8)]
+        );
         assert!(AccountArchive::files(&file, "NOTE", 1).unwrap().is_empty());
-        assert_eq!(AccountArchive::download(&file, "assets/33_note.txt").unwrap(), b"original");
+        assert_eq!(
+            AccountArchive::download(&file, "assets/33_note.txt").unwrap(),
+            b"original"
+        );
         assert!(AccountArchive::download(&file, "../33_note.txt").is_err());
         let links = archive.workbook(archive.boards["456"]).unwrap();
         let mut dependencies = board_manifest("456", links, &HashMap::new()).unwrap();

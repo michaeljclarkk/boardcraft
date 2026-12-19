@@ -1,5 +1,5 @@
 //! One field-display rule for linked items, the item screen and search results.
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     BoardColumn, CellValue, ColumnKind, ConnectionPreview, ItemAuditStamp, StatusChoice,
     UserDateFormat, UserPresentation, UserTimeFormat,
 };
@@ -62,10 +62,7 @@ pub(crate) fn local_timestamp_caption(
     })
 }
 
-pub(crate) fn tracked_duration(
-    value: &boardcraft_mobile_edit_client::TimeTrackingValue,
-    now: i64,
-) -> String {
+pub(crate) fn tracked_duration(value: &boardcraft_client::TimeTrackingValue, now: i64) -> String {
     let running = value
         .running_since
         .as_deref()
@@ -117,7 +114,7 @@ pub(crate) fn status<'a>(
         .and_then(|labels| labels.choices.iter().find(|choice| choice.key == key))
 }
 
-/// Reference previewValue semantics, applied to the current typed Rust contract.
+/// Preview-value semantics applied to the current typed Rust contract.
 /// This deliberately formats display-only values, never creating scalar editors.
 pub(crate) fn display_value(
     data: &ConnectionPreview,
@@ -309,7 +306,7 @@ mod tests {
         }))
         .unwrap();
         let personal = UserPresentation::default();
-        let value = CellValue::Location(Some(boardcraft_mobile_edit_client::LocationValue::new(
+        let value = CellValue::Location(Some(boardcraft_client::LocationValue::new(
             "Brisbane North · HQ".into(),
             "-27.45000".into(),
             "+153.024000".into(),

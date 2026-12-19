@@ -56,7 +56,14 @@ pub fn search_recovery_inventory(
 ) -> Result<ArchivePage, ReorderError> {
     // Search links include inherited archived subitems, even when the child
     // itself is still active. Preserve the normal inventory for free text.
-    read_recovery_items(tx, board, trash, offset, search, Uuid::parse_str(search).is_ok())
+    read_recovery_items(
+        tx,
+        board,
+        trash,
+        offset,
+        search,
+        Uuid::parse_str(search).is_ok(),
+    )
 }
 
 fn read_recovery_items(

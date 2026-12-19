@@ -1,6 +1,6 @@
 //! Shared archive and trash dialog for the selected board.
 use super::*;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ArchivedGroup, ArchivedItem, ColumnKind, ColumnState, RecoveryColumn, RecoveryRequest,
     SetColumnState,
 };
@@ -1077,7 +1077,7 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
-    fn recovery_column_states_are_named_like_the_reference() {
+    fn recovery_column_states_are_named_consistently() {
         assert_eq!(column_state_label(1), "archived");
         assert_eq!(column_state_label(2), "deleted");
     }

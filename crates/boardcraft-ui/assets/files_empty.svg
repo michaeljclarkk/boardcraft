@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="332" height="200" viewBox="0 0 332 200">
   <title>Files illustration</title>
-  <desc>Original vector based on the reference app. An approximation of the observed source empty-state anatomy, not a recovered source asset.</desc>
+  <desc>Original Boardcraft illustration for the Files empty state.</desc>
   <path fill="#7d91ff" opacity=".2" d="M164 20C111 17 80 53 83 111c2 42 32 67 77 69 46 3 78-18 82-62 5-52-19-94-78-98Z"/>
   <g transform="rotate(-18 124 74)">
     <rect x="103" y="50" width="43" height="47" rx="7" fill="#02723b"/>

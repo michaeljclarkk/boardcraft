@@ -1,5 +1,5 @@
 //! Same-origin transport; the host alone holds the account bearer.
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
     ChartReport, ColumnSaveError, ColumnState, ColumnTable, CreateColumn, CreateKanbanItem,
     EditError, FileEntry, FilePage, GroupSelection, MAXIMUM_STORED_FILE_BYTES, MainTableGroup,
@@ -9,42 +9,98 @@ use boardcraft_mobile_edit_client::{
     TableCommand, TableWindow, TypedCell, UploadColumnFile, UploadItemFile, ViewFacets,
     ViewFacetsQuery, ViewFilters, ViewPrincipal, VisualQuery, VisualReport,
 };
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ChangeDecoder, ChangeEvent, ChangeTimeSession, ConnectionBoardPage, ConnectionCell,
     ConnectionItemPage, ConnectionPreview, MirrorBoardChoice, SaveBoardConnections,
     TimeSessionOutcome, TrackedHistory, checked_mirror_choices,
 };
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     DeleteView, DuplicateView, ReorderViews, SaveBoardView, TableStructure, TableViewQuery,
     ViewCatalog,
 };
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ExtractionAvailability, ExtractionError, ExtractionRequest, ExtractionResult,
     SaveExtractedValue,
 };
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ItemImportConfig, ItemImportError, ItemImportRecord, MAXIMUM_ITEM_IMPORT_RESPONSE,
     item_import_upload_path,
 };
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     MAXIMUM_SELECTION_EXPORT_BYTES, SELECTION_EXPORT_CONTENT_TYPE, SelectionExportError,
 };
 use futures::{FutureExt, future::Either};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
-pub(super) async fn monday_account_details(binding: &str, run_id: String, team: bool, search: String, offset: i32, executor: &gpui_kit::BackgroundExecutor) -> Result<boardcraft_mobile_edit_client::AccountImportDetails, ItemImportError> {
-    item_import_request(binding, "POST", "/navigation/monday-account/details", Some(serde_json::json!({"runId":run_id,"team":team,"search":search,"offset":offset}).to_string()), executor).await
+pub(super) async fn monday_account_details(
+    binding: &str,
+    run_id: String,
+    team: bool,
+    search: String,
+    offset: i32,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<boardcraft_client::AccountImportDetails, ItemImportError> {
+    item_import_request(
+        binding,
+        "POST",
+        "/navigation/monday-account/details",
+        Some(
+            serde_json::json!({"runId":run_id,"team":team,"search":search,"offset":offset})
+                .to_string(),
+        ),
+        executor,
+    )
+    .await
 }
-pub(super) async fn monday_account_file(binding: &str, run_id: String, path: String, executor: &gpui_kit::BackgroundExecutor) -> Result<String, ItemImportError> {
-    item_import_request(binding, "POST", "/navigation/monday-account/file", Some(serde_json::json!({"runId":run_id,"path":path}).to_string()), executor).await
+pub(super) async fn monday_account_file(
+    binding: &str,
+    run_id: String,
+    path: String,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<String, ItemImportError> {
+    item_import_request(
+        binding,
+        "POST",
+        "/navigation/monday-account/file",
+        Some(serde_json::json!({"runId":run_id,"path":path}).to_string()),
+        executor,
+    )
+    .await
 }
-pub(super) async fn monday_account_catalog(binding: &str, executor: &gpui_kit::BackgroundExecutor) -> Result<boardcraft_mobile_edit_client::AccountImportCatalog, ItemImportError> {
-    item_import_request(binding, "GET", "/navigation/monday-account/catalog", None, executor).await
+pub(super) async fn monday_account_catalog(
+    binding: &str,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<boardcraft_client::AccountImportCatalog, ItemImportError> {
+    item_import_request(
+        binding,
+        "GET",
+        "/navigation/monday-account/catalog",
+        None,
+        executor,
+    )
+    .await
 }
-pub(super) async fn upload_monday_account_chunk(binding: &str, upload_id: Uuid, file_name: String, offset: u64, total: u64, bytes: Vec<u8>, cancel: bool, executor: &gpui_kit::BackgroundExecutor) -> Result<String, ItemImportError> {
-    let body = boardcraft_mobile_edit_client::account_chunk_body(upload_id, file_name, offset, total, bytes, cancel)?;
-    item_import_request(binding, "POST", "/navigation/monday-account/chunk", Some(body.to_string()), executor).await
+pub(super) async fn upload_monday_account_chunk(
+    binding: &str,
+    upload_id: Uuid,
+    file_name: String,
+    offset: u64,
+    total: u64,
+    bytes: Vec<u8>,
+    cancel: bool,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<String, ItemImportError> {
+    let body =
+        boardcraft_client::account_chunk_body(upload_id, file_name, offset, total, bytes, cancel)?;
+    item_import_request(
+        binding,
+        "POST",
+        "/navigation/monday-account/chunk",
+        Some(body.to_string()),
+        executor,
+    )
+    .await
 }
 
 pub(super) async fn monday_account_progress(
@@ -74,9 +130,12 @@ pub(super) async fn import_monday_account(
         binding,
         "POST",
         "/navigation/monday-account",
-        Some(serde_json::json!({
-            "fileName": file_name, "subdomain": subdomain, "skipExisting": skip_existing
-        }).to_string()),
+        Some(
+            serde_json::json!({
+                "fileName": file_name, "subdomain": subdomain, "skipExisting": skip_existing
+            })
+            .to_string(),
+        ),
         executor,
     )
     .await
@@ -117,7 +176,7 @@ pub(super) async fn read_item_import(
     let record: ItemImportRecord = item_import_request(
         binding,
         "GET",
-        &boardcraft_mobile_edit_client::gql::item_import_path(board, id, header_row, sheet),
+        &boardcraft_client::gql::item_import_path(board, id, header_row, sheet),
         None,
         executor,
     )
@@ -152,9 +211,7 @@ pub(super) async fn validate_item_import(
     let record: ItemImportRecord = item_import_request(
         binding,
         "POST",
-        &boardcraft_mobile_edit_client::gql::item_import_validation_path(
-            board, id, revision, new_board_name,
-        ),
+        &boardcraft_client::gql::item_import_validation_path(board, id, revision, new_board_name),
         body(config)?,
         executor,
     )
@@ -193,7 +250,7 @@ async fn item_import_request<T: DeserializeOwned>(
         path,
         input,
         executor,
-        boardcraft_mobile_edit_client::gql::decode_item_import,
+        boardcraft_client::gql::decode_item_import,
     )
     .await
     .map(|(value, _)| value)
@@ -228,7 +285,7 @@ pub(super) async fn run_column_extraction(
         &format!("/navigation/columns/{board}/{column}/{item}/run-extraction"),
         body(input)?,
         executor,
-        boardcraft_mobile_edit_client::gql::decode_extraction::<ExtractionResult>,
+        boardcraft_client::gql::decode_extraction::<ExtractionResult>,
     )
     .await?;
     result.checked(input)
@@ -248,7 +305,7 @@ pub(super) async fn save_extracted_value(
         &format!("/navigation/columns/{board}/{column}/{item}/extracted-value"),
         body(input)?,
         executor,
-        boardcraft_mobile_edit_client::gql::decode_extraction::<TypedCell>,
+        boardcraft_client::gql::decode_extraction::<TypedCell>,
     )
     .await?;
     input.checked_cell(item, column, cell)
@@ -287,7 +344,7 @@ pub(super) async fn change_time_session(
         &format!("/navigation/columns/{board}/{column}/{item}/time-sessions"),
         body(input)?,
         executor,
-        boardcraft_mobile_edit_client::gql::decode_time_session,
+        boardcraft_client::gql::decode_time_session,
     )
     .await?;
     outcome.checked(item, column)
@@ -339,7 +396,7 @@ pub(super) async fn connection_boards(
         "GET",
         &format!(
             "/navigation/connections/{board}/boards?search={}&offset={offset}",
-            boardcraft_mobile_edit_client::encode_query(search)
+            boardcraft_client::encode_query(search)
         ),
         None,
         executor,
@@ -356,7 +413,7 @@ pub(super) async fn connection_items(
     offset: u32,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ConnectionItemPage, EditError> {
-    let (page, _): (ConnectionItemPage, _) = request(binding, "GET", &format!("/navigation/connections/{board}/{column}/items?target_board={target_board}&search={}&offset={offset}", boardcraft_mobile_edit_client::encode_query(search)), None, executor).await?;
+    let (page, _): (ConnectionItemPage, _) = request(binding, "GET", &format!("/navigation/connections/{board}/{column}/items?target_board={target_board}&search={}&offset={offset}", boardcraft_client::encode_query(search)), None, executor).await?;
     page.checked(target_board, offset)
 }
 pub(super) async fn connection_cell(
@@ -403,7 +460,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestCredentials, RequestInit, RequestMode, RequestRedirect, Response};
 
 #[cfg(target_family = "wasm")]
-use boardcraft_mobile_edit_client::{BoardCatalog, BoardRecord, Credentials};
+use boardcraft_client::{BoardCatalog, BoardRecord, Credentials};
 #[cfg(target_family = "wasm")]
 pub(super) enum Resolution {
     Accepted,
@@ -532,7 +589,7 @@ async fn request<T: DeserializeOwned>(
         path,
         body,
         executor,
-        boardcraft_mobile_edit_client::gql::decode,
+        boardcraft_client::gql::decode,
     )
     .await
 }
@@ -544,9 +601,9 @@ async fn request_with_decoder<T: DeserializeOwned, E: From<EditError>>(
     body: Option<String>,
     executor: &gpui_kit::BackgroundExecutor,
     decode_result: impl FnOnce(
-        &boardcraft_mobile_edit_client::gql::Call,
+        &boardcraft_client::gql::Call,
         &serde_json::Value,
-    ) -> Result<(T, boardcraft_mobile_edit_client::gql::Meta), E>,
+    ) -> Result<(T, boardcraft_client::gql::Meta), E>,
 ) -> Result<(T, Metadata), E> {
     let parsed = match body.as_deref() {
         Some(text) => Some(
@@ -563,7 +620,7 @@ async fn request_with_decoder<T: DeserializeOwned, E: From<EditError>>(
     let translated = if plain {
         None
     } else {
-        Some(boardcraft_mobile_edit_client::gql::translate(
+        Some(boardcraft_client::gql::translate(
             method,
             path,
             parsed.as_ref(),
@@ -665,12 +722,7 @@ async fn request_with_decoder<T: DeserializeOwned, E: From<EditError>>(
         ))
     }
     .boxed_local();
-    match futures::future::select(
-        work,
-        executor.timer(deadline).boxed_local(),
-    )
-    .await
-    {
+    match futures::future::select(work, executor.timer(deadline).boxed_local()).await {
         Either::Left((result, _)) => result,
         Either::Right(_) => Err(timeout_error.get().into()),
     }
@@ -968,19 +1020,19 @@ pub(super) async fn save_board_form(
     board: Uuid,
     input: &SaveVisualView,
     executor: &gpui_kit::BackgroundExecutor,
-) -> Result<SavedView, boardcraft_mobile_edit_client::BoardFormError> {
+) -> Result<SavedView, boardcraft_client::BoardFormError> {
     let (saved, _): (SavedView, _) = request_with_decoder(
         binding,
         "PUT",
         &format!("/navigation/boards/{board}/visual-views"),
         body(input)?,
         executor,
-        boardcraft_mobile_edit_client::gql::decode_board_form,
+        boardcraft_client::gql::decode_board_form,
     )
     .await?;
     if saved.id != input.id
         || saved.revision < 1
-        || saved.kind != boardcraft_mobile_edit_client::ViewKind::Form
+        || saved.kind != boardcraft_client::ViewKind::Form
         || saved
             .settings
             .as_ref()
@@ -995,16 +1047,11 @@ pub(super) async fn submit_board_form(
     binding: &str,
     board: Uuid,
     view: Uuid,
-    input: &boardcraft_mobile_edit_client::SubmitBoardForm,
-    uploads: &[boardcraft_mobile_edit_client::BoardFormUpload],
+    input: &boardcraft_client::SubmitBoardForm,
+    uploads: &[boardcraft_client::BoardFormUpload],
     executor: &gpui_kit::BackgroundExecutor,
-) -> Result<
-    boardcraft_mobile_edit_client::BoardFormResult,
-    boardcraft_mobile_edit_client::BoardFormError,
-> {
-    use boardcraft_mobile_edit_client::{
-        BoardFormError, BoardFormResult, form_submission_multipart,
-    };
+) -> Result<boardcraft_client::BoardFormResult, boardcraft_client::BoardFormError> {
+    use boardcraft_client::{BoardFormError, BoardFormResult, form_submission_multipart};
     if input.submission_id.is_nil() || input.expected_revision < 1 {
         return Err(EditError::InvalidDraft.into());
     }
@@ -1016,7 +1063,7 @@ pub(super) async fn submit_board_form(
             &path,
             body(input)?,
             executor,
-            boardcraft_mobile_edit_client::gql::decode_board_form,
+            boardcraft_client::gql::decode_board_form,
         )
         .await?;
         result
@@ -1187,7 +1234,7 @@ pub(super) async fn create_column(
         &format!("/navigation/columns/{board}"),
         body(input)?,
         executor,
-        boardcraft_mobile_edit_client::gql::decode_column_save::<ColumnTable>,
+        boardcraft_client::gql::decode_column_save::<ColumnTable>,
     )
     .await?;
     let table = table.checked()?;
@@ -1274,16 +1321,15 @@ pub(super) async fn list_users(
     binding: &str,
     query: &str,
     executor: &gpui_kit::BackgroundExecutor,
-) -> Result<Vec<boardcraft_mobile_edit_client::DirectoryUser>, EditError> {
+) -> Result<Vec<boardcraft_client::DirectoryUser>, EditError> {
     let path = if query.is_empty() {
         "/navigation/users".to_owned()
     } else {
         format!("/navigation/users?q={query}")
     };
-    let (users, _) = request::<Vec<boardcraft_mobile_edit_client::DirectoryUser>>(
-        binding, "GET", &path, None, executor,
-    )
-    .await?;
+    let (users, _) =
+        request::<Vec<boardcraft_client::DirectoryUser>>(binding, "GET", &path, None, executor)
+            .await?;
     Ok(users)
 }
 pub(super) async fn list_tags(
@@ -1294,7 +1340,7 @@ pub(super) async fn list_tags(
 ) -> Result<Vec<String>, EditError> {
     let path = format!(
         "/navigation/tags/{board}?q={}",
-        boardcraft_mobile_edit_client::encode_query(query)
+        boardcraft_client::encode_query(query)
     );
     let (tags, _) = request::<Vec<String>>(binding, "GET", &path, None, executor).await?;
     Ok(tags)
@@ -1350,8 +1396,8 @@ pub(super) async fn read_status_labels(
     board: Uuid,
     column: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
-) -> Result<boardcraft_mobile_edit_client::StatusLabels, EditError> {
-    let (labels, _) = request::<boardcraft_mobile_edit_client::StatusLabels>(
+) -> Result<boardcraft_client::StatusLabels, EditError> {
+    let (labels, _) = request::<boardcraft_client::StatusLabels>(
         binding,
         "GET",
         &format!("/navigation/status/{board}/{column}/labels"),
@@ -1370,9 +1416,9 @@ pub(super) async fn save_status_label(
     board: Uuid,
     column: Uuid,
     key: &str,
-    edit: &boardcraft_mobile_edit_client::StatusLabelEdit,
+    edit: &boardcraft_client::StatusLabelEdit,
     executor: &gpui_kit::BackgroundExecutor,
-) -> Result<boardcraft_mobile_edit_client::SavedStatusLabel, EditError> {
+) -> Result<boardcraft_client::SavedStatusLabel, EditError> {
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err(EditError::InvalidDraft);
     }
@@ -1382,7 +1428,7 @@ pub(super) async fn save_status_label(
         &format!("/navigation/status/{board}/{column}/labels/{key}"),
         body(edit)?,
         executor,
-        boardcraft_mobile_edit_client::gql::decode_status_label_save,
+        boardcraft_client::gql::decode_status_label_save,
     )
     .await?;
     saved.checked_choice(key, edit)
@@ -1391,8 +1437,8 @@ pub(super) async fn save_status_label(
 pub(super) async fn read_status_defaults(
     binding: &str,
     executor: &gpui_kit::BackgroundExecutor,
-) -> Result<boardcraft_mobile_edit_client::StatusDefaults, EditError> {
-    let (defaults, _) = request::<boardcraft_mobile_edit_client::StatusDefaults>(
+) -> Result<boardcraft_client::StatusDefaults, EditError> {
+    let (defaults, _) = request::<boardcraft_client::StatusDefaults>(
         binding,
         "GET",
         "/navigation/status-defaults",
@@ -1408,10 +1454,10 @@ pub(super) async fn read_status_defaults(
 
 pub(super) async fn save_status_defaults(
     binding: &str,
-    input: &boardcraft_mobile_edit_client::SaveStatusDefaults,
+    input: &boardcraft_client::SaveStatusDefaults,
     executor: &gpui_kit::BackgroundExecutor,
-) -> Result<boardcraft_mobile_edit_client::StatusDefaults, EditError> {
-    let (defaults, _) = request::<boardcraft_mobile_edit_client::StatusDefaults>(
+) -> Result<boardcraft_client::StatusDefaults, EditError> {
+    let (defaults, _) = request::<boardcraft_client::StatusDefaults>(
         binding,
         "PUT",
         "/navigation/status-defaults",
@@ -1560,7 +1606,7 @@ pub(super) async fn read_table_structure(
     structure.checked(
         board,
         query,
-        boardcraft_mobile_edit_client::gql::Meta {
+        boardcraft_client::gql::Meta {
             editable: meta.editable,
             manageable: meta.manageable,
             board_revision: meta.revision,
@@ -1618,7 +1664,7 @@ pub(super) async fn read_table_group_selection(
         "POST",
         &format!(
             "/navigation/boards/{board}/main-table/group-selection?group={}",
-            boardcraft_mobile_edit_client::encode_query(group)
+            boardcraft_client::encode_query(group)
         ),
         body(query)?,
         executor,
@@ -1689,10 +1735,10 @@ pub(super) async fn read_visual_report(
         || report.saved_view.revision != report.view_revision
         || !matches!(
             report.saved_view.kind,
-            boardcraft_mobile_edit_client::ViewKind::Kanban
-                | boardcraft_mobile_edit_client::ViewKind::Calendar
-                | boardcraft_mobile_edit_client::ViewKind::Timeline
-                | boardcraft_mobile_edit_client::ViewKind::Gantt
+            boardcraft_client::ViewKind::Kanban
+                | boardcraft_client::ViewKind::Calendar
+                | boardcraft_client::ViewKind::Timeline
+                | boardcraft_client::ViewKind::Gantt
         )
         || report.saved_view.settings.is_none()
     {
@@ -1721,7 +1767,7 @@ pub(super) async fn read_chart_report(
         || report.board_revision < 1
         || report.saved_view.id != view
         || report.saved_view.revision != report.view_revision
-        || report.saved_view.kind != boardcraft_mobile_edit_client::ViewKind::Charts
+        || report.saved_view.kind != boardcraft_client::ViewKind::Charts
         || report.saved_view.settings.is_none()
     {
         return Err(EditError::Transport);
@@ -1776,7 +1822,7 @@ pub(super) async fn save_map_view(
     )
     .await?;
     if saved.id != input.id
-        || saved.kind != boardcraft_mobile_edit_client::ViewKind::Map
+        || saved.kind != boardcraft_client::ViewKind::Map
         || !saved.shared
         || saved.revision < 1
     {
@@ -2028,8 +2074,8 @@ pub(super) async fn group_selection(
         "GET",
         &format!(
             "/navigation/boards/{board}/main-table/group-selection?group={}&search={}",
-            boardcraft_mobile_edit_client::encode_query(group),
-            boardcraft_mobile_edit_client::encode_query(search),
+            boardcraft_client::encode_query(group),
+            boardcraft_client::encode_query(search),
         ),
         None,
         executor,
@@ -2051,7 +2097,7 @@ pub(super) async fn range_selection(
         "GET",
         &format!(
             "/navigation/boards/{board}/main-table/range-selection?anchor={anchor}&target={target}&search={}",
-            boardcraft_mobile_edit_client::encode_query(search),
+            boardcraft_client::encode_query(search),
         ),
         None,
         executor,
@@ -2158,12 +2204,21 @@ pub(super) async fn save_automation_rule(
 pub(super) async fn resolve_automation_rule(
     binding: &str,
     board: Uuid,
-    input: &boardcraft_mobile_edit_client::ResolveAutomationRule,
+    input: &boardcraft_client::ResolveAutomationRule,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<AutomationRule, EditError> {
-    request(binding, "POST", &format!("/navigation/boards/{board}/automation/rules/{}/resolve", input.id), body(input)?, executor)
-        .await
-        .map(|(rule, _)| rule)
+    request(
+        binding,
+        "POST",
+        &format!(
+            "/navigation/boards/{board}/automation/rules/{}/resolve",
+            input.id
+        ),
+        body(input)?,
+        executor,
+    )
+    .await
+    .map(|(rule, _)| rule)
 }
 
 pub(super) async fn set_automation_enabled(

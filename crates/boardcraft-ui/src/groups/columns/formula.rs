@@ -1,5 +1,5 @@
 use super::*;
-use boardcraft_mobile_edit_client::{FormulaScope, FormulaSettings};
+use boardcraft_client::{FormulaScope, FormulaSettings};
 use gpui_kit::{
     EntityInputHandler as _,
     base::StyledExt as _,

@@ -398,7 +398,7 @@ fn activity_value(value: &str) -> Result<&str, store::ColumnError> {
     for (offset, ch) in value.char_indices() {
         let next = units + ch.len_utf16();
         if next > 1_000 {
-            // The reference clips UTF-16 and its database encoder rejects a
+            // The application clips UTF-16 and its database encoder rejects a
             // split surrogate. Reject the whole transaction, without replacing
             // that character or silently capturing a different prefix.
             return if units == 1_000 {

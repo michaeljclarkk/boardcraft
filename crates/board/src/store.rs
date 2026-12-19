@@ -26,9 +26,9 @@ pub use columns::{
     ProgressWeight, StatusCompletionLabel, TagsValue, TimelineValue, TypedCell, UserDateFormat,
     UserPresentation, UserTimeFormat, VoteValue, change_column_state, create_column, current_cell,
     hydrate_mirror_cells, list_tags, read_column_structure, read_column_window, read_columns,
-    read_mirror_column_choices, read_mirror_connection_boards, read_inactive_column_window, read_search_columns,
-    read_user_presentation, read_visible_column_window, reorder_columns, save_cell,
-    save_dropdown_options,
+    read_inactive_column_window, read_mirror_column_choices, read_mirror_connection_boards,
+    read_search_columns, read_user_presentation, read_visible_column_window, reorder_columns,
+    save_cell, save_dropdown_options,
 };
 pub use columns::{
     ChangeTimeSession, TimeSessionAction, TimeTrackingError, TimeTrackingValue, TrackedHistory,
@@ -81,280 +81,295 @@ mod selection_tools;
 pub use columns::read_selection_columns;
 pub use selection_tools::{
     ColumnMapping, SelectionChange, SelectionTool, SelectionToolError, change_selection,
-    export_selection, export_board_file,
+    export_board_file, export_selection,
 };
 pub mod integrations;
 
 /// Apply each schema change and record its version in the same transaction.
+/// The legacy migration table is renamed in place so existing databases keep
+/// their applied versions and upgrade without replaying migrations.
 pub fn migrate(client: &mut Client) -> Result<(), Error> {
     let mut tx = client.transaction()?;
     tx.batch_execute(
-        "SELECT pg_advisory_xact_lock(hashtext('rustday.board.migrations'));
-         CREATE TABLE IF NOT EXISTS rustday_migrations (version integer PRIMARY KEY)",
+        "SELECT pg_advisory_xact_lock(hashtext('boardcraft.board.migrations'));
+         DO $$
+         BEGIN
+             IF to_regclass('rustday_migrations') IS NOT NULL THEN
+                 IF to_regclass('boardcraft_migrations') IS NULL THEN
+                     ALTER TABLE rustday_migrations RENAME TO boardcraft_migrations;
+                 ELSE
+                     INSERT INTO boardcraft_migrations
+                         SELECT version FROM rustday_migrations
+                         ON CONFLICT (version) DO NOTHING;
+                     DROP TABLE rustday_migrations;
+                 END IF;
+             END IF;
+         END $$;
+         CREATE TABLE IF NOT EXISTS boardcraft_migrations (version integer PRIMARY KEY)",
     )?;
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version = 1",
+            "SELECT version FROM boardcraft_migrations WHERE version = 1",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0001_boards.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (1)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (1)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version = 2",
+            "SELECT version FROM boardcraft_migrations WHERE version = 2",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0002_item_revision.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (2)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (2)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version = 3",
+            "SELECT version FROM boardcraft_migrations WHERE version = 3",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0003_board_groups.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (3)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (3)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version = 4",
+            "SELECT version FROM boardcraft_migrations WHERE version = 4",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0004_item_creation.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (4)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (4)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=5",
+            "SELECT version FROM boardcraft_migrations WHERE version=5",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0005_item_group_move.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (5)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (5)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=6",
+            "SELECT version FROM boardcraft_migrations WHERE version=6",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0006_group_reorder.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (6)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (6)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=7",
+            "SELECT version FROM boardcraft_migrations WHERE version=7",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0007_selection_move.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (7)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (7)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=8",
+            "SELECT version FROM boardcraft_migrations WHERE version=8",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0008_root_lifecycle.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (8)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (8)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=9",
+            "SELECT version FROM boardcraft_migrations WHERE version=9",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0009_group_lifecycle.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (9)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (9)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=10",
+            "SELECT version FROM boardcraft_migrations WHERE version=10",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0010_group_colour.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (10)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (10)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=11",
+            "SELECT version FROM boardcraft_migrations WHERE version=11",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0011_main_table.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (11)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (11)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=12",
+            "SELECT version FROM boardcraft_migrations WHERE version=12",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0012_selected_root_archive.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (12)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (12)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=13",
+            "SELECT version FROM boardcraft_migrations WHERE version=13",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0013_root_trash.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (13)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (13)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=14",
+            "SELECT version FROM boardcraft_migrations WHERE version=14",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0014_saved_views.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (14)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (14)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=15",
+            "SELECT version FROM boardcraft_migrations WHERE version=15",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0015_automations.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (15)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (15)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=16",
+            "SELECT version FROM boardcraft_migrations WHERE version=16",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0016_inbox_notifications.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (16)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (16)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=17",
+            "SELECT version FROM boardcraft_migrations WHERE version=17",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0017_status_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (17)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (17)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=18",
+            "SELECT version FROM boardcraft_migrations WHERE version=18",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0018_item_activity.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (18)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (18)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=19",
+            "SELECT version FROM boardcraft_migrations WHERE version=19",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0019_automation_engine.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (19)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (19)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=20",
+            "SELECT version FROM boardcraft_migrations WHERE version=20",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0020_saved_view_filters.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (20)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (20)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=21",
+            "SELECT version FROM boardcraft_migrations WHERE version=21",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0021_status_labels.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (21)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (21)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=22",
+            "SELECT version FROM boardcraft_migrations WHERE version=22",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0022_shared_cell_revision.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (22)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (22)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=23",
+            "SELECT version FROM boardcraft_migrations WHERE version=23",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0023_columns_and_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (23)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (23)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=24",
+            "SELECT version FROM boardcraft_migrations WHERE version=24",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0024_number_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (24)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (24)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=25",
+            "SELECT version FROM boardcraft_migrations WHERE version=25",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0025_checkbox_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (25)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (25)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=26",
+            "SELECT version FROM boardcraft_migrations WHERE version=26",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0026_date_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (26)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (26)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=27",
+            "SELECT version FROM boardcraft_migrations WHERE version=27",
             &[],
         )?
         .is_none()
@@ -362,251 +377,251 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!(
             "../migrations/0027_personal_date_presentation.sql"
         ))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (27)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (27)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=28",
+            "SELECT version FROM boardcraft_migrations WHERE version=28",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0028_long_text_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (28)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (28)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=29",
+            "SELECT version FROM boardcraft_migrations WHERE version=29",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0029_rating_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (29)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (29)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=30",
+            "SELECT version FROM boardcraft_migrations WHERE version=30",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0030_color_picker_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (30)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (30)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=31",
+            "SELECT version FROM boardcraft_migrations WHERE version=31",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0031_link_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (31)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (31)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=32",
+            "SELECT version FROM boardcraft_migrations WHERE version=32",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0032_email_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (32)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (32)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=33",
+            "SELECT version FROM boardcraft_migrations WHERE version=33",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0033_phone_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (33)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (33)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=34",
+            "SELECT version FROM boardcraft_migrations WHERE version=34",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0034_hour_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (34)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (34)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=35",
+            "SELECT version FROM boardcraft_migrations WHERE version=35",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0035_country_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (35)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (35)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=36",
+            "SELECT version FROM boardcraft_migrations WHERE version=36",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0036_week_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (36)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (36)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=37",
+            "SELECT version FROM boardcraft_migrations WHERE version=37",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0037_location_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (37)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (37)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=38",
+            "SELECT version FROM boardcraft_migrations WHERE version=38",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0038_timeline_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (38)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (38)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=39",
+            "SELECT version FROM boardcraft_migrations WHERE version=39",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0039_world_clock_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (39)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (39)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=40",
+            "SELECT version FROM boardcraft_migrations WHERE version=40",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0040_doc_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (40)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (40)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=41",
+            "SELECT version FROM boardcraft_migrations WHERE version=41",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0041_vote_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (41)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (41)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=42",
+            "SELECT version FROM boardcraft_migrations WHERE version=42",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0042_item_id_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (42)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (42)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=43",
+            "SELECT version FROM boardcraft_migrations WHERE version=43",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0043_audit_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (43)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (43)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=44",
+            "SELECT version FROM boardcraft_migrations WHERE version=44",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0044_auto_number_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (44)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (44)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=45",
+            "SELECT version FROM boardcraft_migrations WHERE version=45",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0045_button_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (45)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (45)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=46",
+            "SELECT version FROM boardcraft_migrations WHERE version=46",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0046_people_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (46)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (46)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=47",
+            "SELECT version FROM boardcraft_migrations WHERE version=47",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0047_dropdown_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (47)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (47)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=48",
+            "SELECT version FROM boardcraft_migrations WHERE version=48",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0048_dropdown_option_order.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (48)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (48)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=49",
+            "SELECT version FROM boardcraft_migrations WHERE version=49",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0049_tags_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (49)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (49)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=50",
+            "SELECT version FROM boardcraft_migrations WHERE version=50",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0050_files_cells.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (50)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (50)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=51",
+            "SELECT version FROM boardcraft_migrations WHERE version=51",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0051_board_connections.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (51)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (51)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=52",
+            "SELECT version FROM boardcraft_migrations WHERE version=52",
             &[],
         )?
         .is_none()
@@ -614,281 +629,297 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!(
             "../migrations/0052_retained_connection_text.sql"
         ))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (52)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (52)", &[])?;
     }
     // Version 53 provisioned account settings on existing installations.
     // The host now runs that migration after creating the account tables.
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=54",
+            "SELECT version FROM boardcraft_migrations WHERE version=54",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0054_item_parents.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (54)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (54)", &[])?;
     }
     if tx
         .query_opt(
-            "SELECT version FROM rustday_migrations WHERE version=55",
+            "SELECT version FROM boardcraft_migrations WHERE version=55",
             &[],
         )?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0055_progress_tracking.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (55)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (55)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=56", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=56", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0056_formula_columns.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (56)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (56)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=57", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=57", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0057_mirror_columns.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (57)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (57)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=58", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=58", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!(
             "../migrations/0058_time_tracking_sessions.sql"
         ))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (58)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (58)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=59", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=59", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0059_dependency_columns.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (59)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (59)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=60", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=60", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0060_extract_info_columns.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (60)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (60)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=61", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=61", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0061_item_imports.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (61)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (61)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=62", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=62", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0062_file_purge.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (62)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (62)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=63", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=63", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!(
             "../migrations/0063_notification_deliveries.sql"
         ))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (63)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (63)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=64", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=64", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0064_item_import_leases.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (64)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (64)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=65", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=65", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0065_monday_imports.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (65)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (65)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=66", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=66", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0066_status_label_state.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (66)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (66)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=67", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=67", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!(
             "../migrations/0067_account_status_defaults.sql"
         ))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (67)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (67)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=68", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=68", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0068_selection_tools.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (68)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (68)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=69", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=69", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0069_item_source_id.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (69)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (69)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=70", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=70", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0070_board_integrations.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (70)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (70)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=71", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=71", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0071_map_views.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (71)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (71)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=72", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=72", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!(
             "../migrations/0072_map_configuration_note.sql"
         ))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (72)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (72)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=73", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=73", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0073_map_settings.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (73)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (73)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=74", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=74", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0074_kanban_views.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (74)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (74)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=75", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=75", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0075_calendar_views.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (75)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (75)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=76", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=76", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0076_interval_views.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (76)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (76)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=77", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=77", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0077_chart_views.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (77)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (77)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=78", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=78", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0078_form_views.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (78)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (78)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=79", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=79", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0079_view_catalog.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (79)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (79)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=80", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=80", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0080_item_conversations.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (80)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (80)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=81", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=81", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0081_update_composer.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (81)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (81)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=82", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=82", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0082_post_rendered_content.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (82)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (82)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=83", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=83", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!(
             "../migrations/0083_item_captured_activity.sql"
         ))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (83)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (83)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=84", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=84", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0084_active_child_order.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (84)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (84)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=85", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=85", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0085_file_capacity.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (85)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (85)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=86", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=86", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!(
             "../migrations/0086_historical_update_body.sql"
         ))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (86)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (86)", &[])?;
     }
     if tx
-        .query_opt("SELECT 1 FROM rustday_migrations WHERE version=87", &[])?
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=87", &[])?
         .is_none()
     {
         tx.batch_execute(include_str!("../migrations/0087_monday_source_keys.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (87)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (87)", &[])?;
     }
-    if tx.query_opt("SELECT 1 FROM rustday_migrations WHERE version=88", &[])?.is_none() {
-        tx.batch_execute(include_str!("../migrations/0088_imported_relationships.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (88)", &[])?;
+    if tx
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=88", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!(
+            "../migrations/0088_imported_relationships.sql"
+        ))?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (88)", &[])?;
     }
-    if tx.query_opt("SELECT 1 FROM rustday_migrations WHERE version=89", &[])?.is_none() {
-        tx.batch_execute(include_str!("../migrations/0089_notification_reactions.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (89)", &[])?;
+    if tx
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=89", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!(
+            "../migrations/0089_notification_reactions.sql"
+        ))?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (89)", &[])?;
     }
-    if tx.query_opt("SELECT 1 FROM rustday_migrations WHERE version=90", &[])?.is_none() {
+    if tx
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=90", &[])?
+        .is_none()
+    {
         tx.batch_execute(include_str!("../migrations/0090_board_activity.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (90)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (90)", &[])?;
     }
-    if tx.query_opt("SELECT 1 FROM rustday_migrations WHERE version=91", &[])?.is_none() {
+    if tx
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=91", &[])?
+        .is_none()
+    {
         tx.batch_execute(include_str!("../migrations/0091_activity_identity.sql"))?;
-        tx.execute("INSERT INTO rustday_migrations VALUES (91)", &[])?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (91)", &[])?;
     }
     tx.commit()
 }
@@ -1094,7 +1125,7 @@ pub struct MovedChild {
 
 /// Relocate the direct children of each changed parent into the parent's new
 /// group. Content, lifecycle and relative order are untouched: only the group
-/// and its shared revision move, exactly as the reference's transition
+/// and its shared revision move, exactly as the product's transition
 /// completion does for a same-board move.
 pub(crate) fn cascade_children(
     tx: &mut postgres::Transaction<'_>,
@@ -1310,7 +1341,7 @@ pub fn load_main_table(
 }
 
 // The structure and its pages must count and order the exact same matching rows.
-// The reference filters roots and then reads each matching root's children, so a
+// The application filters roots and then reads each matching root's children, so a
 // subitem follows its parent through search and filters regardless of its own
 // values. Resolving the row's root here keeps every read (structure, page,
 // summaries, revision and range selection) on that one rule.

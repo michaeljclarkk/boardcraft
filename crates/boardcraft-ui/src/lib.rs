@@ -1,5 +1,14 @@
 //! One Rust application UI for desktop, browser and mobile. Screens own their
 //! presentation state here; client shells supply transport and OS integration.
+
+/// The user-facing product name shared by every client surface.
+pub const PRODUCT_NAME: &str = "Boardcraft";
+/// The release version shared by the workspace clients.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The per-user application data directory used by native clients when they
+/// choose a subdirectory of the platform data root.
+pub const DATA_DIRECTORY: &str = "Boardcraft";
+
 mod activity;
 pub mod automation;
 mod board_chrome;

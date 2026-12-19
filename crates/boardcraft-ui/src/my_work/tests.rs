@@ -1,8 +1,6 @@
 use super::*;
 use crate::{NotificationAction, workspace::WorkspaceFuture};
-use boardcraft_mobile_edit_client::{
-    BoardRecord, DirectoryUser, MyWorkBoard, MyWorkPerson, NotificationInbox,
-};
+use boardcraft_client::{BoardRecord, DirectoryUser, MyWorkBoard, MyWorkPerson, NotificationInbox};
 use gpui_kit::{
     AnyWindowHandle, Bounds, Context, IntoElement, Render, TestAppContext, WindowBounds,
     WindowOptions, size, test::TestWindowExt,

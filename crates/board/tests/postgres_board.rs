@@ -4,12 +4,12 @@ use postgres::{Client, Config, NoTls, error::SqlState};
 use uuid::Uuid;
 
 fn test_config() -> Config {
-    let url = std::env::var("RUSTDAY_TEST_DATABASE_URL")
-        .expect("RUSTDAY_TEST_DATABASE_URL must name a disposable boardcraft test database");
+    let url = std::env::var("BOARDCRAFT_TEST_DATABASE_URL")
+        .expect("BOARDCRAFT_TEST_DATABASE_URL must name a disposable boardcraft test database");
     let config: Config = url.parse().expect("invalid PostgreSQL connection settings");
     assert!(
-        config.get_dbname() == Some("rustday_test"),
-        "expected explicit rustday_test database"
+        config.get_dbname() == Some("boardcraft_test"),
+        "expected explicit boardcraft_test database"
     );
     config
 }
@@ -43,12 +43,19 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
         "INSERT INTO board_columns(board_id,id,title,kind,position,width,legacy_field)
          VALUES($1,$2,'Assigned','people',1,160,'assigned')",
         &[&board.as_uuid(), &assigned],
-    ).unwrap();
+    )
+    .unwrap();
     tx.execute(
         "INSERT INTO item_cells(board_id,column_id,item_id,kind,people,revision)
          VALUES($1,$2,$3,'people',$4,1)",
-        &[&board.as_uuid(), &assigned, &item.as_uuid(), &vec![author.to_string(), peer.to_string()]],
-    ).unwrap();
+        &[
+            &board.as_uuid(),
+            &assigned,
+            &item.as_uuid(),
+            &vec![author.to_string(), peer.to_string()],
+        ],
+    )
+    .unwrap();
     let mut input = SavePost {
         id: Uuid::new_v4(),
         parent_id: None,
@@ -205,15 +212,23 @@ fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownershi
         posts::read(&mut tx, board, item, author, 1),
         Err(ConversationError::Invalid)
     ));
-    let recipients: Vec<(String, Uuid)> = tx.query(
-        "SELECT kind,recipient_id FROM notification_deliveries WHERE item_id=$1 ORDER BY kind",
-        &[&item.as_uuid()],
-    ).unwrap().into_iter().map(|row| (row.get(0), row.get(1))).collect();
-    assert_eq!(recipients, vec![
-        ("owned_item_update".into(), peer),
-        ("reaction".into(), author),
-        ("reply".into(), author),
-    ]);
+    let recipients: Vec<(String, Uuid)> = tx
+        .query(
+            "SELECT kind,recipient_id FROM notification_deliveries WHERE item_id=$1 ORDER BY kind",
+            &[&item.as_uuid()],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert_eq!(
+        recipients,
+        vec![
+            ("owned_item_update".into(), peer),
+            ("reaction".into(), author),
+            ("reply".into(), author),
+        ]
+    );
     // A delete, its replies and reactions share the item's transaction.
     posts::change(
         &mut tx,
@@ -574,7 +589,8 @@ fn captured_item_activity_indexes_the_owned_archive_filters_and_pages_without_re
         let logs:Vec<_> = (0..51).map(|index|json!({"id":format!("event-{index:03}"),"user_id":"7","event":"update_column_value","created_at":((index+1)*10_000_000i64).to_string(),"data":{"board_id":"source","pulse_id":"12","column_title":"Status","previous_value":{"label":{"text":"Before"}},"value":{"label":{"text":format!("Value {index}")}}}})).collect();
         let manifest = json!({"sourceBoardId":"source","capturedAt":"2026-12-13T01:00:00Z","coverage":[{"area":"activity-logs","details":"Captured source period."}],"people":[{"id":"7","name":"Alex"}],"activityLogs":logs});
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
-        zip.start_file("snapshot.json", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.start_file("snapshot.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
         serde_json::to_writer(&mut zip, &manifest).unwrap();
         drop(zip.finish().unwrap());
         let archive = path.to_str().unwrap();
@@ -921,6 +937,46 @@ fn item_import_keeps_reviews_and_replays_a_duplicate_only_receipt() {
 }
 
 #[test]
+fn legacy_migration_metadata_is_renamed_without_replaying_applied_versions() {
+    let config = test_config();
+    let schema = format!("migration_rename_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema};
+         SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let applied: i64 = db
+        .query_one("SELECT count(*) FROM boardcraft_migrations", &[])
+        .unwrap()
+        .get(0);
+    db.batch_execute("ALTER TABLE boardcraft_migrations RENAME TO rustday_migrations")
+        .unwrap();
+    store::migrate(&mut db).unwrap();
+    let (old, current): (Option<String>, Option<String>) = db
+        .query_one(
+            "SELECT to_regclass('rustday_migrations')::text,
+                    to_regclass('boardcraft_migrations')::text",
+            &[],
+        )
+        .map(|row| (row.get(0), row.get(1)))
+        .unwrap();
+    assert_eq!(old, None);
+    assert_eq!(current.as_deref(), Some("boardcraft_migrations"));
+    let retained: i64 = db
+        .query_one("SELECT count(*) FROM boardcraft_migrations", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        retained, applied,
+        "applied versions remain recorded after the rename"
+    );
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn item_import_queue_claims_a_lease_and_completes_once() {
     use store::item_import::{self, ItemImportConfig, ItemImportDuplicates, ItemImportState};
 
@@ -1053,7 +1109,11 @@ fn item_import_worker_marks_a_stale_import_failed_and_retries_after_review() {
     store::create_board(&mut db, &seed).unwrap();
     let actor = Uuid::new_v4();
     db.batch_execute("CREATE TABLE accounts(id uuid PRIMARY KEY,username text NOT NULL,email text NOT NULL,role text NOT NULL,active boolean NOT NULL)").unwrap();
-    db.execute("INSERT INTO accounts VALUES($1,'Owner','owner@example.invalid','owner',true)", &[&actor]).unwrap();
+    db.execute(
+        "INSERT INTO accounts VALUES($1,'Owner','owner@example.invalid','owner',true)",
+        &[&actor],
+    )
+    .unwrap();
     let import = Uuid::new_v4();
     let mut tx = db.transaction().unwrap();
     let uploaded = item_import::upload(
@@ -1178,7 +1238,11 @@ fn item_import_validates_exact_cells_and_commits_one_batch_with_durable_identity
     store::create_board(&mut db, &Board::new(board)).unwrap();
     let actor = Uuid::new_v4();
     db.batch_execute("CREATE TABLE accounts(id uuid PRIMARY KEY,username text NOT NULL,email text NOT NULL,role text NOT NULL,active boolean NOT NULL)").unwrap();
-    db.execute("INSERT INTO accounts VALUES($1,'Owner','owner@example.invalid','owner',true)", &[&actor]).unwrap();
+    db.execute(
+        "INSERT INTO accounts VALUES($1,'Owner','owner@example.invalid','owner',true)",
+        &[&actor],
+    )
+    .unwrap();
     let estimate = Uuid::new_v4();
     let mut tx = db.transaction().unwrap();
     let baseline = store::read_column_structure(&mut tx, board)
@@ -1303,7 +1367,9 @@ fn item_import_validates_exact_cells_and_commits_one_batch_with_durable_identity
     for (excel, name) in [(false, "board.csv"), (true, "board.xlsx")] {
         let bytes = store::export_board_file(&mut tx, board, &Default::default(), excel).unwrap();
         let preview = item_import::upload(&mut tx, board, actor, Uuid::new_v4(), name, &bytes)
-            .unwrap().preview.unwrap();
+            .unwrap()
+            .preview
+            .unwrap();
         assert_eq!(preview.rows.len(), 2);
         let notes = preview.headers.iter().position(|h| h == "Notes").unwrap();
         let row = preview.rows.iter().find(|r| r[2] == "New survey").unwrap();
@@ -2765,7 +2831,7 @@ fn hour_upgrade_preserves_minute_text_and_atomic_history() {
     let config = test_config();
     let schema = format!("hour_upgrade_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
-    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)")).unwrap();
     for (index, migration) in [
         include_str!("../migrations/0001_boards.sql"),
         include_str!("../migrations/0002_item_revision.sql"),
@@ -2806,7 +2872,7 @@ fn hour_upgrade_preserves_minute_text_and_atomic_history() {
     {
         db.batch_execute(migration).unwrap();
         db.execute(
-            "INSERT INTO rustday_migrations VALUES($1)",
+            "INSERT INTO boardcraft_migrations VALUES($1)",
             &[&(index as i32 + 1)],
         )
         .unwrap();
@@ -2864,7 +2930,7 @@ fn hour_upgrade_preserves_minute_text_and_atomic_history() {
     store::migrate(&mut db).unwrap();
     assert_eq!(old_rows(&mut db), original_rows);
     assert_eq!(
-        db.query_one("SELECT max(version) FROM rustday_migrations", &[])
+        db.query_one("SELECT max(version) FROM boardcraft_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
         36
@@ -3074,7 +3140,7 @@ fn phone_upgrade_keeps_raw_number_country_and_atomic_history() {
     let config = test_config();
     let schema = format!("phone_upgrade_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
-    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)")).unwrap();
     for (index, migration) in [
         include_str!("../migrations/0001_boards.sql"),
         include_str!("../migrations/0002_item_revision.sql"),
@@ -3114,7 +3180,7 @@ fn phone_upgrade_keeps_raw_number_country_and_atomic_history() {
     {
         db.batch_execute(migration).unwrap();
         db.execute(
-            "INSERT INTO rustday_migrations VALUES($1)",
+            "INSERT INTO boardcraft_migrations VALUES($1)",
             &[&(index as i32 + 1)],
         )
         .unwrap();
@@ -3171,7 +3237,7 @@ fn phone_upgrade_keeps_raw_number_country_and_atomic_history() {
     store::migrate(&mut db).unwrap();
     assert_eq!(other_rows(&mut db), original_rows);
     assert_eq!(
-        db.query_one("SELECT max(version) FROM rustday_migrations", &[])
+        db.query_one("SELECT max(version) FROM boardcraft_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
         36
@@ -3440,7 +3506,7 @@ fn email_upgrade_preserves_nullable_labels_nfc_and_atomic_history() {
     let config = test_config();
     let schema = format!("email_upgrade_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
-    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)")).unwrap();
     for (index, migration) in [
         include_str!("../migrations/0001_boards.sql"),
         include_str!("../migrations/0002_item_revision.sql"),
@@ -3479,7 +3545,7 @@ fn email_upgrade_preserves_nullable_labels_nfc_and_atomic_history() {
     {
         db.batch_execute(migration).unwrap();
         db.execute(
-            "INSERT INTO rustday_migrations VALUES($1)",
+            "INSERT INTO boardcraft_migrations VALUES($1)",
             &[&(index as i32 + 1)],
         )
         .unwrap();
@@ -3537,7 +3603,7 @@ fn email_upgrade_preserves_nullable_labels_nfc_and_atomic_history() {
     store::migrate(&mut db).unwrap();
     assert_eq!(other_rows(&mut db), original_rows);
     assert_eq!(
-        db.query_one("SELECT max(version) FROM rustday_migrations", &[])
+        db.query_one("SELECT max(version) FROM boardcraft_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
         36
@@ -3836,7 +3902,7 @@ fn link_upgrade_retains_exact_pairs_nullable_history_and_atomic_recovery() {
     let config = test_config();
     let schema = format!("link_upgrade_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
-    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)")).unwrap();
     for (index, migration) in [
         include_str!("../migrations/0001_boards.sql"),
         include_str!("../migrations/0002_item_revision.sql"),
@@ -3874,7 +3940,7 @@ fn link_upgrade_retains_exact_pairs_nullable_history_and_atomic_recovery() {
     {
         db.batch_execute(migration).unwrap();
         db.execute(
-            "INSERT INTO rustday_migrations VALUES($1)",
+            "INSERT INTO boardcraft_migrations VALUES($1)",
             &[&(index as i32 + 1)],
         )
         .unwrap();
@@ -3933,7 +3999,7 @@ fn link_upgrade_retains_exact_pairs_nullable_history_and_atomic_recovery() {
     store::migrate(&mut db).unwrap();
     assert_eq!(other_rows(&mut db), original_rows);
     assert_eq!(
-        db.query_one("SELECT max(version) FROM rustday_migrations", &[])
+        db.query_one("SELECT max(version) FROM boardcraft_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
         36
@@ -4295,7 +4361,7 @@ fn color_picker_upgrade_exact_case_and_failed_transactions_preserve_cells() {
     let config = test_config();
     let schema = format!("color_picker_upgrade_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
-    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)")).unwrap();
     for (index, migration) in [
         include_str!("../migrations/0001_boards.sql"),
         include_str!("../migrations/0002_item_revision.sql"),
@@ -4332,7 +4398,7 @@ fn color_picker_upgrade_exact_case_and_failed_transactions_preserve_cells() {
     {
         db.batch_execute(migration).unwrap();
         db.execute(
-            "INSERT INTO rustday_migrations VALUES($1)",
+            "INSERT INTO boardcraft_migrations VALUES($1)",
             &[&(index as i32 + 1)],
         )
         .unwrap();
@@ -4380,7 +4446,7 @@ fn color_picker_upgrade_exact_case_and_failed_transactions_preserve_cells() {
     store::migrate(&mut db).unwrap();
     store::migrate(&mut db).unwrap();
     assert_eq!(
-        db.query_one("SELECT max(version) FROM rustday_migrations", &[])
+        db.query_one("SELECT max(version) FROM boardcraft_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
         36
@@ -4691,7 +4757,7 @@ fn rating_upgrade_validates_whole_stars_and_preserves_existing_cells() {
     let config = test_config();
     let schema = format!("rating_upgrade_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
-    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)")).unwrap();
     for (index, migration) in [
         include_str!("../migrations/0001_boards.sql"),
         include_str!("../migrations/0002_item_revision.sql"),
@@ -4727,7 +4793,7 @@ fn rating_upgrade_validates_whole_stars_and_preserves_existing_cells() {
     {
         db.batch_execute(migration).unwrap();
         db.execute(
-            "INSERT INTO rustday_migrations VALUES($1)",
+            "INSERT INTO boardcraft_migrations VALUES($1)",
             &[&(index as i32 + 1)],
         )
         .unwrap();
@@ -5223,7 +5289,7 @@ fn long_text_upgrade_multiline_and_empty_values_preserve_cells_and_history() {
     let config = test_config();
     let schema = format!("long_text_upgrade_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
-    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)")).unwrap();
     for (index, migration) in [
         include_str!("../migrations/0001_boards.sql"),
         include_str!("../migrations/0002_item_revision.sql"),
@@ -5258,7 +5324,7 @@ fn long_text_upgrade_multiline_and_empty_values_preserve_cells_and_history() {
     {
         db.batch_execute(migration).unwrap();
         db.execute(
-            "INSERT INTO rustday_migrations VALUES($1)",
+            "INSERT INTO boardcraft_migrations VALUES($1)",
             &[&(index as i32 + 1)],
         )
         .unwrap();
@@ -5722,8 +5788,10 @@ fn personal_date_presentation_upgrade_preserves_civil_cells_and_reads_without_in
     ))
     .unwrap();
     store::migrate(&mut db).unwrap();
-    db.batch_execute("DROP TABLE personal_users; DELETE FROM rustday_migrations WHERE version=27")
-        .unwrap();
+    db.batch_execute(
+        "DROP TABLE personal_users; DELETE FROM boardcraft_migrations WHERE version=27",
+    )
+    .unwrap();
     let board = BoardId::new(Uuid::from_u128(831)).unwrap();
     let item = ItemId::new(Uuid::from_u128(832)).unwrap();
     let date = Uuid::from_u128(833);
@@ -6218,7 +6286,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
     let config = test_config();
     let schema = format!("number_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
-    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)")).unwrap();
     for (index, migration) in [
         include_str!("../migrations/0001_boards.sql"),
         include_str!("../migrations/0002_item_revision.sql"),
@@ -6249,7 +6317,7 @@ fn number_upgrade_preserves_text_and_status_and_exact_values_survive_recovery() 
     {
         db.batch_execute(migration).unwrap();
         db.execute(
-            "INSERT INTO rustday_migrations VALUES($1)",
+            "INSERT INTO boardcraft_migrations VALUES($1)",
             &[&(index as i32 + 1)],
         )
         .unwrap();
@@ -6672,7 +6740,7 @@ fn checkbox_upgrade_preserves_populated_scalars_and_records_nullable_values_atom
     let config = test_config();
     let schema = format!("checkbox_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
-    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)")).unwrap();
     for (index, migration) in [
         include_str!("../migrations/0001_boards.sql"),
         include_str!("../migrations/0002_item_revision.sql"),
@@ -6704,7 +6772,7 @@ fn checkbox_upgrade_preserves_populated_scalars_and_records_nullable_values_atom
     {
         db.batch_execute(migration).unwrap();
         db.execute(
-            "INSERT INTO rustday_migrations VALUES($1)",
+            "INSERT INTO boardcraft_migrations VALUES($1)",
             &[&(index as i32 + 1)],
         )
         .unwrap();
@@ -7403,7 +7471,7 @@ fn shared_cell_revision_upgrade_preserves_populated_cells_and_history() {
         "CREATE SCHEMA {schema}; SET search_path TO {schema}"
     ))
     .unwrap();
-    db.batch_execute("CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")
+    db.batch_execute("CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)")
         .unwrap();
     let migrations = [
         include_str!("../migrations/0001_boards.sql"),
@@ -7431,7 +7499,7 @@ fn shared_cell_revision_upgrade_preserves_populated_cells_and_history() {
     for (index, migration) in migrations.into_iter().enumerate() {
         db.batch_execute(migration).unwrap();
         db.execute(
-            "INSERT INTO rustday_migrations VALUES($1)",
+            "INSERT INTO boardcraft_migrations VALUES($1)",
             &[&(index as i32 + 1)],
         )
         .unwrap();
@@ -7504,7 +7572,7 @@ fn country_upgrade_preserves_pairs_and_atomic_history() {
     let config = test_config();
     let schema = format!("country_upgrade_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
-    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)")).unwrap();
     for (index, migration) in [
         include_str!("../migrations/0001_boards.sql"),
         include_str!("../migrations/0002_item_revision.sql"),
@@ -7546,7 +7614,7 @@ fn country_upgrade_preserves_pairs_and_atomic_history() {
     {
         db.batch_execute(migration).unwrap();
         db.execute(
-            "INSERT INTO rustday_migrations VALUES($1)",
+            "INSERT INTO boardcraft_migrations VALUES($1)",
             &[&(index as i32 + 1)],
         )
         .unwrap();
@@ -7576,7 +7644,7 @@ fn country_upgrade_preserves_pairs_and_atomic_history() {
     store::migrate(&mut db).unwrap();
     assert_eq!(before_rows(&mut db), original_rows);
     assert_eq!(
-        db.query_one("SELECT max(version) FROM rustday_migrations", &[])
+        db.query_one("SELECT max(version) FROM boardcraft_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
         36
@@ -8157,17 +8225,32 @@ fn automation_rule_selection_and_run_are_transactional() {
     movement.recipient = None;
     movement.title = None;
     movement.message = None;
-    grouped.definition.action_groups.push(automation::ActionGroup {
-        mode: ConditionMode::All,
-        conditions: grouped.definition.conditions.clone(),
-        actions: vec![movement],
-    });
+    grouped
+        .definition
+        .action_groups
+        .push(automation::ActionGroup {
+            mode: ConditionMode::All,
+            conditions: grouped.definition.conditions.clone(),
+            actions: vec![movement],
+        });
     automation::save(&mut tx, board.as_uuid(), &grouped, actor).unwrap();
-    store::transition_group(&mut tx, board, "reserve", store::Lifecycle::Archive, baseline).unwrap();
-    let disabled = automation::set_enabled(&mut tx, board.as_uuid(), group_id, 2, false, actor).unwrap();
+    store::transition_group(
+        &mut tx,
+        board,
+        "reserve",
+        store::Lifecycle::Archive,
+        baseline,
+    )
+    .unwrap();
+    let disabled =
+        automation::set_enabled(&mut tx, board.as_uuid(), group_id, 2, false, actor).unwrap();
     assert!(disabled.dependency_issue.unwrap().contains("Group removed"));
     assert!(automation::set_enabled(&mut tx, board.as_uuid(), group_id, 2, true, actor).is_err());
-    assert!(automation::set_enabled(&mut tx, board.as_uuid(), id, 1, true, actor).unwrap().enabled);
+    assert!(
+        automation::set_enabled(&mut tx, board.as_uuid(), id, 1, true, actor)
+            .unwrap()
+            .enabled
+    );
     tx.rollback().unwrap();
 
     // The same imported decision must never create a second executing recipe.
@@ -8177,11 +8260,13 @@ fn automation_rule_selection_and_run_are_transactional() {
         "INSERT INTO board_columns(id,board_id,title,kind,position,legacy_field)
          VALUES($1,$2,'Assigned','people',100,'assigned')",
         &[&assigned, &board.as_uuid()],
-    ).unwrap();
+    )
+    .unwrap();
     tx.execute(
         "UPDATE status_labels SET label='Required' WHERE column_id=$1 AND key='done'",
         &[&column],
-    ).unwrap();
+    )
+    .unwrap();
     let mut canonical = None;
     for name in ["Imported A", "Imported B"] {
         let mut imported = input.clone();
@@ -8190,21 +8275,33 @@ fn automation_rule_selection_and_run_are_transactional() {
         imported.enabled = false;
         automation::save(&mut tx, board.as_uuid(), &imported, actor).unwrap();
         let id = automation::parse_rule_id(&imported.id).unwrap();
-        tx.execute("UPDATE automations SET disposition='review_required' WHERE id=$1", &[&id]).unwrap();
+        tx.execute(
+            "UPDATE automations SET disposition='review_required' WHERE id=$1",
+            &[&id],
+        )
+        .unwrap();
         let decision = automation::ResolveInput {
-            id: imported.id, expected_revision: 1, product_column_id: status.id.clone(),
-            assignee_id: actor.to_string(), decision: "  Confirmed the product  ".into(),
+            id: imported.id,
+            expected_revision: 1,
+            product_column_id: status.id.clone(),
+            assignee_id: actor.to_string(),
+            decision: "  Confirmed the product  ".into(),
         };
         let resolved = automation::resolve(&mut tx, board.as_uuid(), &decision, actor).unwrap();
         assert_eq!(resolved.canonical_rule_id, canonical);
-        assert_eq!(resolved.disposition, if canonical.is_some() {
-            automation::Disposition::Obsolete
-        } else {
-            automation::Disposition::Ready
-        });
+        assert_eq!(
+            resolved.disposition,
+            if canonical.is_some() {
+                automation::Disposition::Obsolete
+            } else {
+                automation::Disposition::Ready
+            }
+        );
         assert!(!resolved.enabled && resolved.decision.ends_with(": Confirmed the product"));
-        assert!(matches!(automation::resolve(&mut tx, board.as_uuid(), &decision, actor),
-            Err(automation::StoreError::Conflict)));
+        assert!(matches!(
+            automation::resolve(&mut tx, board.as_uuid(), &decision, actor),
+            Err(automation::StoreError::Conflict)
+        ));
         canonical.get_or_insert(resolved.id);
     }
     let canonical_id = automation::parse_rule_id(&canonical.unwrap()).unwrap();
@@ -8233,11 +8330,14 @@ fn automation_rule_selection_and_run_are_transactional() {
         .unwrap()
         .get(0);
     assert_eq!(people, vec![actor.to_string()]);
-    let assignments: i64 = tx.query_one(
-        "SELECT count(*) FROM notification_deliveries
+    let assignments: i64 = tx
+        .query_one(
+            "SELECT count(*) FROM notification_deliveries
          WHERE item_id=$1 AND recipient_id=$2 AND kind='assignment'",
-        &[&item.as_uuid(), &actor],
-    ).unwrap().get(0);
+            &[&item.as_uuid(), &actor],
+        )
+        .unwrap()
+        .get(0);
     assert_eq!(assignments, 1);
     tx.rollback().unwrap();
 
@@ -8573,7 +8673,7 @@ fn week_requires_monday_and_preserves_date_history_atomically() {
     store::migrate(&mut db).unwrap();
     assert_eq!(before_rows(&mut db), original_rows);
     assert_eq!(
-        db.query_one("SELECT max(version) FROM rustday_migrations", &[])
+        db.query_one("SELECT max(version) FROM boardcraft_migrations", &[])
             .unwrap()
             .get::<_, i32>(0),
         36
@@ -9269,7 +9369,7 @@ fn location_keeps_exact_address_coordinates_and_atomic_history() {
     let schema = format!("location_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
     db.batch_execute(&format!(
-        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)"
     ))
     .unwrap();
     store::migrate(&mut db).unwrap();
@@ -9416,7 +9516,7 @@ fn timeline_keeps_start_end_and_atomic_history() {
     let schema = format!("timeline_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
     db.batch_execute(&format!(
-        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)"
     ))
     .unwrap();
     store::migrate(&mut db).unwrap();
@@ -9547,7 +9647,7 @@ fn world_clock_keeps_recognized_zones_and_atomic_history() {
     let schema = format!("world_clock_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
     db.batch_execute(&format!(
-        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)"
     ))
     .unwrap();
     store::migrate(&mut db).unwrap();
@@ -9662,7 +9762,7 @@ fn doc_keeps_title_and_content_and_atomic_history() {
     let schema = format!("doc_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
     db.batch_execute(&format!(
-        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)"
     ))
     .unwrap();
     store::migrate(&mut db).unwrap();
@@ -9785,7 +9885,7 @@ fn vote_keeps_voters_and_atomic_history() {
     let schema = format!("vote_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
     db.batch_execute(&format!(
-        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)"
     ))
     .unwrap();
     store::migrate(&mut db).unwrap();
@@ -9912,7 +10012,7 @@ fn item_id_columns_read_the_item_identity_and_reject_writes() {
     let schema = format!("item_id_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
     db.batch_execute(&format!(
-        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)"
     ))
     .unwrap();
     store::migrate(&mut db).unwrap();
@@ -9981,7 +10081,7 @@ fn audit_columns_read_creation_and_last_update_and_reject_writes() {
     let schema = format!("audit_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
     db.batch_execute(&format!(
-        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)"
     ))
     .unwrap();
     store::migrate(&mut db).unwrap();
@@ -10319,7 +10419,7 @@ fn progress_tracking_keeps_weights_and_projects_only_active_done_labels() {
             .collect::<Vec<_>>(),
         ["working"]
     );
-    // The reference lists the default (empty) label among "Labels that count
+    // The application lists the default (empty) label among "Labels that count
     // as done", so an unset cell can complete its weighted source.
     let current = store::read_column_structure(&mut db, board).unwrap();
     completion.board_revision = current.board_revision;
@@ -10397,7 +10497,7 @@ fn auto_number_settings_rank_active_siblings_before_paging() {
     let schema = format!("auto_number_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
     db.batch_execute(&format!(
-        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)"
     ))
     .unwrap();
     store::migrate(&mut db).unwrap();
@@ -10582,7 +10682,7 @@ fn button_reads_settings_and_rejects_writes() {
     let schema = format!("button_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
     db.batch_execute(&format!(
-        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)"
     ))
     .unwrap();
     store::migrate(&mut db).unwrap();
@@ -10886,7 +10986,7 @@ fn tags_keep_freeform_values_clear_noops_validation_and_atomic_history() {
     let config = test_config();
     let schema = format!("tags_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
-    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)")).unwrap();
+    db.batch_execute(&format!("CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)")).unwrap();
     store::migrate(&mut db).unwrap();
     let board = BoardId::new(Uuid::from_u128(2_881)).unwrap();
     let item = ItemId::new(Uuid::from_u128(2_882)).unwrap();
@@ -11145,7 +11245,7 @@ fn dropdown_keeps_selected_options_and_atomic_history() {
     let schema = format!("dropdown_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
     db.batch_execute(&format!(
-        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)"
     ))
     .unwrap();
     store::migrate(&mut db).unwrap();
@@ -11271,7 +11371,7 @@ fn dropdown_options_save_rewrites_archives_and_keeps_cells() {
     let schema = format!("dropdown_options_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
     db.batch_execute(&format!(
-        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)"
     ))
     .unwrap();
     store::migrate(&mut db).unwrap();
@@ -11406,7 +11506,7 @@ fn people_keeps_assigned_members_and_atomic_history() {
     let schema = format!("people_cells_{}", Uuid::new_v4().simple());
     let mut db = reconnect(&config, "public");
     db.batch_execute(&format!(
-        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE rustday_migrations(version integer PRIMARY KEY)"
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}; CREATE TABLE boardcraft_migrations(version integer PRIMARY KEY)"
     ))
     .unwrap();
     store::migrate(&mut db).unwrap();
@@ -11577,36 +11677,75 @@ fn imported_links_respect_local_overrides_and_recovery_preserves_source_ids() {
     let board = Uuid::new_v4();
     let item = Uuid::new_v4();
     let mut first = Board::new(BoardId::new(board).unwrap());
-    first.add_item(ItemId::new(item).unwrap(), "Imported event").unwrap();
+    first
+        .add_item(ItemId::new(item).unwrap(), "Imported event")
+        .unwrap();
     store::create_board(&mut db, &first).unwrap();
-    let target=BoardId::new(Uuid::new_v4()).unwrap();
-    let target_item=ItemId::new(Uuid::new_v4()).unwrap();
-    let mut second=Board::new(target);
-    second.add_item(target_item,"Local venue").unwrap();
-    store::create_board(&mut db,&second).unwrap();
-    let mut tx=db.transaction().unwrap();
+    let target = BoardId::new(Uuid::new_v4()).unwrap();
+    let target_item = ItemId::new(Uuid::new_v4()).unwrap();
+    let mut second = Board::new(target);
+    second.add_item(target_item, "Local venue").unwrap();
+    store::create_board(&mut db, &second).unwrap();
+    let mut tx = db.transaction().unwrap();
     let col = Uuid::new_v4();
-    tx.execute("UPDATE board_items SET source_id='1' WHERE id=$1", &[&item]).unwrap();
-    tx.execute("UPDATE board_items SET source_id='7' WHERE id=$1", &[&target_item.as_uuid()]).unwrap();
+    tx.execute("UPDATE board_items SET source_id='1' WHERE id=$1", &[&item])
+        .unwrap();
+    tx.execute(
+        "UPDATE board_items SET source_id='7' WHERE id=$1",
+        &[&target_item.as_uuid()],
+    )
+    .unwrap();
     tx.execute("INSERT INTO board_item_imports(id,board_id,owner_id,file_name,content,state,format,source_board_id,receipt)
         VALUES($1,$2,$3,'account.zip',''::bytea,5,1,'234','{}')",
         &[&Uuid::new_v4(), &target.as_uuid(), &Uuid::new_v4()]).unwrap();
     tx.execute("INSERT INTO board_columns(id,board_id,title,kind,position,revision) VALUES($1,$2,'Venue','text',99,1)",
         &[&col, &board]).unwrap();
-    tx.execute("INSERT INTO imported_relationship_columns(column_id,board_id,target_source_board_ids)
-        VALUES($1,$2,ARRAY['234'])", &[&col, &board]).unwrap();
+    tx.execute(
+        "INSERT INTO imported_relationship_columns(column_id,board_id,target_source_board_ids)
+        VALUES($1,$2,ARRAY['234'])",
+        &[&col, &board],
+    )
+    .unwrap();
     for source in ["7", "8"] {
         tx.execute("INSERT INTO imported_relationship_edges(id,column_id,source_board_id,source_item_id,target_source_item_id)
             VALUES($1,$2,$3,$4,$5)", &[&Uuid::new_v4(), &col, &board, &item, &source]).unwrap();
     }
-    assert!(monday::resolve_connections(&mut tx,board,board,None).is_err());
-    assert_eq!(monday::resolve_connections(&mut tx,board,target.as_uuid(),Some((col,1,false))).unwrap(),(1,1,0,0));
-    assert!(monday::resolve_connections(&mut tx,board,target.as_uuid(),Some((col,1,true))).is_err());
-    tx.execute("DELETE FROM item_connections WHERE column_id=$1",&[&col]).unwrap();
-    tx.execute("INSERT INTO item_connection_overrides(board_id,column_id,item_id) VALUES($1,$2,$3)",&[&board,&col,&item]).unwrap();
-    assert_eq!(monday::resolve_connections(&mut tx,board,target.as_uuid(),Some((col,2,false))).unwrap(),(1,1,0,1));
-    assert_eq!(monday::resolve_connections(&mut tx,board,target.as_uuid(),Some((col,2,true))).unwrap(),(1,1,1,0));
-    assert_eq!(tx.query_one("SELECT target_item_id FROM item_connections WHERE column_id=$1",&[&col]).unwrap().get::<_,Uuid>(0),target_item.as_uuid());
+    assert!(monday::resolve_connections(&mut tx, board, board, None).is_err());
+    assert_eq!(
+        monday::resolve_connections(&mut tx, board, target.as_uuid(), Some((col, 1, false)))
+            .unwrap(),
+        (1, 1, 0, 0)
+    );
+    assert!(
+        monday::resolve_connections(&mut tx, board, target.as_uuid(), Some((col, 1, true)))
+            .is_err()
+    );
+    tx.execute("DELETE FROM item_connections WHERE column_id=$1", &[&col])
+        .unwrap();
+    tx.execute(
+        "INSERT INTO item_connection_overrides(board_id,column_id,item_id) VALUES($1,$2,$3)",
+        &[&board, &col, &item],
+    )
+    .unwrap();
+    assert_eq!(
+        monday::resolve_connections(&mut tx, board, target.as_uuid(), Some((col, 2, false)))
+            .unwrap(),
+        (1, 1, 0, 1)
+    );
+    assert_eq!(
+        monday::resolve_connections(&mut tx, board, target.as_uuid(), Some((col, 2, true)))
+            .unwrap(),
+        (1, 1, 1, 0)
+    );
+    assert_eq!(
+        tx.query_one(
+            "SELECT target_item_id FROM item_connections WHERE column_id=$1",
+            &[&col]
+        )
+        .unwrap()
+        .get::<_, Uuid>(0),
+        target_item.as_uuid()
+    );
     tx.commit().unwrap();
     db.execute(
         "UPDATE board_items SET state=1 WHERE board_id=$1 AND id=$2",
@@ -11620,7 +11759,10 @@ fn imported_links_respect_local_overrides_and_recovery_preserves_source_ids() {
     assert_eq!(recovered.items[0].id, item);
     assert_eq!(recovered.items[0].source_id.as_deref(), Some("1"));
     tx.commit().unwrap();
-    db.batch_execute(&format!("SET search_path TO public; DROP SCHEMA {schema} CASCADE")).unwrap();
+    db.batch_execute(&format!(
+        "SET search_path TO public; DROP SCHEMA {schema} CASCADE"
+    ))
+    .unwrap();
 }
 
 #[test]
@@ -12170,7 +12312,7 @@ fn parent_selection_move_carries_direct_children_and_keeps_receipt_identity() {
     assert_eq!(receipt, affected);
 
     // A root already in the destination is a no-op for its descendants even
-    // though the reference still advances the selected root itself.
+    // though the application still advances the selected root itself.
     let board_revision: i64 = db
         .query_one("SELECT revision FROM boards WHERE id=$1", &[&board_id])
         .unwrap()
@@ -12209,7 +12351,7 @@ fn parent_selection_move_carries_direct_children_and_keeps_receipt_identity() {
     tx.rollback().unwrap();
 }
 
-/// The reference filters root items and then reads every matching root's
+/// The application filters root items and then reads every matching root's
 /// children, so a subitem stays beside its parent through a text search or a
 /// Status filter even when the child's own values do not match.
 #[test]
@@ -12830,7 +12972,7 @@ fn selection_duplicate_gives_each_item_its_own_files() {
 
 /// A saved board integration keeps its accepted revision, destination group,
 /// typed columns and hashed token; enabling needs a stored token and a stale
-/// save or toggle is a conflict, exactly like the reference's Aircall setup.
+/// save or toggle is a conflict, exactly like the product's Aircall setup.
 #[test]
 fn board_integrations_save_enable_and_reject_stale_revisions() {
     use boardcraft_board::store::integrations::{

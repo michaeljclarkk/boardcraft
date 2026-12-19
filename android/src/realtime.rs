@@ -1,6 +1,6 @@
 //! Android's blocking event feed. Shared Workspace applies the accepted change.
 use crate::BoardView;
-use boardcraft_mobile_edit_client::{ChangeEvent, EditClient, EditError};
+use boardcraft_client::{ChangeEvent, EditClient, EditError};
 use gpui_kit::*;
 use std::{
     sync::{
@@ -41,7 +41,7 @@ fn open(client: EditClient) -> (Receiver<Result<ChangeEvent, EditError>>, Change
                             // Android suspends GPUI frames when the activity is stopped.
                             // Post from the connected feed and let the shared UI refresh
                             // its inbox on resume without issuing a second OS alert.
-                            use boardcraft_mobile_edit_client::ChangeKind;
+                            use boardcraft_client::ChangeKind;
                             if let ChangeKind::NotificationDelivered(id) = event.kind {
                                 event.kind = ChangeKind::NotificationsChanged;
                                 if !worker_stop.load(Ordering::Relaxed)

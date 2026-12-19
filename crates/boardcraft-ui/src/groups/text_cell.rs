@@ -1,7 +1,7 @@
 //! One retained Text editor, shared by every board presentation.
 use super::*;
 use crate::item::updates::{Updates, UpdatesEvent};
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ButtonColumnSettings, ButtonOutcome, CellEdit, CellValue, ColumnKind, CountryValue, DateValue,
     DocValue, DropdownOption, DropdownValue, EmailValue, ItemAuditStamp, LinkValue, LocationValue,
     PeopleValue, PhoneValue, TagsValue, TimelineValue, TypedCell, UserDateFormat, UserPresentation,
@@ -477,10 +477,7 @@ fn people_stack(
                 .justify_center()
                 .child(format!("+{}", ids.len() - index));
         } else {
-            badge = badge.child(person_badge(
-                id,
-                users.iter().find(|user| user.id == *id),
-            ));
+            badge = badge.child(person_badge(id, users.iter().find(|user| user.id == *id)));
         }
         stack = stack.child(badge);
     }
@@ -1216,7 +1213,7 @@ fn hour_dial_minute(degrees: u16) -> u8 {
 }
 
 pub(in crate::groups) fn mobile_date_accent() -> gpui_kit::Hsla {
-    // Reference Android colorPrimary/colorAccent, local to its shared chooser.
+    // Android colorPrimary/colorAccent values, local to the shared chooser.
     gpui_kit::rgb(0xD41818).into()
 }
 
@@ -1499,25 +1496,44 @@ impl EventEmitter<TextEvent> for TextCell {}
 /// the same Doc editor from the permission-checked, single-item read.
 pub(crate) fn open_document_column<T: 'static>(
     binding: session::Session,
-    preview: boardcraft_mobile_edit_client::ConnectionPreview,
+    preview: boardcraft_client::ConnectionPreview,
     column: Uuid,
     presentation: UiPresentation,
     w: &mut Window,
     cx: &mut Context<T>,
 ) -> bool {
-    let Some(definition) = preview.columns.columns.iter()
+    let Some(definition) = preview
+        .columns
+        .columns
+        .iter()
         .find(|entry| entry.id == column && entry.kind == ColumnKind::Doc)
-    else { return false };
+    else {
+        return false;
+    };
     let Some(value) = preview.columns.cells.iter().find(|cell| {
-        cell.column_id == column && cell.item_id == preview.item_id
+        cell.column_id == column
+            && cell.item_id == preview.item_id
             && matches!(cell.value, CellValue::Doc(Some(_)))
-    }) else { return false };
+    }) else {
+        return false;
+    };
     let title = format!("{} · {}", preview.item_name, definition.title);
     let cell = cx.new(|cx| {
         let mut editor = TextCell::new(
-            binding, preview.columns.actor_id, preview.board_id, value.clone(), w, cx,
+            binding,
+            preview.columns.actor_id,
+            preview.board_id,
+            value.clone(),
+            w,
+            cx,
         );
-        editor.sync(value, &definition.title, &preview.item_name, &definition.labels, cx);
+        editor.sync(
+            value,
+            &definition.title,
+            &preview.item_name,
+            &definition.labels,
+            cx,
+        );
         editor.configure(presentation, preview.can_edit, false, cx);
         if preview.can_edit {
             editor.open_from_idle(w, cx);
@@ -1531,8 +1547,12 @@ pub(crate) fn open_document_column<T: 'static>(
     });
     let observer = cx.observe_in(&cell, w, |_, cell, w, cx| {
         let editor = cell.read(cx);
-        if editor.loaded && editor.editable && !editor.has_work()
-            && !editor.failed && !editor.storage_failed && !editor.unreadable
+        if editor.loaded
+            && editor.editable
+            && !editor.has_work()
+            && !editor.failed
+            && !editor.storage_failed
+            && !editor.unreadable
         {
             w.close_dialog(cx);
         }
@@ -1545,7 +1565,9 @@ pub(crate) fn open_document_column<T: 'static>(
         let body = if !editor.loaded {
             div().child("Loading document…").into_any_element()
         } else if editor.unreadable {
-            div().child("Could not read the document draft. Close and try again.").into_any_element()
+            div()
+                .child("Could not read the document draft. Close and try again.")
+                .into_any_element()
         } else if busy && !editor.editing {
             div().child("Saving document…").into_any_element()
         } else if !editor.editing && editor.editable {
@@ -1554,9 +1576,14 @@ pub(crate) fn open_document_column<T: 'static>(
         } else {
             cell.update(cx, |editor, cx| editor.doc_editor(w, cx))
         };
-        dialog.title(title.clone()).centered()
+        dialog
+            .title(title.clone())
+            .centered()
             .width((w.viewport_size().width - gpui_kit::px(12.)).min(gpui_kit::px(412.)))
-            .close_button(!busy).keyboard(!busy).overlay_closable(!busy).child(body)
+            .close_button(!busy)
+            .keyboard(!busy)
+            .overlay_closable(!busy)
+            .child(body)
     });
     true
 }
@@ -4374,13 +4401,14 @@ impl TextCell {
                         self.kind = draft.kind.unwrap_or(ColumnKind::Text);
                         // Older builds retained submitted values after acknowledgement.
                         // Only retire an exact match on a newer revision, never a failed edit.
-                        let confirmed_submission = matches!(self.kind, ColumnKind::People | ColumnKind::Doc)
-                            && !draft.failed
-                            && draft.previous_failure.is_none()
-                            && self.accepted.as_ref().is_some_and(|cell| {
-                                cell.revision > draft.revision
-                                    && self.scalar_matches(&draft.value, &cell.value)
-                            });
+                        let confirmed_submission =
+                            matches!(self.kind, ColumnKind::People | ColumnKind::Doc)
+                                && !draft.failed
+                                && draft.previous_failure.is_none()
+                                && self.accepted.as_ref().is_some_and(|cell| {
+                                    cell.revision > draft.revision
+                                        && self.scalar_matches(&draft.value, &cell.value)
+                                });
                         self.baseline = draft.revision;
                         self.set_raw(&draft.value, w, cx);
                         self.failed_value = if draft.failed {
@@ -4473,7 +4501,7 @@ impl TextCell {
         value: &CellValue,
         people: &[ViewPrincipal],
         personal: &UserPresentation,
-        column: &boardcraft_mobile_edit_client::BoardColumn,
+        column: &boardcraft_client::BoardColumn,
         item: Uuid,
         name: &str,
         presentation: crate::UiPresentation,
@@ -6452,7 +6480,7 @@ impl TextCell {
         checked: bool,
         revision: i64,
         result: Result<TypedCell, EditError>,
-        reread: Option<Result<boardcraft_mobile_edit_client::ColumnTable, EditError>>,
+        reread: Option<Result<boardcraft_client::ColumnTable, EditError>>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -6472,7 +6500,7 @@ impl TextCell {
         raw: String,
         revision: i64,
         result: Result<TypedCell, EditError>,
-        reread: Option<Result<boardcraft_mobile_edit_client::ColumnTable, EditError>>,
+        reread: Option<Result<boardcraft_client::ColumnTable, EditError>>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -6625,7 +6653,7 @@ impl TextCell {
     fn finish_save(
         &mut self,
         result: Result<TypedCell, EditError>,
-        reread: Option<Result<boardcraft_mobile_edit_client::ColumnTable, EditError>>,
+        reread: Option<Result<boardcraft_client::ColumnTable, EditError>>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -6634,7 +6662,7 @@ impl TextCell {
     fn finish_captured_save(
         &mut self,
         result: Result<TypedCell, EditError>,
-        reread: Option<Result<boardcraft_mobile_edit_client::ColumnTable, EditError>>,
+        reread: Option<Result<boardcraft_client::ColumnTable, EditError>>,
         captured: Option<RetainedValue>,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -14065,7 +14093,7 @@ mod tests {
         .unwrap();
     }
 
-    fn tags_snapshot(tags: &[&str]) -> boardcraft_mobile_edit_client::ColumnTable {
+    fn tags_snapshot(tags: &[&str]) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(240);
         read.columns[1].kind = ColumnKind::Tags;
         read.columns[1].title = "Tags".into();
@@ -14084,7 +14112,7 @@ mod tests {
     fn tag_id(part: &str, tag: &str) -> String {
         format!("{}-{tag}", tags_id(part))
     }
-    fn button_snapshot(width: i64) -> boardcraft_mobile_edit_client::ColumnTable {
+    fn button_snapshot(width: i64) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(width);
         read.columns[1].kind = ColumnKind::Button;
         read.columns[1].title = "Button".into();
@@ -14652,7 +14680,7 @@ mod tests {
         })
         .unwrap();
     }
-    fn checkbox_snapshot() -> boardcraft_mobile_edit_client::ColumnTable {
+    fn checkbox_snapshot() -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::Checkbox;
         read.columns[1].title = "Checkbox".into();
@@ -14661,7 +14689,7 @@ mod tests {
         }
         read
     }
-    fn rating_snapshot(value: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
+    fn rating_snapshot(value: Option<&str>) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::Rating;
         read.columns[1].title = "Rating".into();
@@ -14674,7 +14702,7 @@ mod tests {
     fn rating_id(stars: u8) -> String {
         format!("cell-rating-{}-{}-{stars}", ids().1, ids().0)
     }
-    fn color_snapshot(value: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
+    fn color_snapshot(value: Option<&str>) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::ColorPicker;
         read.columns[1].title = "Color picker".into();
@@ -14687,7 +14715,7 @@ mod tests {
     fn email_snapshot(
         address: Option<&str>,
         label: Option<&str>,
-    ) -> boardcraft_mobile_edit_client::ColumnTable {
+    ) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::Email;
         read.columns[1].title = "Email".into();
@@ -14702,7 +14730,7 @@ mod tests {
     fn email_id(part: &str) -> String {
         format!("email-{part}-{}-{}", ids().0, ids().1)
     }
-    fn hour_snapshot(value: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
+    fn hour_snapshot(value: Option<&str>) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::Hour;
         read.columns[1].title = "Hour".into();
@@ -14718,10 +14746,7 @@ mod tests {
     fn hour_dial_id(value: u8) -> String {
         format!("hour-dial-value-{}-{}-{value}", ids().0, ids().1)
     }
-    fn country_snapshot(
-        code: Option<&str>,
-        name: Option<&str>,
-    ) -> boardcraft_mobile_edit_client::ColumnTable {
+    fn country_snapshot(code: Option<&str>, name: Option<&str>) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::Country;
         read.columns[1].title = "Country".into();
@@ -14741,7 +14766,7 @@ mod tests {
         address: Option<&str>,
         latitude: Option<&str>,
         longitude: Option<&str>,
-    ) -> boardcraft_mobile_edit_client::ColumnTable {
+    ) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::Location;
         read.columns[1].title = "Location".into();
@@ -14760,10 +14785,7 @@ mod tests {
     fn location_id(part: &str) -> String {
         format!("location-{part}-{}-{}", ids().0, ids().1)
     }
-    fn timeline_snapshot(
-        start: Option<&str>,
-        end: Option<&str>,
-    ) -> boardcraft_mobile_edit_client::ColumnTable {
+    fn timeline_snapshot(start: Option<&str>, end: Option<&str>) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::Timeline;
         read.columns[1].title = "Timeline".into();
@@ -14779,7 +14801,7 @@ mod tests {
     fn timeline_id(part: &str) -> String {
         format!("timeline-{part}-{}-{}", ids().0, ids().1)
     }
-    fn world_clock_snapshot(zone: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
+    fn world_clock_snapshot(zone: Option<&str>) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::WorldClock;
         read.columns[1].title = "World clock".into();
@@ -14792,10 +14814,7 @@ mod tests {
     fn world_clock_id(part: &str) -> String {
         format!("world-clock-{part}-{}-{}", ids().0, ids().1)
     }
-    fn doc_snapshot(
-        title: Option<&str>,
-        content: Option<&str>,
-    ) -> boardcraft_mobile_edit_client::ColumnTable {
+    fn doc_snapshot(title: Option<&str>, content: Option<&str>) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::Doc;
         read.columns[1].title = "monday Doc".into();
@@ -14811,7 +14830,7 @@ mod tests {
     fn doc_id(part: &str) -> String {
         format!("doc-{part}-{}-{}", ids().0, ids().1)
     }
-    fn week_snapshot(monday: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
+    fn week_snapshot(monday: Option<&str>) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::Week;
         read.columns[1].title = "Week".into();
@@ -15243,29 +15262,44 @@ mod tests {
         cx.update_window(window, |_, w, cx| {
             table.update(cx, |table, cx| {
                 let columns = doc_snapshot(Some("Search spec"), Some("Document body"));
-                let mut preview = boardcraft_mobile_edit_client::ConnectionPreview::new(
-                    table.board, ids().1, "Review".into(), "Ink".into(),
-                    "work".into(), "Work".into(), "#579bfc".into(),
-                    columns, Vec::new(), Vec::new(),
+                let mut preview = boardcraft_client::ConnectionPreview::new(
+                    table.board,
+                    ids().1,
+                    "Review".into(),
+                    "Ink".into(),
+                    "work".into(),
+                    "Work".into(),
+                    "#579bfc".into(),
+                    columns,
+                    Vec::new(),
+                    Vec::new(),
                 );
                 preview.can_edit = true;
                 assert!(open_document_column(
-                    table.binding.clone(), preview, ids().0, table.presentation, w, cx,
+                    table.binding.clone(),
+                    preview,
+                    ids().0,
+                    table.presentation,
+                    w,
+                    cx,
                 ));
             });
-        }).unwrap();
+        })
+        .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, w, cx| {
             w.render_frame(cx);
             assert_eq!(w.find(doc_id("title")).value(), Some("Search spec"));
             assert!(w.try_find(doc_id("content")).is_some());
             w.click(doc_id("cancel"), cx);
-        }).unwrap();
+        })
+        .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, w, cx| {
             w.render_frame(cx);
             assert!(w.try_find(doc_id("title")).is_none());
-        }).unwrap();
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -15277,7 +15311,8 @@ mod tests {
                 table.columns.text.clear();
                 table.accept_columns(read, w, cx);
             });
-        }).unwrap();
+        })
+        .unwrap();
         cx.run_until_parked();
         let cell = cx.update(|cx| table.read(cx).columns.text[&ids()].clone());
         cx.update_window(window, |_, w, cx| {
@@ -15285,10 +15320,15 @@ mod tests {
                 let html = "<p>Draft <strong>bold</strong> &amp; <em>italic</em></p>";
                 let raw = serde_json::to_string(&Draft {
                     kind: Some(ColumnKind::Doc),
-                    value: serde_json::to_string(&DocDraft { title: "Draft spec".into(), content: html.into() }).unwrap(),
+                    value: serde_json::to_string(&DocDraft {
+                        title: "Draft spec".into(),
+                        content: html.into(),
+                    })
+                    .unwrap(),
                     revision: cell.accepted_revision(),
                     ..Draft::default()
-                }).unwrap();
+                })
+                .unwrap();
                 cell.finish_recovery(Ok(Some(raw)), w, cx);
                 assert!(!cell.unreadable);
                 assert!(!cell.editing);
@@ -15298,9 +15338,13 @@ mod tests {
                 let draft: DocDraft = serde_json::from_str(&cell.current_raw(cx)).unwrap();
                 assert_eq!(draft.title, "Draft spec");
                 assert_eq!(draft.content, html);
-                assert_eq!(cell.doc_content.as_ref().unwrap().read(cx).document_html(), html);
+                assert_eq!(
+                    cell.doc_content.as_ref().unwrap().read(cx).document_html(),
+                    html
+                );
             });
-        }).unwrap();
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
@@ -15574,7 +15618,7 @@ mod tests {
                 Some("Previous week for Ink")
             );
             assert_eq!(w.find(week_id("next")).label(), Some("Next week for Ink"));
-            // The reference reveals the step arrows while the cell is hovered.
+            // The application reveals the step arrows while the cell is hovered.
             w.hover(trigger(ids().1), cx);
             w.render_frame(cx);
             assert_ne!(w.find(week_id("prev")).disabled(), Some(true));
@@ -16539,7 +16583,7 @@ mod tests {
     fn phone_snapshot(
         number: Option<&str>,
         country: Option<&str>,
-    ) -> boardcraft_mobile_edit_client::ColumnTable {
+    ) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::Phone;
         read.columns[1].title = "Phone".into();
@@ -17571,10 +17615,7 @@ mod tests {
         })
         .unwrap();
     }
-    fn link_snapshot(
-        url: Option<&str>,
-        label: Option<&str>,
-    ) -> boardcraft_mobile_edit_client::ColumnTable {
+    fn link_snapshot(url: Option<&str>, label: Option<&str>) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::Link;
         read.columns[1].title = "Link".into();
@@ -19652,7 +19693,7 @@ mod tests {
         })
         .unwrap();
     }
-    fn date_snapshot() -> boardcraft_mobile_edit_client::ColumnTable {
+    fn date_snapshot() -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::Date;
         read.columns[1].title = "Date".into();
@@ -19661,7 +19702,7 @@ mod tests {
         }
         read
     }
-    fn long_text_snapshot(value: Option<&str>) -> boardcraft_mobile_edit_client::ColumnTable {
+    fn long_text_snapshot(value: Option<&str>) -> boardcraft_client::ColumnTable {
         let mut read = crate::groups::columns::tests::snapshot(160);
         read.columns[1].kind = ColumnKind::LongText;
         read.columns[1].title = "Long text".into();
@@ -23665,7 +23706,11 @@ mod tests {
         let (window, table) = crate::groups::columns::tests::visit(cx);
         let (column, item) = ids();
         let checkbox = format!("cell-checkbox-{item}-{column}");
-        for (admin, legacy, disabled) in [(false, true, true), (true, true, false), (false, false, false)] {
+        for (admin, legacy, disabled) in [
+            (false, true, true),
+            (true, true, false),
+            (false, false, false),
+        ] {
             cx.update_window(window, |_, w, cx| {
                 table.update(cx, |table, cx| {
                     let mut read = checkbox_snapshot();
@@ -23675,7 +23720,8 @@ mod tests {
                     table.accept_columns(read, w, cx);
                     table.configure_text_cells(cx);
                 });
-            }).unwrap();
+            })
+            .unwrap();
             cx.run_until_parked();
             cx.update_window(window, |_, w, cx| {
                 w.render_frame(cx);
@@ -23684,7 +23730,8 @@ mod tests {
                     w.click(checkbox.clone(), cx);
                     assert_eq!(w.find(checkbox.clone()).checked(), Some(false));
                 }
-            }).unwrap();
+            })
+            .unwrap();
         }
     }
 

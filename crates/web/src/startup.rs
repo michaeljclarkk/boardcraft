@@ -123,7 +123,7 @@ pub fn start() -> Result<(), JsValue> {
             ))])
             .is_err()
         {
-            web_sys::console::error_1(&"boardcraft: embedded font initialization failed".into());
+            web_sys::console::error_1(&"Boardcraft: embedded font initialization failed".into());
             return;
         }
         Theme::update(cx, |theme| {
@@ -135,7 +135,7 @@ pub fn start() -> Result<(), JsValue> {
         })
         .is_err()
         {
-            web_sys::console::error_1(&"boardcraft: shell window initialization failed".into());
+            web_sys::console::error_1(&"Boardcraft: shell window initialization failed".into());
         }
     };
     APPLICATION.with(|application| {

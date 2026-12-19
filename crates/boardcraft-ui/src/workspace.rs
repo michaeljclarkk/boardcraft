@@ -21,16 +21,16 @@ use crate::{
     },
     tab_bar::{ShellTab, ShellTabBar},
 };
-use boardcraft_mobile_edit_client::{
-    BoardLogQuery, BoardLogPage, BoardIntegration, BoardRecord, BoardSummary, ChangeBoardState, ChangeEvent,
-    ChangeKind, CopyBoardStructure, CreateBoard, CreateMyWorkItem, CreatedMyWorkItem,
+use boardcraft_client::{
+    BoardIntegration, BoardLogPage, BoardLogQuery, BoardRecord, BoardSummary, ChangeBoardState,
+    ChangeEvent, ChangeKind, CopyBoardStructure, CreateBoard, CreateMyWorkItem, CreatedMyWorkItem,
     DirectoryUser, EditError, GlobalSearchInput, GlobalSearchPage, GlobalSearchResult, HomeData,
     HomeDestination, MoveBoard, MyWorkData, MyWorkGroup, MyWorkInput, MyWorkPreferences,
     NotificationInbox, NotificationSettings, PersonalProfile, QuickSearchKind, QuickSearchPage,
     QuickSearchRow, RenameBoard, SaveBoardIntegration, SaveMyWorkPreferences,
     SaveNotificationSettings, SaveProfileTitle, SaveStatusDefaults, SavedGlobalSearch, SearchHome,
-    SearchMode, SearchResultKind, SearchScopeChoicePage, SetBoardAccess, SetBoardFolder,
-    ServerAddress, SetBoardTemplate, ThemePalette, ThemeState, WorkspaceDetails,
+    SearchMode, SearchResultKind, SearchScopeChoicePage, ServerAddress, SetBoardAccess,
+    SetBoardFolder, SetBoardTemplate, ThemePalette, ThemeState, WorkspaceDetails,
 };
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -59,8 +59,8 @@ pub(crate) mod directory;
 mod item_import;
 mod mobile_browse;
 mod new_board;
-mod personal;
 pub(crate) mod pal;
+mod personal;
 mod sharing;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
@@ -90,7 +90,7 @@ impl BoardDestination {
         Self { board_id, view_id }
     }
 
-    /// The reference app's `boardPath(boardId, viewId)` under the browser app root.
+    /// The application's `boardPath(boardId, viewId)` under the browser app root.
     pub fn web_path(self) -> String {
         match self.view_id {
             Some(view) => format!("/web/boards/{}/views/{view}", self.board_id),
@@ -99,7 +99,7 @@ impl BoardDestination {
     }
 
     /// Parse the browser route; an explicit malformed view never falls back to
-    /// the board-only route, matching reference app's invalid-destination rule.
+    /// the board-only route, matching application's invalid-destination rule.
     pub fn parse_web_path(path: &str) -> Option<Self> {
         let mut parts = path.strip_prefix("/web/boards/")?.split('/');
         let board = Uuid::parse_str(parts.next()?).ok()?;
@@ -134,7 +134,7 @@ pub trait WorkspaceTransport {
         _: i32,
         _: i32,
         _: String,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::WorkspaceChatPage> {
+    ) -> WorkspaceFuture<boardcraft_client::WorkspaceChatPage> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn workspace_chat(
@@ -142,7 +142,7 @@ pub trait WorkspaceTransport {
         _: Uuid,
         _: Option<i32>,
         _: i32,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::WorkspaceChatDetail> {
+    ) -> WorkspaceFuture<boardcraft_client::WorkspaceChatDetail> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn send_workspace_chat_message(
@@ -150,14 +150,14 @@ pub trait WorkspaceTransport {
         _: Uuid,
         _: Uuid,
         _: String,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::WorkspaceChatMessage> {
+    ) -> WorkspaceFuture<boardcraft_client::WorkspaceChatMessage> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn delete_workspace_chat_message(
         &self,
         _: Uuid,
         _: Uuid,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::WorkspaceChatMessage> {
+    ) -> WorkspaceFuture<boardcraft_client::WorkspaceChatMessage> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn list_boards(&self) -> WorkspaceFuture<Vec<BoardRecord>>;
@@ -308,14 +308,14 @@ pub trait WorkspaceTransport {
     }
     fn pal_settings(
         &self,
-        _: boardcraft_mobile_edit_client::PalEdit,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::PalSettings> {
+        _: boardcraft_client::PalEdit,
+    ) -> WorkspaceFuture<boardcraft_client::PalSettings> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn personal_settings(
         &self,
-        _: Option<boardcraft_mobile_edit_client::PersonalEdit>,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::PersonalSettings> {
+        _: Option<boardcraft_client::PersonalEdit>,
+    ) -> WorkspaceFuture<boardcraft_client::PersonalSettings> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn personal_profile(&self) -> WorkspaceFuture<PersonalProfile> {
@@ -334,11 +334,13 @@ pub trait WorkspaceTransport {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn notifications(&self) -> WorkspaceFuture<NotificationInbox>;
-    fn notifications_before(&self, _: Option<Uuid>) -> WorkspaceFuture<NotificationInbox> { self.notifications() }
-    fn read_notification_batch(&self,_:Vec<Uuid>,_:Option<String>)->WorkspaceFuture<String>{
+    fn notifications_before(&self, _: Option<Uuid>) -> WorkspaceFuture<NotificationInbox> {
+        self.notifications()
+    }
+    fn read_notification_batch(&self, _: Vec<Uuid>, _: Option<String>) -> WorkspaceFuture<String> {
         Box::pin(async { Err(EditError::Transport) })
     }
-    fn connected_alert(&self, _: &boardcraft_mobile_edit_client::InboxNotification) {}
+    fn connected_alert(&self, _: &boardcraft_client::InboxNotification) {}
     fn notification_action(&self, action: NotificationAction) -> WorkspaceFuture<()>;
     fn mark_seen(&self, ids: Vec<Uuid>) -> WorkspaceFuture<()>;
     fn board_log(&self, _: Uuid, _: BoardLogQuery) -> WorkspaceFuture<BoardLogPage> {
@@ -353,15 +355,17 @@ pub trait WorkspaceTransport {
     fn people(&self, query: String) -> WorkspaceFuture<Vec<DirectoryUser>>;
     fn directory(
         &self,
-        _: boardcraft_mobile_edit_client::teams::DirectoryRequest,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::teams::DirectoryPage> {
+        _: boardcraft_client::teams::DirectoryRequest,
+    ) -> WorkspaceFuture<boardcraft_client::teams::DirectoryPage> {
         Box::pin(async { Err(EditError::Transport) })
     }
     fn board_link(&self, board: Uuid) -> String;
     fn search_link(&self, input: &GlobalSearchInput) -> String {
-        let path = boardcraft_mobile_edit_client::search_path(input);
+        let path = boardcraft_client::search_path(input);
         let home = self.my_work_link();
-        let origin = home.strip_suffix(boardcraft_mobile_edit_client::MY_WORK_WEB_PATH).unwrap_or("");
+        let origin = home
+            .strip_suffix(boardcraft_client::MY_WORK_WEB_PATH)
+            .unwrap_or("");
         format!("{origin}{path}")
     }
     fn parse_board_link(&self, text: &str) -> Option<Uuid> {
@@ -413,7 +417,7 @@ pub enum WorkspaceEvent {
     ChangeServer(ServerAddress),
 }
 
-/// The reference Windows title-bar menu commands. The shared application
+/// The Windows title-bar menu commands. The shared application
 /// decides what each command means for the native screens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DesktopMenuAction {
@@ -453,8 +457,14 @@ pub(crate) fn search_file_target(
     let column = if result.href == format!("/navigation/item-files/{board}/{item}/{file}") {
         None
     } else {
-        Some(result.href.strip_prefix(&format!("/navigation/files/{board}/"))?
-            .strip_suffix(&format!("/{item}/{file}"))?.parse().ok()?)
+        Some(
+            result
+                .href
+                .strip_prefix(&format!("/navigation/files/{board}/"))?
+                .strip_suffix(&format!("/{item}/{file}"))?
+                .parse()
+                .ok()?,
+        )
     };
     Some((board, column, item, file))
 }
@@ -515,11 +525,11 @@ pub struct Workspace {
     share: bool,
     inbox: Option<NotificationInbox>,
     inbox_sync: Option<Task<()>>,
-    inbox_thread: Option<(Uuid,Entity<ItemScreen>)>,
+    inbox_thread: Option<(Uuid, Entity<ItemScreen>)>,
     alert_candidates: Vec<Uuid>,
     inbox_unread_only: bool,
     dont_miss: bool,
-    dont_miss_undo: Option<(Vec<Uuid>,String)>,
+    dont_miss_undo: Option<(Vec<Uuid>, String)>,
     inbox_filter: NotificationFilter,
     inbox_search: Entity<InputState>,
     inbox_search_open: bool,
@@ -592,7 +602,9 @@ impl Workspace {
                 view.navigate((*board).map(BoardDestination::board), w, cx)
             }
             NavigationEvent::NewBoard(workspace) => view.open_new_board(*workspace, w, cx),
-            NavigationEvent::ImportData(workspace) => view.open_new_board_for_import(*workspace, w, cx),
+            NavigationEvent::ImportData(workspace) => {
+                view.open_new_board_for_import(*workspace, w, cx)
+            }
             NavigationEvent::Refresh => view.refresh(w, cx),
             NavigationEvent::Manage(workspace) => view.manage_workspace(*workspace, w, cx),
             NavigationEvent::BrowseWorkspaces => view.browse_workspaces(w, cx),
@@ -605,11 +617,19 @@ impl Workspace {
         });
         let activity_query =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search / Filter Board"));
-        let inbox_search_input = cx.new(|cx| InputState::new(window, cx).placeholder(if presentation.is_touch() {"Search"} else {"Search loaded notifications by people, boards, and more…"}));
+        let inbox_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(if presentation.is_touch() {
+                "Search"
+            } else {
+                "Search loaded notifications by people, boards, and more…"
+            })
+        });
         let search = cx.subscribe_in(&activity_query, window, |view, _, event, w, cx| {
             if matches!(event, InputEvent::Change) && matches!(view.page, Page::Activity) {
                 view.activity.debounce = Some(cx.spawn_in(w, async move |owner, cx| {
-                    cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(250))
+                        .await;
                     _ = owner.update_in(cx, |v, w, cx| {
                         let term = v.activity_query.read(cx).value().trim().to_string();
                         if matches!(v.page, Page::Activity) && term != v.activity.query.search {
@@ -877,7 +897,7 @@ impl Workspace {
                 .update(cx, |search, cx| search.prepare_toolbar(cx));
         }
         view.navigate(destination, window, cx);
-        view.sync_inbox(None,window,cx);
+        view.sync_inbox(None, window, cx);
         // The account badge and mobile Home are visible before Settings is opened.
         let services = view.services.clone();
         let desktop = !view.presentation.is_touch();
@@ -908,7 +928,8 @@ impl Workspace {
                     }
                 }
             });
-        }).detach();
+        })
+        .detach();
         view
     }
 
@@ -953,7 +974,9 @@ impl Workspace {
         self.safe_top = gpui_kit::px(top.max(0.));
         self.safe_bottom = gpui_kit::px(bottom.max(0.));
         if let Some(table) = &self.table {
-            table.update(cx, |table, cx| table.set_safe_bottom(self.safe_bottom.max(self.keyboard_occlusion), cx));
+            table.update(cx, |table, cx| {
+                table.set_safe_bottom(self.safe_bottom.max(self.keyboard_occlusion), cx)
+            });
         }
         let safe_top = self.safe_top;
         let safe_bottom = self.safe_bottom;
@@ -985,9 +1008,13 @@ impl Workspace {
         }
         self.keyboard_occlusion = bottom;
         if let Some(table) = &self.table {
-            table.update(cx, |table, cx| table.set_safe_bottom(self.safe_bottom.max(bottom), cx));
+            table.update(cx, |table, cx| {
+                table.set_safe_bottom(self.safe_bottom.max(bottom), cx)
+            });
         }
-        if let Some((_,thread))=&self.inbox_thread {thread.update(cx,|screen,cx|screen.set_keyboard_occlusion(bottom,cx));}
+        if let Some((_, thread)) = &self.inbox_thread {
+            thread.update(cx, |screen, cx| screen.set_keyboard_occlusion(bottom, cx));
+        }
         if let Some(screen) = &self.item_screen {
             screen.update(cx, |screen, cx| screen.set_keyboard_occlusion(bottom, cx));
         }
@@ -1018,7 +1045,7 @@ impl Workspace {
         &mut self,
         board: Uuid,
         title: String,
-        read: boardcraft_mobile_edit_client::MainTableRead,
+        read: boardcraft_client::MainTableRead,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1058,13 +1085,17 @@ impl Workspace {
         self.viewer_request = None;
         self.board_viewers.clear();
         self.viewer_overflow.clear();
-        if !self.presentation.is_touch() && !table.read(cx).is_name_only()
+        if !self.presentation.is_touch()
+            && !table.read(cx).is_name_only()
             && let Some(board) = self.destination.map(|d| d.board_id)
         {
-            let request = self.services.board_log(board, BoardLogQuery {
-                tab: "viewers".into(),
-                ..Default::default()
-            });
+            let request = self.services.board_log(
+                board,
+                BoardLogQuery {
+                    tab: "viewers".into(),
+                    ..Default::default()
+                },
+            );
             self.viewer_request = Some(cx.spawn(async move |owner, cx| {
                 let Ok(page) = request.await else { return };
                 let _ = owner.update(cx, |view, cx| {
@@ -1080,16 +1111,22 @@ impl Workspace {
                         };
                     }
                     // The viewers tab projects account IDs as event IDs.
-                    view.board_viewers = page.entries.into_iter().take(2)
-                        .map(|entry| (entry.id, entry.actor_name)).collect();
+                    view.board_viewers = page
+                        .entries
+                        .into_iter()
+                        .take(2)
+                        .map(|entry| (entry.id, entry.actor_name))
+                        .collect();
                     cx.notify();
                 });
             }));
         }
-        table.update(cx, |table, cx| table.set_safe_bottom(self.safe_bottom.max(self.keyboard_occlusion), cx));
+        table.update(cx, |table, cx| {
+            table.set_safe_bottom(self.safe_bottom.max(self.keyboard_occlusion), cx)
+        });
         self.set_table_selection_boards(table, cx);
         if self.presentation.is_touch() {
-            // The phone dock is the board search surface, labelled as the reference.
+            // The phone dock is the board search surface.
             table.update(cx, |table, cx| {
                 table.set_search_placeholder("Quick find", w, cx)
             });
@@ -1111,12 +1148,17 @@ impl Workspace {
                     view.navigate(None, w, cx);
                 }
             }));
-        self.events.push(cx.subscribe_in(table, w, |view, table, _: &crate::groups::AutomationVisibilityChanged, w, cx| {
-            if matches!(view.page,Page::Activity) && table.read(cx).automation_panel.is_none() {
-                view.focus.focus(w,cx);
-            }
-            cx.notify();
-        }));
+        self.events.push(cx.subscribe_in(
+            table,
+            w,
+            |view, table, _: &crate::groups::AutomationVisibilityChanged, w, cx| {
+                if matches!(view.page, Page::Activity) && table.read(cx).automation_panel.is_none()
+                {
+                    view.focus.focus(w, cx);
+                }
+                cx.notify();
+            },
+        ));
         self.events.push(
             cx.subscribe_in(table, w, |view, _, event: &OpenActivity, w, cx| {
                 view.open_activity(event.board, event.item, event.title.clone(), w, cx)
@@ -1735,7 +1777,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The reference mobile app's Home. Loading keeps the previous list mounted so a
+    /// The mobile application's Home. Loading keeps the previous list mounted so a
     /// failed refresh never replaces what the reader can already see.
     fn open_home(&mut self, cx: &mut Context<Self>) {
         if !self.presentation.is_touch() {
@@ -2079,8 +2121,11 @@ impl Workspace {
             _ if archived_board && result.workspace_id.is_none() => {
                 Some("This archived board is unavailable.")
             }
-            SearchResultKind::Update if !result.archived && (result.post_id.is_none() || result.item_id.is_none()) =>
-                Some("This update is unavailable."),
+            SearchResultKind::Update
+                if !result.archived && (result.post_id.is_none() || result.item_id.is_none()) =>
+            {
+                Some("This update is unavailable.")
+            }
             SearchResultKind::Agent | SearchResultKind::Dashboard => {
                 Some("This destination is unavailable.")
             }
@@ -2178,8 +2223,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let column = result.document_column_id.as_deref().and_then(|id| id.parse::<Uuid>().ok());
-        let (Some(board), Some(item), Some(column)) = (result.board_id, result.item_id, column) else {
+        let column = result
+            .document_column_id
+            .as_deref()
+            .and_then(|id| id.parse::<Uuid>().ok());
+        let (Some(board), Some(item), Some(column)) = (result.board_id, result.item_id, column)
+        else {
             self.global_search.update(cx, |search, cx| {
                 search.destination_error("This document is unavailable.", cx)
             });
@@ -2189,11 +2238,18 @@ impl Workspace {
         self.search_document_request = Some(cx.spawn_in(window, async move |owner, cx| {
             let read = binding.connection_preview(board, item).await;
             _ = owner.update_in(cx, |view, w, cx| {
-                if !view.global_search_open { return; }
+                if !view.global_search_open {
+                    return;
+                }
                 match read {
                     Ok(preview) if preview.board_id == board && preview.item_id == item => {
                         if crate::groups::open_document_column(
-                            binding, preview, column, view.presentation, w, cx,
+                            binding,
+                            preview,
+                            column,
+                            view.presentation,
+                            w,
+                            cx,
                         ) {
                             view.record_global_search_visit(QuickSearchKind::Item, item, cx);
                             return;
@@ -2227,16 +2283,22 @@ impl Workspace {
         let binding = self.session.clone();
         let executor = cx.background_executor().clone();
         let title = result.title.clone();
-        let mime = result.content_type.clone().unwrap_or_else(|| "application/octet-stream".into());
+        let mime = result
+            .content_type
+            .clone()
+            .unwrap_or_else(|| "application/octet-stream".into());
         cx.spawn_in(window, async move |owner, cx| {
             let bytes = match column {
-                Some(column) => session::read_file(&binding, board, column, item, file, &executor).await,
+                Some(column) => {
+                    session::read_file(&binding, board, column, item, file, &executor).await
+                }
                 None => session::read_item_file(&binding, board, item, file, &executor).await,
             };
             let error = match bytes {
                 Ok(bytes) => {
                     let download = session::FileDownload::new(title, mime, bytes);
-                    let Ok(save) = owner.update(cx, |_, cx| binding.save_download(cx, download)) else {
+                    let Ok(save) = owner.update(cx, |_, cx| binding.save_download(cx, download))
+                    else {
                         return;
                     };
                     save.await.err()
@@ -2250,11 +2312,13 @@ impl Workspace {
             if let Some(error) = error {
                 _ = owner.update(cx, |view, cx| {
                     if view.global_search_open {
-                        view.global_search.update(cx, |search, cx| search.destination_error(&error, cx));
+                        view.global_search
+                            .update(cx, |search, cx| search.destination_error(&error, cx));
                     }
                 });
             }
-        }).detach();
+        })
+        .detach();
     }
 
     fn record_global_search_visit(&self, kind: QuickSearchKind, id: Uuid, cx: &mut Context<Self>) {
@@ -2384,7 +2448,7 @@ impl Workspace {
         }
     }
 
-    /// The reference mobile app's App Settings, opened from Home's profile icon.
+    /// The mobile application's App Settings, opened from Home's profile icon.
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.presentation.is_touch() {
             return;
@@ -2645,7 +2709,7 @@ impl Workspace {
 
     fn accept_status_defaults(
         &mut self,
-        defaults: boardcraft_mobile_edit_client::StatusDefaults,
+        defaults: boardcraft_client::StatusDefaults,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2811,7 +2875,9 @@ impl Workspace {
                 self.settings.section = SettingsSection::Password;
                 cx.notify();
             }
-            SettingsEvent::AllowDeviceNotifications => self.services.request_device_notification_permission(),
+            SettingsEvent::AllowDeviceNotifications => {
+                self.services.request_device_notification_permission()
+            }
             SettingsEvent::OpenNotifications => {
                 self.settings.section = SettingsSection::Notifications;
                 self.settings.page = NotificationsPage::Root;
@@ -2927,7 +2993,7 @@ impl Workspace {
                 let mut profile = user.profile.clone();
                 profile.title =
                     (!input.title.trim().is_empty()).then(|| input.title.trim().to_owned());
-                Some(boardcraft_mobile_edit_client::PersonalEdit::Profile {
+                Some(boardcraft_client::PersonalEdit::Profile {
                     name: user.name.clone(),
                     email: user.email.clone(),
                     profile,
@@ -3066,7 +3132,7 @@ impl Workspace {
         if self.settings.section == SettingsSection::Schedule
             && matches!(
                 self.settings.personal.retained.pending,
-                Some(boardcraft_mobile_edit_client::PersonalEdit::AddTimeOff { .. })
+                Some(boardcraft_client::PersonalEdit::AddTimeOff { .. })
             )
         {
             self.personal_event(
@@ -3231,21 +3297,25 @@ impl Workspace {
 
     pub fn changed(&mut self, event: &ChangeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.kind {
-            ChangeKind::NotificationsChanged => return self.sync_inbox(None,window,cx),
-            ChangeKind::NotificationDelivered(id) => return self.sync_inbox(Some(id),window,cx),
-            _=>{}
+            ChangeKind::NotificationsChanged => return self.sync_inbox(None, window, cx),
+            ChangeKind::NotificationDelivered(id) => return self.sync_inbox(Some(id), window, cx),
+            _ => {}
         }
         if matches!(self.page, Page::Activity)
-            && self.activity_target.as_ref().is_some_and(|(board, _, _)| *board == event.board_id)
+            && self
+                .activity_target
+                .as_ref()
+                .is_some_and(|(board, _, _)| *board == event.board_id)
         {
             self.load_activity(crate::activity::Read::Refresh, window, cx);
         }
-        if matches!(self.page,Page::Inbox) && self.dont_miss
-            && let Some((_,thread))=&self.inbox_thread
-            && thread.read(cx).board()==event.board_id
-            && (event.item_id.is_nil() || thread.read(cx).item()==event.item_id)
+        if matches!(self.page, Page::Inbox)
+            && self.dont_miss
+            && let Some((_, thread)) = &self.inbox_thread
+            && thread.read(cx).board() == event.board_id
+            && (event.item_id.is_nil() || thread.read(cx).item() == event.item_id)
         {
-            self.sync_inbox(None,window,cx);
+            self.sync_inbox(None, window, cx);
         }
         if self.my_work_opened
             && matches!(
@@ -3264,11 +3334,18 @@ impl Workspace {
             return;
         }
         if self.global_search_open {
-            let invalidate = matches!(event.kind, ChangeKind::BoardChanged | ChangeKind::ProfileTitleChanged);
-            self.global_search.update(cx, |search, cx| search.refresh_results(invalidate, cx));
+            let invalidate = matches!(
+                event.kind,
+                ChangeKind::BoardChanged | ChangeKind::ProfileTitleChanged
+            );
+            self.global_search
+                .update(cx, |search, cx| search.refresh_results(invalidate, cx));
         }
         if matches!(self.page, Page::QuickSearch)
-            && matches!(event.kind, ChangeKind::BoardChanged | ChangeKind::ItemCreated | ChangeKind::ItemRenamed)
+            && matches!(
+                event.kind,
+                ChangeKind::BoardChanged | ChangeKind::ItemCreated | ChangeKind::ItemRenamed
+            )
             && let Some(search) = &self.quick_search
         {
             search.update(cx, |search, cx| search.retry(cx));
@@ -3430,7 +3507,7 @@ impl Workspace {
         }
         if matches!(self.page, Page::Item | Page::Board) && self.close_linked_item(cx) {
             if self.return_to_inbox.take().is_some() {
-                self.load_inbox(false,window,cx);
+                self.load_inbox(false, window, cx);
             }
             return true;
         }
@@ -3444,7 +3521,7 @@ impl Workspace {
                 .as_ref()
                 .map(|screen| (screen.read(cx).board(), screen.read(cx).item()));
             if opened_item.is_some() && opened_item == self.return_to_inbox {
-                // The reference app's notification card returns to the inbox it came from.
+                // The application's notification card returns to the inbox it came from.
                 self.return_to_inbox = None;
                 self.load_inbox(false, window, cx);
                 return true;
@@ -3478,7 +3555,7 @@ impl Workspace {
             return true;
         }
         if matches!(self.page, Page::Inbox) {
-            // The reference app's `CloseTransient`: search, then the swipe tray, then
+            // The application's `CloseTransient`: search, then the swipe tray, then
             // leave the page.
             if self.inbox_search_open {
                 self.inbox_search_open = false;
@@ -3497,11 +3574,11 @@ impl Workspace {
         if matches!(self.page, Page::Chats) && self.dismiss_chat(window, cx) {
             return true;
         }
-        if matches!(self.page,Page::Activity)
+        if matches!(self.page, Page::Activity)
             && let Some(table) = &self.table
             && let Some(panel) = table.read(cx).automation_panel.clone()
         {
-            return panel.update(cx, |panel,cx|panel.dismiss(cx));
+            return panel.update(cx, |panel, cx| panel.dismiss(cx));
         }
         if matches!(self.page, Page::Inbox | Page::Activity | Page::Chats) {
             if matches!(self.page, Page::Chats | Page::Inbox) && !self.presentation.is_touch() {
@@ -3556,7 +3633,8 @@ impl Workspace {
     fn table_access_lost(&mut self, error: EditError, window: &mut Window, cx: &mut Context<Self>) {
         if self.global_search_open {
             self.search_document_request = None;
-            self.global_search.update(cx, |search, cx| search.refresh_results(true, cx));
+            self.global_search
+                .update(cx, |search, cx| search.refresh_results(true, cx));
         }
         if error != EditError::Missing {
             self.fail(error, cx);
@@ -4152,15 +4230,25 @@ impl Workspace {
         }
         self.begin_auxiliary(Page::Activity, window, cx);
         self.activity = ActivityContent::default();
-        self.activity_query.update(cx, |input, cx| input.set_value("", window, cx));
+        self.activity_query
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.activity_target = Some((board, item, title));
         self.load_activity(crate::activity::Read::Reset, window, cx);
     }
 
-    fn load_activity(&mut self, read: crate::activity::Read, w: &mut Window, cx: &mut Context<Self>) {
+    fn load_activity(
+        &mut self,
+        read: crate::activity::Read,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use crate::activity::Read;
-        let Some((board, None, _)) = self.activity_target.clone() else { return };
-        if !matches!(self.page, Page::Activity) { return; }
+        let Some((board, None, _)) = self.activity_target.clone() else {
+            return;
+        };
+        if !matches!(self.page, Page::Activity) {
+            return;
+        }
         let generation = self.generation;
         let services = self.services.clone();
         let mut query = self.activity.query.clone();
@@ -4171,7 +4259,11 @@ impl Workspace {
             self.auxiliary_scroll.set_offset(Default::default());
         }
         let loaded = self.activity.page.entries.len() as u32;
-        let until = if read == Read::Refresh { loaded.saturating_sub(1) / 50 * 50 } else { 0 };
+        let until = if read == Read::Refresh {
+            loaded.saturating_sub(1) / 50 * 50
+        } else {
+            0
+        };
         query.offset = if read == Read::More { loaded } else { 0 };
         self.activity.error = None;
         self.activity.request = Some(cx.spawn_in(w, async move |owner, cx| {
@@ -4184,9 +4276,12 @@ impl Workspace {
                     page.entries.extend(next.entries);
                 }
                 Ok::<_, EditError>(page)
-            }.await;
+            }
+            .await;
             _ = owner.update_in(cx, |v, w, cx| {
-                if generation != v.generation || !matches!(v.page, Page::Activity) { return; }
+                if generation != v.generation || !matches!(v.page, Page::Activity) {
+                    return;
+                }
                 v.finish_auxiliary(cx);
                 v.activity.request = None;
                 match result {
@@ -4195,7 +4290,11 @@ impl Workspace {
                         v.sync_activity_updates(board, w, cx);
                     }
                     Err(EditError::SessionRejected) => cx.emit(WorkspaceEvent::SessionRejected),
-                    Err(EditError::PermissionDenied | EditError::AccessUnavailable | EditError::Missing) => {
+                    Err(
+                        EditError::PermissionDenied
+                        | EditError::AccessUnavailable
+                        | EditError::Missing,
+                    ) => {
                         v.activity.page = BoardLogPage::default();
                         v.activity.updates.clear();
                         v.activity.preview = None;
@@ -4212,22 +4311,42 @@ impl Workspace {
     fn sync_activity_updates(&mut self, board: Uuid, w: &mut Window, cx: &mut Context<Self>) {
         use crate::item::updates::{Updates, UpdatesEvent};
         let page = &self.activity.page;
-        let board_name = self.boards.iter().find(|b| b.id == board).map_or("Board", |b| b.name.as_str());
+        let board_name = self
+            .boards
+            .iter()
+            .find(|b| b.id == board)
+            .map_or("Board", |b| b.name.as_str());
         let cards = &mut self.activity.updates;
-        cards.retain(|id, _| page.entries.iter().any(|row| row.post.as_ref().is_some_and(|p| p.id == *id)));
+        cards.retain(|id, _| {
+            page.entries
+                .iter()
+                .any(|row| row.post.as_ref().is_some_and(|p| p.id == *id))
+        });
         for row in &page.entries {
-            let (Some(post), Some(item)) = (&row.post, row.item_id) else { continue; };
+            let (Some(post), Some(item)) = (&row.post, row.item_id) else {
+                continue;
+            };
             let (updates, _) = cards.entry(post.id).or_insert_with(|| {
                 let updates = cx.new(|cx| Updates::new(self.session.clone(), board, item, w, cx));
                 let name = row.item_name.clone();
                 let subscription = cx.subscribe_in(&updates, w, move |v, _, event, w, cx| {
-                    if !matches!(v.page, Page::Activity) { return; }
+                    if !matches!(v.page, Page::Activity) {
+                        return;
+                    }
                     match event {
                         UpdatesEvent::OpenFile(file) => {
                             let page = &v.activity.page;
-                            let cell = cx.new(|cx| crate::groups::files::FilesCell::new_item(
-                                v.session.clone(), page.actor_id, board, item, &name, w, cx,
-                            ));
+                            let cell = cx.new(|cx| {
+                                crate::groups::files::FilesCell::new_item(
+                                    v.session.clone(),
+                                    page.actor_id,
+                                    board,
+                                    item,
+                                    &name,
+                                    w,
+                                    cx,
+                                )
+                            });
                             cell.update(cx, |cell, cx| {
                                 cell.configure(v.presentation, page.can_write, false, cx);
                                 cell.open_file(file, w, cx);
@@ -4237,31 +4356,56 @@ impl Workspace {
                         UpdatesEvent::OpenPost(post) => {
                             v.back(w, cx);
                             v.navigate_linked_item(
-                                v.destination.filter(|d| d.board_id == board).unwrap_or_else(|| BoardDestination::board(board)),
-                                item, name.clone(), ItemPanelFocus { post_id: Some(*post), tab: None }, w, cx,
+                                v.destination
+                                    .filter(|d| d.board_id == board)
+                                    .unwrap_or_else(|| BoardDestination::board(board)),
+                                item,
+                                name.clone(),
+                                ItemPanelFocus {
+                                    post_id: Some(*post),
+                                    tab: None,
+                                },
+                                w,
+                                cx,
                             );
                         }
                         UpdatesEvent::PostAccepted | UpdatesEvent::PostScheduled => {
                             v.load_activity(crate::activity::Read::Refresh, w, cx);
                         }
-                        UpdatesEvent::OpenScheduled | UpdatesEvent::CloseLinked | UpdatesEvent::DocumentChanged => {}
+                        UpdatesEvent::OpenScheduled
+                        | UpdatesEvent::CloseLinked
+                        | UpdatesEvent::DocumentChanged => {}
                     }
                 });
                 (updates, subscription)
             });
-            updates.update(cx, |view, cx| view.board_log_card(post, row, page, board_name, w, cx));
+            updates.update(cx, |view, cx| {
+                view.board_log_card(post, row, page, board_name, w, cx)
+            });
         }
     }
 
-    fn activity_action(&mut self, action: crate::activity::Action, w: &mut Window, cx: &mut Context<Self>) {
+    fn activity_action(
+        &mut self,
+        action: crate::activity::Action,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use crate::activity::{Action, Read};
-        let Some((board, None, _)) = self.activity_target.clone() else { return };
-        if !matches!(self.page, Page::Activity) { return; }
+        let Some((board, None, _)) = self.activity_target.clone() else {
+            return;
+        };
+        if !matches!(self.page, Page::Activity) {
+            return;
+        }
         match action {
             Action::Read(read) => self.load_activity(read, w, cx),
             Action::Filter(query) => {
-                if query.search != self.activity.query.search || query.tab != self.activity.query.tab {
-                    self.activity_query.update(cx, |input, cx| input.set_value(query.search.clone(), w, cx));
+                if query.search != self.activity.query.search
+                    || query.tab != self.activity.query.tab
+                {
+                    self.activity_query
+                        .update(cx, |input, cx| input.set_value(query.search.clone(), w, cx));
                 }
                 if query == BoardLogQuery::default() || query.tab != self.activity.query.tab {
                     self.activity.controls = "";
@@ -4271,21 +4415,30 @@ impl Workspace {
                 self.load_activity(Read::Reset, w, cx);
             }
             Action::Controls(key) => {
-                self.activity.controls = if self.activity.controls == key { "" } else { key };
+                self.activity.controls = if self.activity.controls == key {
+                    ""
+                } else {
+                    key
+                };
             }
             Action::Search => {
                 self.activity.search_open = !self.activity.search_open;
                 if self.activity.search_open {
-                    self.activity_query.update(cx, |input, cx| input.focus(w, cx));
+                    self.activity_query
+                        .update(cx, |input, cx| input.focus(w, cx));
                 }
             }
-            Action::Close => { self.back(w, cx); }
+            Action::Close => {
+                self.back(w, cx);
+            }
             Action::Item(item, title) => {
                 self.back(w, cx);
                 self.open_linked_item(board, item, title, w, cx);
             }
             Action::Undo(id) => {
-                if self.activity.undoing.is_some() { return; }
+                if self.activity.undoing.is_some() {
+                    return;
+                }
                 self.activity.undoing = Some(id);
                 self.activity.notice.clear();
                 let generation = self.generation;
@@ -4293,19 +4446,29 @@ impl Workspace {
                 self.requests.push(cx.spawn_in(w, async move |owner, cx| {
                     let result = work.await;
                     _ = owner.update_in(cx, |v, w, cx| {
-                        if generation != v.generation || !matches!(v.page, Page::Activity) { return; }
+                        if generation != v.generation || !matches!(v.page, Page::Activity) {
+                            return;
+                        }
                         v.activity.undoing = None;
                         match result {
                             Ok(()) => v.activity.notice = "Change undone.".into(),
-                            Err(EditError::SessionRejected) => { cx.emit(WorkspaceEvent::SessionRejected); return; }
-                            Err(_) => v.activity.notice = "Could not undo the change. Check the latest activity.".into(),
+                            Err(EditError::SessionRejected) => {
+                                cx.emit(WorkspaceEvent::SessionRejected);
+                                return;
+                            }
+                            Err(_) => {
+                                v.activity.notice =
+                                    "Could not undo the change. Check the latest activity.".into()
+                            }
                         }
                         v.load_activity(Read::Refresh, w, cx);
                     });
                 }));
             }
             Action::Export => {
-                if self.activity.exporting { return; }
+                if self.activity.exporting {
+                    return;
+                }
                 let mut query = self.activity.query.clone();
                 query.search = self.activity_query.read(cx).value().trim().to_string();
                 let work = self.services.export_board_log(board, query, cx);
@@ -4315,12 +4478,20 @@ impl Workspace {
                 self.requests.push(cx.spawn_in(w, async move |owner, cx| {
                     let result = work.await;
                     _ = owner.update(cx, |v, cx| {
-                        if generation != v.generation || !matches!(v.page, Page::Activity) { return; }
+                        if generation != v.generation || !matches!(v.page, Page::Activity) {
+                            return;
+                        }
                         v.activity.exporting = false;
                         v.activity.notice = match result {
                             Ok(message) => message,
-                            Err(EditError::SessionRejected) => { cx.emit(WorkspaceEvent::SessionRejected); return; }
-                            Err(_) => "Could not export activity. Narrow the filters and try again.".into(),
+                            Err(EditError::SessionRejected) => {
+                                cx.emit(WorkspaceEvent::SessionRejected);
+                                return;
+                            }
+                            Err(_) => {
+                                "Could not export activity. Narrow the filters and try again."
+                                    .into()
+                            }
                         };
                         cx.notify();
                     });
@@ -4338,72 +4509,147 @@ impl Workspace {
         }
     }
 
-    fn board_header_actions(&self, table: &Entity<Table>, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        use gpui_kit::assets::IconName;
+    fn board_header_actions(
+        &self,
+        table: &Entity<Table>,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         use board_organization::BoardHeadingAction;
+        use gpui_kit::assets::IconName;
         let board = self.destination.map(|d| d.board_id);
         let activity = Button::new("board-activity")
             .ghost()
             .accessibility_label("View activity log")
             .tooltip("View activity log")
             .disabled(self.is_busy(cx))
-            .when(self.board_viewers.is_empty(), |button| button.icon(IconName::Activity))
+            .when(self.board_viewers.is_empty(), |button| {
+                button.icon(IconName::Activity)
+            })
             .when(!self.board_viewers.is_empty(), |button| {
-                button.child(div().flex().items_center()
-                    .children(self.board_viewers.iter().enumerate().map(|(index, (id, name))| {
-                        div().size(px(26.)).rounded_full().overflow_hidden()
-                            .border_1().border_color(cx.theme().background)
-                            .when(index > 0, |badge| badge.ml(px(-7.)))
-                            .child(table.read(cx).viewer_badge(id, name))
-                    }))
-                    .when(!self.viewer_overflow.is_empty(), |row| row.child(
-                        div().size(px(26.)).ml(px(-7.)).rounded_full()
-                            .border_1().border_color(cx.theme().background).bg(cx.theme().muted)
-                            .flex().items_center().justify_center().text_size(px(11.))
-                            .child(self.viewer_overflow.clone())
-                    )))
+                button.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .children(self.board_viewers.iter().enumerate().map(
+                            |(index, (id, name))| {
+                                div()
+                                    .size(px(26.))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(cx.theme().background)
+                                    .when(index > 0, |badge| badge.ml(px(-7.)))
+                                    .child(table.read(cx).viewer_badge(id, name))
+                            },
+                        ))
+                        .when(!self.viewer_overflow.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .size(px(26.))
+                                    .ml(px(-7.))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(cx.theme().background)
+                                    .bg(cx.theme().muted)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.))
+                                    .child(self.viewer_overflow.clone()),
+                            )
+                        }),
+                )
             })
             .on_click(cx.listener(move |v, _, w, cx| {
                 v.run_board_heading_action(BoardHeadingAction::ActivityLog, board, w, cx)
             }));
-        div().id("board-header-actions").flex().flex_wrap().min_w_0().items_center().gap_2()
+        div()
+            .id("board-header-actions")
+            .flex()
+            .flex_wrap()
+            .min_w_0()
+            .items_center()
+            .gap_2()
             .when(!compact, |actions| {
                 actions
-                    .child(Button::new("board-integrate").label("Integrate").icon(IconName::Unplug).ghost()
-                        .disabled(self.is_busy(cx))
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            v.run_board_heading_action(BoardHeadingAction::Integrate, board, w, cx)
-                        })))
-                    .child(table.update(cx, |table, cx| table.automation_button(cx)).ghost())
+                    .child(
+                        Button::new("board-integrate")
+                            .label("Integrate")
+                            .icon(IconName::Unplug)
+                            .ghost()
+                            .disabled(self.is_busy(cx))
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.run_board_heading_action(
+                                    BoardHeadingAction::Integrate,
+                                    board,
+                                    w,
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(
+                        table
+                            .update(cx, |table, cx| table.automation_button(cx))
+                            .ghost(),
+                    )
             })
             .child(activity)
-            .child(Button::new("share").label("Share").disabled(self.is_busy(cx))
-                .on_click(cx.listener(|v, _, w, cx| v.share_board(w, cx))))
+            .child(
+                Button::new("share")
+                    .label("Share")
+                    .disabled(self.is_busy(cx))
+                    .on_click(cx.listener(|v, _, w, cx| v.share_board(w, cx))),
+            )
     }
 
     fn share_board(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(destination) = self.destination else { return };
+        let Some(destination) = self.destination else {
+            return;
+        };
         let board = destination.board_id;
-        let name = self.boards.iter().find(|b| b.id == board)
+        let name = self
+            .boards
+            .iter()
+            .find(|b| b.id == board)
             .map_or_else(|| "Board".to_owned(), |b| b.name.clone());
         let mut links = vec![("Board".to_owned(), self.services.board_link(board))];
         if let Some(view) = destination.view_id {
-            let label = self.table.as_ref().map(|t| t.read(cx).view_label())
-                .filter(|label| !label.is_empty()).unwrap_or("Current view");
+            let label = self
+                .table
+                .as_ref()
+                .map(|t| t.read(cx).view_label())
+                .filter(|label| !label.is_empty())
+                .unwrap_or("Current view");
             links.push((label.to_owned(), self.session.view_link(board, Some(view))));
         }
         let windows = self.services.has_secondary_windows();
         let feedback = cx.new(|_| crate::item::ShareCopy::Idle);
-        let fields = links.into_iter().enumerate().map(|(index, (label, url))| {
-            let owner = cx.weak_entity();
-            let target = if index == 0 { BoardDestination::board(board) } else { destination };
-            let open: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
-                let _ = owner.update(cx, |_, cx| cx.emit(WorkspaceEvent::OpenWindow(target)));
-            });
-            crate::item::ShareLink::board(
-                self.session.clone(), label, url, index != 0, feedback.clone(), windows.then_some(open), w, cx,
-            )
-        }).collect::<Vec<_>>();
+        let fields = links
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, url))| {
+                let owner = cx.weak_entity();
+                let target = if index == 0 {
+                    BoardDestination::board(board)
+                } else {
+                    destination
+                };
+                let open: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                    let _ = owner.update(cx, |_, cx| cx.emit(WorkspaceEvent::OpenWindow(target)));
+                });
+                crate::item::ShareLink::board(
+                    self.session.clone(),
+                    label,
+                    url,
+                    index != 0,
+                    feedback.clone(),
+                    windows.then_some(open),
+                    w,
+                    cx,
+                )
+            })
+            .collect::<Vec<_>>();
         let first = fields[0].clone();
         let owner = cx.weak_entity();
         self.share = true;
@@ -4442,7 +4688,7 @@ impl Workspace {
         }
     }
 
-    /// The reference mobile app's board bar: back, title, overflow. Search moves to the dock.
+    /// The mobile application's board bar: back, title, overflow. Search moves to the dock.
     fn mobile_board_bar(&self, title: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.weak_entity();
         let board_actions = self
@@ -4620,9 +4866,10 @@ impl Render for Workspace {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .when(touch && matches!(self.page, Page::Loading | Page::Failed), |page| {
-                page.pt(safe_top).pb(self.safe_bottom.max(px(16.)))
-            });
+            .when(
+                touch && matches!(self.page, Page::Loading | Page::Failed),
+                |page| page.pt(safe_top).pb(self.safe_bottom.max(px(16.))),
+            );
         let mut body = div().flex().flex_col().gap_3().min_w_0();
         let mut body_owns_scroll = false;
         let palette = self
@@ -4669,8 +4916,13 @@ impl Render for Workspace {
                 } else {
                     let mut header = BoardHeader::new(title.to_owned());
                     if !name_only && let Some(table) = &self.table {
-                        header = header.title_action(self.board_actions_menu(cx))
-                            .actions(self.board_header_actions(table, window.viewport_size().width <= px(700.), cx));
+                        header = header.title_action(self.board_actions_menu(cx)).actions(
+                            self.board_header_actions(
+                                table,
+                                window.viewport_size().width <= px(700.),
+                                cx,
+                            ),
+                        );
                     }
                     let (left, _) = crate::board_chrome::board_content_insets(self.presentation);
                     let mut heading = div()
@@ -4731,8 +4983,14 @@ impl Render for Workspace {
                 body = body.flex_1().min_h_0().child(
                     HomeContent::new(
                         self.home.clone().map(|mut home| {
-                            if let Some(inbox)=&self.inbox {
-                                home.unread=inbox.notifications.iter().filter(|row|row.read_at.is_none()).filter_map(|row|row.dont_miss_root).collect::<std::collections::HashSet<_>>().len() as i64;
+                            if let Some(inbox) = &self.inbox {
+                                home.unread = inbox
+                                    .notifications
+                                    .iter()
+                                    .filter(|row| row.read_at.is_none())
+                                    .filter_map(|row| row.dont_miss_root)
+                                    .collect::<std::collections::HashSet<_>>()
+                                    .len() as i64;
                             }
                             home
                         }),
@@ -4772,7 +5030,7 @@ impl Render for Workspace {
                                 w,
                                 cx,
                             ),
-                            HomeAction::DontMiss => view.open_dont_miss(w,cx),
+                            HomeAction::DontMiss => view.open_dont_miss(w, cx),
                             HomeAction::OpenSettings => view.open_settings(w, cx),
                             HomeAction::QuickSearch => view.open_quick_search(w, cx),
                             HomeAction::ToggleFavorite { board, favorite } => {
@@ -4879,15 +5137,32 @@ impl Render for Workspace {
                     .child(self.my_work.clone());
             }
             Page::Inbox if self.dont_miss => {
-                body_owns_scroll=true;
-                let weak=cx.weak_entity();
-                body=body.flex_1().min_h_0().when(touch,|body|body.pt(safe_top).pb(px(92.).max(self.keyboard_occlusion))).child(crate::inbox::dont_miss(
-                    self.inbox.as_ref().map_or(&[],|i|i.notifications.as_slice()),touch,self.pending,self.message.clone(),self.dont_miss_undo.is_some(),self.inbox_thread.as_ref().map(|(_,screen)|screen.clone()),
-                    move |action,w,cx| { _=weak.update(cx,|view,cx|view.dont_miss_action(action,w,cx)); },cx));
+                body_owns_scroll = true;
+                let weak = cx.weak_entity();
+                body = body
+                    .flex_1()
+                    .min_h_0()
+                    .when(touch, |body| {
+                        body.pt(safe_top).pb(px(92.).max(self.keyboard_occlusion))
+                    })
+                    .child(crate::inbox::dont_miss(
+                        self.inbox
+                            .as_ref()
+                            .map_or(&[], |i| i.notifications.as_slice()),
+                        touch,
+                        self.pending,
+                        self.message.clone(),
+                        self.dont_miss_undo.is_some(),
+                        self.inbox_thread.as_ref().map(|(_, screen)| screen.clone()),
+                        move |action, w, cx| {
+                            _ = weak.update(cx, |view, cx| view.dont_miss_action(action, w, cx));
+                        },
+                        cx,
+                    ));
             }
             Page::Inbox => {
                 let inbox = self.inbox.clone().unwrap_or(NotificationInbox {
-                    has_more:false,
+                    has_more: false,
                     unread: 0,
                     notifications: Vec::new(),
                 });
@@ -4943,17 +5218,26 @@ impl Render for Workspace {
                                     cx.notify();
                                 }
                                 InboxEvent::Retry | InboxEvent::Refresh => v.open_inbox(w, cx),
-                                InboxEvent::ToggleUnread => { v.inbox_unread_only=!v.inbox_unread_only; cx.notify(); }
+                                InboxEvent::ToggleUnread => {
+                                    v.inbox_unread_only = !v.inbox_unread_only;
+                                    cx.notify();
+                                }
                                 InboxEvent::Settings => {
                                     if v.presentation.is_touch() {
-                                        v.open_settings(w,cx);
-                                        v.settings.section=SettingsSection::Notifications;
+                                        v.open_settings(w, cx);
+                                        v.settings.section = SettingsSection::Notifications;
                                     } else {
-                                        v.open_desktop_settings(SettingsSection::Notifications,w,cx);
+                                        v.open_desktop_settings(
+                                            SettingsSection::Notifications,
+                                            w,
+                                            cx,
+                                        );
                                     }
                                 }
-                                InboxEvent::LoadMore => v.load_inbox(true,w,cx),
-                                InboxEvent::Close => { v.back(w,cx); }
+                                InboxEvent::LoadMore => v.load_inbox(true, w, cx),
+                                InboxEvent::Close => {
+                                    v.back(w, cx);
+                                }
                                 InboxEvent::SwipeChanged => cx.notify(),
                             });
                         });
@@ -4964,24 +5248,51 @@ impl Render for Workspace {
                 let mut automation = None;
                 if !touch
                     && let Some((board, None, _)) = &self.activity_target
-                    && self.destination.is_some_and(|d|d.board_id==*board)
-                    && self.table.is_some() && !name_only {
-                    automation=Some(div().flex().items_center().gap_2().pt(px(12.)).pl(px(2.)).text_sm()
-                        .child(Label::new("Other activities"))
-                        .child(self.button("board-log-automation","Automation activity",cx).ghost().min_h(px(32.)).icon(gpui_kit::assets::IconName::Zap)
-                            .on_click(cx.listener(|view,_,w,cx| {
-                                if let Some(table)=&view.table {
-                                    table.update(cx, |table,cx|table.open_automation_history(w,cx));
-                                }
-                            }))));
+                    && self.destination.is_some_and(|d| d.board_id == *board)
+                    && self.table.is_some()
+                    && !name_only
+                {
+                    automation = Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .pt(px(12.))
+                            .pl(px(2.))
+                            .text_sm()
+                            .child(Label::new("Other activities"))
+                            .child(
+                                self.button("board-log-automation", "Automation activity", cx)
+                                    .ghost()
+                                    .min_h(px(32.))
+                                    .icon(gpui_kit::assets::IconName::Zap)
+                                    .on_click(cx.listener(|view, _, w, cx| {
+                                        if let Some(table) = &view.table {
+                                            table.update(cx, |table, cx| {
+                                                table.open_automation_history(w, cx)
+                                            });
+                                        }
+                                    })),
+                            ),
+                    );
                 }
                 let weak = cx.weak_entity();
-                let title = self.activity_target.as_ref().and_then(|(board, _, _)|
-                    self.boards.iter().find(|b| b.id == *board)).map_or("Board", |b| b.name.as_str());
-                body = body.h_full().child(self.activity.panel(title, touch, &self.activity_query, &self.auxiliary_scroll, automation,
+                let title = self
+                    .activity_target
+                    .as_ref()
+                    .and_then(|(board, _, _)| self.boards.iter().find(|b| b.id == *board))
+                    .map_or("Board", |b| b.name.as_str());
+                body = body.h_full().child(self.activity.panel(
+                    title,
+                    touch,
+                    &self.activity_query,
+                    &self.auxiliary_scroll,
+                    automation,
                     move |action, w, cx| {
                         _ = weak.update(cx, |v, cx| v.activity_action(action, w, cx));
-                    }, cx));
+                    },
+                    cx,
+                ));
             }
             Page::Loading => {
                 body = body.child(
@@ -5003,17 +5314,44 @@ impl Render for Workspace {
             }
         }
         if matches!(self.page, Page::Activity) {
-            let sheet = div().id("activity-sheet").absolute().right_0().bottom_0().occlude()
+            let sheet = div()
+                .id("activity-sheet")
+                .absolute()
+                .right_0()
+                .bottom_0()
+                .occlude()
                 .when(touch, |d| d.left_0().top(px(60.)).rounded_t(px(20.)))
-                .when(!touch, |d| d.top_0().w(px(700.)).max_w_full().rounded_tl(px(6.)).shadow_lg())
-                .bg(palette.surface).when(touch, |d| d.p_4()).when(!touch, |d| d.pl(px(16.)).pr(px(12.))).child(body);
-            content = content.relative().children(self.table.clone())
-                .child(div().absolute().inset_0().occlude()
-                    .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|v, _, w, cx| { v.back(w, cx); })))
+                .when(!touch, |d| {
+                    d.top_0()
+                        .w(px(700.))
+                        .max_w_full()
+                        .rounded_tl(px(6.))
+                        .shadow_lg()
+                })
+                .bg(palette.surface)
+                .when(touch, |d| d.p_4())
+                .when(!touch, |d| d.pl(px(16.)).pr(px(12.)))
+                .child(body);
+            content = content
+                .relative()
+                .children(self.table.clone())
+                .child(div().absolute().inset_0().occlude().on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(|v, _, w, cx| {
+                        v.back(w, cx);
+                    }),
+                ))
                 .child(sheet);
-        } else if !touch && matches!(self.page,Page::Inbox) && !self.dont_miss {
-            content=content.relative().children(self.table.clone()).child(
-                body.absolute().right_0().top_0().bottom_0().w(px(600.)).max_w_full().bg(palette.surface).occlude()
+        } else if !touch && matches!(self.page, Page::Inbox) && !self.dont_miss {
+            content = content.relative().children(self.table.clone()).child(
+                body.absolute()
+                    .right_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(600.))
+                    .max_w_full()
+                    .bg(palette.surface)
+                    .occlude(),
             );
         } else if body_owns_scroll {
             content = content.child(body);
@@ -5027,7 +5365,7 @@ impl Render for Workspace {
                 .p_4();
             if touch && matches!(self.page, Page::Inbox) {
                 // The phone status bar is above the page and the floating tab bar
-                // sits over it; keep the reference's page background and clearance.
+                // sits over it; keep the product's page background and clearance.
                 scroll = scroll
                     .pt(safe_top + px(16.))
                     .pb(px(96.))
@@ -5113,7 +5451,7 @@ impl Render for Workspace {
         div()
             .id("boardcraft-workspace")
             .role(Role::Application)
-            .aria_label("boardcraft")
+            .aria_label(crate::PRODUCT_NAME)
             .track_focus(&self.focus)
             .relative()
             .flex()
@@ -5148,7 +5486,7 @@ impl Render for Workspace {
                         && let Some(table) = &v.table
                         && table.update(cx, |table, cx| table.prepare_map_navigation_back(w, cx))
                     {
-                        // The reference app's native Back follows the board return route;
+                        // The application's native Back follows the board return route;
                         // its fullscreen dialog only handles physical Escape.
                         v.back(w, cx);
                         w.prevent_default();
@@ -5204,8 +5542,12 @@ impl Render for Workspace {
             )
             .children(tab_bar)
             .children(native_catalogue)
-            .when(matches!(self.page,Page::Board|Page::Activity),|root| {
-                root.children(self.table.as_ref().and_then(|table|table.read(cx).automation_panel.clone()))
+            .when(matches!(self.page, Page::Board | Page::Activity), |root| {
+                root.children(
+                    self.table
+                        .as_ref()
+                        .and_then(|table| table.read(cx).automation_panel.clone()),
+                )
             })
             .children(
                 self.global_search_open

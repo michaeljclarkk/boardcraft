@@ -1,9 +1,7 @@
 //! Windows lifecycle and transport adapter for the one shared application UI.
 #[cfg(windows)]
 use crate::file_picker::pick as pick_files;
-use boardcraft_mobile_edit_client::{
-    Credentials, EditClient, EditError, ServerAddress, UserTimeFormat,
-};
+use boardcraft_client::{Credentials, EditClient, EditError, ServerAddress, UserTimeFormat};
 #[cfg(not(windows))]
 use boardcraft_ui::session::native_file_picker as pick_files;
 use boardcraft_ui::{
@@ -352,7 +350,7 @@ pub(super) struct Connected {
 fn window_options() -> WindowOptions {
     let mut options = TitleBar::window_options();
     if let Some(titlebar) = options.titlebar.as_mut() {
-        titlebar.title = Some("Boardcraft".into());
+        titlebar.title = Some(boardcraft_ui::PRODUCT_NAME.into());
     }
     options
 }
@@ -376,12 +374,17 @@ fn configured_session(address: ServerAddress) -> Result<Option<EditClient>, ()> 
 pub(super) fn open(address: ServerAddress, destination: Option<Uuid>, cx: &mut App) {
     let destination = destination.map(BoardDestination::board);
     gpui_kit::open_window(window_options(), cx, |w, cx| {
-        w.set_window_title("Boardcraft");
+        w.set_window_title(boardcraft_ui::PRODUCT_NAME);
         #[cfg(windows)]
         if std::env::var_os("BOARDCRAFT_LOG_GPU").is_some()
             && let Some(gpu) = w.gpu_specs()
         {
-            eprintln!("Boardcraft render adapter: {}", gpu.device_name);
+            eprintln!(
+                "{} {} render adapter: {}",
+                boardcraft_ui::PRODUCT_NAME,
+                boardcraft_ui::VERSION,
+                gpu.device_name
+            );
         }
         cx.new(|cx| Connected::new(address, destination, w, cx))
     })
@@ -570,7 +573,7 @@ impl Connected {
     fn mount(&mut self, client: EditClient, w: &mut Window, cx: &mut Context<Self>) {
         let mut transport =
             NativeSessionTransport::new(client.clone(), cx.background_executor().clone());
-        cx.set_app_identity("dev.boardcraft.desktop", "Boardcraft");
+        cx.set_app_identity("com.mjc.boardcraft.desktop", boardcraft_ui::PRODUCT_NAME);
         let app = cx.to_async();
         let executor = cx.foreground_executor().clone();
         transport = transport.with_connected_alert(move |row| {
@@ -592,10 +595,15 @@ impl Connected {
                 .detach();
         });
         if let Some(root) = std::env::var_os("LOCALAPPDATA") {
-            transport =
-                transport.draft_directory(std::path::PathBuf::from(root).join("boardcraft").join(
-                    format!("origin-{}-{}", self.address.host(), self.address.port()),
-                ));
+            transport = transport.draft_directory(
+                std::path::PathBuf::from(root)
+                    .join(boardcraft_ui::DATA_DIRECTORY)
+                    .join(format!(
+                        "origin-{}-{}",
+                        self.address.host(),
+                        self.address.port()
+                    )),
+            );
         }
         let transport = Rc::new(transport);
         let appearance = Rc::new(Cell::new(platform_appearance(w)));
@@ -685,7 +693,8 @@ impl Connected {
                                 // reached the destination before this one: keep
                                 // the forward entry reachable from the toolbar.
                                 view.history_index -= 1;
-                            } else if view.history.get(view.history_index + 1) == Some(destination) {
+                            } else if view.history.get(view.history_index + 1) == Some(destination)
+                            {
                                 view.history_index += 1;
                             } else {
                                 view.history.truncate(view.history_index + 1);
@@ -825,8 +834,7 @@ impl Connected {
         crate::remember_server(address);
         self.sign_in
             .update(cx, |form, cx| form.set_server(address.origin(), w, cx));
-        self.sign_in
-            .update(cx, |form, cx| form.reset("", w, cx));
+        self.sign_in.update(cx, |form, cx| form.reset("", w, cx));
         #[cfg(windows)]
         self.restore(w, cx);
         #[cfg(not(windows))]
@@ -880,16 +888,19 @@ impl Connected {
         let connected = self.workspace.is_some();
         let can_forward = connected && self.history_index + 1 < self.history.len();
         let can_copy = connected && self.destination.is_some();
-        let item = |id: &'static str, label: &'static str, enabled: bool, action: DesktopMenuAction| {
+        let item = |id: &'static str,
+                    label: &'static str,
+                    enabled: bool,
+                    action: DesktopMenuAction| {
             Button::new(id)
                 .ghost()
                 .w_full()
                 .justify_start()
                 .disabled(!enabled)
                 .child(div().flex_1().truncate().child(label))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.menu_action(action, window, cx)
-                }))
+                .on_click(
+                    cx.listener(move |view, _, window, cx| view.menu_action(action, window, cx)),
+                )
         };
         div()
             .id("desktop-title-menu-content")
@@ -1024,7 +1035,7 @@ impl Connected {
                         .flex_1()
                         .min_w_0()
                         .justify_center()
-                        .child(div().text_sm().child("Boardcraft")),
+                        .child(div().text_sm().child(boardcraft_ui::PRODUCT_NAME)),
                 ),
         )
     }
@@ -1111,7 +1122,7 @@ fn open_with_client(
     cx: &mut App,
 ) {
     gpui_kit::open_window(window_options(), cx, |w, cx| {
-        w.set_window_title("Boardcraft");
+        w.set_window_title(boardcraft_ui::PRODUCT_NAME);
         cx.new(|cx| {
             let mut view = Connected::new(address, Some(destination), w, cx);
             if let Some(client) = client {

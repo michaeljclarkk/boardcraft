@@ -1,6 +1,6 @@
 //! One retained linked-item preview; the picker owns its lifetime on every platform.
 use super::*;
-use boardcraft_mobile_edit_client::ConnectionPreview;
+use boardcraft_client::ConnectionPreview;
 use gpui_kit::{
     FontWeight, Hsla, ListSizingBehavior, Pixels, SharedString, Size,
     base::Link,
@@ -309,23 +309,12 @@ impl LinkedItemPreview {
         let gap = rem * if compact { 0.5 } else { 0.75 };
         let label = rem * if compact { 7.5 } else { 9. };
         let value_width = (inner - label - gap - rem * 1.25).max(px(1.));
-        let mut entries: Vec<(PreviewRow, Pixels)> = vec![(
-            PreviewRow::Header,
-            rem * 3.0 + (rem * 1.5).max(rem * 0.875),
-        )];
+        let mut entries: Vec<(PreviewRow, Pixels)> =
+            vec![(PreviewRow::Header, rem * 3.0 + (rem * 1.5).max(rem * 0.875))];
         if let Some(error) = self.error {
-            let (lines, line_height) = preview_wrapped_lines(
-                w,
-                error,
-                rem,
-                FontWeight::NORMAL,
-                100,
-                inner,
-            );
-            entries.push((
-                PreviewRow::Error,
-                line_height * lines as f32 + rem * 2.,
-            ));
+            let (lines, line_height) =
+                preview_wrapped_lines(w, error, rem, FontWeight::NORMAL, 100, inner);
+            entries.push((PreviewRow::Error, line_height * lines as f32 + rem * 2.));
         }
         if self.loading {
             entries.push((PreviewRow::Loading, rem));
@@ -387,12 +376,7 @@ impl LinkedItemPreview {
         }
     }
 
-    fn render_header_row(
-        &self,
-        board: &str,
-        _compact: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_header_row(&self, board: &str, _compact: bool, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
             .items_center()
@@ -411,11 +395,7 @@ impl LinkedItemPreview {
                     .text_color(cx.theme().info)
                     .label(format!("{board} Board"))
                     .on_click(cx.listener(|preview, _, w, cx| {
-                        preview.navigate(
-                            ConnectionEvent::OpenBoard(preview.link.board_id),
-                            w,
-                            cx,
-                        )
+                        preview.navigate(ConnectionEvent::OpenBoard(preview.link.board_id), w, cx)
                     })),
             )
             .child(div().flex_1())
@@ -509,12 +489,8 @@ impl LinkedItemPreview {
         let Some(column) = data.columns.columns.get(index) else {
             return div().into_any_element();
         };
-        let value = crate::item_value::display_value(
-            data,
-            column,
-            &self.binding.user_presentation(),
-            true,
-        );
+        let value =
+            crate::item_value::display_value(data, column, &self.binding.user_presentation(), true);
         let mut cell = value_box(
             key(format!("connection-preview-value-{}", column.id)),
             &value,
@@ -568,9 +544,10 @@ impl LinkedItemPreview {
     ) -> AnyElement {
         match row {
             PreviewRow::Header => self.render_header_row(board, compact, cx),
-            PreviewRow::Error => self
-                .error
-                .map_or_else(|| div().into_any_element(), |error| self.render_error_row(error, cx)),
+            PreviewRow::Error => self.error.map_or_else(
+                || div().into_any_element(),
+                |error| self.render_error_row(error, cx),
+            ),
             PreviewRow::Loading => div()
                 .id("connection-preview-loading")
                 .test_support()
@@ -578,10 +555,10 @@ impl LinkedItemPreview {
                 .aria_label("Loading item…")
                 .child("Loading item…")
                 .into_any_element(),
-            PreviewRow::Group => self
-                .data
-                .as_ref()
-                .map_or_else(|| div().into_any_element(), |data| self.render_group_row(data, compact, cx)),
+            PreviewRow::Group => self.data.as_ref().map_or_else(
+                || div().into_any_element(),
+                |data| self.render_group_row(data, compact, cx),
+            ),
             PreviewRow::Field(index) => self.data.as_ref().map_or_else(
                 || div().into_any_element(),
                 |data| self.render_field_row(data, index, compact, cx),
@@ -593,7 +570,8 @@ impl LinkedItemPreview {
 
 impl Render for LinkedItemPreview {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact = self.presentation.is_touch() || w.viewport_size().width <= w.rem_size() * 37.5;
+        let compact =
+            self.presentation.is_touch() || w.viewport_size().width <= w.rem_size() * 37.5;
         let key = self.layout_key(compact, w);
         if self.layout.as_ref().is_none_or(|layout| layout.key != key) {
             self.layout = Some(self.build_layout(w, compact));
@@ -635,10 +613,9 @@ impl Render for LinkedItemPreview {
             } else {
                 2.375 + 1.95
             };
-        let body_height = self
-            .layout
-            .as_ref()
-            .map_or(px(0.), |layout| layout.sizes.iter().map(|row| row.height).sum::<Pixels>());
+        let body_height = self.layout.as_ref().map_or(px(0.), |layout| {
+            layout.sizes.iter().map(|row| row.height).sum::<Pixels>()
+        });
         let max_height = (w.viewport_size().height - rem * 2.).min(rem * 45.) - px(2.);
         let height = (title_height + body_height).min(max_height);
         div()
@@ -725,13 +702,12 @@ fn preview_wrapped_lines(
     (lines, line_height)
 }
 
-
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::super::super::columns::tests as column_fixture;
     use super::super::tests as picker_fixture;
     use super::*;
-    use boardcraft_mobile_edit_client::{
+    use boardcraft_client::{
         DateValue, DirectoryUser, DocValue, DropdownOption, DropdownValue, EmailValue,
         ItemAuditStamp, LinkValue, PeopleValue, PhoneValue, StatusChoice, StatusLabels, TagsValue,
         TeamName, TimelineValue, UserDateFormat, UserPresentation, UserTimeFormat,
@@ -800,7 +776,7 @@ mod tests {
     }
 
     #[test]
-    fn connections_preview_formats_typed_fields_like_reference_not_grid_summary() {
+    fn connections_preview_formats_typed_fields_without_grid_summary() {
         let mut data = snapshot();
         assert_eq!(
             crate::item_value::display_value(

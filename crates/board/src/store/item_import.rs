@@ -60,8 +60,8 @@ pub struct ItemImportRecord {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ItemImportPreview {
-    pub sheets:Vec<String>,
-    pub sheet:Option<String>,
+    pub sheets: Vec<String>,
+    pub sheet: Option<String>,
     pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
     pub distinct_values: Vec<Vec<String>>,
@@ -89,7 +89,7 @@ pub struct ItemImportReceipt {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ItemImportConfig {
     #[serde(default)]
-    pub sheet:Option<String>,
+    pub sheet: Option<String>,
     pub board_revision: i64,
     pub group_id: Option<String>,
     pub header_row: u32,
@@ -189,10 +189,11 @@ pub fn upload(
     {
         return Err(rejected("Choose a valid spreadsheet file name."));
     }
-    if !file_name
-        .rsplit_once('.')
-        .is_some_and(|(_, ext)| ["csv", "tsv", "xlsx"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
-    {
+    if !file_name.rsplit_once('.').is_some_and(|(_, ext)| {
+        ["csv", "tsv", "xlsx"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+    }) {
         return Err(rejected("Choose a CSV, XLSX or TSV spreadsheet."));
     }
     if content.is_empty() || content.len() > MAX_ITEM_IMPORT_BYTES {
@@ -224,12 +225,17 @@ pub fn upload(
             .configuration
             .as_ref()
             .map_or(1, |config| config.header_row);
-        let sheet = result.configuration.as_ref().and_then(|c| c.sheet.as_deref());
-        result.preview = Some(if header == 1 && sheet.is_none() && row.get::<_,Option<&str>>(9).is_none() {
-            preview
-        } else {
-            csv::parse_delimited(content, file_name, header,row.get(9),sheet)?.preview()
-        });
+        let sheet = result
+            .configuration
+            .as_ref()
+            .and_then(|c| c.sheet.as_deref());
+        result.preview = Some(
+            if header == 1 && sheet.is_none() && row.get::<_, Option<&str>>(9).is_none() {
+                preview
+            } else {
+                csv::parse_delimited(content, file_name, header, row.get(9), sheet)?.preview()
+            },
+        );
     }
     Ok(result)
 }
@@ -241,22 +247,37 @@ pub fn read(
     id: Uuid,
     header_row: u32,
 ) -> Result<ItemImportRecord, ItemImportError> {
-    read_sheet(tx,board,actor,id,header_row,None)
+    read_sheet(tx, board, actor, id, header_row, None)
 }
 
-pub fn read_sheet(tx:&mut Transaction<'_>,board:BoardId,actor:Uuid,id:Uuid,header_row:u32,sheet:Option<&str>)->Result<ItemImportRecord,ItemImportError>{
+pub fn read_sheet(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    actor: Uuid,
+    id: Uuid,
+    header_row: u32,
+    sheet: Option<&str>,
+) -> Result<ItemImportRecord, ItemImportError> {
     let row = read_row(tx, board, actor, id, false)?;
     let mut result = record(&row)?;
     if result.state != ItemImportState::Completed {
-        let sheet=sheet.or_else(||result.configuration.as_ref().and_then(|c|c.sheet.as_deref()));
-        result.preview = Some(csv::parse_delimited(row.get(8), &result.file_name, header_row,row.get(9),sheet)?.preview());
+        let sheet = sheet.or_else(|| {
+            result
+                .configuration
+                .as_ref()
+                .and_then(|c| c.sheet.as_deref())
+        });
+        result.preview = Some(
+            csv::parse_delimited(row.get(8), &result.file_name, header_row, row.get(9), sheet)?
+                .preview(),
+        );
     }
     Ok(result)
 }
 
 pub struct CsvPreview {
-    pub sheets:Vec<String>,
-    pub sheet:Option<String>,
+    pub sheets: Vec<String>,
+    pub sheet: Option<String>,
     pub file_name: String,
     pub delimiter: char,
     pub rows: Vec<(u32, Vec<String>, Option<String>, Option<u32>)>,
@@ -267,26 +288,71 @@ pub struct CsvPreview {
     pub warnings: Vec<String>,
 }
 
-pub fn preview_delimited(tx: &mut Transaction<'_>, board: BoardId, actor: Uuid, id: Uuid,
-    header: u32, delimiter: &str, grouped: bool,sheet:Option<&str>) -> Result<CsvPreview, ItemImportError> {
+pub fn preview_delimited(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    actor: Uuid,
+    id: Uuid,
+    header: u32,
+    delimiter: &str,
+    grouped: bool,
+    sheet: Option<&str>,
+) -> Result<CsvPreview, ItemImportError> {
     let row = read_row(tx, board, actor, id, false)?;
     let file_name = row.get::<_, String>(1);
-    let table = csv::parse_table(row.get(8), &file_name, header, Some(delimiter), grouped, 25_000,sheet)?;
-    let columns = table.headers.into_iter().enumerate().map(|(i, name)| {
-        let mut seen = std::collections::HashSet::new();
-        let values = table.rows.iter().map(|r| &r.values[i])
-            .filter(|v| !v.is_empty() && seen.insert(*v)).take(100).cloned().collect::<Vec<_>>();
-        let kind = if values.is_empty() { "TEXT" }
-            else if values.iter().all(|v| super::columns::valid_date(v)) { "DATE" }
-            else if values.iter().all(|v| matches!(v.as_str(), "true" | "false")) { "CHECKBOX" }
-            else { "TEXT" };
-        (name, kind, values)
-    }).collect();
+    let table = csv::parse_table(
+        row.get(8),
+        &file_name,
+        header,
+        Some(delimiter),
+        grouped,
+        25_000,
+        sheet,
+    )?;
+    let columns = table
+        .headers
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let mut seen = std::collections::HashSet::new();
+            let values = table
+                .rows
+                .iter()
+                .map(|r| &r.values[i])
+                .filter(|v| !v.is_empty() && seen.insert(*v))
+                .take(100)
+                .cloned()
+                .collect::<Vec<_>>();
+            let kind = if values.is_empty() {
+                "TEXT"
+            } else if values.iter().all(|v| super::columns::valid_date(v)) {
+                "DATE"
+            } else if values
+                .iter()
+                .all(|v| matches!(v.as_str(), "true" | "false"))
+            {
+                "CHECKBOX"
+            } else {
+                "TEXT"
+            };
+            (name, kind, values)
+        })
+        .collect();
     Ok(CsvPreview {
-        sheets:table.sheets,sheet:table.sheet,
-        file_name, columns, delimiter: table.delimiter, total_rows: table.rows.len(),
-        rows: table.rows.into_iter().take(20).map(|r| (r.number, r.values, r.group, r.parent)).collect(),
-        excluded_rows: table.excluded_rows, suggested_monday_layout: table.suggested_monday_layout,
+        sheets: table.sheets,
+        sheet: table.sheet,
+        file_name,
+        columns,
+        delimiter: table.delimiter,
+        total_rows: table.rows.len(),
+        rows: table
+            .rows
+            .into_iter()
+            .take(20)
+            .map(|r| (r.number, r.values, r.group, r.parent))
+            .collect(),
+        excluded_rows: table.excluded_rows,
+        suggested_monday_layout: table.suggested_monday_layout,
         warnings: table.warnings,
     })
 }
@@ -344,7 +410,13 @@ pub fn validate_destination(
     if previous.revision != expected_revision {
         return Err(ItemImportError::Conflict(STALE_REVIEW.into()));
     }
-    let table = csv::parse_delimited(row.get(8), &previous.file_name, config.header_row,row.get(9),config.sheet.as_deref())?;
+    let table = csv::parse_delimited(
+        row.get(8),
+        &previous.file_name,
+        config.header_row,
+        row.get(9),
+        config.sheet.as_deref(),
+    )?;
     let mut config = config;
     let name = new_board_name.map(str::trim);
     let mut workspace: Option<Uuid> = None;
@@ -352,11 +424,15 @@ pub fn validate_destination(
         if name.is_empty() || name.contains('\0') || name.encode_utf16().count() > 160 {
             return Err(rejected("Enter a board name of up to 160 characters."));
         }
-        workspace = Some(tx.query_opt(
-            "SELECT w.id FROM board_policies b JOIN workspaces w ON b.workspace_id=w.id
+        workspace = Some(
+            tx.query_opt(
+                "SELECT w.id FROM board_policies b JOIN workspaces w ON b.workspace_id=w.id
              WHERE b.board_id=$1 AND b.active AND w.active FOR SHARE",
-            &[&board.as_uuid()],
-        )?.ok_or_else(|| rejected("Choose a board in an active workspace."))?.get(0));
+                &[&board.as_uuid()],
+            )?
+            .ok_or_else(|| rejected("Choose a board in an active workspace."))?
+            .get(0),
+        );
         // Validate against the exact empty destination without publishing a board.
         config.board_revision = 1;
         let mut review = tx.transaction()?;
@@ -394,8 +470,14 @@ pub fn validate_destination(
 
 fn spreadsheet_board(tx: &mut Transaction<'_>, id: Uuid) -> Result<BoardId, ItemImportError> {
     let board = BoardId::new(id).ok_or_else(|| rejected("Invalid import identity."))?;
-    if tx.execute("INSERT INTO boards(id) VALUES($1) ON CONFLICT DO NOTHING", &[&id])? != 1 {
-        return Err(rejected("This board already exists. Start a new spreadsheet import."));
+    if tx.execute(
+        "INSERT INTO boards(id) VALUES($1) ON CONFLICT DO NOTHING",
+        &[&id],
+    )? != 1
+    {
+        return Err(rejected(
+            "This board already exists. Start a new spreadsheet import.",
+        ));
     }
     Ok(board)
 }
@@ -429,20 +511,37 @@ pub fn apply_now(
             "Review the complete spreadsheet successfully before importing.",
         ));
     };
-    let table = csv::parse_delimited(row.get(8), &previous.file_name, config.header_row,row.get(9),config.sheet.as_deref())?;
+    let table = csv::parse_delimited(
+        row.get(8),
+        &previous.file_name,
+        config.header_row,
+        row.get(9),
+        config.sheet.as_deref(),
+    )?;
     let name: &str = row.get(10);
     let board = if name.is_empty() {
         board
     } else {
-        let workspace: Uuid = row.get::<_, Option<Uuid>>(11).ok_or_else(|| rejected(STALE_BOARD))?;
-        tx.query_opt("SELECT 1 FROM workspaces w JOIN board_policies b ON w.id=b.workspace_id
+        let workspace: Uuid = row
+            .get::<_, Option<Uuid>>(11)
+            .ok_or_else(|| rejected(STALE_BOARD))?;
+        tx.query_opt(
+            "SELECT 1 FROM workspaces w JOIN board_policies b ON w.id=b.workspace_id
             WHERE w.id=$1 AND w.active AND b.board_id=$2 AND b.active FOR UPDATE",
-            &[&workspace, &board.as_uuid()])?.ok_or_else(|| rejected(STALE_BOARD))?;
+            &[&workspace, &board.as_uuid()],
+        )?
+        .ok_or_else(|| rejected(STALE_BOARD))?;
         let target = spreadsheet_board(tx, id)?;
-        tx.execute("INSERT INTO board_policies(board_id,workspace_id,name,position,kind,creator_id,active)
+        tx.execute(
+            "INSERT INTO board_policies(board_id,workspace_id,name,position,kind,creator_id,active)
             SELECT $1,$2,$3,COALESCE(MAX(position)+1,0),'private',$4,true
-            FROM board_policies WHERE workspace_id=$2", &[&id,&workspace,&name,&actor])?;
-        tx.execute("INSERT INTO board_owners(board_id,account_id) VALUES($1,$2)", &[&id,&actor])?;
+            FROM board_policies WHERE workspace_id=$2",
+            &[&id, &workspace, &name, &actor],
+        )?;
+        tx.execute(
+            "INSERT INTO board_owners(board_id,account_id) VALUES($1,$2)",
+            &[&id, &actor],
+        )?;
         target
     };
     let prepared = mapping::prepare(tx, board, id, &table, &config, true)?;
@@ -627,7 +726,7 @@ pub fn process_one(db: &mut Client, id: Uuid) -> Result<bool, ItemImportError> {
     Ok(true)
 }
 
-/// Claim up to `maximum` imports, matching the reference worker's bounded sweep.
+/// Claim up to `maximum` imports, matching the application worker's bounded sweep.
 pub fn process_due(db: &mut Client, maximum: usize) -> Result<usize, ItemImportError> {
     let mut processed = 0;
     for _ in 0..maximum {

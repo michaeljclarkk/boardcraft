@@ -1,6 +1,6 @@
 //! Workspace access controls for desktop and mobile workspace pages.
 use super::*;
-use boardcraft_mobile_edit_client::teams::{
+use boardcraft_client::teams::{
     DirectoryAction, DirectoryPage, DirectoryRequest, WorkspaceChange, WorkspaceSharing,
 };
 use gpui_kit::{
@@ -97,9 +97,15 @@ impl Workspace {
                     .when(self.presentation.is_touch(), |button| {
                         button.outline().h_10()
                     })
-                    .when(!self.presentation.is_touch(), |button| button.icon(IconName::UserRound))
+                    .when(!self.presentation.is_touch(), |button| {
+                        button.icon(IconName::UserRound)
+                    })
                     .accessibility_label("Invite to this workspace")
-                    .label(if self.presentation.is_touch() { format!("Invite ({count})") } else { count.to_string() })
+                    .label(if self.presentation.is_touch() {
+                        format!("Invite ({count})")
+                    } else {
+                        count.to_string()
+                    })
                     .on_click(cx.listener(move |v, _, w, cx| {
                         v.sharing_dialog(id, Some(WorkspaceChange::Read), w, cx)
                     })),

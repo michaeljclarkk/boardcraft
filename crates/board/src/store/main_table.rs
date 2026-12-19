@@ -55,7 +55,7 @@ pub(crate) fn summary_rows_for(predicate: &str, group_key: &str, projection_join
 }
 
 /// Per-parent subitem totals for the parent rows a table window returns. The
-/// reference carries `item.subitemCount` with the row; this is the same count
+/// The row carries `item.subitemCount`; this is the same count
 /// read once per structure snapshot instead of a full scan per render.
 pub fn load_subitem_counts(
     db: &mut impl GenericClient,

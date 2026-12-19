@@ -1,6 +1,6 @@
 //! The same creation, rename and recovery dialogs are used by all workspace menus.
 use super::*;
-use boardcraft_mobile_edit_client::teams::{
+use boardcraft_client::teams::{
     DirectoryAction, DirectoryRequest, WorkspaceChange as Change, WorkspaceEntry,
 };
 use gpui_kit::{WeakEntity, assets::IconName};
@@ -329,7 +329,11 @@ impl Render for Editor {
                                     div()
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
-                                        .child(if entry.archived { "archived" } else { "deleted" }),
+                                        .child(if entry.archived {
+                                            "archived"
+                                        } else {
+                                            "deleted"
+                                        }),
                                 ),
                         )
                         .child(

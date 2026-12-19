@@ -47,7 +47,7 @@ impl Scale {
     }
 }
 fn color(value: &str, index: usize, cx: &App) -> Hsla {
-    // These colors are the reference chart's categorical data palette.
+    // These colors are the application chart's categorical data palette.
     const COLORS: [&str; 10] = [
         "#579bfc", "#00c875", "#fdab3d", "#a25ddc", "#e2445c", "#26ada6", "#ffcb00", "#037f4c",
         "#ff158a", "#784bd1",

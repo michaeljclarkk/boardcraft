@@ -224,7 +224,7 @@ impl BoardSelectionBar {
             compact: false,
         }
     }
-    /// Compact touch widths match the reference's scrolling phone bar.
+    /// Compact touch widths match the product's scrolling phone bar.
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
@@ -321,7 +321,7 @@ impl RenderOnce for BoardSelectionBar {
         ] {
             if let Some(button) = button {
                 let compact = self.compact;
-                // The reference's phone bar stacks the icon above the label at
+                // The product's phone bar stacks the icon above the label at
                 // every width; the strip scrolls when it cannot fit.
                 let content = div()
                     .flex()
@@ -335,7 +335,7 @@ impl RenderOnce for BoardSelectionBar {
                         .accessibility_label(caption)
                         .h_full()
                         .min_w(if compact {
-                            // 66px at the 16px rem used by the reference.
+                            // 66px at the 16px base rem.
                             gpui_kit::rems(4.125)
                         } else {
                             gpui_kit::rems(4.75)
@@ -455,7 +455,7 @@ impl RenderOnce for BoardHeader {
     }
 }
 
-/// The reference mobile app's view row: the current view picker and, for an editable
+/// The mobile application's view row: the current view picker and, for an editable
 /// board, the adjacent add-view button. The desktop tab strip is not shown on
 /// the phone, so this shared component carries the same saved-view commands.
 #[derive(IntoElement)]
@@ -902,11 +902,7 @@ pub(crate) fn board_column_viewport(
         let name = compact_name_track(viewport, name_width);
         let fixed = 2.375 + name;
         let frozen = 2.375 + (name - offset).clamp(10., name);
-        (
-            fixed,
-            offset + frozen - fixed..right - fixed,
-            8.75,
-        )
+        (fixed, offset + frozen - fixed..right - fixed, 8.75)
     } else {
         let fixed = 3.5 + desktop_name_track(viewport, name_width);
         (fixed, offset..right - fixed, 10.)

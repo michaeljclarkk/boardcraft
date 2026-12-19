@@ -2,7 +2,7 @@
 
 use std::{rc::Rc, time::Duration};
 
-use boardcraft_mobile_edit_client::{EditError, QuickSearchKind, QuickSearchRow, ThemePalette};
+use boardcraft_client::{EditError, QuickSearchKind, QuickSearchRow, ThemePalette};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, InteractiveElement,
     IntoElement, ListSizingBehavior, ParentElement, Pixels, Render, Role, SharedString, Size,
@@ -565,7 +565,7 @@ fn count_label(count: usize) -> String {
 mod tests {
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
-    use boardcraft_mobile_edit_client::{
+    use boardcraft_client::{
         BoardRecord, DirectoryUser, EditError, NotificationInbox, QuickSearchKind, QuickSearchPage,
         QuickSearchRow,
     };

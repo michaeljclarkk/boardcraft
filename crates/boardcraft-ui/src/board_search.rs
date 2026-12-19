@@ -1,6 +1,6 @@
 //! Case-insensitive substring filtering over the already-authorized board list.
 
-use boardcraft_mobile_edit_client::BoardRecord;
+use boardcraft_client::BoardRecord;
 use uuid::Uuid;
 
 /// Keep host order; scope to `workspace` when set; an empty query keeps every board.

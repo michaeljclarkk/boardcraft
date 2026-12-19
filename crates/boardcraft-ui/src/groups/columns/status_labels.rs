@@ -1,7 +1,7 @@
 //! Column settings host for the shared retained Status-label workflow.
 use super::*;
 use crate::groups::labels::{Host, Workflow};
-use boardcraft_mobile_edit_client::{StatusChoice, StatusLabelRevisions, StatusLabels};
+use boardcraft_client::{StatusChoice, StatusLabelRevisions, StatusLabels};
 
 impl ColumnEditor {
     fn apply_status_labels(&mut self, choices: &[StatusChoice]) {
@@ -56,7 +56,7 @@ impl Host for ColumnEditor {
         if self.presentation.is_touch() { 2 } else { 3 }
     }
 
-    /// The settings form scrolls as a whole, like the reference dialog body.
+    /// The settings form scrolls as a whole, like the application dialog body.
     fn labels_scrollable(&self) -> bool {
         false
     }

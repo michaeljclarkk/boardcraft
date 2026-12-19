@@ -2,8 +2,8 @@
 //! An uncertain write is followed by a read; choosing again is always deliberate.
 use super::*;
 #[cfg(test)]
-use boardcraft_mobile_edit_client::TableWindow;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::TableWindow;
+use boardcraft_client::{
     BoardColumn, CellEdit, CellValue, ColumnKind, StatusCell, StatusChoice, StatusEdit, StatusTable,
 };
 use gpui_kit::{
@@ -291,10 +291,7 @@ impl StatusColumn {
         }
     }
 
-    pub(super) fn accept_external_cell(
-        &mut self,
-        saved: &boardcraft_mobile_edit_client::TypedCell,
-    ) {
+    pub(super) fn accept_external_cell(&mut self, saved: &boardcraft_client::TypedCell) {
         if let CellValue::Status(value) = &saved.value
             && let Some(table) = &mut self.accepted
             && table.column_id == saved.column_id
@@ -1443,14 +1440,12 @@ mod tests {
                     ),
                     (503, CellValue::Status(Some(secondary.into()))),
                 ] {
-                    columns
-                        .cells
-                        .push(boardcraft_mobile_edit_client::TypedCell {
-                            column_id: Uuid::from_u128(column),
-                            item_id: item,
-                            revision,
-                            value,
-                        });
+                    columns.cells.push(boardcraft_client::TypedCell {
+                        column_id: Uuid::from_u128(column),
+                        item_id: item,
+                        revision,
+                        value,
+                    });
                 }
                 SavedItem {
                     group_id: None,
@@ -2300,7 +2295,7 @@ mod tests {
             assert_eq!(w.find("add-input-g-a").value(), Some("Retained entry"));
             assert_eq!(w.find(format!("check-{item}")).checked(), Some(true));
             // Production mount also requests this Status snapshot. Deliver that
-            // reply here; headless fixtures suppress mount's network request.
+            // reply here; headless tests suppress mount's network request.
             table.update(cx, |table, cx| {
                 table.finish_status_read(table.status.generation, Ok(accepted(Some("done"), 2)), cx)
             });

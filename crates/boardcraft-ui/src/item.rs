@@ -1,10 +1,10 @@
-//! The reference mobile app's item screen: one shared presentation for the single-item
+//! The mobile application's item screen: one shared presentation for the single-item
 //! authorized snapshot, its four tabs, overflow sheet and retry state.
 use crate::groups::files::{FilesCell, FilesEvent};
 use crate::presentation::UiPresentation;
 use crate::session::Session;
 use crate::workspace::{ItemPanelFocus, ItemPanelTab};
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     CellValue, ColumnKind, ConnectionPreview, FileEntry, FilePage, NameEdit, SavedItem,
     UploadItemFile,
 };
@@ -38,7 +38,7 @@ mod activity;
 mod extraction;
 mod scheduled;
 pub(crate) mod updates;
-// File previews use the same embedded reference faces, including when opened
+// File previews use the same embedded interface faces, including when opened
 // from a Files column before an item editor has been mounted.
 pub(crate) use updates::composer::{
     fonts_ready as rich_text_fonts_ready, register_fonts as prepare_rich_text_fonts,
@@ -183,7 +183,7 @@ pub(crate) enum ItemScreenEvent {
     LocationChanged(ItemPanelFocus),
     CellSaved {
         board: Uuid,
-        cell: boardcraft_mobile_edit_client::TypedCell,
+        cell: boardcraft_client::TypedCell,
     },
     Close,
     ClosePane,
@@ -573,9 +573,7 @@ impl ItemUpdateEmail {
                             .update(cx, |input, cx| input.set_value(address.clone(), window, cx));
                         view.address = Some(address);
                     }
-                    Err(
-                        boardcraft_mobile_edit_client::EditError::IncomingItemEmailNotConfigured,
-                    ) => {
+                    Err(boardcraft_client::EditError::IncomingItemEmailNotConfigured) => {
                         view.error = Some("Incoming item email is not configured.".into());
                     }
                     Err(error) => {
@@ -1709,7 +1707,7 @@ impl ItemScreen {
                     failure = Some("Select the file again to resume this upload.".to_owned());
                     break;
                 };
-                if selected.size() > boardcraft_mobile_edit_client::MAXIMUM_FILE_BYTES {
+                if selected.size() > boardcraft_client::MAXIMUM_FILE_BYTES {
                     failure = Some(format!(
                         "{} exceeds the 10 MiB file limit.",
                         selected.name()
@@ -1895,7 +1893,7 @@ impl ItemScreen {
                             updates.set_actor(actor, window, cx);
                             updates.set_context(preview.item_name.clone(), preview.board_name.clone(), preview.people.clone(), cx);
                         });
-                        if preview.columns.cells.iter().any(|cell| matches!(&cell.value, boardcraft_mobile_edit_client::CellValue::TimeTracking(value) if value.running_since.is_some())) {
+                        if preview.columns.cells.iter().any(|cell| matches!(&cell.value, boardcraft_client::CellValue::TimeTracking(value) if value.running_since.is_some())) {
                             screen.time_tick.get_or_insert_with(|| crate::groups::timer_tick(cx));
                         } else {
                             screen.time_tick = None;
@@ -2052,8 +2050,7 @@ impl ItemScreen {
                         screen.reload(window, cx);
                     }
                     Err(error) => {
-                        screen.title_conflict =
-                            error == boardcraft_mobile_edit_client::EditError::Conflict;
+                        screen.title_conflict = error == boardcraft_client::EditError::Conflict;
                         screen.title_error = Some(if screen.title_conflict {
                             "The item changed. Press Enter to save your name over the latest value."
                                 .into()
@@ -2462,7 +2459,7 @@ impl ItemScreen {
         let Some(cell) = preview.columns.cells.iter().find(|c| c.column_id == column) else {
             return;
         };
-        let edit = boardcraft_mobile_edit_client::CellEdit {
+        let edit = boardcraft_client::CellEdit {
             revision: cell.revision,
             value: CellValue::Checkbox(Some(checked)),
         };
@@ -3101,7 +3098,7 @@ impl ItemScreen {
         if self.files_loaded && total == 0 && self.files.iter().all(|group| group.error.is_none()) {
             if self.desktop || self.updates.read(cx).rich_composing() {
                 let disabled = !can_edit || self.uploading;
-                let limit = boardcraft_mobile_edit_client::MAXIMUM_FILE_BYTES / 1024 / 1024;
+                let limit = boardcraft_client::MAXIMUM_FILE_BYTES / 1024 / 1024;
                 let description: SharedString =
                     format!("Upload files from your computer · up to {limit} MiB").into();
                 return div()
@@ -3543,8 +3540,7 @@ impl ItemScreen {
                                 if !page.has_more || group.error.is_some() {
                                     return None;
                                 }
-                                let offset =
-                                    page.offset + boardcraft_mobile_edit_client::FILE_PAGE_SIZE;
+                                let offset = page.offset + boardcraft_client::FILE_PAGE_SIZE;
                                 Button::new("item-files-more")
                                     .text()
                                     .label("Load more files")
@@ -4341,7 +4337,7 @@ mod tests {
     use super::*;
     use crate::automation::{AutomationFuture, AutomationTransport};
     use crate::session::{BoardFuture, ColumnSaveFuture, Session};
-    use boardcraft_mobile_edit_client::{
+    use boardcraft_client::{
         ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardColumn,
         ButtonOutcome, CellEdit, ColumnTable, CreateColumn, DirectoryUser, FileEntry, FilePage,
         LinkValue, MainTableRead, NameEdit, RecoveryRequest, RemoveColumnFile, ReorderColumns,
@@ -4360,10 +4356,10 @@ mod tests {
         rc::Rc,
     };
 
-    type FixtureResult = Result<ConnectionPreview, boardcraft_mobile_edit_client::EditError>;
+    type FixtureResult = Result<ConnectionPreview, boardcraft_client::EditError>;
 
     fn unavailable<T: 'static>() -> BoardFuture<T> {
-        Box::pin(async { Err(boardcraft_mobile_edit_client::EditError::Transport) })
+        Box::pin(async { Err(boardcraft_client::EditError::Transport) })
     }
 
     #[derive(Clone)]
@@ -4373,30 +4369,24 @@ mod tests {
         email_calls: Rc<Cell<usize>>,
         files: Rc<RefCell<Vec<FileEntry>>>,
         file_offsets: Rc<RefCell<Vec<u32>>>,
-        file_page_results:
-            Rc<RefCell<VecDeque<Result<FilePage, boardcraft_mobile_edit_client::EditError>>>>,
+        file_page_results: Rc<RefCell<VecDeque<Result<FilePage, boardcraft_client::EditError>>>>,
         file_reads: Rc<RefCell<Vec<Uuid>>>,
         file_contents: Rc<RefCell<HashMap<Uuid, Vec<u8>>>>,
         file_read_gate: Rc<RefCell<Option<futures::channel::oneshot::Receiver<()>>>>,
         removed_files: Rc<RefCell<Vec<(Uuid, i64)>>>,
         fail_remove: Rc<Cell<bool>>,
         uploaded_files: Rc<RefCell<Vec<UploadItemFile>>>,
-        upload_results: Rc<RefCell<VecDeque<Result<(), boardcraft_mobile_edit_client::EditError>>>>,
-        conversation: Rc<RefCell<boardcraft_mobile_edit_client::ConversationPage>>,
+        upload_results: Rc<RefCell<VecDeque<Result<(), boardcraft_client::EditError>>>>,
+        conversation: Rc<RefCell<boardcraft_client::ConversationPage>>,
         linked_results: Rc<
             RefCell<
-                VecDeque<
-                    Result<
-                        boardcraft_mobile_edit_client::LinkedUpdate,
-                        boardcraft_mobile_edit_client::EditError,
-                    >,
-                >,
+                VecDeque<Result<boardcraft_client::LinkedUpdate, boardcraft_client::EditError>>,
             >,
         >,
         linked_reads: Rc<RefCell<Vec<Uuid>>>,
         linked_gate: Rc<RefCell<Option<futures::channel::oneshot::Receiver<()>>>>,
         fail_post: Rc<Cell<bool>>,
-        posted: Rc<RefCell<Vec<boardcraft_mobile_edit_client::SavePost>>>,
+        posted: Rc<RefCell<Vec<boardcraft_client::SavePost>>>,
         drafts: Rc<RefCell<HashMap<String, String>>>,
         draft_gate: Rc<RefCell<Option<futures::channel::oneshot::Receiver<()>>>>,
         picked_files: Rc<RefCell<Option<Vec<crate::session::SelectedFile>>>>,
@@ -4406,10 +4396,7 @@ mod tests {
         activity_pages: Rc<
             RefCell<
                 VecDeque<
-                    Result<
-                        boardcraft_mobile_edit_client::CapturedActivityPage,
-                        boardcraft_mobile_edit_client::EditError,
-                    >,
+                    Result<boardcraft_client::CapturedActivityPage, boardcraft_client::EditError>,
                 >,
             >,
         >,
@@ -4431,19 +4418,17 @@ mod tests {
                 fail_remove: Rc::new(Cell::new(false)),
                 uploaded_files: Rc::new(RefCell::new(Vec::new())),
                 upload_results: Rc::new(RefCell::new(VecDeque::new())),
-                conversation: Rc::new(RefCell::new(
-                    boardcraft_mobile_edit_client::ConversationPage {
-                        board_id: Uuid::from_u128(BOARD),
-                        item_id: Uuid::from_u128(ITEM),
-                        item_revision: 1,
-                        total_count: 0,
-                        offset: 0,
-                        has_more: false,
-                        can_write: true,
-                        mention_targets: Vec::new(),
-                        posts: Vec::new(),
-                    },
-                )),
+                conversation: Rc::new(RefCell::new(boardcraft_client::ConversationPage {
+                    board_id: Uuid::from_u128(BOARD),
+                    item_id: Uuid::from_u128(ITEM),
+                    item_revision: 1,
+                    total_count: 0,
+                    offset: 0,
+                    has_more: false,
+                    can_write: true,
+                    mention_targets: Vec::new(),
+                    posts: Vec::new(),
+                })),
                 fail_post: Rc::new(Cell::new(false)),
                 linked_results: Rc::new(RefCell::new(VecDeque::new())),
                 linked_reads: Rc::new(RefCell::new(Vec::new())),
@@ -4512,7 +4497,7 @@ mod tests {
             item: Uuid,
             offset: u32,
             search: String,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::CapturedActivityPage> {
+        ) -> BoardFuture<boardcraft_client::CapturedActivityPage> {
             self.activity_calls
                 .borrow_mut()
                 .push((offset, search.clone()));
@@ -4520,7 +4505,7 @@ mod tests {
                 return Box::pin(async move { result });
             }
             Box::pin(async move {
-                Ok(boardcraft_mobile_edit_client::CapturedActivityPage::new(
+                Ok(boardcraft_client::CapturedActivityPage::new(
                     board,
                     item,
                     offset,
@@ -4537,16 +4522,14 @@ mod tests {
         }
         fn item_update_email(&self, _: Uuid, _: Uuid) -> BoardFuture<String> {
             self.email_calls.set(self.email_calls.get() + 1);
-            Box::pin(async {
-                Err(boardcraft_mobile_edit_client::EditError::IncomingItemEmailNotConfigured)
-            })
+            Box::pin(async { Err(boardcraft_client::EditError::IncomingItemEmailNotConfigured) })
         }
         fn read_conversation(
             &self,
             _: Uuid,
             _: Uuid,
             _: u32,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        ) -> BoardFuture<boardcraft_client::ConversationPage> {
             let page = self.conversation.borrow().clone();
             Box::pin(async move { Ok(page) })
         }
@@ -4555,13 +4538,13 @@ mod tests {
             _: Uuid,
             _: Uuid,
             post: Uuid,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::LinkedUpdate> {
+        ) -> BoardFuture<boardcraft_client::LinkedUpdate> {
             self.linked_reads.borrow_mut().push(post);
             let result = self
                 .linked_results
                 .borrow_mut()
                 .pop_front()
-                .unwrap_or(Err(boardcraft_mobile_edit_client::EditError::Missing));
+                .unwrap_or(Err(boardcraft_client::EditError::Missing));
             let gate = self.linked_gate.borrow_mut().take();
             Box::pin(async move {
                 if let Some(gate) = gate {
@@ -4574,8 +4557,8 @@ mod tests {
             &self,
             _: Uuid,
             _: Uuid,
-            input: boardcraft_mobile_edit_client::SavePost,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+            input: boardcraft_client::SavePost,
+        ) -> BoardFuture<boardcraft_client::ConversationPage> {
             self.posted.borrow_mut().push(input.clone());
             if self.fail_post.get() {
                 return unavailable();
@@ -4584,7 +4567,7 @@ mod tests {
             if page.posts.iter().any(|post| post.id == input.id)
                 && input.item_revision != page.item_revision
             {
-                return Box::pin(async { Err(boardcraft_mobile_edit_client::EditError::Conflict) });
+                return Box::pin(async { Err(boardcraft_client::EditError::Conflict) });
             }
             if let Some(post) = page.posts.iter_mut().find(|post| post.id == input.id) {
                 post.body = input.body;
@@ -4605,40 +4588,39 @@ mod tests {
                     )
                 }));
             } else {
-                page.posts
-                    .push(boardcraft_mobile_edit_client::ConversationPost {
-                        id: input.id,
-                        parent_id: input.parent_id,
-                        author_id: Uuid::from_u128(900),
-                        author_name: "Review Team".into(),
-                        body: input.body,
-                        body_format: input.body_format,
-                        mention_ids: Vec::new(),
-                        html: None,
-                        files: input
-                            .attachments
-                            .iter()
-                            .map(|file| {
-                                FileEntry::new(
-                                    file.id,
-                                    file.name.clone(),
-                                    file.content.len() as u64,
-                                    "application/octet-stream".into(),
-                                    Uuid::from_u128(900),
-                                    "2026-12-12T00:00:00Z".into(),
-                                    Some(input.id),
-                                    true,
-                                )
-                            })
-                            .collect(),
-                        created_at: "2026-12-12T00:00:00Z".into(),
-                        edited: false,
-                        pinned: false,
-                        can_edit: true,
-                        historical: false,
-                        reactions: Vec::new(),
-                        reply_count: 0,
-                    });
+                page.posts.push(boardcraft_client::ConversationPost {
+                    id: input.id,
+                    parent_id: input.parent_id,
+                    author_id: Uuid::from_u128(900),
+                    author_name: "Review Team".into(),
+                    body: input.body,
+                    body_format: input.body_format,
+                    mention_ids: Vec::new(),
+                    html: None,
+                    files: input
+                        .attachments
+                        .iter()
+                        .map(|file| {
+                            FileEntry::new(
+                                file.id,
+                                file.name.clone(),
+                                file.content.len() as u64,
+                                "application/octet-stream".into(),
+                                Uuid::from_u128(900),
+                                "2026-12-12T00:00:00Z".into(),
+                                Some(input.id),
+                                true,
+                            )
+                        })
+                        .collect(),
+                    created_at: "2026-12-12T00:00:00Z".into(),
+                    edited: false,
+                    pinned: false,
+                    can_edit: true,
+                    historical: false,
+                    reactions: Vec::new(),
+                    reply_count: 0,
+                });
                 if input.parent_id.is_none() {
                     page.total_count += 1;
                 }
@@ -4653,17 +4635,13 @@ mod tests {
                 .responses
                 .borrow_mut()
                 .pop_front()
-                .unwrap_or(Err(boardcraft_mobile_edit_client::EditError::Transport));
+                .unwrap_or(Err(boardcraft_client::EditError::Transport));
             Box::pin(async move { next })
         }
         fn table(&self, _: Uuid) -> BoardFuture<MainTableRead> {
             unavailable()
         }
-        fn command(
-            &self,
-            _: Uuid,
-            _: boardcraft_mobile_edit_client::TableCommand,
-        ) -> BoardFuture<()> {
+        fn command(&self, _: Uuid, _: boardcraft_client::TableCommand) -> BoardFuture<()> {
             unavailable()
         }
         fn recovery(&self, _: Uuid, _: RecoveryRequest) -> BoardFuture<ArchiveRead> {
@@ -4680,7 +4658,7 @@ mod tests {
             Box::pin(async move {
                 let mut name = name.borrow_mut();
                 if name.revision != edit.revision {
-                    return Err(boardcraft_mobile_edit_client::EditError::Conflict);
+                    return Err(boardcraft_client::EditError::Conflict);
                 }
                 name.title = edit.title;
                 name.revision += 1;
@@ -4740,7 +4718,7 @@ mod tests {
             unavailable()
         }
         fn create_column(&self, _: Uuid, _: CreateColumn) -> ColumnSaveFuture {
-            Box::pin(async { Err(boardcraft_mobile_edit_client::EditError::Transport.into()) })
+            Box::pin(async { Err(boardcraft_client::EditError::Transport.into()) })
         }
         fn reorder_columns(&self, _: Uuid, _: ReorderColumns) -> BoardFuture<ColumnTable> {
             unavailable()
@@ -4776,7 +4754,7 @@ mod tests {
             _: Uuid,
             _: Uuid,
             _: CellEdit,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::TypedCell> {
+        ) -> BoardFuture<boardcraft_client::TypedCell> {
             unavailable()
         }
         fn read_files(&self, _: Uuid, _: Uuid, _: Uuid, _: u32) -> BoardFuture<FilePage> {
@@ -4828,7 +4806,7 @@ mod tests {
             let files = self.files.clone();
             Box::pin(async move {
                 if failed {
-                    return Err(boardcraft_mobile_edit_client::EditError::Conflict);
+                    return Err(boardcraft_client::EditError::Conflict);
                 }
                 files.borrow_mut().retain(|entry| entry.id != file);
                 Ok(())
@@ -4899,7 +4877,7 @@ mod tests {
             _: Uuid,
             _: String,
             _: u32,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::ConnectionBoardPage> {
+        ) -> BoardFuture<boardcraft_client::ConnectionBoardPage> {
             unavailable()
         }
         fn connection_items(
@@ -4909,7 +4887,7 @@ mod tests {
             _: Uuid,
             _: String,
             _: u32,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::ConnectionItemPage> {
+        ) -> BoardFuture<boardcraft_client::ConnectionItemPage> {
             unavailable()
         }
         fn connection_cell(
@@ -4917,7 +4895,7 @@ mod tests {
             _: Uuid,
             _: Uuid,
             _: Uuid,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::ConnectionCell> {
+        ) -> BoardFuture<boardcraft_client::ConnectionCell> {
             unavailable()
         }
         fn save_connections(
@@ -4926,7 +4904,7 @@ mod tests {
             _: Uuid,
             _: Uuid,
             _: SaveBoardConnections,
-        ) -> BoardFuture<boardcraft_mobile_edit_client::ConnectionCell> {
+        ) -> BoardFuture<boardcraft_client::ConnectionCell> {
             unavailable()
         }
     }
@@ -4966,52 +4944,32 @@ mod tests {
             actor_id: actor,
             user_presentation: UserPresentation::new(
                 1,
-                boardcraft_mobile_edit_client::UserDateFormat::DayFirst,
-                boardcraft_mobile_edit_client::UserTimeFormat::TwentyFourHour,
+                boardcraft_client::UserDateFormat::DayFirst,
+                boardcraft_client::UserTimeFormat::TwentyFourHour,
             ),
             board_revision: 1,
             can_manage: false,
             columns: vec![
-                column(
-                    STATUS,
-                    "Status",
-                    boardcraft_mobile_edit_client::ColumnKind::Status,
-                    0,
-                ),
-                column(
-                    NOTES,
-                    "Notes",
-                    boardcraft_mobile_edit_client::ColumnKind::Text,
-                    1,
-                ),
-                column(
-                    LINKS,
-                    "Link",
-                    boardcraft_mobile_edit_client::ColumnKind::Link,
-                    2,
-                ),
-                column(
-                    FILES,
-                    "Files",
-                    boardcraft_mobile_edit_client::ColumnKind::Files,
-                    3,
-                ),
+                column(STATUS, "Status", boardcraft_client::ColumnKind::Status, 0),
+                column(NOTES, "Notes", boardcraft_client::ColumnKind::Text, 1),
+                column(LINKS, "Link", boardcraft_client::ColumnKind::Link, 2),
+                column(FILES, "Files", boardcraft_client::ColumnKind::Files, 3),
             ],
             hidden_columns: Vec::new(),
             cells: vec![
-                boardcraft_mobile_edit_client::TypedCell {
+                boardcraft_client::TypedCell {
                     column_id: Uuid::from_u128(STATUS),
                     item_id: item,
                     revision: 1,
                     value: CellValue::Status(Some("done".into())),
                 },
-                boardcraft_mobile_edit_client::TypedCell {
+                boardcraft_client::TypedCell {
                     column_id: Uuid::from_u128(NOTES),
                     item_id: item,
                     revision: 1,
                     value: CellValue::Text(Some("Foundation".into())),
                 },
-                boardcraft_mobile_edit_client::TypedCell {
+                boardcraft_client::TypedCell {
                     column_id: Uuid::from_u128(LINKS),
                     item_id: item,
                     revision: 1,
@@ -5020,7 +4978,7 @@ mod tests {
                         Some("Spec".into()),
                     ))),
                 },
-                boardcraft_mobile_edit_client::TypedCell {
+                boardcraft_client::TypedCell {
                     column_id: Uuid::from_u128(FILES),
                     item_id: item,
                     revision: 1,
@@ -5085,7 +5043,7 @@ mod tests {
                             window,
                             cx,
                         );
-                        screen.set_workspace(Some("rustday".into()), cx);
+                        screen.set_workspace(Some("Boardcraft".into()), cx);
                         screen
                     })
                 },
@@ -5136,7 +5094,7 @@ mod tests {
             );
             assert_eq!(
                 window.find("mobile-item-files-body").label(),
-        Some("Upload files from your computer · up to 500 MiB")
+                Some("Upload files from your computer · up to 500 MiB")
             );
             assert_ne!(window.find("item-files-upload").disabled(), Some(true));
             assert_ne!(window.find("mobile-item-files-add").disabled(), Some(true));
@@ -5243,10 +5201,10 @@ mod tests {
             .columns
             .retain(|column| column.kind != ColumnKind::Files);
         let fixture = Fixture::new([Ok(read)]);
-        fixture.upload_results.borrow_mut().extend([
-            Err(boardcraft_mobile_edit_client::EditError::Transport),
-            Ok(()),
-        ]);
+        fixture
+            .upload_results
+            .borrow_mut()
+            .extend([Err(boardcraft_client::EditError::Transport), Ok(())]);
         let reads = Rc::new(Cell::new(0));
         let observed = reads.clone();
         *fixture.picked_files.borrow_mut() = Some(vec![crate::session::SelectedFile::new(
@@ -5310,8 +5268,8 @@ mod tests {
         let fixture = Fixture::new([Ok(snapshot())]);
         fixture.upload_results.borrow_mut().extend([
             Ok(()),
-            Err(boardcraft_mobile_edit_client::EditError::Conflict),
-            Err(boardcraft_mobile_edit_client::EditError::Transport),
+            Err(boardcraft_client::EditError::Conflict),
+            Err(boardcraft_client::EditError::Transport),
         ]);
         *fixture.picked_files.borrow_mut() = Some(
             ["first.txt", "second.txt"]
@@ -5379,7 +5337,7 @@ mod tests {
         fixture
             .upload_results
             .borrow_mut()
-            .push_back(Err(boardcraft_mobile_edit_client::EditError::Transport));
+            .push_back(Err(boardcraft_client::EditError::Transport));
         *fixture.picked_files.borrow_mut() = Some(vec![crate::session::SelectedFile::new(
             "resume.txt".into(),
             3,
@@ -5709,7 +5667,7 @@ mod tests {
         fixture
             .file_page_results
             .borrow_mut()
-            .push_back(Err(boardcraft_mobile_edit_client::EditError::Transport));
+            .push_back(Err(boardcraft_client::EditError::Transport));
         for _ in 0..12 {
             let found = cx
                 .update_window(window, |_, window, cx| {
@@ -5775,7 +5733,7 @@ mod tests {
         let root = Uuid::from_u128(960);
         let target = Uuid::from_u128(961);
         let file = Uuid::from_u128(962);
-        let post = |id, parent_id, body: &str| boardcraft_mobile_edit_client::ConversationPost {
+        let post = |id, parent_id, body: &str| boardcraft_client::ConversationPost {
             id,
             parent_id,
             author_id: Uuid::from_u128(900),
@@ -5795,7 +5753,7 @@ mod tests {
         };
         fixture.conversation.borrow_mut().total_count = 101;
         fixture.conversation.borrow_mut().has_more = true;
-        let linked = boardcraft_mobile_edit_client::LinkedUpdate {
+        let linked = boardcraft_client::LinkedUpdate {
             board_id: Uuid::from_u128(BOARD),
             item_id: Uuid::from_u128(ITEM),
             item_revision: 1,
@@ -5805,10 +5763,10 @@ mod tests {
                 post(target, Some(root), "Requested reply"),
             ],
         };
-        fixture.linked_results.borrow_mut().extend([
-            Err(boardcraft_mobile_edit_client::EditError::Transport),
-            Ok(linked),
-        ]);
+        fixture
+            .linked_results
+            .borrow_mut()
+            .extend([Err(boardcraft_client::EditError::Transport), Ok(linked)]);
         fixture.files.borrow_mut().push(FileEntry::new(
             file,
             "reply.txt".into(),
@@ -5922,7 +5880,7 @@ mod tests {
         let fixture = Fixture::new([Ok(snapshot())]);
         fixture.conversation.borrow_mut().item_revision = 2;
         let target = Uuid::from_u128(970);
-        let post = boardcraft_mobile_edit_client::ConversationPost {
+        let post = boardcraft_client::ConversationPost {
             id: target,
             parent_id: None,
             author_id: Uuid::from_u128(900),
@@ -5940,7 +5898,7 @@ mod tests {
             reactions: Vec::new(),
             reply_count: 0,
         };
-        let linked = boardcraft_mobile_edit_client::LinkedUpdate {
+        let linked = boardcraft_client::LinkedUpdate {
             board_id: Uuid::from_u128(BOARD),
             item_id: Uuid::from_u128(ITEM),
             item_revision: 1,
@@ -5949,7 +5907,7 @@ mod tests {
         };
         fixture.linked_results.borrow_mut().extend([
             Ok(linked.clone()),
-            Ok(boardcraft_mobile_edit_client::LinkedUpdate {
+            Ok(boardcraft_client::LinkedUpdate {
                 item_revision: 2,
                 ..linked
             }),
@@ -6316,9 +6274,7 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(
                 window.find("mobile-item-files-error").label(),
-                Some(crate::home::reason(
-                    &boardcraft_mobile_edit_client::EditError::Conflict
-                ))
+                Some(crate::home::reason(&boardcraft_client::EditError::Conflict))
             );
         })
         .unwrap();
@@ -6688,7 +6644,7 @@ mod tests {
         read.columns.columns[1].kind = ColumnKind::Location;
         read.columns.columns[1].title = "Location".into();
         read.columns.cells[1].value =
-            CellValue::Location(Some(boardcraft_mobile_edit_client::LocationValue::new(
+            CellValue::Location(Some(boardcraft_client::LocationValue::new(
                 "Brisbane North reception, 123 Long Riverside Avenue, Queensland".into(),
                 "-27.45000".into(),
                 "+153.024000".into(),
@@ -6718,7 +6674,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn mobile_item_dependency_displays_predecessors_and_board_hint(cx: &mut TestAppContext) {
-        use boardcraft_mobile_edit_client::{
+        use boardcraft_client::{
             ConnectionBoardChoice, ConnectionCell, ConnectionConfig, ConnectionLink,
         };
 
@@ -6765,7 +6721,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn mobile_item_time_tracking_shows_the_running_state_and_board_hint(cx: &mut TestAppContext) {
-        use boardcraft_mobile_edit_client::TimeTrackingValue;
+        use boardcraft_client::TimeTrackingValue;
 
         let mut read = snapshot();
         read.columns.columns[1].kind = ColumnKind::TimeTracking;
@@ -6795,7 +6751,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn mobile_item_mirror_uses_the_exact_result_and_board_edit_hint(cx: &mut TestAppContext) {
-        use boardcraft_mobile_edit_client::MirrorValue;
+        use boardcraft_client::MirrorValue;
 
         let mut read = snapshot();
         read.columns.columns[1].kind = ColumnKind::Mirror;
@@ -6824,7 +6780,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn mobile_item_formula_distinguishes_exact_text_errors_and_scope(cx: &mut TestAppContext) {
-        use boardcraft_mobile_edit_client::FormulaValue;
+        use boardcraft_client::FormulaValue;
 
         for (value, caption) in [
             (
@@ -6900,19 +6856,18 @@ mod tests {
         let mut read = snapshot();
         read.columns.user_presentation = UserPresentation::new(
             2,
-            boardcraft_mobile_edit_client::UserDateFormat::MonthFirst,
-            boardcraft_mobile_edit_client::UserTimeFormat::TwelveHour,
+            boardcraft_client::UserDateFormat::MonthFirst,
+            boardcraft_client::UserTimeFormat::TwelveHour,
         );
-        read.columns.columns[1].kind = boardcraft_mobile_edit_client::ColumnKind::LastUpdated;
+        read.columns.columns[1].kind = boardcraft_client::ColumnKind::LastUpdated;
         read.columns.columns[1].title = "Last updated".into();
-        read.columns.cells[1].value =
-            CellValue::LastUpdated(boardcraft_mobile_edit_client::ItemAuditStamp {
-                actor_id: Some(read.columns.actor_id),
-                actor_name: "Review Team".into(),
-                at: "2026-12-02T15:05:00.000000Z".into(),
-                local_date: "2026-12-03".into(),
-                local_time: "01:05".into(),
-            });
+        read.columns.cells[1].value = CellValue::LastUpdated(boardcraft_client::ItemAuditStamp {
+            actor_id: Some(read.columns.actor_id),
+            actor_name: "Review Team".into(),
+            at: "2026-12-02T15:05:00.000000Z".into(),
+            local_date: "2026-12-03".into(),
+            local_time: "01:05".into(),
+        });
         let (window, _) = visit(cx, Fixture::new([Ok(read)]));
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
@@ -6932,7 +6887,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn item_screen_renders_the_reference_fields_and_all_four_tabs(cx: &mut TestAppContext) {
+    fn item_screen_renders_the_item_fields_and_all_four_tabs(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
         let fixture = Fixture::new([Ok(snapshot())]);
         let (window, _screen) = visit(cx, fixture.clone());
@@ -6942,7 +6897,7 @@ mod tests {
             assert_eq!(window.find("mobile-item-name").label(), Some("Ink"));
             assert_eq!(
                 window.find("mobile-item-breadcrumb").label(),
-                Some("rustday › Review › Work")
+                Some("Boardcraft › Review › Work")
             );
             assert!(window.find("mobile-item-freshness").visible());
             for id in [
@@ -7182,8 +7137,11 @@ mod tests {
     ) {
         let fixture = Fixture::new([Ok(snapshot())]);
         let root = Uuid::from_u128(889);
-        fixture.conversation.borrow_mut().posts.push(
-            boardcraft_mobile_edit_client::ConversationPost {
+        fixture
+            .conversation
+            .borrow_mut()
+            .posts
+            .push(boardcraft_client::ConversationPost {
                 id: root,
                 parent_id: None,
                 author_id: Uuid::from_u128(900),
@@ -7200,8 +7158,7 @@ mod tests {
                 historical: false,
                 reactions: Vec::new(),
                 reply_count: 0,
-            },
-        );
+            });
         fixture.conversation.borrow_mut().total_count = 1;
         let (window, screen) = visit(cx, fixture.clone());
         cx.run_until_parked();
@@ -7432,8 +7389,11 @@ mod tests {
     fn item_updates_phone_reply_thread_edit_cancel_and_device_recovery(cx: &mut TestAppContext) {
         let fixture = Fixture::new([Ok(snapshot())]);
         let root = Uuid::from_u128(880);
-        fixture.conversation.borrow_mut().posts.push(
-            boardcraft_mobile_edit_client::ConversationPost {
+        fixture
+            .conversation
+            .borrow_mut()
+            .posts
+            .push(boardcraft_client::ConversationPost {
                 id: root,
                 parent_id: None,
                 author_id: Uuid::from_u128(900),
@@ -7450,8 +7410,7 @@ mod tests {
                 historical: false,
                 reactions: Vec::new(),
                 reply_count: 0,
-            },
-        );
+            });
         fixture.conversation.borrow_mut().total_count = 1;
         let (window, _) = visit(cx, fixture.clone());
         cx.run_until_parked();
@@ -7618,8 +7577,11 @@ mod tests {
     fn item_updates_stale_edit_requires_review_and_explicit_replace(cx: &mut TestAppContext) {
         let fixture = Fixture::new([Ok(snapshot())]);
         let root = Uuid::from_u128(881);
-        fixture.conversation.borrow_mut().posts.push(
-            boardcraft_mobile_edit_client::ConversationPost {
+        fixture
+            .conversation
+            .borrow_mut()
+            .posts
+            .push(boardcraft_client::ConversationPost {
                 id: root,
                 parent_id: None,
                 author_id: Uuid::from_u128(900),
@@ -7636,8 +7598,7 @@ mod tests {
                 historical: false,
                 reactions: Vec::new(),
                 reply_count: 0,
-            },
-        );
+            });
         fixture.conversation.borrow_mut().total_count = 1;
         let (window, _) = visit(cx, fixture.clone());
         cx.run_until_parked();
@@ -7722,8 +7683,11 @@ mod tests {
     fn item_updates_mobile_back_cancels_composer_then_thread_then_item(cx: &mut TestAppContext) {
         let fixture = Fixture::new([Ok(snapshot())]);
         let root = Uuid::from_u128(882);
-        fixture.conversation.borrow_mut().posts.push(
-            boardcraft_mobile_edit_client::ConversationPost {
+        fixture
+            .conversation
+            .borrow_mut()
+            .posts
+            .push(boardcraft_client::ConversationPost {
                 id: root,
                 parent_id: None,
                 author_id: Uuid::from_u128(900),
@@ -7740,8 +7704,7 @@ mod tests {
                 historical: false,
                 reactions: Vec::new(),
                 reply_count: 0,
-            },
-        );
+            });
         fixture.conversation.borrow_mut().total_count = 1;
         let (window, screen) = visit(cx, fixture.clone());
         let closes = Rc::new(Cell::new(0));
@@ -7805,8 +7768,11 @@ mod tests {
     fn item_updates_sequential_escape_restores_focus_and_leaves_thread(cx: &mut TestAppContext) {
         let fixture = Fixture::new([Ok(snapshot())]);
         let root = Uuid::from_u128(883);
-        fixture.conversation.borrow_mut().posts.push(
-            boardcraft_mobile_edit_client::ConversationPost {
+        fixture
+            .conversation
+            .borrow_mut()
+            .posts
+            .push(boardcraft_client::ConversationPost {
                 id: root,
                 parent_id: None,
                 author_id: Uuid::from_u128(900),
@@ -7823,8 +7789,7 @@ mod tests {
                 historical: false,
                 reactions: Vec::new(),
                 reply_count: 0,
-            },
-        );
+            });
         fixture.conversation.borrow_mut().total_count = 1;
         let (window, _) = visit(cx, fixture.clone());
         cx.run_until_parked();
@@ -7890,7 +7855,7 @@ mod tests {
             assert!(window.find("mobile-item-updates-title").visible());
             assert!(
                 window.find("updates-write").visible(),
-                "the reference keeps its explanatory viewer dock"
+                "the application keeps its explanatory viewer dock"
             );
             window.click("updates-write", cx);
             assert!(
@@ -7908,10 +7873,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(|cx| cx.set_reduce_motion(true));
-        let fixture = Fixture::new([
-            Err(boardcraft_mobile_edit_client::EditError::Transport),
-            Ok(snapshot()),
-        ]);
+        let fixture = Fixture::new([Err(boardcraft_client::EditError::Transport), Ok(snapshot())]);
         let (window, _screen) = visit(cx, fixture.clone());
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
@@ -7938,10 +7900,7 @@ mod tests {
     #[gpui_kit::test]
     fn item_screen_refresh_failure_keeps_the_loaded_preview_mounted(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
-        let fixture = Fixture::new([
-            Ok(snapshot()),
-            Err(boardcraft_mobile_edit_client::EditError::Transport),
-        ]);
+        let fixture = Fixture::new([Ok(snapshot()), Err(boardcraft_client::EditError::Transport)]);
         let (window, screen) = visit(cx, fixture.clone());
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
@@ -8306,9 +8265,7 @@ mod tests {
     fn item_activity_pages_retries_and_debounces_search_inside_the_same_pane(
         cx: &mut TestAppContext,
     ) {
-        use boardcraft_mobile_edit_client::{
-            CapturedActivityEntry, CapturedActivityPage, EditError,
-        };
+        use boardcraft_client::{CapturedActivityEntry, CapturedActivityPage, EditError};
         cx.update(|cx| cx.set_reduce_motion(true));
         let fixture = Fixture::new([Ok(snapshot())]);
         let entry = |ix| {

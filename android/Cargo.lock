@@ -765,11 +765,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "boardcraft-kit-fixture"
+name = "boardcraft-android"
 version = "0.1.0"
 dependencies = [
  "android-activity",
- "boardcraft-mobile-edit-client",
+ "boardcraft-client",
  "boardcraft-ui",
  "gpui-kit",
  "gpui-pre-mobile",
@@ -781,7 +781,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "boardcraft-mobile-edit-client"
+name = "boardcraft-client"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
@@ -795,7 +795,7 @@ dependencies = [
 name = "boardcraft-ui"
 version = "0.1.0"
 dependencies = [
- "boardcraft-mobile-edit-client",
+ "boardcraft-client",
  "bytes",
  "cpal",
  "craft-audio",

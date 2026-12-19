@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const AUTHORITY: &str = "dev.boardcraft.kitfixture.fileprovider";
+const AUTHORITY: &str = "com.mjc.boardcraft.fileprovider";
 const PREPARE_FAILED: &str = "The file could not be prepared for another app.";
 const OPEN_FAILED: &str = "The file could not be opened in another app.";
 

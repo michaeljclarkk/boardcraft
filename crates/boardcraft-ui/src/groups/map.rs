@@ -1,6 +1,6 @@
 //! Retained saved-view screens for desktop, browser and the phone presentation.
 use super::*;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     BoardColumn, ColumnKind, MapPoint, MapQuery, MapReport, SaveMapView, SavedView, ViewFilter,
     ViewFilterGroup, ViewFilterMode, ViewFilterOperator, ViewKind, ViewSettings,
 };
@@ -61,7 +61,7 @@ fn register_map_fonts(cx: &mut App) {
     ]) {
         Ok(()) => true,
         Err(error) => {
-            eprintln!("boardcraft: Map font registration failed: {error}");
+            eprintln!("Boardcraft: Map font registration failed: {error}");
             false
         }
     };
@@ -338,7 +338,7 @@ pub(super) struct ViewScreen {
 impl ViewScreen {
     fn accept_visual_definition(
         &mut self,
-        report: &boardcraft_mobile_edit_client::VisualReport,
+        report: &boardcraft_client::VisualReport,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1777,7 +1777,7 @@ impl ViewScreen {
             let count = cluster.ids.len();
             let ids = cluster.ids;
             let selected = ids.iter().any(|id| self.selected.contains(id));
-            // Pins and cluster disks use the reference's physical map geometry.
+            // Pins and cluster disks use the product's physical map geometry.
             let diameter = px(if count > 1 { 36. } else { 24. });
             let color = if count > 1 {
                 colors.cluster
@@ -2636,8 +2636,7 @@ impl ViewScreen {
                 .as_ref()
                 .filter(|report| !report.evaluated_at.is_empty())
                 .map_or_else(String::new, |report| {
-                    let mut presentation =
-                        boardcraft_mobile_edit_client::UserPresentation::default();
+                    let mut presentation = boardcraft_client::UserPresentation::default();
                     if let Some((_, _, format)) = self.binding.local_clock() {
                         presentation.time_format = format;
                     }
@@ -3639,7 +3638,7 @@ impl MapSettings {
         self.error = None;
         self.request=Some(cx.spawn_in(w,async move |settings,cx|{
             let saved=if kind != ViewKind::Map {
-                let input=boardcraft_mobile_edit_client::SaveVisualView::new(draft.id,draft.name,draft.expected_revision,kind,draft.settings);
+                let input=boardcraft_client::SaveVisualView::new(draft.id,draft.name,draft.expected_revision,kind,draft.settings);
                 session::save_visual_view(&binding,board,&input,cx.background_executor()).await
             } else { session::save_map_view(&binding,board,&draft,cx.background_executor()).await };
             let _=settings.update_in(cx,|settings,w,cx|{
@@ -4464,7 +4463,7 @@ impl Table {
 mod tests {
     use super::{MapPoint, MapReport, clusters, fit_camera};
     use crate::{UiPresentation, groups::Table};
-    use boardcraft_mobile_edit_client::SavedView;
+    use boardcraft_client::SavedView;
     use gpui_kit::{
         AppContext, Entity, TestAppContext, point, px,
         test::{TestEventExt, TestQueryExt, TestWindowExt},
@@ -4509,9 +4508,9 @@ mod tests {
         cx: &mut gpui_kit::App,
     ) -> SavedView {
         let mut snapshot = crate::groups::columns::tests::snapshot(160);
-        snapshot.columns[0].kind = boardcraft_mobile_edit_client::ColumnKind::Location;
+        snapshot.columns[0].kind = boardcraft_client::ColumnKind::Location;
         snapshot.columns[0].title = "Office location".into();
-        snapshot.columns[1].kind = boardcraft_mobile_edit_client::ColumnKind::Location;
+        snapshot.columns[1].kind = boardcraft_client::ColumnKind::Location;
         snapshot.columns[1].title = "Venue location".into();
         let mut saved = view();
         saved.settings.as_mut().unwrap().location_column_id = Some(snapshot.columns[0].id);
@@ -4546,8 +4545,8 @@ mod tests {
             latest.settings.as_mut().unwrap().location_column_id = Some(Uuid::from_u128(501));
             latest.settings.as_mut().unwrap().search = "Peer saved search".into();
             if changed_kind {
-                latest.kind = boardcraft_mobile_edit_client::ViewKind::Charts;
-                latest.settings = Some(boardcraft_mobile_edit_client::ViewSettings::default());
+                latest.kind = boardcraft_client::ViewKind::Charts;
+                latest.settings = Some(boardcraft_client::ViewSettings::default());
             }
             let binding = cx
                 .update_window(handle, |_, w, cx| {
@@ -4560,7 +4559,7 @@ mod tests {
                         table.binding = binding.clone();
                         let mut columns = crate::groups::columns::tests::snapshot(160);
                         for column in &mut columns.columns {
-                            column.kind = boardcraft_mobile_edit_client::ColumnKind::Location;
+                            column.kind = boardcraft_client::ColumnKind::Location;
                         }
                         table.columns.accepted = Some(columns);
                         table.mount_saved_view(&old, None, None, w, cx);
@@ -4712,7 +4711,7 @@ mod tests {
             );
             assert_eq!(
                 draft.settings.filters[0].operator,
-                boardcraft_mobile_edit_client::ViewFilterOperator::IsEmpty
+                boardcraft_client::ViewFilterOperator::IsEmpty
             );
             assert!(draft.settings.filters[0].values.is_empty());
             w.render_frame(cx);
@@ -4775,23 +4774,23 @@ mod tests {
             status.id = Uuid::from_u128(502);
             status.position = 2;
             status.title = "Pipeline".into();
-            status.kind = boardcraft_mobile_edit_client::ColumnKind::Status;
+            status.kind = boardcraft_client::ColumnKind::Status;
             status.labels.clear();
             let mut people = status.clone();
             people.id = Uuid::from_u128(503);
             people.position = 3;
             people.title = "Owner".into();
-            people.kind = boardcraft_mobile_edit_client::ColumnKind::People;
+            people.kind = boardcraft_client::ColumnKind::People;
             people.labels.clear();
             columns.columns.extend([status, people]);
             table.update(cx, |table, cx| {
                 table.columns.accepted = Some(columns);
                 table.status.accept(
-                    boardcraft_mobile_edit_client::StatusTable {
+                    boardcraft_client::StatusTable {
                         column_id: Uuid::from_u128(502),
                         title: "Pipeline".into(),
                         cells: vec![],
-                        choices: vec![boardcraft_mobile_edit_client::StatusChoice {
+                        choices: vec![boardcraft_client::StatusChoice {
                             key: "won".into(),
                             label: "Won".into(),
                             color: "#0073ea".into(),
@@ -4848,7 +4847,7 @@ mod tests {
             assert_eq!(draft.sorts[0].column_id, "$name");
             assert_eq!(
                 draft.sorts[0].direction,
-                boardcraft_mobile_edit_client::ViewSortDirection::Desc
+                boardcraft_client::ViewSortDirection::Desc
             );
             w.click("map-new-sort", cx);
             assert_eq!(w.find("map-settings-save").disabled(), Some(true));
@@ -6618,7 +6617,7 @@ mod tests {
             map.update(cx, |map, cx| {
                 map.accept_report(
                     map.generation,
-                    Err(boardcraft_mobile_edit_client::EditError::Transport),
+                    Err(boardcraft_client::EditError::Transport),
                     w,
                     cx,
                 )
@@ -7020,11 +7019,7 @@ mod tests {
             let map = table.read(cx).map_view.clone().unwrap();
             map.update(cx, |map, _| {
                 map.binding = map.binding.clone().with_local_clock(|| {
-                    Some((
-                        13,
-                        0,
-                        boardcraft_mobile_edit_client::UserTimeFormat::TwelveHour,
-                    ))
+                    Some((13, 0, boardcraft_client::UserTimeFormat::TwelveHour))
                 })
             });
             w.render_frame(cx);
@@ -7320,7 +7315,7 @@ mod tests {
     fn map_status_choices_remain_available_with_a_pending_filter_and_failed_counts(
         cx: &mut TestAppContext,
     ) {
-        use boardcraft_mobile_edit_client::{
+        use boardcraft_client::{
             ColumnKind, StatusChoice, StatusLabelRevisions, StatusLabels, TableWindow, ViewFilter,
             ViewFilterOperator,
         };
@@ -7944,7 +7939,7 @@ mod tests {
                 map.request = None;
                 map.accept_report(
                     map.generation,
-                    Err(boardcraft_mobile_edit_client::EditError::Transport),
+                    Err(boardcraft_client::EditError::Transport),
                     w,
                     cx,
                 );

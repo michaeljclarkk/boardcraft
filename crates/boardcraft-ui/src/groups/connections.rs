@@ -1,6 +1,6 @@
 //! Native connections: one retained immediate-save picker for every client.
 use super::*;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     BoardColumn, CellValue, ColumnKind, ColumnTable, ConnectionBoardChoice, ConnectionCell,
     ConnectionConfig, ConnectionItemChoice, ConnectionItemPage, ConnectionLink,
     SaveBoardConnections, TypedCell,
@@ -2038,7 +2038,7 @@ impl Table {
                             ConnectionEvent::Changed => {
                                 let picker = picker.read(cx);
                                 let preview = picker.preview.clone();
-                                let saved = boardcraft_mobile_edit_client::TypedCell {
+                                let saved = boardcraft_client::TypedCell {
                                     item_id: picker.item,
                                     column_id: picker.column.id,
                                     revision: preview.item_revision,

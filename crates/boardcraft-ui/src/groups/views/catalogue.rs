@@ -1,6 +1,6 @@
 //! The board's single view catalogue, selection and management interaction owner.
 use super::*;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     DeleteView, DuplicateView, ReorderViews, SaveBoardView, ViewCatalog, ViewKind,
 };
 use gpui_kit::base::{Link, Selectable};

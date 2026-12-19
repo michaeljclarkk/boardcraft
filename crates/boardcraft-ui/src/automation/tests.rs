@@ -440,7 +440,7 @@ fn team_picker_searches_beyond_visible_people(cx: &mut TestAppContext) {
         panel.update(cx, |panel, cx| {
             let catalog = panel.catalog.as_mut().unwrap();
             catalog.people = (0..50)
-                .map(|index| boardcraft_mobile_edit_client::AutomationPerson {
+                .map(|index| boardcraft_client::AutomationPerson {
                     id: index.to_string(),
                     name: format!("Member {index}"),
                     can_assign: true,
@@ -448,15 +448,13 @@ fn team_picker_searches_beyond_visible_people(cx: &mut TestAppContext) {
                     team: false,
                 })
                 .collect();
-            catalog
-                .people
-                .push(boardcraft_mobile_edit_client::AutomationPerson {
-                    id: "team:sales".into(),
-                    name: "Sales".into(),
-                    can_assign: true,
-                    can_mention: true,
-                    team: true,
-                });
+            catalog.people.push(boardcraft_client::AutomationPerson {
+                id: "team:sales".into(),
+                name: "Sales".into(),
+                can_assign: true,
+                can_mention: true,
+                team: true,
+            });
             panel.pick(Pick::ActionRecipient(1), "people", w, cx);
         });
         w.render_frame(cx);
@@ -485,14 +483,17 @@ fn assigned_notification_saves_the_selected_people_column(cx: &mut TestAppContex
         cx.update_window(window, |_, w, cx| {
             w.click("automation-edit-rule", cx);
             panel.update(cx, |panel, cx| {
-                panel.catalog.as_mut().unwrap().columns.push(
-                    boardcraft_mobile_edit_client::AutomationColumn {
+                panel
+                    .catalog
+                    .as_mut()
+                    .unwrap()
+                    .columns
+                    .push(boardcraft_client::AutomationColumn {
                         id: id.clone(),
                         name: "Reviewers".into(),
                         kind: "people".into(),
                         choices: vec![],
-                    },
-                );
+                    });
                 panel.pick(Pick::ActionRecipient(1), "assigned", w, cx);
             });
             w.render_frame(cx);

@@ -2,13 +2,13 @@
 //! use the same profile, notification draft, and command handlers.
 //!
 //! Only destinations that work are rows: Profile, Account settings, Notification
-//! Settings, Language and Theme. Privacy, Terms and Join Beta keep the
-//! reference's unavailable labels and open its "Not configured" notice; nothing
-//! invents a URL. Trash and Archive are not rows because their
-//! servers do not exist in this port.
+//! Settings, Language and Theme. Privacy, Terms and Join Beta show their
+//! unavailable labels and open the "Not configured" notice; nothing invents a
+//! URL. Trash and Archive are not rows because those services are not
+//! implemented.
 
 use crate::home::{Palette, initials};
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     NotificationSettings, PersonalProfile, SaveNotificationSettings, StatusDefaultLabel,
     StatusDefaults, ThemeState,
 };
@@ -123,7 +123,7 @@ impl NotificationDraft {
 }
 
 /// Everything the screen retains between visits. The draft survives leaving and
-/// returning, like the reference's process-local draft.
+/// returning, like the product's process-local draft.
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
     pub section: SettingsSection,
@@ -394,7 +394,11 @@ impl RenderOnce for SettingsContent {
                 scroll_page(self.scroll.clone(), session_history()).into_any_element()
             }
             SettingsSection::Account => self.account().into_any_element(),
-            SettingsSection::Pal => scroll_page(self.scroll.clone(), div().p_4().children(self.settings.pal.clone())).into_any_element(),
+            SettingsSection::Pal => scroll_page(
+                self.scroll.clone(),
+                div().p_4().children(self.settings.pal.clone()),
+            )
+            .into_any_element(),
             SettingsSection::Language => {
                 scroll_page(self.scroll.clone(), self.regional(cx.theme()).p_4()).into_any_element()
             }
@@ -693,9 +697,18 @@ impl SettingsContent {
                     }),
             )
             .when(self.settings.personal.user.is_some(), |nav| {
-                nav.when(!narrow, |nav| nav.child(div().flex_1().min_h_4())
-                    .child(div().border_t_1().border_color(theme.border).pt_3().px_2()
-                        .text_xs().text_color(theme.muted_foreground).child("Boardcraft developer tools")))
+                nav.when(!narrow, |nav| {
+                    nav.child(div().flex_1().min_h_4()).child(
+                        div()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .pt_3()
+                            .px_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Boardcraft developer tools"),
+                    )
+                })
                 .when(
                     self.settings
                         .profile
@@ -705,7 +718,13 @@ impl SettingsContent {
                         nav.child(
                             self.settings_button("profile-api-keys", SettingsEvent::ApiKeys)
                                 .accessibility_label("API keys")
-                                .child(div().flex_1().text_xs().text_color(theme.info).child("API keys"))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_xs()
+                                        .text_color(theme.info)
+                                        .child("API keys"),
+                                )
                                 .ghost(),
                         )
                     },
@@ -716,7 +735,13 @@ impl SettingsContent {
                         SettingsEvent::Personal(PersonalEvent::CopyLink),
                     )
                     .accessibility_label("Copy profile link")
-                    .child(div().flex_1().text_xs().text_color(theme.info).child("Copy profile link"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(theme.info)
+                            .child("Copy profile link"),
+                    )
                     .ghost(),
                 )
                 .when(!self.settings.personal.link.is_empty(), |d| {
@@ -1600,7 +1625,7 @@ impl SettingsContent {
             .pb(px(100.))
             .child(body.flex_shrink_0());
         if self.settings.accepted.is_some() {
-            // SAVE sits below the fields in the reference, not inside them.
+            // SAVE sits below the fields, not inside them.
             let run = self.on_event.clone();
             let saving = self.settings.saving;
             scroll = scroll.child(
@@ -2173,7 +2198,13 @@ fn settings_card(content: &SettingsContent, _cx: &mut App) -> impl IntoElement {
             IconName::Languages,
             SettingsEvent::OpenLanguage,
         ),
-        ("mobile-app-pal", "My Pal", None, IconName::Sparkles, SettingsEvent::OpenPal),
+        (
+            "mobile-app-pal",
+            "My Pal",
+            None,
+            IconName::Sparkles,
+            SettingsEvent::OpenPal,
+        ),
     ] {
         if matches!(event, SettingsEvent::ApiKeys | SettingsEvent::Teams)
             && settings.profile.as_ref().is_some_and(|p| p.role == "guest")
@@ -2715,12 +2746,11 @@ mod tests {
 
         cx.update_window(window, |_, window, cx| {
             modal.update(cx, |modal, cx| {
-                modal.settings.personal.user =
-                    Some(Rc::new(boardcraft_mobile_edit_client::PersonalSettings {
-                        name: "Test Reader".into(),
-                        revision: 3,
-                        ..Default::default()
-                    }));
+                modal.settings.personal.user = Some(Rc::new(boardcraft_client::PersonalSettings {
+                    name: "Test Reader".into(),
+                    revision: 3,
+                    ..Default::default()
+                }));
                 cx.notify();
             });
             window.render_frame(cx);
@@ -2840,7 +2870,7 @@ mod tests {
             assert_eq!(
                 modal.read(cx).title_requests,
                 [ProfileTitleRequest::Save(
-                    boardcraft_mobile_edit_client::SaveProfileTitle {
+                    boardcraft_client::SaveProfileTitle {
                         expected_revision: 3,
                         title: at_limit
                     },
@@ -2854,7 +2884,7 @@ mod tests {
     fn desktop_profile_title_retries_its_base_then_rebases_only_after_review(
         cx: &mut TestAppContext,
     ) {
-        use boardcraft_mobile_edit_client::SaveProfileTitle;
+        use boardcraft_client::SaveProfileTitle;
 
         let (window, modal) = profile_modal(1000., None, cx);
         cx.update_window(window, |_, window, cx| {

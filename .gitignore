@@ -1,7 +1,6 @@
 /target/
 /android/target/
 /.boardcraft/
-/.rustday/
 /.private/
 /.local/
 /plan/

@@ -1,6 +1,6 @@
-//! The reference mobile app's Home (Rise and shine): greeting, Don't Miss, favorites,
+//! The mobile application's Home (Rise and shine): greeting, Don't Miss, favorites,
 //! recently visited and workspaces. Presented only by the mobile shell.
-use boardcraft_mobile_edit_client::{EditError, HomeData, HomeDestination, ThemePalette};
+use boardcraft_client::{EditError, HomeData, HomeDestination, ThemePalette};
 use gpui_kit::{
     App, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
@@ -154,7 +154,7 @@ pub(crate) fn initials(name: &str) -> String {
     }
 }
 
-/// The reference shows the transport's message; this port reads one typed error.
+/// The application shows the transport's message; this application reads one typed error.
 pub(crate) fn reason(error: &EditError) -> &'static str {
     match error {
         EditError::PostContent(reason) => reason.message(),

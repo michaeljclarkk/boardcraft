@@ -1,5 +1,5 @@
 -- Accepted personal presentation is separate from credentials and board calendars.
--- An absent row is the reference app's unsaved revision-zero default.
+-- An absent row is the unsaved revision-zero default.
 CREATE TABLE personal_users (
     id uuid PRIMARY KEY CHECK (id <> '00000000-0000-0000-0000-000000000000'),
     revision integer NOT NULL CHECK (revision > 0),

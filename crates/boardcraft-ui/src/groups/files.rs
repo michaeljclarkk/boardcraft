@@ -3,7 +3,7 @@ use super::*;
 use crate::media::{
     self, AudioClip, AudioPhase, AudioSession, VideoClip, VideoPhase, VideoReader, VideoSession,
 };
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     CellValue, ColumnKind, ColumnTable, FileEntry, FilePage, MAXIMUM_FILE_BYTES as MAX_FILE_BYTES,
     RemoveColumnFile, TypedCell, UploadColumnFile,
 };
@@ -115,7 +115,7 @@ const PDF_PAGE_FAILED_NOTE: &str =
     "This PDF page could not be displayed. Download the original to open it in another app.";
 // Continuous view keeps a page window in memory rather than every page raster.
 const PDF_CACHED_PAGES: usize = 8;
-// Thumbnails are small, but a thousand of them still add up; the reference lists
+// Thumbnails are small, but a thousand of them still add up; the application lists
 // every page and renders the first screenful before the rest settle.
 const PDF_THUMB_LIMIT: usize = 300;
 // Bound the retained text and position data for very long documents.
@@ -205,7 +205,7 @@ enum PreviewState {
 }
 
 /// How a PDF page is sized inside the preview body. `Zoom` is a percentage of the
-/// page's natural size, matching the built-in viewer the reference app embeds.
+/// page's natural size, matching the built-in viewer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PdfFit {
     Page,
@@ -1001,8 +1001,8 @@ fn pdf_zoom_in(zoom: u32) -> u32 {
 }
 
 /// Ctrl/Cmd + wheel steps the same 25% scale as the zoom buttons: away from the
-/// user zooms in, towards the user zooms out, exactly as the reference viewer's
-/// wheel gesture does.
+/// user zooms in, towards the user zooms out, matching the viewer's wheel
+/// gesture.
 fn pdf_ctrl_scroll_zoom(zoom: u32, delta: f32) -> u32 {
     if delta > 0. {
         pdf_zoom_in(zoom)
@@ -1925,7 +1925,7 @@ impl FilesCell {
                         .h(px(44.))
                         .rounded(px(22.))
                         // ViewerAction specifies these colors even when its
-                        // formatted mode is disabled. Keep the reference's
+                        // formatted mode is disabled. Keep the product's
                         // unselected opacity instead of GPUI's muted colors.
                         .text_color(cx.theme().foreground)
                         .bg(cx.theme().accent)
@@ -2421,7 +2421,7 @@ impl FilesCell {
             let touch = owner
                 .read_with(cx, |cell, _| cell.presentation.is_touch())
                 .unwrap_or(false);
-            // The reference's standalone FilePreview is min(1050px, 100vw - 24px);
+            // The product's standalone FilePreview is min(1050px, 100vw - 24px);
             // its Files manager is the wider structure dialog.
             let rem = w.rem_size();
             let width = if standalone {
@@ -3306,7 +3306,7 @@ impl FilesCell {
                             cx.notify();
                             return;
                         }
-                        // The reference clears the loaded body and keeps the
+                        // The application clears the loaded body and keeps the
                         // error banner plus Retry; an empty note is no body.
                         if let Some(preview) = cell.preview.as_mut() {
                             preview.state = PreviewState::Note(String::new());
@@ -3513,7 +3513,7 @@ impl FilesCell {
         cx.notify();
     }
 
-    /// Shows the frame at the paused playhead after a scrub, like the reference's
+    /// Shows the frame at the paused playhead after a scrub, like the product's
     /// native controls. The decode runs off the UI thread and the epoch stops a
     /// later scrub from painting an older frame.
     fn refresh_video_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -4596,7 +4596,7 @@ impl FilesCell {
         cx.notify();
     }
 
-    /// The decoded video frame, with the reference's fallback only when nothing
+    /// The decoded video frame, with the product's fallback only when nothing
     /// was ever decoded. Shared by the inline preview, fullscreen and PiP.
     fn video_picture(&self, video: &VideoSession, cx: &Context<Self>) -> AnyElement {
         let failed = matches!(video.phase(), VideoPhase::Failed);
@@ -4624,7 +4624,7 @@ impl FilesCell {
         }
     }
 
-    /// Play, time, seek, mute and volume in the reference player's order. The
+    /// Play, time, seek, mute and volume in playback-bar order. The
     /// same controls drive the inline, fullscreen and picture-in-picture surfaces.
     fn video_controls(
         &self,
@@ -5301,7 +5301,7 @@ impl FilesCell {
                     .child("Loading file preview…")
                     .into_any_element(),
                 PreviewState::Text(text) => self.text_body(text, w, cx),
-                // An empty note is the reference's cleared body next to an
+                // An empty note is the product's cleared body next to an
                 // error banner, so it renders no extra element.
                 PreviewState::Note(note) if note.is_empty() => div().into_any_element(),
                 PreviewState::Note(note) => div()
@@ -5318,8 +5318,8 @@ impl FilesCell {
                         image.max_w_full().max_h_full()
                     } else {
                         // A container-relative box in both axes: `Contain` then
-                        // scales the picture and the dialog scrolls, like the
-                        // reference's `width: <zoom>%` with no max size.
+                        // scales the picture and the dialog scrolls without a
+                        // maximum size.
                         image
                             .w(gpui_kit::relative(zoom))
                             .h(gpui_kit::relative(zoom))
@@ -5495,7 +5495,7 @@ impl FilesCell {
                                 )
                             })
                             .child(
-                                // The reference sizes the video to the preview box
+                                // The application sizes the video to the preview box
                                 // (max 100% in both axes); the frame owns the
                                 // space above the controls instead of a fixed
                                 // height.
@@ -5860,9 +5860,8 @@ impl FilesCell {
                             }
                         }))
                         .on_scroll(cx.listener(|cell, event: &ScrollEvent, w, cx| {
-                            // Ctrl/Cmd + wheel is the viewer's zoom gesture. The
-                            // reference keeps the same anchors as its zoom
-                            // buttons, so this steps the shared 25% scale.
+                            // Ctrl/Cmd + wheel is the viewer's zoom gesture and
+                            // steps the same 25% scale as the zoom buttons.
                             if !cell.presentation.is_touch()
                                 && (event.modifiers.control || event.modifiers.platform)
                             {
@@ -6952,7 +6951,7 @@ mod tests {
     }
 
     #[test]
-    fn files_preview_kind_uses_content_type_then_the_reference_extension_fallback() {
+    fn files_preview_kind_uses_content_type_then_extension_fallback() {
         assert_eq!(preview_kind("image/png", "photo"), PreviewKind::Image);
         assert_eq!(
             preview_kind("IMAGE/PNG; charset=binary", "photo"),
@@ -7026,7 +7025,7 @@ mod tests {
     }
 
     #[test]
-    fn files_preview_size_format_matches_reference_b_kb_mb() {
+    fn files_preview_size_format_uses_b_kb_mb() {
         assert_eq!(format_file_size(0), "0 B");
         assert_eq!(format_file_size(999), "999 B");
         assert_eq!(format_file_size(1024), "1.0 KB");
@@ -7372,9 +7371,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn files_markdown_uses_intrinsic_marked_tables_and_reference_heading_metrics(
-        cx: &mut TestAppContext,
-    ) {
+    fn files_markdown_uses_intrinsic_marked_tables_and_heading_metrics(cx: &mut TestAppContext) {
         let (window, table) = super::super::columns::tests::visit(cx);
         cx.update(|cx| cx.set_reduce_motion(true));
         let raw = "# Preview validation\n\nParagraph one.\n\n| Column A | Column B |\n|---|---|\n| **first** | *second* |";
@@ -8817,7 +8814,7 @@ mod tests {
                 w.find("column-file-video-time").label(),
                 Some("0:00 / 0:02")
             );
-            // The controls follow the reference player's left-to-right order:
+            // The controls follow the playback bar's left-to-right order:
             // play, elapsed time, seek, mute, volume.
             let play = w.find("column-file-video-play").bounds().left();
             let time = w.find("column-file-video-time").bounds().left();
@@ -8978,7 +8975,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn files_video_failure_shows_the_reference_note_and_disables_the_controls(
+    fn files_video_failure_shows_the_unavailable_note_and_disables_the_controls(
         cx: &mut TestAppContext,
     ) {
         let (window, table) = super::super::columns::tests::visit(cx);
@@ -9000,8 +8997,8 @@ mod tests {
                 let page = page_of("video-sample.mp4", VIDEO_SAMPLE.len() as u64, "video/mp4");
                 let file = page.files[0].clone();
                 let video = VideoSession::new(clip, None, None);
-                // The decoder's own text stays out of the UI; the reference
-                // always shows its fixed browser note.
+                // The decoder's own text stays out of the UI; the viewer shows
+                // its fixed browser note.
                 video.fail("h264: malformed slice".into());
                 cell.page = Some(page);
                 cell.preview = Some(Preview {

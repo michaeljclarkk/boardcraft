@@ -1,7 +1,7 @@
 //! The one retained Status-label editing workflow shared by the cell dialog and Column settings.
 use super::*;
 use crate::{LabelEntry, STATUS_LABEL_COLORS, StatusLabelEditor, StatusLabelEvent};
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     SavedStatusLabel, StatusChoice, StatusLabelEdit, StatusLabelRevisions, StatusLabels,
 };
 use gpui_kit::AnyElement;

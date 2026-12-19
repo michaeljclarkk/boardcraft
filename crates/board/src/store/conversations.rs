@@ -2,9 +2,9 @@
 pub mod activity;
 pub mod content;
 mod reactions;
-pub use reactions::REACTIONS;
 use crate::{BoardId, ItemId};
 use postgres::Transaction;
+pub use reactions::REACTIONS;
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -310,14 +310,26 @@ fn historical(source: &str) -> bool {
 }
 
 /// Hydrate one board log page in bulk, including attachment and reaction metadata.
-pub fn board_updates(db:&mut Transaction<'_>,board:BoardId,actor:Uuid,ids:&[Uuid])->Result<(Vec<Post>,Vec<MentionTarget>),ConversationError>{
-    if ids.len()>50 {return Err(ConversationError::Invalid)}
+pub fn board_updates(
+    db: &mut Transaction<'_>,
+    board: BoardId,
+    actor: Uuid,
+    ids: &[Uuid],
+) -> Result<(Vec<Post>, Vec<MentionTarget>), ConversationError> {
+    if ids.len() > 50 {
+        return Err(ConversationError::Invalid);
+    }
     let rows=db.query(&format!("SELECT {POST_COLUMNS},(SELECT count(*) FROM item_updates r WHERE r.parent_id=p.id AND NOT r.deleted) FROM item_updates p WHERE board_id=$1 AND id=ANY($2) AND NOT deleted AND parent_id IS NULL"),&[&board.as_uuid(),&ids])?;
-    let targets=mention_targets(db)?;
-    let names=targets.iter().map(|t|(t.id.clone(),t.label.clone())).collect();
-    let mut posts=hydrate_posts(db,board,None,actor,&rows,i64::MAX,&names)?;
-    for (post,row) in posts.iter_mut().zip(rows) {post.reply_count=row.get::<_,i64>(11) as u32;}
-    Ok((posts,targets))
+    let targets = mention_targets(db)?;
+    let names = targets
+        .iter()
+        .map(|t| (t.id.clone(), t.label.clone()))
+        .collect();
+    let mut posts = hydrate_posts(db, board, None, actor, &rows, i64::MAX, &names)?;
+    for (post, row) in posts.iter_mut().zip(rows) {
+        post.reply_count = row.get::<_, i64>(11) as u32;
+    }
+    Ok((posts, targets))
 }
 
 fn hydrate_posts(
@@ -663,7 +675,18 @@ pub fn save(
         .collect();
     let new_mentions = direct_recipients(db, &new_principals, actor)?;
     advance(db, board, item)?;
-    crate::history::record_item_event(db,board,item,actor,if existing.is_some() {"Changed post"}else{"Created post"},Some(input.id))?;
+    crate::history::record_item_event(
+        db,
+        board,
+        item,
+        actor,
+        if existing.is_some() {
+            "Changed post"
+        } else {
+            "Created post"
+        },
+        Some(input.id),
+    )?;
     let transition = format!("post:{}:{}", input.id.simple(), revision + 1);
     let mut events = Vec::new();
     if !new_mentions.is_empty() {
@@ -832,9 +855,9 @@ pub fn change(
     let mut files = vec![];
     let mut reaction = None;
     let post_event = match &change {
-        Change::Delete=>Some("Removed post"),
-        Change::Pin(_)=>Some("Changed post"),
-        _=>None,
+        Change::Delete => Some("Removed post"),
+        Change::Pin(_) => Some("Changed post"),
+        _ => None,
     };
     match change {
         Change::Delete => {
@@ -885,24 +908,29 @@ pub fn change(
         }
     }
     advance(db, board, item)?;
-    if let Some(event)=post_event {
-        crate::history::record_item_event(db,board,item,actor,event,Some(id))?;
+    if let Some(event) = post_event {
+        crate::history::record_item_event(db, board, item, actor, event, Some(id))?;
     }
     if let Some(kind) = reaction {
         let recipient = row.get::<_, Uuid>(0);
         if recipient != actor && row.get::<_, Option<String>>(2).is_none() {
-            let author: String = db.query_one("SELECT username FROM accounts WHERE id=$1", &[&actor])?.get(0);
-            crate::notifications::enqueue_delivery(db, &crate::notifications::DeliveryIntent {
-                board_id: board.as_uuid(),
-                item_id: item.as_uuid(),
-                automation_id: None,
-                recipient_id: recipient,
-                actor_id: Some(actor),
-                kind: "reaction",
-                title: "New reaction".into(),
-                message: format!("{author} reacted to your update."),
-                idempotency_key: format!("reaction:{id}:{}:{recipient}", accepted + 1),
-            })?;
+            let author: String = db
+                .query_one("SELECT username FROM accounts WHERE id=$1", &[&actor])?
+                .get(0);
+            crate::notifications::enqueue_delivery(
+                db,
+                &crate::notifications::DeliveryIntent {
+                    board_id: board.as_uuid(),
+                    item_id: item.as_uuid(),
+                    automation_id: None,
+                    recipient_id: recipient,
+                    actor_id: Some(actor),
+                    kind: "reaction",
+                    title: "New reaction".into(),
+                    message: format!("{author} reacted to your update."),
+                    idempotency_key: format!("reaction:{id}:{}:{recipient}", accepted + 1),
+                },
+            )?;
         }
         let event = crate::automation::Event::conversation(
             crate::automation::TriggerKind::ReactionAdded,

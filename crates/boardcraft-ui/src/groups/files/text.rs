@@ -468,7 +468,7 @@ enum MarkdownError {
     Limit,
 }
 
-// The reference enables pipe tables and strikethrough, while GPUI's GFM parser
+// The application enables pipe tables and strikethrough, while GPUI's GFM parser
 // also recognizes footnotes, native task markers and single-tilde deletion.
 // Escape only markers recognized in the AST, so code and already escaped text
 // remain untouched. The second parse still resolves ordinary reference links.

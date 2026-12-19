@@ -13,7 +13,7 @@ mod session;
 mod session_record;
 mod session_store;
 
-use boardcraft_mobile_edit_client::{EditClient, EditError, ServerAddress, UserTimeFormat};
+use boardcraft_client::{EditClient, EditError, ServerAddress, UserTimeFormat};
 use boardcraft_ui::{
     UiPresentation,
     session::{DateFieldOrder, NativeSessionTransport, Session},
@@ -189,10 +189,18 @@ impl BoardView {
                             && let Ok(mut pending) = CHAT_LINK.try_lock()
                             && let Some(url) = pending.take()
                         {
-                            if let Some(id) = url.strip_prefix("boardcraft://notifications/").and_then(|s| uuid::Uuid::parse_str(s).ok()) {
-                                workspace.update(cx, |view, cx| view.activate_notification(id, window, cx));
-                            } else if let Some(id) = workspace.read(cx).workspace_chat_link_id(&url) {
-                                workspace.update(cx, |view, cx| view.open_workspace_chats(Some(id), window, cx));
+                            if let Some(id) = url
+                                .strip_prefix("boardcraft://notifications/")
+                                .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                            {
+                                workspace.update(cx, |view, cx| {
+                                    view.activate_notification(id, window, cx)
+                                });
+                            } else if let Some(id) = workspace.read(cx).workspace_chat_link_id(&url)
+                            {
+                                workspace.update(cx, |view, cx| {
+                                    view.open_workspace_chats(Some(id), window, cx)
+                                });
                             }
                         }
                     })
@@ -358,9 +366,7 @@ impl BoardView {
                     return;
                 }
                 view.logging_out = false;
-                if result.is_ok()
-                    || matches!(result, Err(EditError::SessionRejected))
-                {
+                if result.is_ok() || matches!(result, Err(EditError::SessionRejected)) {
                     if development {
                         view.clear_workspace();
                         view.login = Some(identifier);
@@ -445,7 +451,7 @@ fn try_open_external_url(url: &str, address: ServerAddress) -> Result<bool, ()> 
                 &[JValue::Object(&action), JValue::Object(&uri)],
             )?;
             if chat.is_some() {
-                let package = env.new_string("dev.boardcraft.kitfixture")?;
+                let package = env.new_string("com.mjc.boardcraft")?;
                 env.call_method(
                     &intent,
                     jni_str!("setPackage"),

@@ -475,7 +475,7 @@ pub fn apply(
     event: Event,
 ) -> Result<usize, Error> {
     if event.kind == TriggerKind::ItemCreated {
-        crate::history::record_item_event(db,board,item,event.actor,"Created item",None)?;
+        crate::history::record_item_event(db, board, item, event.actor, "Created item", None)?;
     }
     let rules = load_rules(db, board)?;
     apply_rules(db, board, item, event, Vec::new(), rules)

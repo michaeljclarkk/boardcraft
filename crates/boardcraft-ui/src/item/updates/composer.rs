@@ -12,7 +12,7 @@ pub(crate) fn register_fonts(cx: &mut gpui_kit::App) {
     if cx.has_global::<AuthoringFonts>() {
         return;
     }
-    // The browser has no installed system faces. Register the actual reference
+    // The browser has no installed system faces. Register the actual interface
     // family and styles for this screen instead of relying on synthetic styles.
     let fonts: Vec<std::borrow::Cow<'static, [u8]>> = vec![
         std::borrow::Cow::Borrowed(include_bytes!("../../../assets/fonts/Figtree-Regular.ttf")),

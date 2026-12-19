@@ -1,6 +1,6 @@
 //! Table rows keep their existing cache; their settings use this screen's draft owner.
 use super::*;
-use boardcraft_mobile_edit_client::{MainTableGroup, TableViewQuery, ViewPresentation};
+use boardcraft_client::{MainTableGroup, TableViewQuery, ViewPresentation};
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
@@ -53,7 +53,7 @@ impl ViewScreen {
             .map_or(self.view.revision, |draft| draft.revision);
         let mut settings = settings;
         settings.search = self.view.settings.as_ref().unwrap().search.clone();
-        let input = boardcraft_mobile_edit_client::SaveVisualView::new(
+        let input = boardcraft_client::SaveVisualView::new(
             self.view.id,
             self.view.name.clone(),
             revision,
@@ -196,13 +196,13 @@ impl Table {
             .cloned();
         let mut sort = rule
             .clone()
-            .unwrap_or_else(|| boardcraft_mobile_edit_client::ViewSort::new(column));
-        sort.direction = if rule.is_some_and(|rule| {
-            rule.direction == boardcraft_mobile_edit_client::ViewSortDirection::Asc
-        }) {
-            boardcraft_mobile_edit_client::ViewSortDirection::Desc
+            .unwrap_or_else(|| boardcraft_client::ViewSort::new(column));
+        sort.direction = if rule
+            .is_some_and(|rule| rule.direction == boardcraft_client::ViewSortDirection::Asc)
+        {
+            boardcraft_client::ViewSortDirection::Desc
         } else {
-            boardcraft_mobile_edit_client::ViewSortDirection::Asc
+            boardcraft_client::ViewSortDirection::Asc
         };
         if subsort {
             if let Some(index) = next
@@ -290,7 +290,7 @@ impl Table {
             .iter()
             .position(|sort| sort.column_id == column);
         let ascending = rule.is_some_and(|index| {
-            settings.sorts[index].direction == boardcraft_mobile_edit_client::ViewSortDirection::Asc
+            settings.sorts[index].direction == boardcraft_client::ViewSortDirection::Asc
         });
         let key = column.to_owned();
         let title = title.to_owned();
@@ -672,8 +672,8 @@ impl Table {
     pub(in crate::groups) fn accept_table_view(
         &mut self,
         read: MainTableRead,
-        columns: boardcraft_mobile_edit_client::ColumnTable,
-        first: Option<boardcraft_mobile_edit_client::TableWindow>,
+        columns: boardcraft_client::ColumnTable,
+        first: Option<boardcraft_client::TableWindow>,
         query: &TableViewQuery,
         w: &mut Window,
         cx: &mut Context<Self>,

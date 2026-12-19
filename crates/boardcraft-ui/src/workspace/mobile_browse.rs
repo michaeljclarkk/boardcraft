@@ -3,9 +3,10 @@
 use super::*;
 use crate::{board_search::filter_workspace_boards, home::Palette, navigation::add_content_menu};
 use gpui_kit::{
-    FontWeight, ListSizingBehavior, Pixels, Size, TestSupportExt, px, size,
+    FontWeight, ListSizingBehavior, Pixels, Size, TestSupportExt,
     assets::IconName,
     component::{Icon, VirtualListScrollHandle, spinner::Spinner, v_virtual_list},
+    px, size,
 };
 
 #[derive(Clone, Copy)]
@@ -573,14 +574,10 @@ impl MobileBrowse {
                             }))
                             .into_any_element()
                         }
-                        BrowseEntry::Board { id, name, subtitle } => board_row(
-                            *id,
-                            name,
-                            subtitle.as_deref(),
-                            palette,
-                            cx,
-                        )
-                        .into_any_element(),
+                        BrowseEntry::Board { id, name, subtitle } => {
+                            board_row(*id, name, subtitle.as_deref(), palette, cx)
+                                .into_any_element()
+                        }
                     })
                     .collect::<Vec<_>>()
             },
@@ -593,7 +590,10 @@ impl MobileBrowse {
 }
 
 enum BrowseEntry {
-    Workspace { id: Uuid, name: String },
+    Workspace {
+        id: Uuid,
+        name: String,
+    },
     Board {
         id: Uuid,
         name: String,
@@ -725,7 +725,7 @@ fn browse_row(
 impl Workspace {
     pub(super) fn after_mobile_workspace_change(
         &mut self,
-        entry: boardcraft_mobile_edit_client::teams::WorkspaceEntry,
+        entry: boardcraft_client::teams::WorkspaceEntry,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {

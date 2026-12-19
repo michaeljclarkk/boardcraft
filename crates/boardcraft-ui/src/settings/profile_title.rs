@@ -1,5 +1,5 @@
 use super::{Settings, SettingsContent, SettingsEvent};
-use boardcraft_mobile_edit_client::{PROFILE_TITLE_LIMIT, PersonalProfile, SaveProfileTitle};
+use boardcraft_client::{PROFILE_TITLE_LIMIT, PersonalProfile, SaveProfileTitle};
 use gpui_kit::{
     App, Div, Entity, FocusHandle, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Role, StatefulInteractiveElement, Styled, StyledText,

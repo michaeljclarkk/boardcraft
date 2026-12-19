@@ -4,7 +4,7 @@ mod permissions;
 use super::*;
 use DirectoryAction as Action;
 use TeamChange as Change;
-use boardcraft_mobile_edit_client::teams::*;
+use boardcraft_client::teams::*;
 use gpui_kit::{
     AnyElement, Div, ListSizingBehavior, Pixels, Size, WeakEntity,
     assets::IconName,

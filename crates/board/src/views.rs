@@ -13,8 +13,8 @@ pub use catalog::{
 };
 pub use query::table::{
     PreparedTableRead, TablePage, TableProjection, TableRangeSelection, TableReadCache, TableRow,
-    TableSelection, TableViewGroup, TableViewQuery, table_group_selection, table_range_selection,
-    parent_item_page, table_structure, table_window,
+    TableSelection, TableViewGroup, TableViewQuery, parent_item_page, table_group_selection,
+    table_range_selection, table_structure, table_window,
 };
 mod query;
 mod settings;

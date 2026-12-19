@@ -1,6 +1,6 @@
 //! Selection Status keeps each captured item baseline and independent failures.
 use super::*;
-use boardcraft_mobile_edit_client::{TableWindow, TypedCell};
+use boardcraft_client::{TableWindow, TypedCell};
 use futures::StreamExt;
 use gpui_kit::BackgroundExecutor;
 use gpui_kit::component::radio::{Radio, RadioGroup};
@@ -1563,12 +1563,12 @@ async fn read_selection_status(
     binding: &session::Session,
     board: Uuid,
     target: Target,
-    query: Option<&boardcraft_mobile_edit_client::TableViewQuery>,
+    query: Option<&boardcraft_client::TableViewQuery>,
 ) -> Result<(StatusCell, SavedItem), EditError> {
     let window = if let Some(query) = query {
-        let proof = boardcraft_mobile_edit_client::TableViewQuery::preview(
+        let proof = boardcraft_client::TableViewQuery::preview(
             query.view_id,
-            boardcraft_mobile_edit_client::ViewSettings::default(),
+            boardcraft_client::ViewSettings::default(),
         );
         session::read_projected_table_item(binding, board, &proof, target.item).await?
     } else {

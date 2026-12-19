@@ -1,4 +1,4 @@
-use boardcraft_mobile_edit_client::ServerAddress;
+use boardcraft_client::ServerAddress;
 use gpui_kit::{AssetSource, Result, SharedString, application, assets, init};
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -108,8 +108,11 @@ impl AssetSource for DesktopAssets {
 const DEFAULT_SERVER: &str = "http://127.0.0.1:5085";
 
 fn stored_server_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .map(|root| PathBuf::from(root).join("boardcraft").join("server-url.txt"))
+    std::env::var_os("LOCALAPPDATA").map(|root| {
+        PathBuf::from(root)
+            .join(boardcraft_ui::DATA_DIRECTORY)
+            .join("server-url.txt")
+    })
 }
 
 /// The server most recently accepted in the window's connection entry.
@@ -130,7 +133,7 @@ pub(crate) fn remember_server(address: ServerAddress) {
 }
 
 /// Parse the desktop server contract: `http://host:port` (or bare `host:port`),
-/// or a loopback port for the historical `connect <port>` form.
+/// or a loopback port for the existing `connect <port>` form.
 fn parse_address(value: &str) -> Option<ServerAddress> {
     let value = value.trim();
     if let Ok(port) = value.parse::<u16>() {
@@ -146,14 +149,13 @@ fn parse_address(value: &str) -> Option<ServerAddress> {
 fn configured_server() -> Option<ServerAddress> {
     match std::env::var("BOARDCRAFT_SERVER") {
         Ok(value) => parse_address(&value),
-        Err(_) => stored_server()
-            .or_else(|| parse_address(DEFAULT_SERVER)),
+        Err(_) => stored_server().or_else(|| parse_address(DEFAULT_SERVER)),
     }
 }
 
 fn usage() -> ! {
     eprintln!(
-        "Usage: boardcraft-desktop [<board-uuid> | connect <http://host:port|host:port|loopback-port> <board-uuid> | browse <http://host:port|host:port|loopback-port>]\
+        "Usage: boardcraft [<board-uuid> | connect <http://host:port|host:port|loopback-port> <board-uuid> | browse <http://host:port|host:port|loopback-port>]\
          \nNo arguments browse the remembered server (default {DEFAULT_SERVER}). Bare UUIDs use BOARDCRAFT_SERVER when set."
     );
     std::process::exit(2);
@@ -168,9 +170,6 @@ fn parse_board(value: &str) -> Uuid {
 }
 
 fn main() {
-    #[cfg(windows)]
-    gpui_windows::enable_frame_timing_titles();
-
     let mut args = std::env::args().skip(1);
     let launch = match args.next().as_deref() {
         Some("connect") => {

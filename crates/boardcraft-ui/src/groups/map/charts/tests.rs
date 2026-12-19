@@ -210,14 +210,14 @@ fn charts_marks_selection_data_paging_and_smaller_refresh_keep_requested_pages(
 
 #[test]
 fn charts_evaluated_timestamp_uses_report_local_clock_and_personal_hour_format() {
-    let mut personal = boardcraft_mobile_edit_client::UserPresentation::default();
+    let mut personal = boardcraft_client::UserPresentation::default();
     let raw = "2026-12-11T23:56:59.679372+10:00";
     assert_eq!(evaluated_clock(raw), "23:56");
     assert_eq!(
         super::super::super::hour_caption(evaluated_clock(raw), &personal),
         "23:56"
     );
-    personal.time_format = boardcraft_mobile_edit_client::UserTimeFormat::TwelveHour;
+    personal.time_format = boardcraft_client::UserTimeFormat::TwelveHour;
     assert_eq!(
         super::super::super::hour_caption(evaluated_clock(raw), &personal),
         "11:56 PM"

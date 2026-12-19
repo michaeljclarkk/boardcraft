@@ -419,7 +419,7 @@ impl ViewScreen {
                 let mut uploads = vec![];
                 for (id, file) in files {
                     let content = file.read().await.map_err(|message| {
-                        boardcraft_mobile_edit_client::BoardFormError::Rejected {
+                        boardcraft_client::BoardFormError::Rejected {
                             code: "VALIDATION".into(),
                             message,
                         }

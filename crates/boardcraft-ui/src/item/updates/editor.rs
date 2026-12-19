@@ -872,8 +872,14 @@ impl Element for Paragraph {
                 });
                 let selected = view.input.read(cx).selected_range();
                 if !selected.is_empty() {
-                    let start = Position { block: id, offset: selected.start };
-                    let end = Position { block: id, offset: selected.end };
+                    let start = Position {
+                        block: id,
+                        offset: selected.start,
+                    };
+                    let end = Position {
+                        block: id,
+                        offset: selected.end,
+                    };
                     view.editor_selection = Some(if view.input.read(cx).is_selection_reversed() {
                         (end, start)
                     } else {

@@ -1,4 +1,4 @@
-use boardcraft_mobile_edit_client::ThemePalette;
+use boardcraft_client::ThemePalette;
 use gpui_kit::{
     App,
     component::{ActiveTheme, Theme, ThemeMode},
@@ -19,7 +19,7 @@ pub(crate) fn view_lane_foreground() -> gpui_kit::Hsla {
     rgb(0xffffff).into()
 }
 
-/// The reference app's data-assigned person tints, stable for imported source identities.
+/// The application's data-assigned person tints, stable for imported source identities.
 pub(crate) fn view_person_tint(id: &str) -> gpui_kit::Hsla {
     let color = if id.starts_with("monday:")
         || id.starts_with("team:")

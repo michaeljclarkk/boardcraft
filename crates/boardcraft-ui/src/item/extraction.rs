@@ -1,5 +1,5 @@
 use super::*;
-use boardcraft_mobile_edit_client::{CellEdit, EditError, TypedCell};
+use boardcraft_client::{CellEdit, EditError, TypedCell};
 use gpui_kit::{
     AppContext, ClipboardItem,
     base::Disableable,

@@ -1,6 +1,6 @@
 use super::*;
 use crate::groups::date_caption;
-use boardcraft_mobile_edit_client::MyWorkColumn;
+use boardcraft_client::MyWorkColumn;
 use gpui_kit::{
     AnyElement, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
     ListSizingBehavior, ParentElement, Pixels, Render, Role, ScrollDelta, ScrollEvent,

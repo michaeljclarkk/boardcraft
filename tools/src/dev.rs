@@ -95,7 +95,7 @@ impl Dev {
         cmd.current_dir(&self.root)
             .env("PATH", &self.path)
             .env_remove("PGPASSWORD")
-            .env_remove("RUSTDAY_TEST_DATABASE_URL");
+            .env_remove("BOARDCRAFT_TEST_DATABASE_URL");
         if let Some(home) = &self.settings.tool_home {
             cmd.env("RUSTUP_HOME", home.join("rustup"))
                 .env("CARGO_HOME", home.join("cargo"));

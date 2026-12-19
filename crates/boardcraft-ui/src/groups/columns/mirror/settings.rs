@@ -1,7 +1,5 @@
 use super::*;
-use boardcraft_mobile_edit_client::{
-    MirrorBoardChoice, MirrorNumbers, MirrorSettings, MirrorTarget,
-};
+use boardcraft_client::{MirrorBoardChoice, MirrorNumbers, MirrorSettings, MirrorTarget};
 use gpui_kit::component::checkbox::Checkbox;
 
 const INVALID: &str = "Choose a Connect boards column and one accessible Text, Number, Date or Status column of the same type on each selected board.";

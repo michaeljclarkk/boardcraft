@@ -1,4 +1,4 @@
-// Tuesday reaction IDs, display names, emoji and categories in palette order.
+// Boardcraft reaction IDs, display names, emoji and categories in palette order.
 #[rustfmt::skip]
 pub const REACTIONS: &[(&str, &str, &str, &str)] = &[
     ("like", "Like", "👍", "Smileys & People"),

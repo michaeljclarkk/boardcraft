@@ -1,4 +1,4 @@
-//! The reference mobile app's floating tab bar for the shared phone destinations.
+//! The mobile application's floating tab bar for the shared phone destinations.
 use crate::home::Palette;
 use gpui_kit::{
     App, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString,

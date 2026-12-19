@@ -1615,15 +1615,14 @@ fn forms_desktop_date_segments_follow_host_order_and_keep_independent_partial_dr
                     });
                     if mode == "read_only" {
                         table.update(cx, |table, cx| {
-                            table.read =
-                                boardcraft_mobile_edit_client::MainTableRead::from_response(
-                                    table.read.groups().to_vec(),
-                                    table.read.revision(),
-                                    table.read.view_revision(),
-                                    false,
-                                    false,
-                                )
-                                .unwrap();
+                            table.read = boardcraft_client::MainTableRead::from_response(
+                                table.read.groups().to_vec(),
+                                table.read.revision(),
+                                table.read.view_revision(),
+                                false,
+                                false,
+                            )
+                            .unwrap();
                             cx.notify();
                         });
                     }
@@ -1739,14 +1738,14 @@ fn forms_required_validation_then_uncertain_retry_keeps_immutable_answers_and_id
                 column.kind = kind;
                 column.title = title.into();
                 column.labels = vec![
-                    boardcraft_mobile_edit_client::DropdownOption::new(
+                    boardcraft_client::DropdownOption::new(
                         "stuck".into(),
                         "Stuck".into(),
                         "#ff9900".into(),
                         0,
                         false,
                     ),
-                    boardcraft_mobile_edit_client::DropdownOption::new(
+                    boardcraft_client::DropdownOption::new(
                         "done".into(),
                         "Done".into(),
                         "#00aa00".into(),

@@ -1,6 +1,6 @@
 //! One retained form designer and response flow for every presentation.
 use super::*;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     BoardFormCondition, BoardFormDefinition as Definition, BoardFormQuestion as Question,
     BoardFormQuestionKind as QuestionKind, BoardFormResult, BoardFormUpload,
     FormAnswerInput as Answer, FormHeaderAlignment as Alignment,
@@ -372,7 +372,7 @@ impl ViewScreen {
                                             .into_iter()
                                             .enumerate()
                                             .map(|(position, label)| {
-                                                boardcraft_mobile_edit_client::DropdownOption::new(
+                                                boardcraft_client::DropdownOption::new(
                                                     label.key,
                                                     label.label,
                                                     label.color,

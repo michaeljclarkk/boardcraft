@@ -871,7 +871,7 @@ impl Table {
 
     /// The open subitem block's frozen 32px gutter and 6px inner rail. The
     /// gutter carries the thin group trunk at x=2px; the rail is the group
-    /// colour mixed 55% into the surface, matching the reference tree.
+    /// colour mixed 55% into the surface, matching the shared tree.
     fn tree_chrome(
         &self,
         group: usize,
@@ -931,7 +931,7 @@ impl Table {
 
     /// The frozen 32 px gutter's 1 px trunk without the inner rail. Expanded
     /// blocks use the full tree chrome; the gap above and below continues only
-    /// this trunk so it joins the parent row and the next row like Reference.
+    /// this trunk so it joins the parent row and the next row.
     fn tree_trunk(&self, group: usize, offset: f32, cx: &App) -> Option<AnyElement> {
         if self.read.is_name_only() {
             return None;
@@ -2070,7 +2070,7 @@ impl Table {
                                 .size(px(20.)),
                             );
                         if update_count > 0 {
-                            // The reference's `.conversation-count` bubble: a
+                            // The product's `.conversation-count` bubble: a
                             // 13px pill hung from the icon's lower-right edge.
                             bubble = bubble.child(
                                 div()
@@ -2160,7 +2160,7 @@ impl Table {
         .into_any_element()
     }
 
-    /// The reference shows `item.subitemCount` beside the parent's chevron.
+    /// The application shows `item.subitemCount` beside the parent's chevron.
     /// The structure read carries the same per-parent total, so this is a
     /// constant-time lookup rather than a scan of every loaded row.
     fn item_subitem_count(&self, item: Uuid, cx: &App) -> usize {
@@ -2177,7 +2177,7 @@ impl Table {
         if had_counts {
             return 0;
         }
-        // Older hosts (and the small GPUI fixtures) do not carry the per-parent
+        // Older hosts (and small GPUI test applications) do not carry the per-parent
         // totals. Count accepted loaded rows instead of scanning every ordinal.
         self.rows
             .values()

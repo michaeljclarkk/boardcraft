@@ -1,8 +1,8 @@
-//! The board Integrate surface: the reference's Create/Manage catalogue and the
+//! The board Integrate surface: the product's Create/Manage catalogue and the
 //! saved per-board Aircall setup. Delivery to the provider belongs to the
 //! integration service, so this surface saves and displays the board setup.
 use super::*;
-use boardcraft_mobile_edit_client::{BoardIntegration, ColumnKind, SaveBoardIntegration};
+use boardcraft_client::{BoardIntegration, ColumnKind, SaveBoardIntegration};
 use gpui_kit::base::Selectable;
 
 const NAME_LIMIT: usize = 160;
@@ -318,7 +318,7 @@ impl BoardIntegrationsDialog {
         cx.notify();
     }
 
-    /// Enable or pause through the same accepted-revision save the reference
+    /// Enable or pause through the same accepted-revision save the board uses.
     /// uses, so a concurrent setup change is a conflict rather than a copy.
     fn toggle(&mut self, entry: BoardIntegration, w: &mut Window, cx: &mut Context<Self>) {
         if self.saving {
@@ -594,9 +594,7 @@ impl BoardIntegrationsDialog {
                     .border_1()
                     .border_color(border)
                     .rounded_md()
-                    .child(div().child(
-                        "Connect a custom app using Boardcraft's GraphQL API.",
-                    ))
+                    .child(div().child("Connect a custom app using Boardcraft's GraphQL API."))
                     .child(div().text_sm().text_color(secondary).child(
                         "For clients that control the URL, Authorization header and GraphQL \
                          request. No provider connector is implied.",

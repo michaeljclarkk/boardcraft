@@ -1,7 +1,7 @@
 //! Retained dashboard, widget drafts, and report-driven chart presentations.
 use super::calendar::grouped_number;
 use super::*;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ChartAggregationKind as Calculation, ChartDateBucket as Bucket, ChartPoint, ChartReport,
     ChartWidgetDefinition as Definition, ChartWidgetKind as Kind, ChartWidgetResult as Widget,
     SaveVisualView, VisualQuery,
@@ -580,7 +580,7 @@ impl ViewScreen {
             "Loading charts…".into()
         } else {
             self.charts.report.as_ref().map_or(String::new(), |r| {
-                let mut p = boardcraft_mobile_edit_client::UserPresentation::default();
+                let mut p = boardcraft_client::UserPresentation::default();
                 if let Some((_, _, f)) = self.binding.local_clock() {
                     p.time_format = f;
                 }

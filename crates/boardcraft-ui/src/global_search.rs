@@ -1,7 +1,7 @@
-//! The reference app's Search Everything and desktop Quick Search share one search state.
+//! The application's Search Everything and desktop Quick Search share one search state.
 use std::{rc::Rc, time::Duration};
 
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     EditError, GlobalSearchInput, GlobalSearchPage, GlobalSearchResult, SearchFileType, SearchHome,
     SearchMode, SearchRelation, SearchResultKind, SearchScopeChoice, SearchScopeChoicePage,
     SearchSort, UpdateSearchFilter,
@@ -153,11 +153,11 @@ pub(crate) struct GlobalSearch {
     preview_focus: FocusHandle,
     preview_return: Option<FocusHandle>,
     related_link: Option<Entity<crate::item::ShareLink>>,
-    linked_update: Option<Result<boardcraft_mobile_edit_client::LinkedUpdate, SharedString>>,
+    linked_update: Option<Result<boardcraft_client::LinkedUpdate, SharedString>>,
     file_preview: Option<results::FilePreview>,
     file_request: Option<Task<()>>,
     date_months: u32,
-    personal: boardcraft_mobile_edit_client::UserPresentation,
+    personal: boardcraft_client::UserPresentation,
 }
 
 impl EventEmitter<GlobalSearchEvent> for GlobalSearch {}
@@ -270,7 +270,7 @@ impl GlobalSearch {
             file_preview: None,
             file_request: None,
             date_months: 4,
-            personal: boardcraft_mobile_edit_client::UserPresentation::default(),
+            personal: boardcraft_client::UserPresentation::default(),
         }
     }
 
@@ -286,7 +286,7 @@ impl GlobalSearch {
 
     pub(crate) fn set_user_presentation(
         &mut self,
-        presentation: boardcraft_mobile_edit_client::UserPresentation,
+        presentation: boardcraft_client::UserPresentation,
     ) {
         self.personal = presentation;
     }
@@ -1091,7 +1091,7 @@ fn merge_pages(previous: &mut GlobalSearchPage, page: GlobalSearchPage) {
 
 #[test]
 fn search_paging_keeps_new_groups_and_people_after_a_repeated_result() {
-    use boardcraft_mobile_edit_client::{SearchBoardGroup, SearchBoardTable, SearchPersonChoice};
+    use boardcraft_client::{SearchBoardGroup, SearchBoardTable, SearchPersonChoice};
     let page = |offset, ids: &[&str]| GlobalSearchPage {
         offset,
         results: ids

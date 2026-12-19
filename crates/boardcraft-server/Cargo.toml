@@ -1,0 +1,39 @@
+[package]
+name = "boardcraft-server"
+version.workspace = true
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+log = "0.4"
+percent-encoding = "2"
+postgres = "0.19"
+boardcraft-account = { path = "../account" }
+boardcraft-board = { path = "../board" }
+boardcraft-jobs = { path = "../jobs" }
+boardcraft-client = { path = "../boardcraft-client" }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+tiny_http = "0.12"
+uuid = { version = "1", features = ["v4"] }
+juniper = { version = "0.18.0", features = ["uuid"] }
+ureq = { version = "3", features = ["json"] }
+sha2 = "0.10"
+mail-parser = "0.11"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+ring = "0.17"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+tempfile = "3"
+wait-timeout = "0.2"
+rpassword.workspace = true
+
+[features]
+android-smoke = []
+
+[[test]]
+name = "android_emulator_edit"
+required-features = ["android-smoke"]

@@ -917,8 +917,12 @@ pub fn read_search_columns(
     read_column_table(db, board, ColumnRows::Search(item_ids))
 }
 
-pub fn read_inactive_column_window(db:&mut impl GenericClient,board:BoardId,ids:&[Uuid])->Result<ColumnTable,ColumnError>{
-    read_column_table(db,board,ColumnRows::WithInactive(ids))
+pub fn read_inactive_column_window(
+    db: &mut impl GenericClient,
+    board: BoardId,
+    ids: &[Uuid],
+) -> Result<ColumnTable, ColumnError> {
+    read_column_table(db, board, ColumnRows::WithInactive(ids))
 }
 
 enum ColumnRows<'a> {
@@ -964,7 +968,7 @@ fn read_column_table(
         .filter(|column| !hidden_ids.contains(&column.id))
         .collect();
     let (row_scope, item_ids, link_limit) = match rows {
-        ColumnRows::WithInactive(ids) => ("i.id=ANY($2) AND g.active",Some(ids),5),
+        ColumnRows::WithInactive(ids) => ("i.id=ANY($2) AND g.active", Some(ids), 5),
         ColumnRows::Search(ids) => (
             "i.id=ANY($2) AND i.state IN (0,1) AND NOT g.deleted",
             Some(ids),
@@ -1701,7 +1705,7 @@ pub fn create_column(
     if input.kind == ColumnKind::Dependency {
         require_single_dependency(db, board, input.id)?;
     }
-    // Name is already the fixed system column; include it in the reference's 200-column budget.
+    // Name is already the fixed system column; include it in the product's 200-column budget.
     let count: i64 = db
         .query_one(
             "SELECT count(*)+1 FROM board_columns WHERE board_id=$1 AND state=0",
@@ -2510,7 +2514,7 @@ pub fn save_cell(
                 return Err(ColumnError::Invalid);
             }
             // The direct API preserves a first explicit empty string. Existing
-            // empty/null values compare as the same scalar, like the reference.
+            // Empty and null values compare as the same scalar.
             value
         }
         CellValue::ColorPicker(value) => {
@@ -3012,7 +3016,7 @@ fn valid_time(value: &str) -> bool {
         && value[6..].parse::<u32>().unwrap() < 60
 }
 
-/// The reference app's decimal has a 96-bit coefficient and a scale from zero through 28.
+/// The application's decimal has a 96-bit coefficient and a scale from zero through 28.
 /// Discard only redundant trailing zeroes when that representation requires it.
 /// Parsing through a float or PostgreSQL rounding would silently change accepted digits.
 pub(crate) fn exact_number(source: &str) -> Option<String> {

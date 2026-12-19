@@ -416,7 +416,7 @@ pub fn read(
         let metadata=db.query_one("SELECT to_char(captured_at AT TIME ZONE 'UTC','YYYY-MM-DD'),to_char(captured_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),coverage FROM imported_activity_indexes WHERE import_id=$1",&[&id])?;
         page.captured_at = metadata.get(1);
         page.notice = format!(
-            "Imported history captured {}. Later changes in the reference app are not part of this source log. {}",
+            "Imported history captured {}. Later changes in Boardcraft are not part of this source log. {}",
             metadata.get::<_, Option<String>>(0).unwrap_or_default(),
             metadata.get::<_, String>(2)
         );

@@ -2,7 +2,7 @@
 
 use std::{rc::Rc, time::Duration};
 
-use boardcraft_mobile_edit_client::{BoardRecord, HomeWorkspace};
+use boardcraft_client::{BoardRecord, HomeWorkspace};
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ListSizingBehavior, ParentElement, Pixels, Render, Role,
@@ -647,8 +647,8 @@ impl Navigation {
     ) -> impl IntoElement {
         let id = board.id;
         let name = board.name.clone();
-        // Owner-scoped commands follow the reference: they stay visible and are
-        // disabled for every other role, exactly like the reference app's row menu.
+        // Owner-scoped commands stay visible and are disabled for every other role,
+        // matching the row menu.
         let owner = self.can_create_board;
         let favorite = board.favorite;
         let is_template = board.is_template;
@@ -799,12 +799,7 @@ impl Navigation {
     ) -> impl IntoElement {
         // A closing panel can still paint its slide, but cannot accept a command.
         let disabled = self.busy || !visible;
-        let mut list = div()
-            .id("board-list")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0();
+        let mut list = div().id("board-list").flex().flex_col().flex_1().min_h_0();
         match &self.boards {
             BoardList::Ready(boards) => {
                 let query = self.search.read(cx).value();
@@ -1152,14 +1147,14 @@ pub(crate) fn add_content_menu(
                     })
             };
             menu.item(board_action("New board", false))
-            .item(board_action("Import data", true))
-            .item(PopupMenuItem::new("New workspace").on_click({
-                let open = open_workspace.clone();
-                move |_, w, cx| {
-                    let open = open.clone();
-                    w.defer(cx, move |w, cx| open(w, cx));
-                }
-            }))
+                .item(board_action("Import data", true))
+                .item(PopupMenuItem::new("New workspace").on_click({
+                    let open = open_workspace.clone();
+                    move |_, w, cx| {
+                        let open = open.clone();
+                        w.defer(cx, move |w, cx| open(w, cx));
+                    }
+                }))
         })
 }
 
@@ -1230,7 +1225,7 @@ pub(crate) fn board_name(boards: Option<&[BoardRecord]>, id: Uuid) -> SharedStri
 }
 
 fn is_compact(w: &Window) -> bool {
-    // This is the reference viewport breakpoint, independent of UI font zoom.
+    // This is the application viewport breakpoint, independent of UI font zoom.
     w.viewport_size().width <= px(700.)
 }
 

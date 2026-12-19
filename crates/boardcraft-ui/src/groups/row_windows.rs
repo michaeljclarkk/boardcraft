@@ -1,5 +1,5 @@
 use super::*;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ColumnKind, ColumnTable, GroupSelection, SavedItem, StatusCell, StatusLabelRevisions,
     StatusTable, TableWindow,
 };
@@ -17,7 +17,7 @@ const MAX_JUMP_REQUESTS: usize = 4;
 pub(super) async fn table_view_snapshot(
     binding: &session::Session,
     board: Uuid,
-    query: &boardcraft_mobile_edit_client::TableViewQuery,
+    query: &boardcraft_client::TableViewQuery,
     pages: Vec<usize>,
 ) -> Result<(MainTableRead, ColumnTable, Vec<TableWindow>), EditError> {
     let (read, columns) = session::read_table_structure(binding, board, query).await?;
@@ -53,7 +53,7 @@ pub(super) async fn table_view_snapshot(
 pub(super) async fn first_table_view_window(
     binding: &session::Session,
     board: Uuid,
-    query: &boardcraft_mobile_edit_client::TableViewQuery,
+    query: &boardcraft_client::TableViewQuery,
     read: &MainTableRead,
     columns: &ColumnTable,
 ) -> Result<Option<TableWindow>, EditError> {
@@ -86,7 +86,7 @@ pub(super) struct ReorderedRows {
 }
 
 pub(super) struct BulkStatusProjectionQuery {
-    query: Option<boardcraft_mobile_edit_client::TableViewQuery>,
+    query: Option<boardcraft_client::TableViewQuery>,
     board_revision: i64,
     view_revision: i64,
     search: String,
@@ -97,7 +97,7 @@ pub(super) struct BulkStatusProjectionQuery {
 }
 
 pub(super) struct BulkStatusProjection {
-    query: Option<boardcraft_mobile_edit_client::TableViewQuery>,
+    query: Option<boardcraft_client::TableViewQuery>,
     layout: MainTableRead,
     columns: ColumnTable,
     windows: Vec<TableWindow>,
@@ -400,7 +400,7 @@ pub(super) async fn read_changed_row(
     ordinal: usize,
     search: &str,
     filters: &ViewFilters,
-    query: Option<&boardcraft_mobile_edit_client::TableViewQuery>,
+    query: Option<&boardcraft_client::TableViewQuery>,
 ) -> Result<(MainTableRead, TableWindow), EditError> {
     let (layout, _, window) =
         read_changed_row_window(binding, board, ordinal, search, filters, query).await?;
@@ -416,7 +416,7 @@ async fn read_changed_row_window(
     ordinal: usize,
     search: &str,
     filters: &ViewFilters,
-    query: Option<&boardcraft_mobile_edit_client::TableViewQuery>,
+    query: Option<&boardcraft_client::TableViewQuery>,
 ) -> Result<(MainTableRead, ColumnTable, TableWindow), EditError> {
     let ((read, columns), row) = if let Some(query) = query {
         futures::try_join!(
@@ -451,7 +451,7 @@ pub(super) async fn read_projected_saved_row(
     ordinal: usize,
     search: &str,
     filters: &ViewFilters,
-    query: Option<&boardcraft_mobile_edit_client::TableViewQuery>,
+    query: Option<&boardcraft_client::TableViewQuery>,
 ) -> Result<StatusRowRead, EditError> {
     if let Some(query) = query {
         let ((layout, columns), exact) = futures::try_join!(
@@ -1774,7 +1774,7 @@ impl Table {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
-    use boardcraft_mobile_edit_client::{CellValue, TypedCell};
+    use boardcraft_client::{CellValue, TypedCell};
     use gpui_kit::{ScrollDelta, TestAppContext, point, px, test::TestWindowExt};
 
     #[gpui_kit::test]
@@ -2026,7 +2026,7 @@ mod tests {
                 definition.position += 1;
                 structure.columns.push(definition);
                 table.set_column_structure(structure, None, w, cx);
-                let mut settings = boardcraft_mobile_edit_client::ViewSettings::default();
+                let mut settings = boardcraft_client::ViewSettings::default();
                 settings.hidden_column_ids.push(hidden.to_string());
                 table.sync_table_presentation(&settings);
                 table.complete_window_in_test(page_window(table, 0, first, "Ink", "1.25"), w, cx);

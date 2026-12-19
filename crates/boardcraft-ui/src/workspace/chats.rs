@@ -1,6 +1,6 @@
 //! Shared workspace chat directory and chronological conversation.
 use super::*;
-use boardcraft_mobile_edit_client::{WorkspaceChatDetail, WorkspaceChatMessage, WorkspaceChatPage};
+use boardcraft_client::{WorkspaceChatDetail, WorkspaceChatMessage, WorkspaceChatPage};
 use gpui_kit::{
     EntityInputHandler, ScrollHandle,
     component::input::{Textarea, TextareaState},

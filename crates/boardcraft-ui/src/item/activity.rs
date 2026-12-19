@@ -1,6 +1,6 @@
 //! Captured source history retained inside the shared item pane.
 use crate::session::{self, Session};
-use boardcraft_mobile_edit_client::CapturedActivityPage;
+use boardcraft_client::CapturedActivityPage;
 use gpui_kit::component::{
     ActiveTheme, Disableable,
     button::Button,
@@ -349,7 +349,7 @@ impl Render for Activity {
                                 .size(px(30.))
                                 .flex_shrink_0()
                                 .rounded_full()
-                                // The reference activity avatar uses this product
+                                // The application activity avatar uses this product
                                 // color in both themes, independently of selection.
                                 .bg(gpui_kit::rgb(0x675cd0))
                                 .text_color(gpui_kit::rgb(0xffffff))

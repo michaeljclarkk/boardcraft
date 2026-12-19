@@ -1,7 +1,5 @@
 use super::*;
-use boardcraft_mobile_edit_client::teams::{
-    DirectoryAction, DirectoryRequest, KeyOperation as Op, KeyStatus,
-};
+use boardcraft_client::teams::{DirectoryAction, DirectoryRequest, KeyOperation as Op, KeyStatus};
 use gpui_kit::{
     WeakEntity,
     component::input::{Textarea, TextareaState},

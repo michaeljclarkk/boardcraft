@@ -1,7 +1,7 @@
 //! The five-field UTC cron expression Hangfire stores for a recurring job.
 //! It supports `*`, numbers, ranges, lists and steps, and the standard
 //! day-of-month/day-of-week OR rule. No second field and no aliases: the
-//! reference registers minute schedules as `* * * * *`.
+//! Minute schedules use `* * * * *`.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

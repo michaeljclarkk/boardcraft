@@ -8,34 +8,34 @@ use crate::{
     automation::{AutomationTransport, NativeAutomationTransport},
     workspace::{WorkspaceFuture, WorkspaceTransport},
 };
-use boardcraft_mobile_edit_client::{
-    ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule,
-    BoardIntegration, BoardRecord, BoardSummary, ButtonOutcome, CellEdit, ChangeBoardState,
-    ChartReport, ColumnTable, CopyBoardStructure, CreateBoard, CreateColumn, CreateKanbanItem,
-    CreateMyWorkItem, CreatedMyWorkItem, DirectoryUser, EditClient, EditError, FileEntry, FilePage,
-    GroupSelection, MY_WORK_WEB_PATH, MainTableRead, MapQuery, MapReport, MoveBoard, MyWorkData,
-    MyWorkGroup, MyWorkInput, MyWorkPreferences, NameEdit, NotificationInbox, PersonalProfile,
-    QuickSearchKind, QuickSearchPage, RangeSelection, RecoveryRequest, RemoveColumnFile,
-    RenameBoard, ReorderColumns, SaveAutomationRule, SaveBoardIntegration, SaveDropdownOptions,
-    SaveMapView, SaveMyWorkPreferences, SaveProfileTitle, SaveStatusDefaults, SaveVisualView,
-    SavedItem, SavedStatusLabel, SavedView, SetBoardAccess, SetBoardFolder, SetBoardTemplate,
-    SetColumnState, StatusCell, StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels,
-    StatusTable, TableCommand, TableWindow, TypedCell, UploadColumnFile, UploadItemFile,
-    ViewFacets, ViewFacetsQuery, ViewFilters, ViewPrincipal, VisualQuery, VisualReport,
-    WorkspaceChatDetail, WorkspaceChatMessage, WorkspaceChatPage, WorkspaceDetails,
+use boardcraft_client::{
+    ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, BoardIntegration,
+    BoardRecord, BoardSummary, ButtonOutcome, CellEdit, ChangeBoardState, ChartReport, ColumnTable,
+    CopyBoardStructure, CreateBoard, CreateColumn, CreateKanbanItem, CreateMyWorkItem,
+    CreatedMyWorkItem, DirectoryUser, EditClient, EditError, FileEntry, FilePage, GroupSelection,
+    MY_WORK_WEB_PATH, MainTableRead, MapQuery, MapReport, MoveBoard, MyWorkData, MyWorkGroup,
+    MyWorkInput, MyWorkPreferences, NameEdit, NotificationInbox, PersonalProfile, QuickSearchKind,
+    QuickSearchPage, RangeSelection, RecoveryRequest, RemoveColumnFile, RenameBoard,
+    ReorderColumns, SaveAutomationRule, SaveBoardIntegration, SaveDropdownOptions, SaveMapView,
+    SaveMyWorkPreferences, SaveProfileTitle, SaveStatusDefaults, SaveVisualView, SavedItem,
+    SavedStatusLabel, SavedView, SetBoardAccess, SetBoardFolder, SetBoardTemplate, SetColumnState,
+    StatusCell, StatusDefaults, StatusEdit, StatusLabelEdit, StatusLabels, StatusTable,
+    TableCommand, TableWindow, TypedCell, UploadColumnFile, UploadItemFile, ViewFacets,
+    ViewFacetsQuery, ViewFilters, ViewPrincipal, VisualQuery, VisualReport, WorkspaceChatDetail,
+    WorkspaceChatMessage, WorkspaceChatPage, WorkspaceDetails,
 };
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ChangeTimeSession, ConnectionBoardPage, ConnectionCell, ConnectionItemPage, ConnectionPreview,
     GlobalSearchInput, GlobalSearchPage, MirrorBoardChoice, SaveBoardConnections,
     SavedGlobalSearch, SearchHome, SearchScopeChoicePage, TimeSessionOutcome, TrackedHistory,
 };
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     DeleteView, DuplicateView, ReorderViews, SaveBoardView, TableViewQuery, ViewCatalog,
 };
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     ExtractionAvailability, ExtractionRequest, ExtractionResult, SaveExtractedValue,
 };
-use boardcraft_mobile_edit_client::{ItemImportConfig, ItemImportRecord, SelectionExportError};
+use boardcraft_client::{ItemImportConfig, ItemImportRecord, SelectionExportError};
 use futures::future::LocalBoxFuture;
 use gpui_kit::BackgroundExecutor;
 use std::{
@@ -539,16 +539,21 @@ fn selected_path_file(
             Ok(bytes)
         });
         Box::pin(work)
-    }).with_range_reader(move |offset, len| {
+    })
+    .with_range_reader(move |offset, len| {
         let path = range_path.clone();
         let work = range_executor.spawn(async move {
             use std::io::{Read, Seek, SeekFrom};
-            let mut file = fs::File::open(path).map_err(|_| "Could not read the selected file.".to_owned())?;
-            file.seek(SeekFrom::Start(offset)).map_err(|_| "Could not seek the selected file.".to_owned())?;
+            let mut file =
+                fs::File::open(path).map_err(|_| "Could not read the selected file.".to_owned())?;
+            file.seek(SeekFrom::Start(offset))
+                .map_err(|_| "Could not seek the selected file.".to_owned())?;
             let mut bytes = vec![0; len];
-            file.read_exact(&mut bytes).map_err(|_| "Could not read the selected file range.".to_owned())?;
+            file.read_exact(&mut bytes)
+                .map_err(|_| "Could not read the selected file range.".to_owned())?;
             Ok(bytes)
-        }); Box::pin(work)
+        });
+        Box::pin(work)
     })
 }
 
@@ -558,7 +563,7 @@ pub struct NativeSessionTransport {
     automation: NativeAutomationTransport,
     drafts: Option<PathBuf>,
     notification_permission: Option<fn()>,
-    connected_alert: Option<std::rc::Rc<dyn Fn(&boardcraft_mobile_edit_client::InboxNotification)>>,
+    connected_alert: Option<std::rc::Rc<dyn Fn(&boardcraft_client::InboxNotification)>>,
     file_saver: fn(&mut gpui_kit::App, FileDownload) -> FileSaveFuture,
 }
 
@@ -575,7 +580,10 @@ impl NativeSessionTransport {
         }
     }
 
-    pub fn with_file_saver(mut self, save: fn(&mut gpui_kit::App, FileDownload) -> FileSaveFuture) -> Self {
+    pub fn with_file_saver(
+        mut self,
+        save: fn(&mut gpui_kit::App, FileDownload) -> FileSaveFuture,
+    ) -> Self {
         self.file_saver = save;
         self
     }
@@ -585,7 +593,10 @@ impl NativeSessionTransport {
         self
     }
 
-    pub fn with_connected_alert(mut self, alert: impl Fn(&boardcraft_mobile_edit_client::InboxNotification) + 'static) -> Self {
+    pub fn with_connected_alert(
+        mut self,
+        alert: impl Fn(&boardcraft_client::InboxNotification) + 'static,
+    ) -> Self {
         self.connected_alert = Some(std::rc::Rc::new(alert));
         self
     }
@@ -679,7 +690,8 @@ impl NativeSessionTransport {
         {
             Some(
                 PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-                    .join("boardcraft/status-label-drafts")
+                    .join(crate::DATA_DIRECTORY)
+                    .join("status-label-drafts")
                     .join(format!("{}-{suffix}.json", self.client.port())),
             )
         }
@@ -713,7 +725,11 @@ impl AutomationTransport for NativeSessionTransport {
     ) -> crate::automation::AutomationFuture<AutomationRule> {
         self.automation.save(board, input)
     }
-    fn resolve(&self, board: Uuid, input: boardcraft_mobile_edit_client::ResolveAutomationRule) -> crate::automation::AutomationFuture<AutomationRule> {
+    fn resolve(
+        &self,
+        board: Uuid,
+        input: boardcraft_client::ResolveAutomationRule,
+    ) -> crate::automation::AutomationFuture<AutomationRule> {
         self.automation.resolve(board, input)
     }
     fn set_enabled(
@@ -740,22 +756,67 @@ impl BoardTransport for NativeSessionTransport {
     fn web_origin(&self) -> String {
         self.client.origin()
     }
-    fn monday_account_details(&self, run_id: String, team: bool, search: String, offset: i32) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportDetails> { self.request(move |client| client.monday_account_details(run_id, team, search, offset)) }
-    fn monday_account_file(&self, run_id: String, path: String) -> ItemImportFuture<String> { self.request(move |client| client.monday_account_file(run_id, path)) }
+    fn monday_account_details(
+        &self,
+        run_id: String,
+        team: bool,
+        search: String,
+        offset: i32,
+    ) -> ItemImportFuture<boardcraft_client::AccountImportDetails> {
+        self.request(move |client| client.monday_account_details(run_id, team, search, offset))
+    }
+    fn monday_account_file(&self, run_id: String, path: String) -> ItemImportFuture<String> {
+        self.request(move |client| client.monday_account_file(run_id, path))
+    }
     #[cfg(windows)]
-    fn save_account_entry(&self, cx: &mut gpui_kit::App, run_id: String, path: String, name: String) -> ItemImportFuture<bool> {
+    fn save_account_entry(
+        &self,
+        cx: &mut gpui_kit::App,
+        run_id: String,
+        path: String,
+        name: String,
+    ) -> ItemImportFuture<bool> {
         let selected = cx.prompt_for_new_path(&download_directory(), Some(&name));
         let client = self.client.clone();
         let executor = self.executor.clone();
         Box::pin(async move {
-            let destination = selected.await.map_err(|_| boardcraft_mobile_edit_client::EditError::Transport)?.map_err(|_| boardcraft_mobile_edit_client::EditError::Transport)?;
-            let Some(destination) = destination else { return Ok(false); };
-            executor.spawn(async move { client.save_account_entry(run_id, path, destination).map(|_| true) }).await
+            let destination = selected
+                .await
+                .map_err(|_| boardcraft_client::EditError::Transport)?
+                .map_err(|_| boardcraft_client::EditError::Transport)?;
+            let Some(destination) = destination else {
+                return Ok(false);
+            };
+            executor
+                .spawn(async move {
+                    client
+                        .save_account_entry(run_id, path, destination)
+                        .map(|_| true)
+                })
+                .await
         })
     }
-    fn monday_account_catalog(&self) -> ItemImportFuture<boardcraft_mobile_edit_client::AccountImportCatalog> { self.request(move |client| client.monday_account_catalog()) }
-    fn upload_monday_account_chunk(&self, upload_id: Uuid, file_name: String, offset: u64, total: u64, bytes: Vec<u8>, cancel: bool) -> ItemImportFuture<String> { self.request(move |client| client.upload_monday_account_chunk(upload_id, file_name, offset, total, bytes, cancel)) }
-    fn monday_account_progress(&self, cancel: bool, paused: Option<bool>) -> ItemImportFuture<String> {
+    fn monday_account_catalog(&self) -> ItemImportFuture<boardcraft_client::AccountImportCatalog> {
+        self.request(move |client| client.monday_account_catalog())
+    }
+    fn upload_monday_account_chunk(
+        &self,
+        upload_id: Uuid,
+        file_name: String,
+        offset: u64,
+        total: u64,
+        bytes: Vec<u8>,
+        cancel: bool,
+    ) -> ItemImportFuture<String> {
+        self.request(move |client| {
+            client.upload_monday_account_chunk(upload_id, file_name, offset, total, bytes, cancel)
+        })
+    }
+    fn monday_account_progress(
+        &self,
+        cancel: bool,
+        paused: Option<bool>,
+    ) -> ItemImportFuture<String> {
         self.request(move |client| client.monday_account_progress(cancel, paused))
     }
     fn import_monday_account(
@@ -764,7 +825,9 @@ impl BoardTransport for NativeSessionTransport {
         subdomain: String,
         skip_existing: bool,
     ) -> ItemImportFuture<String> {
-        self.request(move |client| client.import_monday_account(&file_name, &subdomain, skip_existing))
+        self.request(move |client| {
+            client.import_monday_account(&file_name, &subdomain, skip_existing)
+        })
     }
     fn upload_item_import(
         &self,
@@ -797,7 +860,11 @@ impl BoardTransport for NativeSessionTransport {
     ) -> ItemImportFuture<ItemImportRecord> {
         self.request(move |client| {
             client.validate_item_import_target(
-                board, id, expected_revision, &config, new_board_name.as_deref(),
+                board,
+                id,
+                expected_revision,
+                &config,
+                new_board_name.as_deref(),
             )
         })
     }
@@ -1262,8 +1329,8 @@ impl BoardTransport for NativeSessionTransport {
         &self,
         b: Uuid,
         v: Uuid,
-        i: boardcraft_mobile_edit_client::SubmitBoardForm,
-        u: Vec<boardcraft_mobile_edit_client::BoardFormUpload>,
+        i: boardcraft_client::SubmitBoardForm,
+        u: Vec<boardcraft_client::BoardFormUpload>,
     ) -> super::FormSubmitFuture {
         self.request(move |client| client.submit_board_form(b, v, &i, &u))
     }
@@ -1276,7 +1343,7 @@ impl BoardTransport for NativeSessionTransport {
         item: Uuid,
         offset: u32,
         search: String,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::CapturedActivityPage> {
+    ) -> BoardFuture<boardcraft_client::CapturedActivityPage> {
         self.request(move |client| client.captured_item_activity(board, item, offset, &search))
     }
     fn read_conversation(
@@ -1284,7 +1351,7 @@ impl BoardTransport for NativeSessionTransport {
         b: Uuid,
         i: Uuid,
         o: u32,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+    ) -> BoardFuture<boardcraft_client::ConversationPage> {
         self.request(move |c| c.read_conversation(b, i, o))
     }
     fn read_conversation_replies(
@@ -1293,7 +1360,7 @@ impl BoardTransport for NativeSessionTransport {
         i: Uuid,
         root: Uuid,
         o: u32,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationReplies> {
+    ) -> BoardFuture<boardcraft_client::ConversationReplies> {
         self.request(move |c| c.read_conversation_replies(b, i, root, o))
     }
     fn read_scheduled_updates(
@@ -1301,7 +1368,7 @@ impl BoardTransport for NativeSessionTransport {
         b: Uuid,
         i: Uuid,
         o: u32,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPostPage> {
+    ) -> BoardFuture<boardcraft_client::ScheduledPostPage> {
         self.request(move |c| c.read_scheduled_updates(b, i, o))
     }
     fn cancel_scheduled_post(
@@ -1310,7 +1377,7 @@ impl BoardTransport for NativeSessionTransport {
         i: Uuid,
         id: Uuid,
         r: u32,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+    ) -> BoardFuture<boardcraft_client::ScheduledPost> {
         self.request(move |c| c.cancel_scheduled_post(b, i, id, r))
     }
     fn retry_scheduled_post(
@@ -1320,7 +1387,7 @@ impl BoardTransport for NativeSessionTransport {
         id: Uuid,
         r: u32,
         scheduled_at: String,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+    ) -> BoardFuture<boardcraft_client::ScheduledPost> {
         self.request(move |c| c.retry_scheduled_post(b, i, id, r, scheduled_at))
     }
     fn publish_scheduled_post(
@@ -1329,7 +1396,7 @@ impl BoardTransport for NativeSessionTransport {
         i: Uuid,
         id: Uuid,
         r: u32,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+    ) -> BoardFuture<boardcraft_client::ScheduledPost> {
         self.request(move |c| c.publish_scheduled_post(b, i, id, r))
     }
     fn edit_scheduled_post(
@@ -1340,30 +1407,30 @@ impl BoardTransport for NativeSessionTransport {
         expected_revision: u32,
         html: String,
         format: String,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+    ) -> BoardFuture<boardcraft_client::ScheduledPost> {
         self.request(move |c| c.edit_scheduled_post(b, i, id, expected_revision, html, format))
     }
     fn schedule_post(
         &self,
         b: Uuid,
         i: Uuid,
-        input: boardcraft_mobile_edit_client::SchedulePostInput,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+        input: boardcraft_client::SchedulePostInput,
+    ) -> BoardFuture<boardcraft_client::ScheduledPost> {
         self.request(move |c| c.schedule_post(b, i, input))
     }
     fn schedule_post_with_progress(
         &self,
         b: Uuid,
         i: Uuid,
-        input: boardcraft_mobile_edit_client::SchedulePostInput,
+        input: boardcraft_client::SchedulePostInput,
         progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ScheduledPost> {
+    ) -> BoardFuture<boardcraft_client::ScheduledPost> {
         self.request(move |c| c.schedule_post_with_progress(b, i, input, progress))
     }
     fn post_seen(
         &self,
-        input: boardcraft_mobile_edit_client::PostSeenRequest,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::PostSeenPage> {
+        input: boardcraft_client::PostSeenRequest,
+    ) -> BoardFuture<boardcraft_client::PostSeenPage> {
         self.request(move |client| client.post_seen(input))
     }
     fn read_linked_update(
@@ -1371,7 +1438,7 @@ impl BoardTransport for NativeSessionTransport {
         b: Uuid,
         i: Uuid,
         p: Uuid,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::LinkedUpdate> {
+    ) -> BoardFuture<boardcraft_client::LinkedUpdate> {
         self.request(move |c| c.read_linked_update(b, i, p))
     }
     fn item_update_email(&self, b: Uuid, i: Uuid) -> BoardFuture<String> {
@@ -1381,25 +1448,25 @@ impl BoardTransport for NativeSessionTransport {
         &self,
         b: Uuid,
         i: Uuid,
-        p: boardcraft_mobile_edit_client::SavePost,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        p: boardcraft_client::SavePost,
+    ) -> BoardFuture<boardcraft_client::ConversationPage> {
         self.request(move |c| c.save_post(b, i, &p))
     }
     fn save_post_with_progress(
         &self,
         b: Uuid,
         i: Uuid,
-        p: boardcraft_mobile_edit_client::SavePost,
+        p: boardcraft_client::SavePost,
         progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+    ) -> BoardFuture<boardcraft_client::ConversationPage> {
         self.request(move |c| c.save_post_with_progress(b, i, &p, progress))
     }
     fn change_post(
         &self,
         b: Uuid,
         i: Uuid,
-        p: boardcraft_mobile_edit_client::ChangePost,
-    ) -> BoardFuture<boardcraft_mobile_edit_client::ConversationPage> {
+        p: boardcraft_client::ChangePost,
+    ) -> BoardFuture<boardcraft_client::ConversationPage> {
         self.request(move |c| c.change_post(b, i, &p))
     }
     fn read_item_files(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<FilePage> {
@@ -1603,7 +1670,7 @@ impl WorkspaceTransport for NativeSessionTransport {
     ) -> WorkspaceFuture<()> {
         self.request(move |client| client.record_quick_search_visit(kind, id, &query))
     }
-    fn home(&self, appearance: &str) -> WorkspaceFuture<boardcraft_mobile_edit_client::HomeData> {
+    fn home(&self, appearance: &str) -> WorkspaceFuture<boardcraft_client::HomeData> {
         let appearance = appearance.to_owned();
         self.request(move |client| client.home_with_appearance(&appearance))
     }
@@ -1643,7 +1710,7 @@ impl WorkspaceTransport for NativeSessionTransport {
         &self,
         surface: &str,
         appearance: &str,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::ThemeState> {
+    ) -> WorkspaceFuture<boardcraft_client::ThemeState> {
         let surface = surface.to_owned();
         let appearance = appearance.to_owned();
         self.request(move |client| client.theme(&surface, &appearance))
@@ -1653,7 +1720,7 @@ impl WorkspaceTransport for NativeSessionTransport {
         surface: &str,
         preference: &str,
         appearance: &str,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::ThemeState> {
+    ) -> WorkspaceFuture<boardcraft_client::ThemeState> {
         let surface = surface.to_owned();
         let preference = preference.to_owned();
         let appearance = appearance.to_owned();
@@ -1661,14 +1728,14 @@ impl WorkspaceTransport for NativeSessionTransport {
     }
     fn pal_settings(
         &self,
-        edit: boardcraft_mobile_edit_client::PalEdit,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::PalSettings> {
+        edit: boardcraft_client::PalEdit,
+    ) -> WorkspaceFuture<boardcraft_client::PalSettings> {
         self.request(move |client| client.pal_settings(edit))
     }
     fn personal_settings(
         &self,
-        edit: Option<boardcraft_mobile_edit_client::PersonalEdit>,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::PersonalSettings> {
+        edit: Option<boardcraft_client::PersonalEdit>,
+    ) -> WorkspaceFuture<boardcraft_client::PersonalSettings> {
         self.request(move |client| client.personal_settings(edit))
     }
     fn personal_profile(&self) -> WorkspaceFuture<PersonalProfile> {
@@ -1677,15 +1744,13 @@ impl WorkspaceTransport for NativeSessionTransport {
     fn save_profile_title(&self, input: SaveProfileTitle) -> WorkspaceFuture<PersonalProfile> {
         self.request(move |client| client.save_profile_title(&input))
     }
-    fn notification_settings(
-        &self,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::NotificationSettings> {
+    fn notification_settings(&self) -> WorkspaceFuture<boardcraft_client::NotificationSettings> {
         self.request(|client| client.notification_settings())
     }
     fn save_notification_settings(
         &self,
-        edit: boardcraft_mobile_edit_client::SaveNotificationSettings,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::NotificationSettings> {
+        edit: boardcraft_client::SaveNotificationSettings,
+    ) -> WorkspaceFuture<boardcraft_client::NotificationSettings> {
         self.request(move |client| client.save_notification_settings(&edit))
     }
     fn notifications(&self) -> WorkspaceFuture<NotificationInbox> {
@@ -1695,10 +1760,14 @@ impl WorkspaceTransport for NativeSessionTransport {
         self.request(move |client| client.list_notifications_before(false, before))
     }
     fn request_device_notification_permission(&self) {
-        if let Some(request)=self.notification_permission { request(); }
+        if let Some(request) = self.notification_permission {
+            request();
+        }
     }
-    fn connected_alert(&self, row: &boardcraft_mobile_edit_client::InboxNotification) {
-        if let Some(alert) = &self.connected_alert { alert(row); }
+    fn connected_alert(&self, row: &boardcraft_client::InboxNotification) {
+        if let Some(alert) = &self.connected_alert {
+            alert(row);
+        }
     }
     fn notification_action(&self, action: NotificationAction) -> WorkspaceFuture<()> {
         self.request(move |client| match action {
@@ -1710,8 +1779,12 @@ impl WorkspaceTransport for NativeSessionTransport {
             NotificationAction::Open { id, .. } => client.set_notification_read(id, true).map(drop),
         })
     }
-    fn read_notification_batch(&self,ids:Vec<Uuid>,undo:Option<String>)->WorkspaceFuture<String> {
-        self.request(move |client|client.read_notification_batch(ids,undo))
+    fn read_notification_batch(
+        &self,
+        ids: Vec<Uuid>,
+        undo: Option<String>,
+    ) -> WorkspaceFuture<String> {
+        self.request(move |client| client.read_notification_batch(ids, undo))
     }
     fn mark_seen(&self, ids: Vec<Uuid>) -> WorkspaceFuture<()> {
         self.request(move |client| {
@@ -1721,19 +1794,32 @@ impl WorkspaceTransport for NativeSessionTransport {
             Ok(())
         })
     }
-    fn undo_board_log(&self,board:Uuid,id:Uuid)->WorkspaceFuture<()> {
-        self.request(move |client|client.undo_board_log(board,id))
+    fn undo_board_log(&self, board: Uuid, id: Uuid) -> WorkspaceFuture<()> {
+        self.request(move |client| client.undo_board_log(board, id))
     }
-    fn board_log(&self, board: Uuid, query: boardcraft_mobile_edit_client::BoardLogQuery) -> WorkspaceFuture<boardcraft_mobile_edit_client::BoardLogPage> {
+    fn board_log(
+        &self,
+        board: Uuid,
+        query: boardcraft_client::BoardLogQuery,
+    ) -> WorkspaceFuture<boardcraft_client::BoardLogPage> {
         self.request(move |client| client.board_log(board, &query))
     }
-    fn export_board_log(&self, board: Uuid, query: boardcraft_mobile_edit_client::BoardLogQuery, cx: &mut gpui_kit::App) -> WorkspaceFuture<String> {
+    fn export_board_log(
+        &self,
+        board: Uuid,
+        query: boardcraft_client::BoardLogQuery,
+        cx: &mut gpui_kit::App,
+    ) -> WorkspaceFuture<String> {
         let request = self.request(move |client| client.export_board_log(board, &query));
         let app = cx.to_async();
         let saver = self.file_saver;
         Box::pin(async move {
             let bytes = request.await?;
-            let download = FileDownload::new("Boardcraft-activity-log.xlsx".into(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".into(), bytes);
+            let download = FileDownload::new(
+                "Boardcraft-activity-log.xlsx".into(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".into(),
+                bytes,
+            );
             let save = app.update(|cx| saver(cx, download));
             save.await.map_err(|_| EditError::HostFault)?;
             Ok("Activity log saved".into())
@@ -1744,8 +1830,8 @@ impl WorkspaceTransport for NativeSessionTransport {
     }
     fn directory(
         &self,
-        request: boardcraft_mobile_edit_client::teams::DirectoryRequest,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::teams::DirectoryPage> {
+        request: boardcraft_client::teams::DirectoryRequest,
+    ) -> WorkspaceFuture<boardcraft_client::teams::DirectoryPage> {
         self.request(move |client| client.directory(request))
     }
     fn board_link(&self, board: Uuid) -> String {

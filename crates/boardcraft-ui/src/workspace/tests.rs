@@ -1,6 +1,6 @@
 use super::*;
 use crate::groups::OpenView;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     BoardIntegration, BoardSummary, HomeData, HomeDestination, HomeWorkspace, InboxNotification,
     MainTableRead, SaveBoardIntegration, SavedView, SearchScopeChoice, ThemePalette, ViewFilters,
     WorkspaceAsset, WorkspaceCollaborator,
@@ -20,9 +20,9 @@ struct Services;
 impl WorkspaceTransport for Services {
     fn directory(
         &self,
-        request: boardcraft_mobile_edit_client::teams::DirectoryRequest,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::teams::DirectoryPage> {
-        use boardcraft_mobile_edit_client::teams::*;
+        request: boardcraft_client::teams::DirectoryRequest,
+    ) -> WorkspaceFuture<boardcraft_client::teams::DirectoryPage> {
+        use boardcraft_client::teams::*;
         Box::pin(async move {
             let mut page = DirectoryPage {
                 role: "owner".into(),
@@ -177,15 +177,24 @@ impl WorkspaceTransport for Services {
         Box::pin(async { Ok(()) })
     }
     fn board_log(&self, _: Uuid, _: BoardLogQuery) -> WorkspaceFuture<BoardLogPage> {
-        Box::pin(async { Ok(BoardLogPage {
-            entries: vec![boardcraft_mobile_edit_client::BoardLogEntry {
-                id: "950".into(), item_id: Some(Uuid::from_u128(59)), item_name: "Review".into(),
-                actor_name: "Review".into(), occurred_at: "2026-12-04T03:00:00Z".into(),
-                description: "Changed Status".into(), field: "Status".into(),
-                before: "Working on it".into(), after: "Done".into(), revision: 3,
+        Box::pin(async {
+            Ok(BoardLogPage {
+                entries: vec![boardcraft_client::BoardLogEntry {
+                    id: "950".into(),
+                    item_id: Some(Uuid::from_u128(59)),
+                    item_name: "Review".into(),
+                    actor_name: "Review".into(),
+                    occurred_at: "2026-12-04T03:00:00Z".into(),
+                    description: "Changed Status".into(),
+                    field: "Status".into(),
+                    before: "Working on it".into(),
+                    after: "Done".into(),
+                    revision: 3,
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }], ..Default::default()
-        }) })
+            })
+        })
     }
     fn people(&self, _: String) -> WorkspaceFuture<Vec<DirectoryUser>> {
         Box::pin(async { Ok(Vec::new()) })
@@ -417,11 +426,16 @@ impl WorkspaceTransport for AuxiliaryServices {
             let offset = query.offset as usize;
             let end = total.min(offset + 50);
             Ok(BoardLogPage {
-                entries: (offset..end).map(|index| boardcraft_mobile_edit_client::BoardLogEntry {
-                    id: index.to_string(), actor_name: "Review".into(),
-                    field: "Status".into(), before: "Working on it".into(), after: "Done".into(),
-                    ..Default::default()
-                }).collect(),
+                entries: (offset..end)
+                    .map(|index| boardcraft_client::BoardLogEntry {
+                        id: index.to_string(),
+                        actor_name: "Review".into(),
+                        field: "Status".into(),
+                        before: "Working on it".into(),
+                        after: "Done".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
                 has_more: end < total,
                 ..Default::default()
             })
@@ -572,14 +586,14 @@ impl WorkspaceTransport for AuxiliaryServices {
                 workspace_name: if state.multiple_workspaces {
                     "Projects"
                 } else {
-                    "rustday"
+                    "boardcraft"
                 }
                 .into(),
                 favorite,
             };
             let mut workspaces = vec![HomeWorkspace {
                 id: Uuid::from_u128(1),
-                name: "rustday".into(),
+                name: "boardcraft".into(),
                 state: "active".into(),
             }];
             if state.multiple_workspaces {
@@ -662,11 +676,7 @@ impl WorkspaceTransport for AuxiliaryServices {
         "127.0.0.1:5085".into()
     }
 
-    fn theme(
-        &self,
-        _: &str,
-        appearance: &str,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::ThemeState> {
+    fn theme(&self, _: &str, appearance: &str) -> WorkspaceFuture<boardcraft_client::ThemeState> {
         let palette = ThemePalette::for_preference("dark", appearance);
         Box::pin(async move {
             Ok(ThemeState {
@@ -681,7 +691,7 @@ impl WorkspaceTransport for AuxiliaryServices {
         _: &str,
         preference: &str,
         appearance: &str,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::ThemeState> {
+    ) -> WorkspaceFuture<boardcraft_client::ThemeState> {
         let preference = preference.to_owned();
         let palette = ThemePalette::for_preference(&preference, appearance);
         Box::pin(async move {
@@ -692,9 +702,9 @@ impl WorkspaceTransport for AuxiliaryServices {
         })
     }
 
-    fn personal_profile(&self) -> WorkspaceFuture<boardcraft_mobile_edit_client::PersonalProfile> {
+    fn personal_profile(&self) -> WorkspaceFuture<boardcraft_client::PersonalProfile> {
         Box::pin(async {
-            Ok(boardcraft_mobile_edit_client::PersonalProfile {
+            Ok(boardcraft_client::PersonalProfile {
                 revision: 0,
                 id: "0b3d8b5e-8f5f-4b6c-9c0f-2f1b7a6d4c11".into(),
                 name: "The Owner".into(),
@@ -713,9 +723,9 @@ impl WorkspaceTransport for AuxiliaryServices {
 
     fn pal_settings(
         &self,
-        edit: boardcraft_mobile_edit_client::PalEdit,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::PalSettings> {
-        use boardcraft_mobile_edit_client::{PalEdit, PalPersonal, PalProvider, PalSettings};
+        edit: boardcraft_client::PalEdit,
+    ) -> WorkspaceFuture<boardcraft_client::PalSettings> {
+        use boardcraft_client::{PalEdit, PalPersonal, PalProvider, PalSettings};
         Box::pin(async move {
             let personal = match edit {
                 PalEdit::Personal(mut value) => {
@@ -743,9 +753,9 @@ impl WorkspaceTransport for AuxiliaryServices {
 
     fn personal_settings(
         &self,
-        edit: Option<boardcraft_mobile_edit_client::PersonalEdit>,
-    ) -> WorkspaceFuture<boardcraft_mobile_edit_client::PersonalSettings> {
-        use boardcraft_mobile_edit_client::{PersonalEdit as Edit, PersonalSettings};
+        edit: Option<boardcraft_client::PersonalEdit>,
+    ) -> WorkspaceFuture<boardcraft_client::PersonalSettings> {
+        use boardcraft_client::{PersonalEdit as Edit, PersonalSettings};
         let state = self.state.clone();
         Box::pin(async move {
             let mut user = PersonalSettings {
@@ -847,7 +857,7 @@ pub(super) fn visit(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Visit>)
 #[ignore = "Requires the live Software Development fixture on local port 5098"]
 fn live_main_table_frame_times(cx: &mut TestAppContext) {
     use crate::session::NativeSessionTransport;
-    use boardcraft_mobile_edit_client::{Credentials, EditClient};
+    use boardcraft_client::{Credentials, EditClient};
     use gpui_kit::{ScrollDelta, ScrollEvent, ScrollSource, point};
     use std::{env, time::Instant};
 
@@ -1151,7 +1161,7 @@ fn visit_home(
 }
 
 #[test]
-fn home_greeting_and_initials_follow_the_reference_rules() {
+fn home_greeting_and_initials_follow_the_greeting_rules() {
     assert_eq!(home::greeting_label(Some(0)), "Rise and shine,");
     assert_eq!(home::greeting_label(Some(11)), "Rise and shine,");
     assert_eq!(home::greeting_label(Some(12)), "Good afternoon,");
@@ -1277,7 +1287,7 @@ fn home_profile_opens_app_settings_and_its_real_pages(cx: &mut TestAppContext) {
         assert!(window.try_find("mobile-app-theme").is_some());
         assert!(window.try_find("mobile-app-privacy").is_some());
         assert!(window.try_find("mobile-tab-bar").is_none());
-        // The account page is the reference's display-only page.
+        // The account page is the product's display-only page.
         window.click("mobile-app-account", cx);
     })
     .unwrap();
@@ -1295,7 +1305,7 @@ fn home_profile_opens_app_settings_and_its_real_pages(cx: &mut TestAppContext) {
     cx.read(|cx| {
         assert_eq!(workspace.read(cx).settings.section, SettingsSection::Main);
     });
-    // Theme opens the reference's bottom sheet and the choice is persisted.
+    // Theme opens the product's bottom sheet and the choice is persisted.
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click("mobile-app-theme", cx);
@@ -1394,12 +1404,14 @@ fn personal_mobile_pal_resets_and_saves_without_retaining_key_inputs(cx: &mut Te
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         w.click("mobile-home-profile", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         w.click("mobile-app-pal", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
@@ -1408,7 +1420,8 @@ fn personal_mobile_pal_resets_and_saves_without_retaining_key_inputs(cx: &mut Te
         w.click("pal-reset", cx);
         w.render_frame(cx);
         w.click("pal-save", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
@@ -1417,7 +1430,8 @@ fn personal_mobile_pal_resets_and_saves_without_retaining_key_inputs(cx: &mut Te
             pal.check_saved_and_concealed(w, cx);
         });
         w.press("escape", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.read(|cx| assert!(workspace.read(cx).settings.pal.is_none()));
 }
@@ -1648,7 +1662,10 @@ fn new_board_keeps_the_selected_workspace_and_retries_the_same_id(cx: &mut TestA
     open_dialog("Import data", cx);
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
-        assert_eq!(w.find("new-board-create").label(), Some("Create and import"));
+        assert_eq!(
+            w.find("new-board-create").label(),
+            Some("Create and import")
+        );
         w.click("new-board-cancel", cx);
     })
     .unwrap();
@@ -2044,7 +2061,10 @@ fn mark_seen_failure_is_visible_in_inbox_and_retry_reloads_notifications(cx: &mu
 #[test]
 fn search_file_target_checks_each_identity_before_reading_bytes() {
     let (board, column, item, file) = (
-        Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4),
+        Uuid::from_u128(1),
+        Uuid::from_u128(2),
+        Uuid::from_u128(3),
+        Uuid::from_u128(4),
     );
     let mut result = GlobalSearchResult {
         kind: SearchResultKind::File,
@@ -2054,7 +2074,10 @@ fn search_file_target_checks_each_identity_before_reading_bytes() {
         href: format!("/navigation/files/{board}/{column}/{item}/{file}"),
         ..Default::default()
     };
-    assert_eq!(search_file_target(&result), Some((board, Some(column), item, file)));
+    assert_eq!(
+        search_file_target(&result),
+        Some((board, Some(column), item, file))
+    );
     result.href = format!("/navigation/item-files/{board}/{item}/{file}");
     assert_eq!(search_file_target(&result), Some((board, None, item, file)));
     result.href.push_str("/other");
@@ -2068,30 +2091,44 @@ fn search_file_target_checks_each_identity_before_reading_bytes() {
 fn search_address_restores_filters_and_reloads_on_a_remote_rename(cx: &mut TestAppContext) {
     let state = Rc::new(AuxiliaryState::default());
     let (window, visit) = visit_with_services(
-        cx, Session::with_snapshot_for_tests(read()), None,
+        cx,
+        Session::with_snapshot_for_tests(read()),
+        None,
         Rc::new(AuxiliaryServices::new(state.clone())),
     );
     let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
     let board = Uuid::from_u128(202);
-    let input = boardcraft_mobile_edit_client::parse_search_path(
-        &format!("/web/search?q=Review%20notes&boards={board}&types=ITEM&archived=true"),
-    );
+    let input = boardcraft_client::parse_search_path(&format!(
+        "/web/search?q=Review%20notes&boards={board}&types=ITEM&archived=true"
+    ));
     cx.update_window(window, |_, w, cx| {
         workspace.update(cx, |view, cx| view.open_search_address(input, w, cx));
         w.render_frame(cx);
         assert_eq!(w.find("global-search-query").value(), Some("Review notes"));
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
-    cx.background_executor.advance_clock(std::time::Duration::from_secs(2));
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_secs(2));
     cx.run_until_parked();
     let calls = state.search_calls.get();
     assert!(calls > 0);
     cx.update_window(window, |_, w, cx| {
-        workspace.update(cx, |view, cx| view.receive_change(ChangeEvent {
-            board_id: board, item_id: Uuid::from_u128(61), seq: 1,
-            kind: ChangeKind::ItemRenamed, cell: None,
-        }, w, cx));
-    }).unwrap();
+        workspace.update(cx, |view, cx| {
+            view.receive_change(
+                ChangeEvent {
+                    board_id: board,
+                    item_id: Uuid::from_u128(61),
+                    seq: 1,
+                    kind: ChangeKind::ItemRenamed,
+                    cell: None,
+                },
+                w,
+                cx,
+            )
+        });
+    })
+    .unwrap();
     cx.run_until_parked();
     assert!(state.search_calls.get() > calls);
     let input = state.last_search.borrow();
@@ -2120,17 +2157,22 @@ fn search_update_opens_exact_reply_and_history_returns_to_query(cx: &mut TestApp
     cx.update_window(window, |_, w, cx| {
         workspace.update(cx, |view, cx| {
             view.open_global_search(SearchMode::Classic, Some("Review".into()), w, cx);
-            view.open_global_search_result(&GlobalSearchResult {
-                kind: SearchResultKind::Update,
-                board_id: Some(origin.board_id),
-                item_id: Some(item),
-                post_id: Some(reply),
-                post_is_reply: true,
-                parent_post_id: Some(Uuid::from_u128(86)),
-                ..Default::default()
-            }, w, cx);
+            view.open_global_search_result(
+                &GlobalSearchResult {
+                    kind: SearchResultKind::Update,
+                    board_id: Some(origin.board_id),
+                    item_id: Some(item),
+                    post_id: Some(reply),
+                    post_is_reply: true,
+                    parent_post_id: Some(Uuid::from_u128(86)),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
         });
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
@@ -2140,7 +2182,8 @@ fn search_update_opens_exact_reply_and_history_returns_to_query(cx: &mut TestApp
         assert!(workspace.read(cx).global_search_open);
         assert!(workspace.read(cx).item_screen.is_none());
         assert_eq!(w.find("global-search-query").value(), Some("Review"));
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -2375,7 +2418,10 @@ fn mobile_board_actions_open_automations_directly(cx: &mut TestAppContext) {
         w.render_frame(cx);
         let button = w.find("mobile-board-actions-automations");
         assert_eq!(button.label(), Some("Automations"));
-        assert!(button.bounds().center().y < w.find("mobile-board-actions-activity").bounds().center().y);
+        assert!(
+            button.bounds().center().y
+                < w.find("mobile-board-actions-activity").bounds().center().y
+        );
         tap_home_control(w, "mobile-board-actions-automations", cx);
     })
     .unwrap();
@@ -2470,7 +2516,8 @@ fn board_header_compact_desktop_keeps_activity_and_share(cx: &mut TestAppContext
         assert!(w.try_find("mobile-board-more").is_none());
         assert!(w.find("board-activity").visible());
         assert!(w.find("share").visible());
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -2481,30 +2528,39 @@ fn board_header_actions_open_automation_and_activity(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
-        let centers = ["board-integrate", "board-automate", "board-activity", "share"]
-            .map(|id| w.within("board-header").find(id).bounds().center().x);
+        let centers = [
+            "board-integrate",
+            "board-automate",
+            "board-activity",
+            "share",
+        ]
+        .map(|id| w.within("board-header").find(id).bounds().center().x);
         assert!(centers.windows(2).all(|pair| pair[0] < pair[1]));
         w.click("board-automate", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         assert!(w.find("automation-panel").visible());
         w.click("close-automation-panel", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         assert_eq!(w.find("board-automate").focused(), Some(true));
         w.click("board-activity", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         let workspace = visit.read(cx).workspace.read(cx);
         assert!(matches!(workspace.page, Page::Activity));
         assert_eq!(workspace.activity.page.entries.len(), 1);
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -2522,14 +2578,20 @@ fn mobile_board_share_dismisses_before_navigating_back(cx: &mut TestAppContext) 
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         tap_home_control(w, "mobile-board-more", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
-        let share = w.within("popup-menu").find_by_label("Share").bounds().center();
+        let share = w
+            .within("popup-menu")
+            .find_by_label("Share")
+            .bounds()
+            .center();
         w.dispatch_event(touch(TouchPhase::Started, share).to_platform_input(), cx);
         w.dispatch_event(touch(TouchPhase::Ended, share).to_platform_input(), cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
@@ -2543,7 +2605,8 @@ fn mobile_board_share_dismisses_before_navigating_back(cx: &mut TestAppContext) 
         assert!(!w.has_active_dialog(cx));
         assert_eq!(workspace.read(cx).destination, Some(destination));
         assert!(w.find("mobile-board-more").visible());
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -2551,20 +2614,24 @@ fn board_share_serializes_copy_and_moves_feedback_between_links(cx: &mut TestApp
     cx.update(|cx| cx.set_reduce_motion(true));
     let (finish, pending) = futures::channel::oneshot::channel::<bool>();
     let pending = std::cell::RefCell::new(Some(pending));
-    let session = Session::with_snapshot_and_views_for_tests(read_open(), saved_view_deletion_views())
-        .with_async_text_clipboard_writer(move |_| {
-            let result = pending.borrow_mut().take();
-            Box::pin(async move {
-                match result {
-                    Some(result) => result.await.unwrap(),
-                    None => true,
-                }
-            })
-        });
+    let session =
+        Session::with_snapshot_and_views_for_tests(read_open(), saved_view_deletion_views())
+            .with_async_text_clipboard_writer(move |_| {
+                let result = pending.borrow_mut().take();
+                Box::pin(async move {
+                    match result {
+                        Some(result) => result.await.unwrap(),
+                        None => true,
+                    }
+                })
+            });
     let (window, _) = visit_with(
         cx,
         session,
-        Some(BoardDestination::view(Uuid::from_u128(201), Some(Uuid::from_u128(701)))),
+        Some(BoardDestination::view(
+            Uuid::from_u128(201),
+            Some(Uuid::from_u128(701)),
+        )),
     );
     cx.simulate_window_resize(window, size(px(1280.), px(900.)));
     cx.update_window(window, |_, w, cx| {
@@ -2575,7 +2642,8 @@ fn board_share_serializes_copy_and_moves_feedback_between_links(cx: &mut TestApp
         w.render_frame(cx);
         assert_eq!(w.find("copy-link").disabled(), Some(true));
         assert_eq!(w.find("copy-current-view").disabled(), Some(true));
-    }).unwrap();
+    })
+    .unwrap();
     finish.send(false).unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
@@ -2583,20 +2651,23 @@ fn board_share_serializes_copy_and_moves_feedback_between_links(cx: &mut TestApp
         assert!(w.find("copy-current-view-error").visible());
         assert_eq!(w.find("current-view-url").focused(), Some(true));
         w.click("copy-link", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         assert!(w.try_find("copy-current-view-error").is_none());
         assert!(w.find("copy-link-status").visible());
         w.click("copy-current-view", cx);
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         assert!(w.try_find("copy-link-status").is_none());
         assert!(w.find("copy-current-view-status").visible());
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -2633,11 +2704,17 @@ fn board_tools_activity_log_opens_the_shared_board_history(cx: &mut TestAppConte
         );
         let painted = gpui_kit::base::test_support::texts(w);
         for (slot, value) in [("previous-value", "Working on it"), ("new-value", "Done")] {
-            assert!(painted.iter().any(|text| {
-                text.visible() && text.text() == value
-                    && text.path().contains(&gpui_kit::ElementId::from("activity-950"))
-                    && text.path().contains(&gpui_kit::ElementId::from(slot))
-            }), "Missing {slot} text {value}");
+            assert!(
+                painted.iter().any(|text| {
+                    text.visible()
+                        && text.text() == value
+                        && text
+                            .path()
+                            .contains(&gpui_kit::ElementId::from("activity-950"))
+                        && text.path().contains(&gpui_kit::ElementId::from(slot))
+                }),
+                "Missing {slot} text {value}"
+            );
         }
         w.click("activity-viewers", cx);
     })
@@ -2697,7 +2774,7 @@ fn board_tools_activity_log_opens_the_shared_board_history(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn mobile_board_actions_open_the_existing_archived_items_inventory(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{ArchiveRead, ColumnTable, UserPresentation};
+    use boardcraft_client::{ArchiveRead, ColumnTable, UserPresentation};
 
     let item = Uuid::from_u128(77);
     let inventory = serde_json::from_value::<ArchiveRead>(serde_json::json!({
@@ -2769,10 +2846,15 @@ fn mobile_board_actions_open_the_existing_archived_items_inventory(cx: &mut Test
         );
         assert!(w.try_find("mobile-board-actions-archived").is_none());
         let top = w.find("recovery-search").bounds().top();
-        workspace.update(cx, |workspace, cx| workspace.set_keyboard_occlusion(300., cx));
+        workspace.update(cx, |workspace, cx| {
+            workspace.set_keyboard_occlusion(300., cx)
+        });
         w.render_frame(cx);
         assert_eq!(w.find("recovery-search").bounds().top(), top);
-        assert!(w.find(format!("restore-{item}")).bounds().bottom() <= w.viewport_size().height - px(300.));
+        assert!(
+            w.find(format!("restore-{item}")).bounds().bottom()
+                <= w.viewport_size().height - px(300.)
+        );
         workspace.update(cx, |workspace, cx| workspace.set_keyboard_occlusion(0., cx));
         workspace.update(cx, |workspace, cx| assert!(workspace.back(w, cx)));
     })
@@ -2797,7 +2879,7 @@ fn mobile_board_actions_open_the_existing_archived_items_inventory(cx: &mut Test
 
 #[gpui_kit::test]
 fn time_tracking_history_takes_focus_and_dismisses_before_board_search(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::ColumnTable;
+    use boardcraft_client::ColumnTable;
 
     let item = Uuid::from_u128(59);
     let column = Uuid::from_u128(501);
@@ -2926,10 +3008,16 @@ fn mobile_board_chrome_keeps_back_title_overflow_and_omits_desktop_tools(cx: &mu
         let raised = window.find("mobile-quick-find").bounds().bottom();
         assert_eq!(raised, original - px(245.));
         assert_eq!(window.find("mobile-quick-find").focused(), Some(true));
-        assert!(window.find("mobile-find-cancel").bounds().bottom() <= window.viewport_size().height - px(245.));
+        assert!(
+            window.find("mobile-find-cancel").bounds().bottom()
+                <= window.viewport_size().height - px(245.)
+        );
         workspace.update(cx, |s, cx| s.set_keyboard_occlusion(0., cx));
         window.render_frame(cx);
-        assert_eq!(window.find("mobile-quick-find").bounds().bottom(), original - px(24.));
+        assert_eq!(
+            window.find("mobile-quick-find").bounds().bottom(),
+            original - px(24.)
+        );
         assert_eq!(window.find("mobile-quick-find").value(), Some("tues"));
     })
     .unwrap();
@@ -3116,7 +3204,7 @@ fn linked_preview_board_destination_uses_shared_workspace_navigation(cx: &mut Te
 }
 
 #[test]
-fn browser_route_matches_reference_board_paths() {
+fn browser_route_matches_board_paths() {
     let board = Uuid::from_u128(201);
     let view = Uuid::from_u128(301);
     let board_only = BoardDestination::board(board);
@@ -3231,7 +3319,7 @@ fn map_item_details_return_to_the_retained_saved_view_on_desktop_and_mobile(
     let item = Uuid::from_u128(61);
     let destination = BoardDestination::view(board, Some(view));
     for presentation in [UiPresentation::Desktop, UiPresentation::Mobile] {
-        let mut settings = boardcraft_mobile_edit_client::ViewSettings::default();
+        let mut settings = boardcraft_client::ViewSettings::default();
         settings.location_column_id = Some(Uuid::from_u128(306));
         let saved = SavedView {
             board_id: Uuid::from_u128(201),
@@ -3244,7 +3332,7 @@ fn map_item_details_return_to_the_retained_saved_view_on_desktop_and_mobile(
             shared: true,
             owner: Uuid::from_u128(1),
             filters: ViewFilters::default(),
-            kind: boardcraft_mobile_edit_client::ViewKind::Map,
+            kind: boardcraft_client::ViewKind::Map,
             settings: Some(settings),
             revision: 1,
         };
@@ -3648,7 +3736,7 @@ fn picking_a_saved_view_raises_it_through_the_shared_destination(cx: &mut TestAp
                 shared: false,
                 owner: Uuid::from_u128(1),
                 filters: ViewFilters::default(),
-                kind: boardcraft_mobile_edit_client::ViewKind::Table,
+                kind: boardcraft_client::ViewKind::Table,
                 settings: None,
                 revision: 1,
             }],
@@ -3688,7 +3776,7 @@ fn form_results_navigates_to_main_table_and_loads_current_rows(cx: &mut TestAppC
     let form: SavedView = serde_json::from_value(serde_json::json!({
         "id": form_id, "name": "Venue intake", "filter": "", "shared": false,
         "owner": Uuid::from_u128(1), "filters": {}, "kind": "form", "revision": 1,
-        "settings": { "form": boardcraft_mobile_edit_client::BoardFormDefinition::default() },
+        "settings": { "form": boardcraft_client::BoardFormDefinition::default() },
         "issues": []
     }))
     .unwrap();
@@ -4482,7 +4570,7 @@ fn deep_linked_view_applies_its_saved_filters(cx: &mut TestAppContext) {
                     include_empty_status: true,
                     ..Default::default()
                 },
-                kind: boardcraft_mobile_edit_client::ViewKind::Table,
+                kind: boardcraft_client::ViewKind::Table,
                 settings: None,
                 revision: 1,
             }],
@@ -4761,7 +4849,7 @@ fn missing_saved_view_does_not_open_main_table(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn large_saved_view_pages_its_combined_filters_and_returns_to_main_table(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{
+    use boardcraft_client::{
         ColumnTable, SavedItem, StatusCell, StatusChoice, StatusTable, TableWindow,
     };
     use gpui_kit::{ScrollDelta, point};
@@ -4785,7 +4873,7 @@ fn large_saved_view_pages_its_combined_filters_and_returns_to_main_table(cx: &mu
         shared: false,
         owner: Uuid::from_u128(1),
         filters: filters.clone(),
-        kind: boardcraft_mobile_edit_client::ViewKind::Table,
+        kind: boardcraft_client::ViewKind::Table,
         settings: None,
         revision: 1,
     };
@@ -5017,7 +5105,11 @@ fn notification_opens_its_item_uuid_in_the_item_pane(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         assert!(matches!(workspace.read(cx).page, Page::Board));
-        let pane = workspace.read(cx).item_screen.as_ref().expect("notification item pane");
+        let pane = workspace
+            .read(cx)
+            .item_screen
+            .as_ref()
+            .expect("notification item pane");
         assert_eq!(pane.read(cx).item_id(), Uuid::from_u128(61));
         assert!(workspace.read(cx).linked_item_open);
     })
@@ -5028,7 +5120,8 @@ fn notification_opens_its_item_uuid_in_the_item_pane(cx: &mut TestAppContext) {
 fn board_share_copies_distinct_links_and_returns_to_current_view(cx: &mut TestAppContext) {
     let board = Uuid::from_u128(201);
     let destination = BoardDestination::view(board, Some(Uuid::from_u128(701)));
-    let binding = Session::with_snapshot_and_views_for_tests(read_open(), saved_view_deletion_views());
+    let binding =
+        Session::with_snapshot_and_views_for_tests(read_open(), saved_view_deletion_views());
     let (window, visit) = visit_with(cx, binding, Some(destination));
     let workspace = cx.read(|cx| visit.read(cx).workspace.clone());
     cx.update_window(window, |_, w, cx| {
@@ -5043,9 +5136,13 @@ fn board_share_copies_distinct_links_and_returns_to_current_view(cx: &mut TestAp
         w.key_down("enter", false, cx);
         w.render_frame(cx);
         assert!(w.has_active_dialog(cx));
-        let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap();
         assert!(copied.ends_with(&BoardDestination::board(board).web_path()));
-    }).unwrap();
+    })
+    .unwrap();
     cx.run_until_parked();
     for (button, target) in [
         ("copy-link", BoardDestination::board(board)),
@@ -5055,9 +5152,13 @@ fn board_share_copies_distinct_links_and_returns_to_current_view(cx: &mut TestAp
             w.render_frame(cx);
             w.click(button, cx);
             w.render_frame(cx);
-            let url = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+            let url = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap();
             assert!(url.ends_with(&target.web_path()), "{url}");
-        }).unwrap();
+        })
+        .unwrap();
         cx.run_until_parked();
     }
     cx.update_window(window, |_, w, cx| {
@@ -5072,8 +5173,9 @@ fn board_share_copies_distinct_links_and_returns_to_current_view(cx: &mut TestAp
 #[gpui_kit::test]
 fn board_share_failed_copy_keeps_the_address_for_manual_copy(cx: &mut TestAppContext) {
     let board = Uuid::from_u128(201);
-    let binding = Session::with_snapshot_and_views_for_tests(read_open(), saved_view_deletion_views())
-        .with_text_clipboard_writer(|_| false);
+    let binding =
+        Session::with_snapshot_and_views_for_tests(read_open(), saved_view_deletion_views())
+            .with_text_clipboard_writer(|_| false);
     let (window, _) = visit_with(cx, binding, Some(BoardDestination::board(board)));
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
@@ -5632,7 +5734,7 @@ fn item_activity_back_returns_to_the_item_before_the_board(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn board_actions_menu_lists_the_reference_order(cx: &mut TestAppContext) {
+fn board_actions_menu_lists_the_expected_order(cx: &mut TestAppContext) {
     let (window, visit) = visit_with_services(
         cx,
         Session::with_snapshot_for_tests(read()),
@@ -5755,7 +5857,7 @@ fn board_actions_owner_only_items_follow_the_account_role(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn board_list_row_menu_lists_the_reference_order(cx: &mut TestAppContext) {
+fn board_list_row_menu_lists_the_expected_order(cx: &mut TestAppContext) {
     let id = Uuid::from_u128(201);
     let (window, _) = visit_with_services(
         cx,
@@ -5797,7 +5899,7 @@ fn board_list_row_menu_lists_the_reference_order(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn archive_confirm_uses_the_reference_copy(cx: &mut TestAppContext) {
+fn archive_confirm_uses_the_expected_copy(cx: &mut TestAppContext) {
     let (window, _) = visit_with_services(
         cx,
         Session::with_snapshot_for_tests(read()),
@@ -5890,7 +5992,7 @@ fn organization_uses_active_workspaces_and_the_latest_board_record(cx: &mut Test
         assert_eq!(listed, 2, "Home lists the active and archived workspaces");
         assert_eq!(
             choices,
-            vec![(Uuid::from_u128(1), "rustday".to_owned())],
+            vec![(Uuid::from_u128(1), "boardcraft".to_owned())],
             "an archived workspace is not a destination"
         );
         let entry = workspace
@@ -6093,7 +6195,9 @@ fn board_activity_reads_the_next_page_instead_of_capping_the_log(cx: &mut TestAp
     for _ in 0..4 {
         cx.update_window(window, |_, w, cx| {
             let workspace = visit.read(cx).workspace.clone();
-            workspace.update(cx, |view, cx| view.load_activity(crate::activity::Read::More, w, cx));
+            workspace.update(cx, |view, cx| {
+                view.load_activity(crate::activity::Read::More, w, cx)
+            });
         })
         .unwrap();
         cx.run_until_parked();
@@ -6102,16 +6206,16 @@ fn board_activity_reads_the_next_page_instead_of_capping_the_log(cx: &mut TestAp
         w.render_frame(cx);
         let workspace = visit.read(cx).workspace.clone();
         let workspace = workspace.read(cx);
-        assert_eq!(workspace.activity.page.entries.len(), 230, "the older page was appended");
+        assert_eq!(
+            workspace.activity.page.entries.len(),
+            230,
+            "the older page was appended"
+        );
         assert!(!workspace.activity.page.has_more);
         assert!(w.try_find("activity-older").is_none());
     })
     .unwrap();
-    assert_eq!(
-        state.activity_calls.get(),
-        5,
-        "one read per 50-row page"
-    );
+    assert_eq!(state.activity_calls.get(), 5, "one read per 50-row page");
 }
 
 #[gpui_kit::test]
@@ -6303,7 +6407,7 @@ fn workspace_sharing_adds_collaborator_and_protects_creator(cx: &mut TestAppCont
         workspace.update(cx, |v, cx| {
             v.sharing_dialog(
                 Uuid::from_u128(1),
-                Some(boardcraft_mobile_edit_client::teams::WorkspaceChange::Read),
+                Some(boardcraft_client::teams::WorkspaceChange::Read),
                 w,
                 cx,
             )
@@ -6566,7 +6670,7 @@ fn personal_working_status_and_time_off_keep_accepted_revision(cx: &mut TestAppC
                 .map(|date|date.to_string()).as_deref(),
             Some("2026-12-25")
         );
-        assert!(matches!(&p.retained.pending,Some(boardcraft_mobile_edit_client::PersonalEdit::AddTimeOff{start_date,..}) if start_date=="2026-12-25"));
+        assert!(matches!(&p.retained.pending,Some(boardcraft_client::PersonalEdit::AddTimeOff{start_date,..}) if start_date=="2026-12-25"));
         assert_eq!(w.find("dates-apply").disabled(), Some(true));
         w.click("dates-apply", cx);
         w.render_frame(cx);
@@ -6575,7 +6679,7 @@ fn personal_working_status_and_time_off_keep_accepted_revision(cx: &mut TestAppC
         assert!(p.message.is_empty());
         assert!(matches!(
             &p.retained.pending,
-            Some(boardcraft_mobile_edit_client::PersonalEdit::AddTimeOff {
+            Some(boardcraft_client::PersonalEdit::AddTimeOff {
                 expected_revision: 1,
                 ..
             })
@@ -6593,7 +6697,7 @@ fn personal_working_status_and_time_off_keep_accepted_revision(cx: &mut TestAppC
         w.render_frame(cx);
         assert_eq!(w.find("personal-end").value(),Some("2026-12-29"));
         assert!(matches!(&workspace.read(cx).settings.personal.retained.pending,
-            Some(boardcraft_mobile_edit_client::PersonalEdit::AddTimeOff{end_date,..}) if end_date=="2026-12-29"));
+            Some(boardcraft_client::PersonalEdit::AddTimeOff{end_date,..}) if end_date=="2026-12-29"));
         w.click("dates-cancel", cx);
     })
     .unwrap();
@@ -6612,9 +6716,7 @@ fn personal_working_status_and_time_off_keep_accepted_revision(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn desktop_working_status_chip_opens_the_existing_working_status_settings(
-    cx: &mut TestAppContext,
-) {
+fn desktop_working_status_chip_opens_the_existing_working_status_settings(cx: &mut TestAppContext) {
     let (window, visit) = visit_with_services(
         cx,
         Session::with_snapshot_for_tests(read()),

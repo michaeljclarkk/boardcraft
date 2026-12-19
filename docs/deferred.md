@@ -1,23 +1,23 @@
 # Deferred work
 
-Owner decisions parked until an entry condition is met. These are **not** part of the port and must not be started without the owner.
+Owner decisions parked until an entry condition is met. These are not scheduled and must not be started without the Owner.
 
-## Move the database to pgrust
+## Move shared deployment to pgrust
 
-**Status:** local migration activated by the owner on 2026-12-14; shared deployment remains deferred. The local default is pgrust 0.3 after v0.4-beta rejected the existing board permission query. See the [runtime and migration details](development.md#local-pgrust-database) and [verification limits](workflows.md#2026-12-14--owner-directed-local-pgrust-migration). The criteria below concern shared deployment, not authorization for the owner's local experiment.
+**Status:** local pgrust development is active; shared deployment remains deferred. The local default is pgrust 0.3 after v0.4-beta rejected the existing board permission query.
 
-**What:** run boardcraft against [pgrust](https://github.com/malisper/pgrust) instead of PostgreSQL, using the same SQL and wire protocol. Ideally no application code changes.
+**What:** run Boardcraft against [pgrust](https://github.com/malisper/pgrust) instead of PostgreSQL, using the same SQL and wire protocol.
 
 **Why:** a Rust database with a faster analytical engine, without a second system.
 
 **Why shared deployment remains deferred:**
 
-- pgrust is v0.4-beta; the project targets production readiness in Q1 2027.
-- Licence is AGPL-3.0. Confirm the network-use and distribution obligations before shipping it with boardcraft.
-- It targets PostgreSQL 18.x. Our local cluster is 17, so the move needs a dump/restore or an upgrade first.
-- Validate migrations, extensions, backup/restore and failure behaviour before trusting it with boards.
+- pgrust v0.4 is still beta; Boardcraft targets production readiness in Q1 2027.
+- Its AGPL-3.0 licence requires confirming network-use and distribution obligations before shipping it with Boardcraft.
+- It targets PostgreSQL 18.x, while the original local cluster is 17 and needs a dump/restore or upgrade first.
+- Migrations, extensions, backup/restore and failure behaviour need validation before it holds real boards.
 
-**Entry criteria:** pgrust is production-ready, the licence is cleared, and a disposable copy of the boardcraft database passes the full workspace suite, migrations, reconnect, rollback and backup/restore.
+**Entry criteria:** pgrust is production-ready, the licence has been cleared, and a disposable copy of the Boardcraft database passes the full workspace suite, migrations, reconnect, rollback and backup/restore.
 
 **Work when triggered:**
 
@@ -27,4 +27,4 @@ Owner decisions parked until an entry condition is met. These are **not** part o
 4. Verify backup/restore and a failed-save recovery on the new engine.
 5. Keep PostgreSQL as the rollback target until the engine has run clean for an agreed period.
 
-The local experiment adds no pgrust Cargo dependency or application packaging pipeline. Do not start shared deployment without owner direction.
+The local setup adds no pgrust Cargo dependency or application packaging pipeline. Do not start shared deployment without Owner direction.

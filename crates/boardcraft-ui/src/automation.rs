@@ -1,7 +1,7 @@
 //! One Automations screen for Windows, browser and Android.
 //! The shared editor owns draft recovery and presentation. Shell transports provide storage and network I/O.
 mod drafts;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     AutomationAction, AutomationActionGroup, AutomationActionKind, AutomationCatalog,
     AutomationCondition, AutomationConditionMode, AutomationConditionOperator, AutomationDateBasis,
     AutomationDefinition, AutomationHistory, AutomationOutcome, AutomationRecipient,
@@ -83,9 +83,9 @@ pub use crate::UiPresentation as AutomationLayout;
 pub struct AutomationSessionRejected;
 impl EventEmitter<AutomationSessionRejected> for AutomationPanel {}
 
-/// The reference caps a rule page at 250 rows and a run page at 50.
+/// The application caps a rule page at 250 rows and a run page at 50.
 const RULE_PAGE: usize = 250;
-/// `client-policy.json` automation limits used by the reference editor.
+/// `client-policy.json` automation limits used by the application editor.
 const MAXIMUM_OFFSET_DAYS: i32 = 3650;
 const MAXIMUM_ACTION_GROUPS: usize = 8;
 

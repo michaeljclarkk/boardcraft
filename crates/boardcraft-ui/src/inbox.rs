@@ -1,13 +1,11 @@
 //! Notification inbox presentation shared by every shell.
 //!
-//! The desktop workspace inbox and the reference mobile app's Notifications page are one
+//! The desktop workspace inbox and the mobile application's Notifications page are one
 //! screen: the same rows, actions and loaded state, laid out by presentation.
 //! Mobile owns a filter, a loaded-row search and a swipe tray; the transport,
 //! mark-seen and row data stay with the workspace.
 use crate::home::Palette;
-use boardcraft_mobile_edit_client::{
-    InboxNotification, UserDateFormat, UserPresentation, UserTimeFormat,
-};
+use boardcraft_client::{InboxNotification, UserDateFormat, UserPresentation, UserTimeFormat};
 use gpui_kit::{
     AnyElement, App, Bounds, Context, DispatchPhase, Entity, FontWeight, HighlightStyle, Hsla,
     InteractiveElement, IntoElement, ListSizingBehavior, MouseDownEvent, MouseMoveEvent,
@@ -42,8 +40,8 @@ pub enum NotificationAction {
 
 type InboxAction = Rc<dyn Fn(&NotificationAction, &mut Window, &mut App)>;
 
-/// The four reference filters. The read returns every loaded row, so the app
-/// narrows the loaded page exactly as the reference narrows its loaded depth.
+/// The four inbox filters. The read returns every loaded row, so the app
+/// narrows the loaded page exactly as the application narrows its loaded depth.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationFilter {
     All,
@@ -250,7 +248,7 @@ impl RenderOnce for ConversationPages {
     }
 }
 
-// Tuesday orders conversations by their oldest outstanding notice, so a fresh
+// Boardcraft orders conversations by their oldest outstanding notice, so a fresh
 // reply doesn't move an existing card while the recipient is reading it.
 pub(crate) fn conversations(rows: &[InboxNotification]) -> Vec<(Uuid, Vec<&InboxNotification>)> {
     let mut threads = std::collections::BTreeMap::<Uuid, Vec<_>>::new();
@@ -555,7 +553,7 @@ struct SwipeCandidate {
     start_offset: f32,
 }
 
-/// Row geometry and the reference's reveal tray. The workspace owns this so a
+/// Row geometry and the product's reveal tray. The workspace owns this so a
 /// swipe survives a repaint and a stale row cannot keep another row open.
 #[derive(Default)]
 pub struct InboxSwipe {
@@ -671,7 +669,7 @@ impl InboxSwipe {
         };
         if !candidate.active {
             // Vertical movement stays a scroll; only a horizontal drag opens
-            // the tray. The reference keeps the row button in place.
+            // the tray. The application keeps the row button in place.
             if delta.x.abs() <= delta.y.abs() || delta.x.abs() < px(8.) {
                 return false;
             }
@@ -1830,7 +1828,7 @@ fn desktop_row(
 }
 
 impl InboxContent {
-    /// The reference mobile app's Notifications page. The header is fixed; the status,
+    /// The mobile application's Notifications page. The header is fixed; the status,
     /// filters, rows and footer scroll behind the floating tab bar.
     fn render_mobile(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = self.palette.unwrap_or_else(|| Palette::from_theme(cx));
@@ -2116,7 +2114,7 @@ fn mobile_header(
         .into_any_element()
 }
 
-/// Fixed search header: it replaces the title row exactly as the reference does.
+/// Fixed search header: it replaces the title row exactly as the application does.
 fn mobile_search_header(
     p: Palette,
     top_inset: Pixels,
@@ -2868,7 +2866,7 @@ fn row_context(row: &InboxNotification) -> &str {
     }
 }
 
-/// Stable per-sender plate color, matching the reference's sender palette.
+/// Stable per-sender plate color, matching the product's sender palette.
 fn sender_color(name: &str) -> Hsla {
     const COLORS: [u32; 4] = [0xBA4569, 0x7847A8, 0x485E9E, 0x247875];
     let mut index: u32 = 0;

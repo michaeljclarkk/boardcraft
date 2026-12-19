@@ -1,4 +1,4 @@
-use boardcraft_mobile_edit_client::{NameEdit, SavedItem};
+use boardcraft_client::{NameEdit, SavedItem};
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, Subscription,
     Window,

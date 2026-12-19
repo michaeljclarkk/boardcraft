@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.boardcraft.kitfixture" android:versionCode="2" android:versionName="0.1-dev2">
+    package="com.mjc.boardcraft" android:versionCode="1" android:versionName="0.1.0">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -20,7 +20,7 @@
             android:configChanges="screenSize|orientation|uiMode|screenLayout|smallestScreenSize|density"
             android:enableOnBackInvokedCallback="false"
             android:windowSoftInputMode="stateAlwaysHidden">
-            <meta-data android:name="android.app.lib_name" android:value="boardcraft_kit_fixture" />
+            <meta-data android:name="android.app.lib_name" android:value="boardcraft_android" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -29,7 +29,7 @@
         <!-- Forward VIEW to the existing GPUI activity, including warm launches. -->
         <activity android:name="android.app.NativeActivity" android:exported="true"
             android:noHistory="true" android:theme="@android:style/Theme.NoDisplay">
-            <meta-data android:name="android.app.lib_name" android:value="boardcraft_kit_fixture" />
+            <meta-data android:name="android.app.lib_name" android:value="boardcraft_android" />
             <meta-data android:name="android.app.func_name" android:value="boardcraft_chat_link" />
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -56,7 +56,7 @@
         <activity android:name="dev.gpui.mobile.GpuiPickerActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <provider android:name="androidx.core.content.FileProvider"
-            android:authorities="dev.boardcraft.kitfixture.fileprovider"
+            android:authorities="com.mjc.boardcraft.fileprovider"
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/boardcraft_file_paths" />

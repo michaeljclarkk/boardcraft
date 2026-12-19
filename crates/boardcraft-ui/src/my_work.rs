@@ -4,7 +4,7 @@ use crate::{
     home::{Palette, reason},
     workspace::WorkspaceTransport,
 };
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     CreateMyWorkItem, CreatedMyWorkItem, EditError, MyWorkBucket, MyWorkBucketKind, MyWorkData,
     MyWorkGroup, MyWorkInput, MyWorkItem, MyWorkPreferences, SaveMyWorkPreferences, ThemePalette,
     UserDateFormat, UserPresentation,

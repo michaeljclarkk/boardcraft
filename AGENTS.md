@@ -88,7 +88,7 @@ force-push.
 Do not build, restore or keep any of these, even "temporarily":
 
 - a browser/GUI driver, CDP, OCR, accessibility mirror, DOM mirror or UI harness;
-- an orchestrator, queue, packet, runner, handoff or agent dispatcher;
+- an orchestrator, queue, work item, runner, handoff or agent dispatcher;
 - auth, sessions, accounts, deployment or server infrastructure the current workflows do not use;
 - a new crate, dependency, abstraction, layer or document the current workflows cannot be built
   without;
@@ -105,8 +105,8 @@ Crates live in `crates/`, lowest layer first:
 | `account` | Sessions: sign in, resolve, revoke |
 | `board` | Board rules, the PostgreSQL store and its migrations |
 | `boardcraft-ui` | The one shared application UI: screens, presentation state, interactions, controls and conditional platform presentation |
-| `mobile-edit-client` | The HTTP client native and browser clients share |
-| `mobile-edit-host` | The loopback host, access policy and browser client assets |
+| `boardcraft-client` | The HTTP client native and browser clients share |
+| `boardcraft-server` | The loopback host, access policy and browser client assets |
 | `web` | Rust/WASM bootstrap, browser session/transport and browser OS adapters for the shared UI |
 | `desktop` | Windows bootstrap, transport, native menus/files/window adapters for the shared UI |
 

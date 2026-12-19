@@ -1,9 +1,7 @@
 //! The column editor owns the Status selections and exact weight drafts.
 use super::{columns::ColumnEditor, *};
 use crate::item_value::progress_decimal as percent;
-use boardcraft_mobile_edit_client::{
-    ColumnKind, ColumnTable, ProgressTrackingSettings, ProgressWeight,
-};
+use boardcraft_client::{ColumnKind, ColumnTable, ProgressTrackingSettings, ProgressWeight};
 use gpui_kit::{
     AnyElement,
     base::{Progress, ProgressIndicator, ProgressTrack},

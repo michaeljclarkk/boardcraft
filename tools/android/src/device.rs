@@ -34,12 +34,12 @@ impl Device {
                 && get("ADB_MDNS") == "0",
             "expected private loopback adb server with discovery disabled"
         );
-        let serial = get("RUSTDAY_ANDROID_SERIAL");
+        let serial = get("BOARDCRAFT_ANDROID_SERIAL");
         ensure!(
             serial.strip_prefix("emulator-").is_some_and(|port| {
                 !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
             }),
-            "set RUSTDAY_ANDROID_SERIAL to the dedicated emulator serial"
+            "set BOARDCRAFT_ANDROID_SERIAL to the dedicated emulator serial"
         );
         Ok(Self {
             serial,
@@ -107,8 +107,8 @@ fn server_version(port: u16) -> Result<u32> {
 
 fn validate_observations(name: &str, boot: &str, abi: &str) -> Result<()> {
     ensure!(
-        name.lines().next().map(str::trim) == Some("Rustday_Edit_X64"),
-        "expected Rustday_Edit_X64 AVD"
+        name.lines().next().map(str::trim) == Some("Boardcraft_Test_Pixel_16G"),
+        "expected Boardcraft_Test_Pixel_16G AVD"
     );
     ensure!(boot.trim() == "1", "emulator has not booted");
     ensure!(abi.trim() == "x86_64", "expected x86_64 Android");
@@ -128,7 +128,7 @@ mod tests {
             ("ADB_USB", "0"),
             ("ADB_EMU", "0"),
             ("ADB_MDNS", "0"),
-            ("RUSTDAY_ANDROID_SERIAL", "emulator-5682"),
+            ("BOARDCRAFT_ANDROID_SERIAL", "emulator-5682"),
         ]);
         for (key, value) in [
             ("ADB_SERVER_SOCKET", "tcp:remote:5039"),
@@ -137,9 +137,9 @@ mod tests {
             ("ADB_USB", "1"),
             ("ADB_EMU", "1"),
             ("ADB_MDNS", "1"),
-            ("RUSTDAY_ANDROID_SERIAL", ""),
-            ("RUSTDAY_ANDROID_SERIAL", "emulator-"),
-            ("RUSTDAY_ANDROID_SERIAL", "physical-123"),
+            ("BOARDCRAFT_ANDROID_SERIAL", ""),
+            ("BOARDCRAFT_ANDROID_SERIAL", "emulator-"),
+            ("BOARDCRAFT_ANDROID_SERIAL", "physical-123"),
         ] {
             let mut changed = base.clone();
             changed.insert(key, value);
@@ -182,11 +182,14 @@ mod tests {
 
     #[test]
     fn refuses_wrong_avd_unbooted_and_wrong_device_abi() {
-        assert!(validate_observations("Rustday_Edit_X64\r\r\nOK\r\r\n", "1\n", "x86_64\n").is_ok());
+        assert!(
+            validate_observations("Boardcraft_Test_Pixel_16G\r\r\nOK\r\r\n", "1\n", "x86_64\n")
+                .is_ok()
+        );
         for (name, boot, abi) in [
             ("another_avd\nOK", "1", "x86_64"),
-            ("Rustday_Edit_X64\nOK", "0", "x86_64"),
-            ("Rustday_Edit_X64\nOK", "1", "arm64-v8a"),
+            ("Boardcraft_Test_Pixel_16G\nOK", "0", "x86_64"),
+            ("Boardcraft_Test_Pixel_16G\nOK", "1", "arm64-v8a"),
         ] {
             assert!(validate_observations(name, boot, abi).is_err());
         }

@@ -11,7 +11,7 @@ use super::labels::Host as _;
 use super::progress_tracking::{self, ProgressDraft};
 use super::text_cell::{TextCell, TextEvent};
 use super::*;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellValue, ColumnKind, ColumnLabelInput,
     ColumnSaveError, ColumnState, ColumnTable, CreateColumn, DropdownOption, ReorderColumns,
     SaveDropdownOptions, SetColumnState, StatusCompletionLabel, StatusDefaultLabel, TableWindow,
@@ -82,7 +82,7 @@ fn derived_kind(kind: ColumnKind, with_progress: bool) -> bool {
         || (with_progress && kind == ColumnKind::ProgressTracking)
 }
 
-// Source settings order includes unported kinds as disabled choices.
+// Source settings order includes unsupported kinds as disabled choices.
 const SETTINGS_COLUMN_TYPES: [(&str, Option<ColumnKind>); 35] = [
     ("Status", Some(ColumnKind::Status)),
     ("Text", Some(ColumnKind::Text)),
@@ -151,7 +151,7 @@ fn type_icon(kind: ColumnKind) -> IconName {
 #[derive(Clone, Copy)]
 enum TypeChoice {
     Kind(ColumnKind),
-    /// The reference's Priority preset creates a Status column with
+    /// The product's Priority preset creates a Status column with
     /// Urgent/High/Medium/Low/Very Low labels.
     Priority,
 }
@@ -168,7 +168,7 @@ fn type_picker_id(choice: TypeChoice) -> String {
     }
 }
 
-/// The reference phone type picker's three icon-grid sections.
+/// The application phone type picker's three icon-grid sections.
 fn touch_type_sections(query: &str) -> Vec<(&'static str, Vec<(String, TypeChoice, IconName)>)> {
     let essentials = [
         ColumnKind::Status,
@@ -238,7 +238,7 @@ fn touch_type_sections(query: &str) -> Vec<(&'static str, Vec<(String, TypeChoic
 }
 
 pub(super) struct Columns {
-    people: Rc<Vec<boardcraft_mobile_edit_client::ViewPrincipal>>,
+    people: Rc<Vec<boardcraft_client::ViewPrincipal>>,
     people_request: Option<Task<()>>,
     pub(super) accepted: Option<ColumnTable>,
     pub(super) presented: Option<Vec<BoardColumn>>,
@@ -373,7 +373,7 @@ fn summarizes(kind: ColumnKind) -> bool {
 }
 
 pub(super) struct ColumnViewport {
-    user: boardcraft_mobile_edit_client::UserPresentation,
+    user: boardcraft_client::UserPresentation,
     starts: Vec<f32>,
     visible: std::ops::Range<usize>,
     styles: Vec<StyleRefinement>,
@@ -383,7 +383,7 @@ pub(super) struct ColumnViewport {
 }
 
 /// One divider drag. The width is previewed through the accepted snapshot and
-/// saved once on release, like the reference's header resize handle.
+/// saved once on release, like the product's header resize handle.
 pub(super) struct ColumnResize {
     pub column: Uuid,
     pub start_x: f32,
@@ -416,10 +416,17 @@ impl Table {
         if let Some(person) = self.columns.people.iter().find(|person| person.id == id) {
             return super::text_cell::person_badge(id, Some(person));
         }
-        div().size(rems(1.5625)).rounded_full().flex().items_center().justify_center()
+        div()
+            .size(rems(1.5625))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
             .bg(crate::theme::view_person_tint(id))
             .text_color(crate::theme::view_lane_foreground())
-            .text_xs().child(crate::home::initials(name)).into_any_element()
+            .text_xs()
+            .child(crate::home::initials(name))
+            .into_any_element()
     }
 
     pub(super) fn load_columns(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -641,7 +648,8 @@ impl Table {
                 })
             });
             cell.update(cx, |cell, cx| {
-                cell.approval = (column.legacy_field.as_deref() == Some("approved")).then_some(read.can_manage);
+                cell.approval =
+                    (column.legacy_field.as_deref() == Some("approved")).then_some(read.can_manage);
                 cell.sync(accepted, &column.title, &name, &column.labels, cx);
                 cell.sync_button_settings(column.button.as_ref(), cx);
                 cell.configure(self.presentation, self.read.is_editable(), blocked, cx);
@@ -791,19 +799,24 @@ impl Table {
             })
             .unwrap_or_default();
         for accepted in cells {
-            let Some((title, labels, button, approval)) = self.columns.accepted.as_ref().and_then(|read| {
-                read.columns
-                    .iter()
-                    .find(|column| column.id == accepted.column_id && text_cell_kind(column.kind))
-                    .map(|column| {
-                        (
-                            column.title.clone(),
-                            column.labels.clone(),
-                            column.button.clone(),
-                            (column.legacy_field.as_deref() == Some("approved")).then_some(read.can_manage),
-                        )
-                    })
-            }) else {
+            let Some((title, labels, button, approval)) =
+                self.columns.accepted.as_ref().and_then(|read| {
+                    read.columns
+                        .iter()
+                        .find(|column| {
+                            column.id == accepted.column_id && text_cell_kind(column.kind)
+                        })
+                        .map(|column| {
+                            (
+                                column.title.clone(),
+                                column.labels.clone(),
+                                column.button.clone(),
+                                (column.legacy_field.as_deref() == Some("approved"))
+                                    .then_some(read.can_manage),
+                            )
+                        })
+                })
+            else {
                 continue;
             };
             let name = self.rows.get(&item).map_or_else(
@@ -897,7 +910,8 @@ impl Table {
         });
         let blocked = self.busy();
         cell.update(cx, |cell, cx| {
-            cell.approval = (column.legacy_field.as_deref() == Some("approved")).then_some(read.can_manage);
+            cell.approval =
+                (column.legacy_field.as_deref() == Some("approved")).then_some(read.can_manage);
             cell.sync(&accepted, &column.title, &name, &column.labels, cx);
             cell.sync_button_settings(column.button.as_ref(), cx);
             cell.configure(self.presentation, self.read.is_editable(), blocked, cx);
@@ -1795,7 +1809,7 @@ impl Table {
             settings.column_widths.retain(|width| width.column_id != id);
             settings
                 .column_widths
-                .push(boardcraft_mobile_edit_client::ViewColumnWidth::new(
+                .push(boardcraft_client::ViewColumnWidth::new(
                     id,
                     resize.width as i32,
                 ));
@@ -2545,7 +2559,7 @@ impl Table {
                         .unwrap_or("0")
                         .to_owned()
                 } else {
-                    boardcraft_mobile_edit_client::sum_number_texts(
+                    boardcraft_client::sum_number_texts(
                         items
                             .clone()
                             .filter_map(|item| self.summary_value(column.id, item.id, cx))
@@ -5177,7 +5191,7 @@ fn label_defaults(
         .collect()
 }
 
-/// The reference's Priority preset seeds a Status column with these labels.
+/// The product's Priority preset seeds a Status column with these labels.
 const PRIORITY_LABELS: [(&str, &str, &str); 5] = [
     ("urgent", "Urgent", "#333333"),
     ("high", "High", "#df2f4a"),
@@ -5508,8 +5522,8 @@ impl ColumnEditor {
         if !self.editing && changed {
             self.label_drafts = label_defaults(kind, None, w, cx);
             if kind == ColumnKind::Status {
-                // The reference seeds a new Status column from the account's
-                // default labels. Keep the built-in reference labels while the
+                // The application seeds a new Status column from the account's
+                // default labels. Keep the built-in labels while the
                 // read is in flight and if the account template is unavailable.
                 let (binding, executor) = (self.binding.clone(), cx.background_executor().clone());
                 self.request = Some(cx.spawn_in(w, async move |editor, cx| {
@@ -5583,7 +5597,7 @@ impl ColumnEditor {
         cx.notify();
     }
 
-    /// The reference's Priority tile is a Status preset, not a distinct kind.
+    /// The product's Priority tile is a Status preset, not a distinct kind.
     fn choose_priority(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.interaction_busy(cx) || self.editing {
             return;
@@ -5781,7 +5795,7 @@ impl ColumnEditor {
         changed.then_some(keys)
     }
 
-    /// The reference's phone type picker: two-column icon grids under the
+    /// The product's phone type picker: two-column icon grids under the
     /// Essentials, Super useful and More columns headings.
     fn touch_type_picker(&mut self, query: &str, cx: &mut Context<Self>) -> AnyElement {
         let sections = touch_type_sections(query);
@@ -7174,7 +7188,7 @@ impl Render for ColumnEditor {
             && !self.editing
             && self.label_drafts.iter().any(|row| row.state == 0)
         {
-            // The reference's creation form lists the labels above the editable
+            // The product's creation form lists the labels above the editable
             // rows so a new Status column can choose its completed labels too.
             let legend = "Labels that count as done";
             body = body.child(
@@ -7355,7 +7369,7 @@ pub(super) mod tests {
     };
     pub(in crate::groups) fn snapshot(width: i64) -> ColumnTable {
         ColumnTable {
-            user_presentation: boardcraft_mobile_edit_client::UserPresentation::default(),
+            user_presentation: boardcraft_client::UserPresentation::default(),
             actor_id: Uuid::from_u128(700),
             board_revision: 7,
             can_manage: true,
@@ -7403,7 +7417,7 @@ pub(super) mod tests {
             ],
             cells: [59, 61]
                 .into_iter()
-                .map(|id| boardcraft_mobile_edit_client::TypedCell {
+                .map(|id| boardcraft_client::TypedCell {
                     column_id: Uuid::from_u128(501),
                     item_id: Uuid::from_u128(id),
                     revision: 1,
@@ -7797,14 +7811,13 @@ pub(super) mod tests {
             let mut read = snapshot(160);
             read.columns[1].kind = ColumnKind::CreationLog;
             read.columns[1].title = "Creation log".into();
-            read.cells[0].value =
-                CellValue::CreationLog(boardcraft_mobile_edit_client::ItemAuditStamp {
-                    actor_id: Some(read.actor_id),
-                    actor_name: "Review Team".into(),
-                    at: "2026-11-30T00:15:00.000000Z".into(),
-                    local_date: "2026-11-30".into(),
-                    local_time: "10:15".into(),
-                });
+            read.cells[0].value = CellValue::CreationLog(boardcraft_client::ItemAuditStamp {
+                actor_id: Some(read.actor_id),
+                actor_name: "Review Team".into(),
+                at: "2026-11-30T00:15:00.000000Z".into(),
+                local_date: "2026-11-30".into(),
+                local_time: "10:15".into(),
+            });
             read.cells.truncate(1);
             table.update(cx, |table, cx| table.accept_columns(read, w, cx));
         })
@@ -7833,7 +7846,7 @@ pub(super) mod tests {
     fn accepted_rename_refreshes_only_its_last_updated_cell_in_a_paged_board(
         cx: &mut TestAppContext,
     ) {
-        use boardcraft_mobile_edit_client::{ItemAuditStamp, SavedItem};
+        use boardcraft_client::{ItemAuditStamp, SavedItem};
 
         let (window, table) = visit(cx);
         let item = Uuid::from_u128(61);
@@ -7972,7 +7985,7 @@ pub(super) mod tests {
     }
     #[gpui_kit::test]
     fn projected_text_retry_confirms_only_its_row_and_keeps_the_board(cx: &mut TestAppContext) {
-        use boardcraft_mobile_edit_client::SavedItem;
+        use boardcraft_client::SavedItem;
 
         let (window, table) = super::super::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
         let [sibling, item, notes, old_stamp, new_stamp] =
@@ -8105,7 +8118,7 @@ pub(super) mod tests {
 
     #[gpui_kit::test]
     fn projected_text_save_updates_its_audit_cell_and_keeps_paging(cx: &mut TestAppContext) {
-        use boardcraft_mobile_edit_client::{ItemAuditStamp, SavedItem};
+        use boardcraft_client::{ItemAuditStamp, SavedItem};
 
         let (window, table) = super::super::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
         let [other, item, notes, audit] = [59, 61, 501, 502].map(Uuid::from_u128);
@@ -8291,7 +8304,7 @@ pub(super) mod tests {
     }
 
     fn check_projected_text_automation_removal(cx: &mut TestAppContext, remaining: usize) {
-        use boardcraft_mobile_edit_client::SavedItem;
+        use boardcraft_client::SavedItem;
         use gpui_kit::{ScrollDelta, point, px};
 
         let (handle, table) =
@@ -8447,7 +8460,7 @@ pub(super) mod tests {
     fn archived_root_restores_in_its_original_group_with_fresh_audit_and_retained_draft(
         cx: &mut TestAppContext,
     ) {
-        use boardcraft_mobile_edit_client::ItemAuditStamp;
+        use boardcraft_client::ItemAuditStamp;
 
         let (window, table) = visit(cx);
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -8627,7 +8640,7 @@ pub(super) mod tests {
     fn same_board_moves_refresh_the_visible_audit_value_and_retain_the_entry_draft(
         cx: &mut TestAppContext,
     ) {
-        use boardcraft_mobile_edit_client::ItemAuditStamp;
+        use boardcraft_client::ItemAuditStamp;
 
         let item = Uuid::from_u128(61);
         let audit = Uuid::from_u128(501);
@@ -8819,7 +8832,7 @@ pub(super) mod tests {
     }
     #[gpui_kit::test]
     fn formula_column_settings_keep_scope_and_expression_after_validation(cx: &mut TestAppContext) {
-        use boardcraft_mobile_edit_client::{FormulaScope, FormulaSettings, FormulaValue};
+        use boardcraft_client::{FormulaScope, FormulaSettings, FormulaValue};
         use gpui_kit::test::TestQueryExt;
 
         let (window, table) = visit(cx);
@@ -8985,7 +8998,7 @@ pub(super) mod tests {
     fn formula_result_refreshes_after_number_write_without_clearing_entry_draft(
         cx: &mut TestAppContext,
     ) {
-        use boardcraft_mobile_edit_client::{FormulaValue, SavedItem};
+        use boardcraft_client::{FormulaValue, SavedItem};
 
         let (window, table) = visit(cx);
         let item = Uuid::from_u128(59);
@@ -9383,7 +9396,7 @@ pub(super) mod tests {
             read.columns[1].kind = ColumnKind::People;
             read.columns[1].title = "People".into();
             read.cells[0].value =
-                CellValue::People(Some(boardcraft_mobile_edit_client::PeopleValue::new(vec![
+                CellValue::People(Some(boardcraft_client::PeopleValue::new(vec![
                     "00000000-0000-0000-0000-00000000003b".into(),
                 ])));
             table.update(cx, |table, cx| table.accept_columns(read, w, cx));
@@ -9415,14 +9428,14 @@ pub(super) mod tests {
             read.columns[1].kind = ColumnKind::Dropdown;
             read.columns[1].title = "Dropdown".into();
             read.columns[1].labels = vec![
-                boardcraft_mobile_edit_client::DropdownOption::new(
+                boardcraft_client::DropdownOption::new(
                     "opt-a".into(),
                     "Alpha".into(),
                     "#0073ea".into(),
                     0,
                     false,
                 ),
-                boardcraft_mobile_edit_client::DropdownOption::new(
+                boardcraft_client::DropdownOption::new(
                     "opt-b".into(),
                     "Beta".into(),
                     "#00c875".into(),
@@ -9431,9 +9444,10 @@ pub(super) mod tests {
                 ),
             ];
             read.cells[0].value =
-                CellValue::Dropdown(Some(boardcraft_mobile_edit_client::DropdownValue::new(
-                    vec!["opt-a".into(), "opt-b".into()],
-                )));
+                CellValue::Dropdown(Some(boardcraft_client::DropdownValue::new(vec![
+                    "opt-a".into(),
+                    "opt-b".into(),
+                ])));
             table.update(cx, |table, cx| table.accept_columns(read, w, cx));
         })
         .unwrap();
@@ -9448,14 +9462,14 @@ pub(super) mod tests {
             archived.columns[1].kind = ColumnKind::Dropdown;
             archived.columns[1].title = "Dropdown".into();
             archived.columns[1].labels = vec![
-                boardcraft_mobile_edit_client::DropdownOption::new(
+                boardcraft_client::DropdownOption::new(
                     "opt-a".into(),
                     "Alpha".into(),
                     "#0073ea".into(),
                     0,
                     false,
                 ),
-                boardcraft_mobile_edit_client::DropdownOption::new(
+                boardcraft_client::DropdownOption::new(
                     "opt-b".into(),
                     "Beta".into(),
                     "#00c875".into(),
@@ -9464,7 +9478,7 @@ pub(super) mod tests {
                 ),
             ];
             archived.cells[0].value =
-                CellValue::Dropdown(Some(boardcraft_mobile_edit_client::DropdownValue::new(
+                CellValue::Dropdown(Some(boardcraft_client::DropdownValue::new(
                     vec!["opt-a".into(), "opt-b".into()],
                 )));
             table.update(cx, |table, cx| table.accept_columns(archived, w, cx));
@@ -9510,11 +9524,10 @@ pub(super) mod tests {
             for cell in &mut read.cells {
                 cell.value = CellValue::Tags(None);
             }
-            read.cells[0].value =
-                CellValue::Tags(Some(boardcraft_mobile_edit_client::TagsValue::new(vec![
-                    "Alpha".into(),
-                    "Beta".into(),
-                ])));
+            read.cells[0].value = CellValue::Tags(Some(boardcraft_client::TagsValue::new(vec![
+                "Alpha".into(),
+                "Beta".into(),
+            ])));
             table.update(cx, |table, cx| table.accept_columns(read, w, cx));
         })
         .unwrap();
@@ -9799,7 +9812,7 @@ pub(super) mod tests {
         .unwrap();
     }
     fn status_labels_session(can_edit: bool) -> session::Session {
-        use boardcraft_mobile_edit_client::{StatusChoice, StatusLabelRevisions, StatusLabels};
+        use boardcraft_client::{StatusChoice, StatusLabelRevisions, StatusLabels};
         let labels = StatusLabels {
             actor_id: Uuid::from_u128(700),
             column_id: Uuid::from_u128(500),
@@ -10098,14 +10111,14 @@ pub(super) mod tests {
             read.columns[1].kind = ColumnKind::Dropdown;
             read.columns[1].title = "Dropdown".into();
             read.columns[1].labels = vec![
-                boardcraft_mobile_edit_client::DropdownOption::new(
+                boardcraft_client::DropdownOption::new(
                     "alpha".into(),
                     "Alpha".into(),
                     "#0073ea".into(),
                     0,
                     false,
                 ),
-                boardcraft_mobile_edit_client::DropdownOption::new(
+                boardcraft_client::DropdownOption::new(
                     "beta".into(),
                     "Beta".into(),
                     "#00c875".into(),
@@ -10188,7 +10201,7 @@ pub(super) mod tests {
                 Some(editor.read(cx).connections.read(cx).config());
             for cell in &mut accepted.cells {
                 cell.value = CellValue::ConnectBoards(
-                    boardcraft_mobile_edit_client::ConnectionCell::new(1, 2, Vec::new(), 0, false)
+                    boardcraft_client::ConnectionCell::new(1, 2, Vec::new(), 0, false)
                         .with_original_text(Some("Ink".into())),
                 );
             }
@@ -10332,7 +10345,7 @@ pub(super) mod tests {
     }
     #[gpui_kit::test]
     fn week_column_summary_uses_the_earliest_monday_and_its_sunday(cx: &mut TestAppContext) {
-        use boardcraft_mobile_edit_client::{UserDateFormat, UserPresentation, UserTimeFormat};
+        use boardcraft_client::{UserDateFormat, UserPresentation, UserTimeFormat};
         let (window, table) = visit(cx);
         cx.update_window(window, |_, w, cx| {
             table.update(cx, |table, cx| {
@@ -10474,7 +10487,7 @@ pub(super) mod tests {
         }).unwrap();
     }
     #[gpui_kit::test]
-    fn status_column_picker_shows_reference_label_rows_archive_and_note(cx: &mut TestAppContext) {
+    fn status_column_picker_shows_default_label_rows_archive_and_note(cx: &mut TestAppContext) {
         let (window, _) = visit(cx);
         cx.update_window(window, |_, w, cx| {
             w.render_frame(cx);
@@ -10825,7 +10838,7 @@ pub(super) mod tests {
     }
     #[gpui_kit::test]
     fn date_column_picker_defaults_and_accepted_filtered_range(cx: &mut TestAppContext) {
-        use boardcraft_mobile_edit_client::DateValue;
+        use boardcraft_client::DateValue;
         assert_eq!(
             super::super::text_cell::date_caption("0001-01-01", true, UserDateFormat::DayFirst),
             "1 Jan, 1"
@@ -10897,7 +10910,7 @@ pub(super) mod tests {
     fn date_personal_ranges_follow_accepted_order_filtering_and_actor_boundary(
         cx: &mut TestAppContext,
     ) {
-        use boardcraft_mobile_edit_client::{DateValue, UserPresentation, UserTimeFormat};
+        use boardcraft_client::{DateValue, UserPresentation, UserTimeFormat};
         let (window, table) = visit(cx);
         cx.update_window(window,|_,w,cx|table.update(cx,|table,cx| {
             let groups=serde_json::from_value(serde_json::json!([{"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,"items":[{"id":Uuid::from_u128(59),"title":"Ink","revision":1},{"id":Uuid::from_u128(61),"title":"Sketch","revision":1}]}])).unwrap();
@@ -11118,7 +11131,7 @@ pub(super) mod tests {
                 read.cells[0].value = CellValue::Number(Some("9007199254740993.2300".into()));
                 read.cells[1].value = CellValue::Number(Some("-9007199254740993.0000".into()));
                 table.accept_columns(read,w,cx);
-                table.status.accept(boardcraft_mobile_edit_client::StatusTable { column_id:Uuid::from_u128(500), title:"Status".into(),choices:vec![],cells:vec![boardcraft_mobile_edit_client::StatusCell{item_id:Uuid::from_u128(59),revision:1,value:Some("done".into())},boardcraft_mobile_edit_client::StatusCell{item_id:Uuid::from_u128(61),revision:1,value:None}]},cx);
+                table.status.accept(boardcraft_client::StatusTable { column_id:Uuid::from_u128(500), title:"Status".into(),choices:vec![],cells:vec![boardcraft_client::StatusCell{item_id:Uuid::from_u128(59),revision:1,value:Some("done".into())},boardcraft_client::StatusCell{item_id:Uuid::from_u128(61),revision:1,value:None}]},cx);
             });
         }).unwrap();
         cx.run_until_parked();
@@ -11304,7 +11317,7 @@ pub(super) mod tests {
             read.columns[0].width = 110;
             read.columns[0].title = "A very long status column title".into();
             for item in [59, 61] {
-                read.cells.push(boardcraft_mobile_edit_client::TypedCell {
+                read.cells.push(boardcraft_client::TypedCell {
                     column_id: status,
                     item_id: Uuid::from_u128(item),
                     revision: 1,

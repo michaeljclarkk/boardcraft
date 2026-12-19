@@ -148,7 +148,7 @@ impl SystemNotificationState {
                 return Ok(None);
             };
             register_app_user_model_id(app_identifier, app_name);
-            if app_identifier == "dev.boardcraft.desktop" && self.activator.is_none() {
+            if app_identifier == "com.mjc.boardcraft.desktop" && self.activator.is_none() {
                 match RunningActivator::register(self.response_sender.clone()) {
                     Ok(active) => self.activator = Some(active),
                     Err(error) => log::warn!("could not enable Action Center activation: {error}"),
@@ -236,7 +236,7 @@ impl RunningActivator {
             )?
         });
         windows_registry::CURRENT_USER
-            .create(r"Software\Classes\AppUserModelId\dev.boardcraft.desktop")?
+            .create(r"Software\Classes\AppUserModelId\com.mjc.boardcraft.desktop")?
             .set_string("CustomActivator", format!("{{{ACTIVATOR:?}}}"))?;
         Ok(registration)
     }
@@ -288,7 +288,7 @@ impl INotificationActivationCallback_Impl for ToastCallback_Impl {
         }
         // SAFETY: Windows supplies both as NUL-terminated strings valid for Activate.
         let (app, tag) = unsafe { (app.to_string(), args.to_string()) };
-        if matches!(app.as_deref(), Ok("dev.boardcraft.desktop"))
+        if matches!(app.as_deref(), Ok("com.mjc.boardcraft.desktop"))
             && let Ok(tag) = tag
             && tag.starts_with("boardcraft-")
         {

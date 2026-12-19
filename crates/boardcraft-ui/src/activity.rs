@@ -1,5 +1,5 @@
 //! Retained board log shared by the desktop panel and mobile sheet.
-use boardcraft_mobile_edit_client::{BoardLogEntry, BoardLogPage, BoardLogQuery};
+use boardcraft_client::{BoardLogEntry, BoardLogPage, BoardLogQuery};
 use gpui_kit::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Task, Window,

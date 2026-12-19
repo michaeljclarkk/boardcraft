@@ -2,7 +2,7 @@
 //! dialogs, the board heading actions, archived board recovery, and the
 //! archive/delete confirmation. Hosts supply only `WorkspaceTransport`.
 use super::*;
-use boardcraft_mobile_edit_client::{
+use boardcraft_client::{
     BoardRecord, ChangeBoardState, CopyBoardStructure, MoveBoard, RenameBoard, SetBoardAccess,
     SetBoardFolder, SetBoardTemplate,
 };
@@ -20,7 +20,7 @@ const NAME_LIMIT: usize = 160;
 pub(super) const STATE_ARCHIVED: &str = "archived";
 pub(super) const STATE_DELETED: &str = "deleted";
 
-/// One owner-scoped command in the board heading's `...` menu, in reference
+/// One owner-scoped command in the board heading's `...` menu, in menu
 /// order. The mobile action sheet lists the same commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BoardHeadingAction {
@@ -83,7 +83,7 @@ impl BoardHeadingAction {
     }
 }
 
-/// One organization command from the reference `BoardOrganizationDialog`.
+/// One organization command from the application `BoardOrganizationDialog`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BoardCommand {
     MoveToWorkspace,
@@ -213,7 +213,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The reference's board Integrate surface: a catalogue of templates and the
+    /// The product's board Integrate surface: a catalogue of templates and the
     /// saved integrations of this board, with the owner's accepted record saved
     /// at its revision. Provider delivery belongs to the integration service.
     pub(super) fn open_board_integrations(

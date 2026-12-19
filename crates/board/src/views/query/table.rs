@@ -337,18 +337,33 @@ fn plan(
     actor: Uuid,
     input: &TableViewQuery,
 ) -> Result<Plan, ViewError> {
-    plan_for_page(db,board,actor,input,false,false,"")
+    plan_for_page(db, board, actor, input, false, false, "")
 }
 
-fn plan_for_page(db:&mut Transaction<'_>,board:BoardId,actor:Uuid,input:&TableViewQuery,mine:bool,include_inactive:bool,search:&str)->Result<Plan,ViewError>{
+fn plan_for_page(
+    db: &mut Transaction<'_>,
+    board: BoardId,
+    actor: Uuid,
+    input: &TableViewQuery,
+    mine: bool,
+    include_inactive: bool,
+    search: &str,
+) -> Result<Plan, ViewError> {
     let catalog = super::super::catalog::read_catalog(db, board, actor)?;
-    let todo=super::super::catalog::preset_identity(board.as_uuid(),"TODO for me");
-    let fallback=mine && input.view_id.is_none() && !catalog.views.iter().any(|v|v.id==todo);
-    let id=match input.view_id {
-        Some(id)=>id,
-        None if fallback=>catalog.views.iter().find(|v|v.is_main).ok_or(ViewError::Missing)?.id,
-        None if mine=>todo,
-        None=>catalog.selected_view_id,
+    let todo = super::super::catalog::preset_identity(board.as_uuid(), "TODO for me");
+    let fallback = mine && input.view_id.is_none() && !catalog.views.iter().any(|v| v.id == todo);
+    let id = match input.view_id {
+        Some(id) => id,
+        None if fallback => {
+            catalog
+                .views
+                .iter()
+                .find(|v| v.is_main)
+                .ok_or(ViewError::Missing)?
+                .id
+        }
+        None if mine => todo,
+        None => catalog.selected_view_id,
     };
     let saved = catalog
         .views
@@ -366,9 +381,16 @@ fn plan_for_page(db:&mut Transaction<'_>,board:BoardId,actor:Uuid,input:&TableVi
     if input.settings.is_some() {
         // Imported tables store the built-in Name column as "name". Searching
         // previews the saved layout, which uses "$name" for that same column.
-        for id in settings.column_order.iter_mut()
+        for id in settings
+            .column_order
+            .iter_mut()
             .chain(settings.hidden_column_ids.iter_mut())
-            .chain(settings.column_widths.iter_mut().map(|width| &mut width.column_id))
+            .chain(
+                settings
+                    .column_widths
+                    .iter_mut()
+                    .map(|width| &mut width.column_id),
+            )
         {
             if id == "name" {
                 *id = "$name".into();
@@ -382,15 +404,30 @@ fn plan_for_page(db:&mut Transaction<'_>,board:BoardId,actor:Uuid,input:&TableVi
         .issues
         .extend(super::super::catalog::kind_issues(&saved.kind, &settings));
     if fallback && input.settings.is_none() {
-        let assigned=schema.columns.values().filter(|c|c.kind=="people" && (c.legacy_field.as_deref()==Some("assigned") || c.name.eq_ignore_ascii_case("Assigned"))).collect::<Vec<_>>();
-        settings.filters=vec![ViewFilter{
-            column_id:match assigned.as_slice(){[c]=>c.id.clone(),_=>"$missing:Assigned".into()},
-            operator:ViewFilterOperator::Contains,current_user:true,..Default::default()
+        let assigned = schema
+            .columns
+            .values()
+            .filter(|c| {
+                c.kind == "people"
+                    && (c.legacy_field.as_deref() == Some("assigned")
+                        || c.name.eq_ignore_ascii_case("Assigned"))
+            })
+            .collect::<Vec<_>>();
+        settings.filters = vec![ViewFilter {
+            column_id: match assigned.as_slice() {
+                [c] => c.id.clone(),
+                _ => "$missing:Assigned".into(),
+            },
+            operator: ViewFilterOperator::Contains,
+            current_user: true,
+            ..Default::default()
         }];
-        settings.filter_mode=ViewFilterMode::All;
+        settings.filter_mode = ViewFilterMode::All;
     }
-    if !search.is_empty(){settings.search=search.to_owned();}
-    let mut predicate = query.item_predicate(board, &settings,false,include_inactive);
+    if !search.is_empty() {
+        settings.search = search.to_owned();
+    }
+    let mut predicate = query.item_predicate(board, &settings, false, include_inactive);
     // Accepted legacy predicates retain their exact null-only blank semantics.
     if saved.settings.is_none() {
         let search = query.parameter(saved.filter.to_lowercase());
@@ -773,15 +810,43 @@ pub fn table_range_selection(
     })
 }
 
-/// Tuesday pages count and offset parent items independently of expanded children.
-pub fn parent_item_page(db:&mut Transaction<'_>,board:BoardId,actor:Uuid,input:&TableViewQuery,
-    mine:bool,include_inactive:bool,search:&str,group:Option<&str>,offset:i64,limit:i64)
-    ->Result<(TablePage,i32,Vec<String>),ViewError>{
-    validate_window(offset,limit,None)?;
-    let mut plan=plan_for_page(db,board,actor,input,mine,include_inactive,search)?;
-    let group=plan.parameter(group.map(str::to_owned),"text");
-    let predicate=format!("parent_item_id IS NULL AND ({group} IS NULL OR display_id={group})");
-    let count=db.query_one(&format!("{} SELECT count(*)::int FROM ordered WHERE {predicate}",plan.cte),&plan.params()).map_err(ViewError::Database)?.get(0);
+/// The table pages and offsets parent items independently of expanded children.
+pub fn parent_item_page(
+    db: &mut Transaction<'_>,
+    board: BoardId,
+    actor: Uuid,
+    input: &TableViewQuery,
+    mine: bool,
+    include_inactive: bool,
+    search: &str,
+    group: Option<&str>,
+    offset: i64,
+    limit: i64,
+) -> Result<(TablePage, i32, Vec<String>), ViewError> {
+    validate_window(offset, limit, None)?;
+    let mut plan = plan_for_page(db, board, actor, input, mine, include_inactive, search)?;
+    let group = plan.parameter(group.map(str::to_owned), "text");
+    let predicate = format!("parent_item_id IS NULL AND ({group} IS NULL OR display_id={group})");
+    let count = db
+        .query_one(
+            &format!(
+                "{} SELECT count(*)::int FROM ordered WHERE {predicate}",
+                plan.cte
+            ),
+            &plan.params(),
+        )
+        .map_err(ViewError::Database)?
+        .get(0);
     let rows=db.query(&format!("{} SELECT * FROM ordered WHERE {predicate} ORDER BY ordinal LIMIT {limit} OFFSET {offset}",plan.cte),&plan.params()).map_err(ViewError::Database)?;
-    Ok((TablePage{offset,board_revision:plan.board_revision,view_revision:plan.saved.revision,search_revision:plan.fingerprint,items:rows.into_iter().map(row).collect()},count,plan.issues))
+    Ok((
+        TablePage {
+            offset,
+            board_revision: plan.board_revision,
+            view_revision: plan.saved.revision,
+            search_revision: plan.fingerprint,
+            items: rows.into_iter().map(row).collect(),
+        },
+        count,
+        plan.issues,
+    ))
 }

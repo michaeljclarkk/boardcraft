@@ -12,12 +12,12 @@ use serde_json::json;
 use uuid::Uuid;
 
 fn test_config() -> Config {
-    let url = std::env::var("RUSTDAY_TEST_DATABASE_URL")
-        .expect("RUSTDAY_TEST_DATABASE_URL must name a disposable boardcraft test database");
+    let url = std::env::var("BOARDCRAFT_TEST_DATABASE_URL")
+        .expect("BOARDCRAFT_TEST_DATABASE_URL must name a disposable boardcraft test database");
     let config: Config = url.parse().expect("invalid PostgreSQL connection settings");
     assert!(
-        config.get_dbname() == Some("rustday_test"),
-        "expected explicit rustday_test database"
+        config.get_dbname() == Some("boardcraft_test"),
+        "expected explicit boardcraft_test database"
     );
     config
 }
@@ -471,10 +471,45 @@ fn inspection_filters_state_and_returns_newest_first() {
 }
 
 #[test]
-fn backoff_matches_the_reference_and_is_capped() {
+fn backoff_matches_the_policy_and_is_capped() {
     assert_eq!(store::backoff(1), Duration::from_secs(60));
     assert_eq!(store::backoff(2), Duration::from_secs(120));
     assert_eq!(store::backoff(3), Duration::from_secs(240));
     assert_eq!(store::backoff(4), Duration::from_secs(480));
     assert_eq!(store::backoff(20), Duration::from_secs(3_600));
+}
+
+#[test]
+fn legacy_job_migration_metadata_is_renamed_without_replaying() {
+    let config = test_config();
+    let schema = format!("job_migration_rename_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&config, "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema};
+         SET search_path TO {schema};
+         CREATE TABLE rustday_jobs_migrations(version integer PRIMARY KEY);
+         INSERT INTO rustday_jobs_migrations VALUES (1)"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let (old, current): (Option<String>, Option<String>) = db
+        .query_one(
+            "SELECT to_regclass('rustday_jobs_migrations')::text,
+                    to_regclass('boardcraft_jobs_migrations')::text",
+            &[],
+        )
+        .map(|row| (row.get(0), row.get(1)))
+        .unwrap();
+    assert_eq!(old, None);
+    assert_eq!(current.as_deref(), Some("boardcraft_jobs_migrations"));
+    let retained: bool = db
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM boardcraft_jobs_migrations WHERE version = 1)",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert!(retained, "version 1 remains recorded after the rename");
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
 }

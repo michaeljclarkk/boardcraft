@@ -1,7 +1,7 @@
 //! Interact with the production grouped view; all actions here finish before a write.
 use super::Table;
 use crate::session;
-use boardcraft_mobile_edit_client::{MainTableRead, SavedView, ViewFilters};
+use boardcraft_client::{MainTableRead, SavedView, ViewFilters};
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, ElementId, Entity, MouseButton, ScrollHandle,
     TestAppContext, WindowBounds, WindowOptions, px, size,
@@ -247,7 +247,7 @@ fn a_window_fills_item_slots_and_a_click_tracks_the_reordered_row(cx: &mut TestA
         });
         w.render_frame(cx);
         let reserved = w.find("loading-row-window-0").bounds();
-        let items = [first, second].map(|id| boardcraft_mobile_edit_client::SavedItem {
+        let items = [first, second].map(|id| boardcraft_client::SavedItem {
             group_id: None,
             parent_item_id: None,
             id,
@@ -255,7 +255,7 @@ fn a_window_fills_item_slots_and_a_click_tracks_the_reordered_row(cx: &mut TestA
             title: format!("Item {id}"),
             update_count: 0,
         });
-        let mut window = boardcraft_mobile_edit_client::TableWindow {
+        let mut window = boardcraft_client::TableWindow {
             offset: 0,
             board_revision: 7,
             view_revision: 2,
@@ -400,9 +400,7 @@ fn item_drag_uses_mouse_names_and_touch_grips_with_shared_cancellation(cx: &mut 
 
 #[gpui_kit::test]
 fn restoring_on_a_large_board_reloads_the_ordered_windows(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{
-        ArchiveRead, CellValue, SavedItem, TableWindow, TypedCell,
-    };
+    use boardcraft_client::{ArchiveRead, CellValue, SavedItem, TableWindow, TypedCell};
 
     let restored = Uuid::from_u128(61);
     let neighbour = Uuid::from_u128(101);
@@ -534,7 +532,7 @@ fn restoring_on_a_large_board_reloads_the_ordered_windows(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn group_archive_and_undo_keep_a_large_board_windowed(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{SavedItem, TableWindow};
+    use boardcraft_client::{SavedItem, TableWindow};
 
     let retained = Uuid::from_u128(61);
     let structure = |revision, archived: bool| {
@@ -647,7 +645,7 @@ fn group_archive_and_undo_keep_a_large_board_windowed(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn folding_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{SavedItem, TableWindow};
+    use boardcraft_client::{SavedItem, TableWindow};
 
     let first = Uuid::from_u128(59);
     let structure = |board_revision, view_revision, count, work_collapsed, empty_collapsed| {
@@ -782,7 +780,7 @@ fn folding_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn reordering_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{SavedItem, TableWindow};
+    use boardcraft_client::{SavedItem, TableWindow};
 
     let first = Uuid::from_u128(59);
     let other = Uuid::from_u128(700);
@@ -877,7 +875,7 @@ fn reordering_groups_keeps_a_large_board_windowed(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn reordering_an_item_updates_only_its_accepted_window(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{ItemReorder, SavedItem, TableCommand, TableWindow};
+    use boardcraft_client::{ItemReorder, SavedItem, TableCommand, TableWindow};
 
     let [other, first, second, third] = [59, 60, 61, 62].map(Uuid::from_u128);
     let structure = |revision| {
@@ -990,7 +988,7 @@ fn reordering_an_item_updates_only_its_accepted_window(cx: &mut TestAppContext) 
 fn a_reorder_acknowledgement_preserves_an_already_refreshed_live_projection(
     cx: &mut TestAppContext,
 ) {
-    use boardcraft_mobile_edit_client::{ItemReorder, SavedItem, TableCommand, TableWindow};
+    use boardcraft_client::{ItemReorder, SavedItem, TableCommand, TableWindow};
 
     let first = Uuid::from_u128(59);
     let second = Uuid::from_u128(60);
@@ -1073,7 +1071,7 @@ fn a_reorder_acknowledgement_preserves_an_already_refreshed_live_projection(
 
 #[gpui_kit::test]
 fn moving_one_item_to_another_group_keeps_the_large_board_windowed(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{SavedItem, TableCommand, TableWindow};
+    use boardcraft_client::{SavedItem, TableCommand, TableWindow};
 
     let structure = |revision, moved: usize| {
         let groups = serde_json::from_value(json!([
@@ -1149,7 +1147,7 @@ fn moving_one_item_to_another_group_keeps_the_large_board_windowed(cx: &mut Test
 
 #[gpui_kit::test]
 fn adding_an_item_inline_keeps_the_accepted_board_windowed(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{EditError, SavedItem, TableCommand, TableWindow};
+    use boardcraft_client::{EditError, SavedItem, TableCommand, TableWindow};
 
     let title = "Sketch a draft";
     let other_draft = "Keep this draft";
@@ -1312,7 +1310,7 @@ fn adding_an_item_inline_keeps_the_accepted_board_windowed(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn editing_a_group_on_a_large_board_keeps_the_draft_after_review(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{EditError, SavedItem, TableCommand, TableWindow};
+    use boardcraft_client::{EditError, SavedItem, TableCommand, TableWindow};
 
     let draft = "Draft work ";
     let colour = "#00c875";
@@ -1458,9 +1456,7 @@ fn editing_a_group_on_a_large_board_keeps_the_draft_after_review(cx: &mut TestAp
 fn moving_selected_rows_on_a_large_board_keeps_the_destination_after_review(
     cx: &mut TestAppContext,
 ) {
-    use boardcraft_mobile_edit_client::{
-        EditError, SavedItem, SelectionAction, TableCommand, TableWindow,
-    };
+    use boardcraft_client::{EditError, SavedItem, SelectionAction, TableCommand, TableWindow};
 
     let first = Uuid::from_u128(59);
     let second = Uuid::from_u128(60);
@@ -1909,11 +1905,11 @@ fn board_freshness_applies_a_peers_cell_and_title_without_touching_local_drafts(
         let read = MainTableRead::from_response(groups, 9, 1, true, true).unwrap();
         let mut columns = super::columns::tests::snapshot(560);
         columns.board_revision = 9;
-        columns.cells = vec![boardcraft_mobile_edit_client::TypedCell {
+        columns.cells = vec![boardcraft_client::TypedCell {
             column_id: Uuid::from_u128(501),
             item_id: ink,
             revision: 2,
-            value: boardcraft_mobile_edit_client::CellValue::Text(Some("Peer note".into())),
+            value: boardcraft_client::CellValue::Text(Some("Peer note".into())),
         }];
         table.update(cx, |table, cx| {
             table.finish_external_board(read, Some((columns, None)), None, w, cx);
@@ -1930,7 +1926,7 @@ fn board_freshness_applies_a_peers_cell_and_title_without_touching_local_drafts(
                 .expect("peer cell");
             assert_eq!(
                 cell.value,
-                boardcraft_mobile_edit_client::CellValue::Text(Some("Peer note".into()))
+                boardcraft_client::CellValue::Text(Some("Peer note".into()))
             );
         });
         w.render_frame(cx);
@@ -1953,8 +1949,7 @@ fn a_peer_cell_edit_updates_only_that_item(cx: &mut TestAppContext) {
             table.update(cx, |table, cx| {
                 let mut columns = super::columns::tests::snapshot(560);
                 for cell in &mut columns.cells {
-                    cell.value =
-                        boardcraft_mobile_edit_client::CellValue::Text(Some("Before".into()));
+                    cell.value = boardcraft_client::CellValue::Text(Some("Before".into()));
                 }
                 table.accept_columns(columns, w, cx);
                 table.folds.insert("g-a".into(), true);
@@ -1970,23 +1965,23 @@ fn a_peer_cell_edit_updates_only_that_item(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, w, cx| {
         let mut columns = super::columns::tests::snapshot(560);
         columns.cells = vec![
-            boardcraft_mobile_edit_client::TypedCell {
+            boardcraft_client::TypedCell {
                 column_id: Uuid::from_u128(501),
                 item_id: ink,
                 revision: 2,
-                value: boardcraft_mobile_edit_client::CellValue::Text(Some("Peer note".into())),
+                value: boardcraft_client::CellValue::Text(Some("Peer note".into())),
             },
-            boardcraft_mobile_edit_client::TypedCell {
+            boardcraft_client::TypedCell {
                 column_id: Uuid::from_u128(501),
                 item_id: sketch,
                 revision: 1,
-                value: boardcraft_mobile_edit_client::CellValue::Text(Some("Before".into())),
+                value: boardcraft_client::CellValue::Text(Some("Before".into())),
             },
         ];
         table.update(cx, |table, cx| {
             table.finish_external_cell(
                 ink,
-                boardcraft_mobile_edit_client::SavedItem {
+                boardcraft_client::SavedItem {
                     group_id: None,
                     parent_item_id: None,
                     id: ink,
@@ -1995,17 +1990,17 @@ fn a_peer_cell_edit_updates_only_that_item(cx: &mut TestAppContext) {
                     update_count: 0,
                 },
                 columns,
-                Some(boardcraft_mobile_edit_client::StatusTable {
+                Some(boardcraft_client::StatusTable {
                     column_id: Uuid::from_u128(500),
                     title: "Status".into(),
                     choices: Vec::new(),
                     cells: vec![
-                        boardcraft_mobile_edit_client::StatusCell {
+                        boardcraft_client::StatusCell {
                             item_id: ink,
                             revision: 2,
                             value: Some("done".into()),
                         },
-                        boardcraft_mobile_edit_client::StatusCell {
+                        boardcraft_client::StatusCell {
                             item_id: sketch,
                             revision: 1,
                             value: None,
@@ -2031,13 +2026,13 @@ fn a_peer_cell_edit_updates_only_that_item(cx: &mut TestAppContext) {
                     .accepted_value(Uuid::from_u128(501), ink)
                     .unwrap()
                     .value,
-                boardcraft_mobile_edit_client::CellValue::Text(Some("Peer note".into()))
+                boardcraft_client::CellValue::Text(Some("Peer note".into()))
             );
             let sibling = table.accepted_value(Uuid::from_u128(501), sketch).unwrap();
             assert_eq!(sibling.revision, 1);
             assert_eq!(
                 sibling.value,
-                boardcraft_mobile_edit_client::CellValue::Text(Some("Before".into()))
+                boardcraft_client::CellValue::Text(Some("Before".into()))
             );
         });
         w.render_frame(cx);
@@ -2349,7 +2344,7 @@ fn selection_export_keeps_the_checked_rows_and_shows_failure(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn cross_board_selection_rejection_retains_destination_and_column_choices(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{
+    use boardcraft_client::{
         ColumnMapping, EditError, SavedItem, SelectionAction, TableCommand, TableWindow,
     };
 
@@ -2480,7 +2475,7 @@ fn cross_board_selection_rejection_retains_destination_and_column_choices(cx: &m
 fn windowed_search_keeps_the_previous_projection_until_the_requested_page_is_ready(
     cx: &mut TestAppContext,
 ) {
-    use boardcraft_mobile_edit_client::{SavedItem, TableWindow};
+    use boardcraft_client::{SavedItem, TableWindow};
 
     let groups = |first, second| {
         serde_json::from_value(json!([
@@ -2711,7 +2706,7 @@ fn newest_search_wins_and_invalid_length_preserves_the_last_results(cx: &mut Tes
                 .is_none()
         );
         w.press("ctrl-a", cx);
-        // The reference's limit counts UTF-16 units, not Unicode scalar values.
+        // The product's limit counts UTF-16 units, not Unicode scalar values.
         w.input(&"😀".repeat(121), cx);
     })
     .unwrap();
@@ -2730,7 +2725,7 @@ fn newest_search_wins_and_invalid_length_preserves_the_last_results(cx: &mut Tes
 
 #[gpui_kit::test]
 fn group_checkbox_selects_unloaded_roots_and_keeps_other_selections(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{GroupSelection, SavedItem, TableWindow};
+    use boardcraft_client::{GroupSelection, SavedItem, TableWindow};
 
     let item = |id: u128| SavedItem {
         group_id: None,
@@ -2843,9 +2838,7 @@ fn group_checkbox_selects_unloaded_roots_and_keeps_other_selections(cx: &mut Tes
 
 #[gpui_kit::test]
 fn shift_selects_unloaded_rows_in_display_order_and_can_clear_the_range(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{
-        RangeSelection, RangeSelectionGroup, SavedItem, TableWindow,
-    };
+    use boardcraft_client::{RangeSelection, RangeSelectionGroup, SavedItem, TableWindow};
     use gpui_kit::{App, Modifiers, ScrollDelta, Window, point};
 
     let item = |id: u128| SavedItem {
@@ -3011,7 +3004,7 @@ fn shift_selects_unloaded_rows_in_display_order_and_can_clear_the_range(cx: &mut
 }
 
 #[gpui_kit::test]
-fn filtered_group_selection_keeps_hidden_rows_and_reference_header_count(cx: &mut TestAppContext) {
+fn filtered_group_selection_keeps_hidden_rows_and_header_count(cx: &mut TestAppContext) {
     let (handle, table) = visit_titles(cx, true, ["Ink", "Sketch"]);
     let ink = Uuid::from_u128(59);
     let sketch = Uuid::from_u128(61);
@@ -3043,7 +3036,7 @@ fn filtered_group_selection_keeps_hidden_rows_and_reference_header_count(cx: &mu
         w.render_frame(cx);
         assert!(w.try_find(format!("item-{sketch}")).is_none());
         assert_eq!(w.find(format!("check-{ink}")).checked(), Some(false));
-        // This apparently surprising state matches the reference app: the hidden Sketch
+        // This apparently surprising state matches Boardcraft: the hidden Sketch
         // contributes one selected parent against one matching item (Ink).
         assert_eq!(w.find("check-group-g-a").checked(), Some(true));
         w.click("check-group-g-a", cx);
@@ -3296,12 +3289,12 @@ fn active_name_drafts_guard_views_and_reload_without_blocking_live_reads(cx: &mu
         assert!(!table.read(cx).is_busy(cx));
         table.update(cx, |table, cx| {
             table.external_change(
-                boardcraft_mobile_edit_client::ChangeEvent {
+                boardcraft_client::ChangeEvent {
                     cell: None,
                     seq: 1,
                     board_id: Uuid::from_u128(201),
                     item_id: ink,
-                    kind: boardcraft_mobile_edit_client::ChangeKind::ItemRenamed,
+                    kind: boardcraft_client::ChangeKind::ItemRenamed,
                 },
                 window,
                 cx,
@@ -3346,7 +3339,7 @@ fn accepted_saved_view_names_the_mobile_view_row(cx: &mut TestAppContext) {
                     shared: false,
                     owner: Uuid::nil(),
                     filters: ViewFilters::default(),
-                    kind: boardcraft_mobile_edit_client::ViewKind::Table,
+                    kind: boardcraft_client::ViewKind::Table,
                     settings: None,
                     revision: 1,
                 },
@@ -3420,7 +3413,7 @@ fn parent_rows_expand_their_subitems_with_indent_and_an_add_row(cx: &mut TestApp
             "the parent shows the subitem count beside its chevron"
         );
 
-        // The open block keeps the reference tree geometry: a frozen 38px
+        // The open block keeps the shared tree geometry: a frozen 38px
         // leading cell, a 6px inner rail and a 32px group-coloured elbow.
         let row_left = window.find(format!("row-{first}")).bounds().left();
         let rail = window.find(format!("subitem-rail-{parent}")).bounds();
@@ -3634,7 +3627,7 @@ fn subitems_expanded_blocks_restore_item_and_add_row_top_edges(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn bulk_archive_dialog_matches_the_reference_copy(cx: &mut TestAppContext) {
+fn bulk_archive_dialog_has_expected_copy(cx: &mut TestAppContext) {
     let (handle, _) = visit_titles(cx, true, ["Ink", "Sketch"]);
     let first = Uuid::from_u128(59);
     cx.update_window(handle, |_, w, cx| {
@@ -3662,7 +3655,7 @@ fn bulk_archive_dialog_matches_the_reference_copy(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn bulk_archive_shows_an_undo_notice_and_dismisses(cx: &mut TestAppContext) {
-    use boardcraft_mobile_edit_client::{SavedItem, SelectionAction, TableCommand, TableWindow};
+    use boardcraft_client::{SavedItem, SelectionAction, TableCommand, TableWindow};
 
     let first = Uuid::from_u128(59);
     let second = Uuid::from_u128(61);
@@ -3741,7 +3734,7 @@ fn bulk_archive_shows_an_undo_notice_and_dismisses(cx: &mut TestAppContext) {
 
 #[test]
 fn selection_undo_commands_restore_each_root_in_order() {
-    use boardcraft_mobile_edit_client::{RootAction, TableCommand};
+    use boardcraft_client::{RootAction, TableCommand};
 
     let first = Uuid::from_u128(59);
     let second = Uuid::from_u128(61);
@@ -3790,7 +3783,7 @@ fn selection_undo_commands_restore_each_root_in_order() {
 }
 
 #[gpui_kit::test]
-fn item_menu_matches_reference_order_and_owner_only_archive(cx: &mut TestAppContext) {
+fn item_menu_has_expected_order_and_owner_only_archive(cx: &mut TestAppContext) {
     let item = Uuid::from_u128(59);
     let (window, table) = visit(cx, false);
     cx.update(|cx| cx.set_reduce_motion(true));
@@ -3817,7 +3810,7 @@ fn item_menu_matches_reference_order_and_owner_only_archive(cx: &mut TestAppCont
         ] {
             let top = w.find_by_label(label).bounds().top();
             if let Some(previous) = previous {
-                assert!(previous < top, "{label} keeps the reference order");
+                assert!(previous < top, "{label} keeps the application order");
             }
             previous = Some(top);
         }
@@ -3990,7 +3983,7 @@ fn group_menu_adds_delete_after_archive_and_keeps_it_owner_only(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn group_delete_opens_the_reference_removal_dialog(cx: &mut TestAppContext) {
+fn group_delete_opens_the_removal_dialog(cx: &mut TestAppContext) {
     let (window, table) = visit(cx, true);
     cx.update(|cx| cx.set_reduce_motion(true));
     cx.update_window(window, |_, w, cx| {
@@ -4037,7 +4030,7 @@ fn visit_group_delete_with_expected(
     move_items_to_group_id: Option<&str>,
     move_to_next: bool,
 ) -> (AnyWindowHandle, Entity<Table>) {
-    use boardcraft_mobile_edit_client::{SavedItem, TableCommand, TableWindow};
+    use boardcraft_client::{SavedItem, TableCommand, TableWindow};
 
     let groups = serde_json::from_value(json!([
         {"id":"g-a","name":"Work","colour":"#443322","revision":1,"collapsed":false,
