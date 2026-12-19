@@ -66,3 +66,12 @@ Open [boardcraft](http://127.0.0.1:5085/) and sign in with the development accou
 - [Architecture](docs/architecture.md) and [deployment plan](docs/deployment.md)
 - [Roadmap](docs/roadmap.md#next-task) and [known gaps](docs/gaps.md)
 - [Contribution rules](AGENTS.md) and [documentation guide](docs/README.md)
+
+## License and credits
+
+boardcraft is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your
+option. Copyright (c) 2026 Michael Clark and the boardcraft contributors. Required notices are
+in [NOTICE](NOTICE).
+
+Bundled fonts, icons, images and other assets keep their own open licenses; each one is listed
+with its author, source and license in [ATTRIBUTION.md](ATTRIBUTION.md).

@@ -1,0 +1,81 @@
+boardcraft
+Copyright (c) 2026 Michael Clark and the boardcraft contributors.
+Licensed under the MIT License or the Apache License, Version 2.0, at your option
+(LICENSE-MIT, LICENSE-APACHE).
+
+Third-party material
+
+This product bundles third-party material under its own licenses, listed below. The per-file
+list (author, source, license) is in ATTRIBUTION.md.
+
+- Figtree (crates/boardcraft-ui/assets/fonts/Figtree-*.ttf) — SIL Open Font License 1.1.
+  See crates/boardcraft-ui/assets/fonts/Figtree-OFL.txt.
+- Fira Mono (crates/boardcraft-ui/assets/fonts/FiraMono-Medium.ttf) — SIL Open Font License 1.1.
+  See crates/boardcraft-ui/assets/fonts/FiraMono-LICENSE.txt.
+- Open Sans (crates/boardcraft-ui/assets/fonts/OpenSans-*.ttf) — Apache License 2.0.
+  See crates/boardcraft-ui/assets/fonts/OpenSans-LICENSE.txt.
+- IBM Plex Sans (crates/web/fonts/IBMPlexSans-Regular.ttf) — SIL Open Font License 1.1,
+  Reserved Font Name "Plex". See crates/web/fonts/LICENSE.txt.
+- Noto Color Emoji (the Android emoji fallback embedded through gpui-mobile's prepared
+  example assets) — SIL Open Font License 1.1. See android/res/raw/noto_color_emoji_license.txt.
+- Offline world basemap (crates/boardcraft-ui/assets/maps/world-z0-6.pmtiles) — OpenStreetMap
+  data under the Open Database License 1.0, with Natural Earth public-domain data. See
+  crates/boardcraft-ui/assets/maps/ATTRIBUTION.txt and licenses/maps/ODbL-1.0.txt.
+- Lucide icons (the default icon set bundled by gpui-kit-assets 0.11.0) — ISC License;
+  icons derived from Feather — MIT License. See licenses/gpui-kit/LICENSE-LUCIDE.
+
+Vendored and dependency code
+
+- The vendored Windows GPUI backend (crates/desktop/vendor/gpui-pre-windows,
+  gpui-pre-windows 0.3.14 from the GPUI snapshot of Zed) is Copyright 2022-2025 Zed
+  Industries, Inc. and licensed under the Apache License, Version 2.0. See its LICENSE-APACHE.
+  Its shader sources contain portions adapted from Microsoft Terminal
+  (https://github.com/microsoft/terminal/blob/1283c0f5b99a2961673249fa77c6b986efb5086c/src/renderer/atlas/dwrite.hlsl,
+  Copyright (c) Microsoft Corporation, MIT) and Eric Lengyel's Slug
+  (https://github.com/EricLengyel/Slug/blob/be3c13eb7d63f9e8aa5c583e42d92c374cb91d98/SlugPixelShader.hlsl,
+  Copyright (c) 2017 Eric Lengyel, MIT). Their license texts are in
+  licenses/gpui-pre-windows/.
+- GPUI Kit 0.11.0, GPUI Base, GPUI Component and GPUI Kit Assets
+  (https://github.com/longbridge/gpui-kit) are Copyright 2024-2026 Longbridge
+  <https://longbridge.com> and licensed under the Apache License, Version 2.0. See
+  licenses/gpui-kit/LICENSE-APACHE. The icon assets listed above keep their own license.
+- GPUI snapshots (`gpui-pre*`) are Apache-2.0; the vendored `gpui-pre-windows` crate carries
+  Copyright 2022-2025 Zed Industries, Inc. (see above). `cosmic-text` is Apache-2.0 OR MIT.
+  Boardcraft's tracked patches under tools/patches/ modify these dependencies without
+  changing their licenses.
+- The Android build fetches gpui-mobile (https://github.com/longbridge/gpui-mobile) at commit
+  7548ebc4b24f00494af9976af8852c7163ded9ce and applies boardcraft's tracked patch to it.
+  gpui-mobile declares GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0; no license
+  alternative is selected here. Its upstream license texts are in licenses/gpui-mobile/.
+- Components from craft-libs (https://github.com/storytold/craft-libs), pinned at commit
+  9888a585552d872ec94734daf064f96a0a25c41e, include craft-pdf, craft-audio, craft-media,
+  craft-video, craft-docx, craft-xlsx, craft-zip, craft-wordmodel, craft-image-codecs, the
+  patched hayro-* crates and the vello_cpu/vello_common forks. They are Copyright (c) 2026
+  ArtCraft Team and the craft-libs contributors (with individual moved and adapted sources
+  credited in the pinned dependency's NOTICE and ATTRIBUTION.md at
+  https://github.com/storytold/craft-libs/tree/9888a585552d872ec94734daf064f96a0a25c41e),
+  licensed MIT OR Apache-2.0.
+  The complete pinned NOTICE and applicable license texts are reproduced in
+  licenses/craft-libs/; that notice also covers optional craft-libs crates and features
+  which boardcraft does not enable.
+
+  Third-party material within the enabled craft-libs components:
+  - The ALAC implementation in crates/audio/src/alac/ is a modified Rust translation of
+    Apple's ALAC reference implementation, https://github.com/macosforge/alac at
+    c38887c5c5e64a4b31108733bd79ca9b2496d987 (codec/), Copyright (c) 2011 Apple Inc.,
+    licensed under the Apache License, Version 2.0. Those files are Apache-2.0 only.
+  - PDF reading and rendering through craft-pdf and hayro use The Hayro Authors' code
+    (MIT OR Apache-2.0, Copyright (c) The Hayro Authors) and Vello (MIT OR Apache-2.0,
+    Copyright 2020 the Vello Authors). The reader retains Foxit/PDFium standard-14 font
+    assets (BSD-3-Clause, Copyright 2014 PDFium Authors), Adobe CMaps (BSD-3-Clause,
+    Copyright 1990-2023 Adobe) and the CGATS001 ICC profile (CC0-1.0). Their license texts
+    are in licenses/craft-libs/pdf-backend/ and licenses/craft-libs/vello/.
+  - Native image handling through craft-image-codecs uses jpeg-encoder 0.6.1 unmodified
+    (https://crates.io/crates/jpeg-encoder/0.6.1), declared as
+    (MIT OR Apache-2.0) AND IJG. This software is based in part on the work of the
+    Independent JPEG Group. The MIT, Apache and complete IJG/SIMD notices are in
+    licenses/craft-libs/jpeg-encoder-0.6.1/.
+
+Other Rust dependencies are fetched from crates.io or pinned Git sources and keep their own
+licenses; Cargo.lock pins the exact versions. Material bundled by those dependencies which
+has notices beyond the ordinary MIT/Apache-2.0 terms is identified above or in ATTRIBUTION.md.
