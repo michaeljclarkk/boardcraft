@@ -20,9 +20,9 @@ list (author, source, license) is in ATTRIBUTION.md.
   example assets) — SIL Open Font License 1.1. See android/res/raw/noto_color_emoji_license.txt.
 - Offline world basemap (crates/boardcraft-ui/assets/maps/world-z0-6.pmtiles) — OpenStreetMap
   data under the Open Database License 1.0, with Natural Earth public-domain data. See
-  crates/boardcraft-ui/assets/maps/ATTRIBUTION.txt and licenses/maps/ODbL-1.0.txt.
+  crates/boardcraft-ui/assets/maps/ATTRIBUTION.txt and ODbL-1.0.txt beside it.
 - Lucide icons (the default icon set bundled by gpui-kit-assets 0.11.0) — ISC License;
-  icons derived from Feather — MIT License. See licenses/gpui-kit/LICENSE-LUCIDE.
+  icons derived from Feather — MIT License. The full text is below.
 
 Vendored and dependency code
 
@@ -33,12 +33,11 @@ Vendored and dependency code
   (https://github.com/microsoft/terminal/blob/1283c0f5b99a2961673249fa77c6b986efb5086c/src/renderer/atlas/dwrite.hlsl,
   Copyright (c) Microsoft Corporation, MIT) and Eric Lengyel's Slug
   (https://github.com/EricLengyel/Slug/blob/be3c13eb7d63f9e8aa5c583e42d92c374cb91d98/SlugPixelShader.hlsl,
-  Copyright (c) 2017 Eric Lengyel, MIT). Their license texts are in
-  licenses/gpui-pre-windows/.
+  Copyright (c) 2017 Eric Lengyel, MIT). Their license texts are below.
 - GPUI Kit 0.11.0, GPUI Base, GPUI Component and GPUI Kit Assets
   (https://github.com/longbridge/gpui-kit) are Copyright 2024-2026 Longbridge
-  <https://longbridge.com> and licensed under the Apache License, Version 2.0. See
-  licenses/gpui-kit/LICENSE-APACHE. The icon assets listed above keep their own license.
+  <https://longbridge.com> and licensed under the Apache License, Version 2.0 (LICENSE-APACHE).
+  The icon assets listed above keep their own license.
 - GPUI snapshots (`gpui-pre*`) are Apache-2.0; the vendored `gpui-pre-windows` crate carries
   Copyright 2022-2025 Zed Industries, Inc. (see above). `cosmic-text` is Apache-2.0 OR MIT.
   Boardcraft's tracked patches under tools/patches/ modify these dependencies without
@@ -46,18 +45,20 @@ Vendored and dependency code
 - The Android build fetches gpui-mobile (https://github.com/longbridge/gpui-mobile) at commit
   7548ebc4b24f00494af9976af8852c7163ded9ce and applies boardcraft's tracked patch to it.
   gpui-mobile declares GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0; no license
-  alternative is selected here. Its upstream license texts are in licenses/gpui-mobile/.
+  alternative is selected here. Its upstream license texts (LICENSE-APACHE, LICENSE-GPL and
+  LICENSE-AGPL) are at
+  https://github.com/longbridge/gpui-mobile/tree/7548ebc4b24f00494af9976af8852c7163ded9ce.
 - Components from craft-libs (https://github.com/storytold/craft-libs), pinned at commit
   9888a585552d872ec94734daf064f96a0a25c41e, include craft-pdf, craft-audio, craft-media,
   craft-video, craft-docx, craft-xlsx, craft-zip, craft-wordmodel, craft-image-codecs, the
   patched hayro-* crates and the vello_cpu/vello_common forks. They are Copyright (c) 2026
   ArtCraft Team and the craft-libs contributors (with individual moved and adapted sources
-  credited in the pinned dependency's NOTICE and ATTRIBUTION.md at
-  https://github.com/storytold/craft-libs/tree/9888a585552d872ec94734daf064f96a0a25c41e),
-  licensed MIT OR Apache-2.0.
-  The complete pinned NOTICE and applicable license texts are reproduced in
-  licenses/craft-libs/; that notice also covers optional craft-libs crates and features
-  which boardcraft does not enable.
+  credited in the pinned dependency's
+  https://github.com/storytold/craft-libs/blob/9888a585552d872ec94734daf064f96a0a25c41e/NOTICE
+  and
+  https://github.com/storytold/craft-libs/blob/9888a585552d872ec94734daf064f96a0a25c41e/ATTRIBUTION.md),
+  licensed MIT OR Apache-2.0. The pinned NOTICE covers all optional craft-libs crates and
+  features, not only those boardcraft enables.
 
   Third-party material within the enabled craft-libs components:
   - The ALAC implementation in crates/audio/src/alac/ is a modified Rust translation of
@@ -69,13 +70,236 @@ Vendored and dependency code
     Copyright 2020 the Vello Authors). The reader retains Foxit/PDFium standard-14 font
     assets (BSD-3-Clause, Copyright 2014 PDFium Authors), Adobe CMaps (BSD-3-Clause,
     Copyright 1990-2023 Adobe) and the CGATS001 ICC profile (CC0-1.0). Their license texts
-    are in licenses/craft-libs/pdf-backend/ and licenses/craft-libs/vello/.
+    and per-file provenance are retained in the pinned craft-libs checkout under
+    licenses/pdf-backend/, vendor/hayro-interpret/assets/ and vendor/hayro-cmap/assets/;
+    see https://github.com/storytold/craft-libs/tree/9888a585552d872ec94734daf064f96a0a25c41e.
   - Native image handling through craft-image-codecs uses jpeg-encoder 0.6.1 unmodified
     (https://crates.io/crates/jpeg-encoder/0.6.1), declared as
     (MIT OR Apache-2.0) AND IJG. This software is based in part on the work of the
-    Independent JPEG Group. The MIT, Apache and complete IJG/SIMD notices are in
-    licenses/craft-libs/jpeg-encoder-0.6.1/.
+    Independent JPEG Group. The MIT and IJG/SIMD notices follow below.
 
 Other Rust dependencies are fetched from crates.io or pinned Git sources and keep their own
 licenses; Cargo.lock pins the exact versions. Material bundled by those dependencies which
 has notices beyond the ordinary MIT/Apache-2.0 terms is identified above or in ATTRIBUTION.md.
+
+Bundled GPUI Kit icons (gpui-kit-assets 0.11.0)
+-----------------------------------------------
+
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Vendored GPUI Windows shader excerpts
+--------------------------------------
+
+alpha_correction.hlsl (adapted from Microsoft Terminal):
+
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+shaders.hlsl coverage estimate (adapted from Eric Lengyel's Slug):
+
+MIT License
+
+Copyright (c) 2017 Eric Lengyel
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+JPEG encoding dependency: jpeg-encoder 0.6.1
+--------------------------------------------
+
+Source: https://crates.io/crates/jpeg-encoder/0.6.1
+Declared license: (MIT OR Apache-2.0) AND IJG.
+This software is based in part on the work of the Independent JPEG Group.
+The dependency is used unmodified; no encoder implementation is vendored here.
+The MIT license and unaltered upstream IJG and SIMD notices follow. The Apache-2.0
+alternative is retained by the upstream package.
+
+LICENSE-MIT
+
+Copyright (c) 2021 Volker Ströbel <volkerstroebel@mysurdity.de>
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+Original src/fdct.rs opening notice
+
+/*
+ * Ported from mozjpeg to rust
+ *
+ * This file was part of the Independent JPEG Group's software:
+ * Copyright (C) 1991-1996, Thomas G. Lane.
+ * libjpeg-turbo Modifications:
+ * Copyright (C) 2015, 2020, D. R. Commander.
+ *
+ * Conditions of distribution and use:
+ * In plain English:
+ *
+ * 1. We don't promise that this software works.  (But if you find any bugs,
+ *    please let us know!)
+ * 2. You can use this software for whatever you want.  You don't have to pay us.
+ * 3. You may not pretend that you wrote this software.  If you use it in a
+ *    program, you must acknowledge somewhere in your documentation that
+ *    you've used the IJG code.
+ *
+ * In legalese:
+ *
+ * The authors make NO WARRANTY or representation, either express or implied,
+ * with respect to this software, its quality, accuracy, merchantability, or
+ * fitness for a particular purpose.  This software is provided "AS IS", and you,
+ * its user, assume the entire risk as to its quality and accuracy.
+ *
+ * This software is copyright (C) 1991-2020, Thomas G. Lane, Guido Vollbeding.
+ * All Rights Reserved except as specified below.
+ *
+ * Permission is hereby granted to use, copy, modify, and distribute this
+ * software (or portions thereof) for any purpose, without fee, subject to these
+ * conditions:
+ * (1) If any part of the source code for this software is distributed, then this
+ * README file must be included, with this copyright and no-warranty notice
+ * unaltered; and any additions, deletions, or changes to the original files
+ * must be clearly indicated in accompanying documentation.
+ * (2) If only executable code is distributed, then the accompanying
+ * documentation must state that "this software is based in part on the work of
+ * the Independent JPEG Group".
+ * (3) Permission for use of this software is granted only if the user accepts
+ * full responsibility for any undesirable consequences; the authors accept
+ * NO LIABILITY for damages of any kind.
+ *
+ * These conditions apply to any software derived from or based on the IJG code,
+ * not just to the unmodified library.  If you use our work, you ought to
+ * acknowledge us.
+ *
+ * Permission is NOT granted for the use of any IJG author's name or company name
+ * in advertising or publicity relating to this software or products derived from
+ * it.  This software may be referred to only as "the Independent JPEG Group's
+ * software".
+ *
+ * We specifically permit and encourage the use of this software as the basis of
+ * commercial products, provided that all warranty or liability claims are
+ * assumed by the product vendor.
+ *
+ * This file contains a slower but more accurate integer implementation of the
+ * forward DCT (Discrete Cosine Transform).
+ *
+ * A 2-D DCT can be done by 1-D DCT on each row followed by 1-D DCT
+ * on each column.  Direct algorithms are also available, but they are
+ * much more complex and seem not to be any faster when reduced to code.
+ *
+ * This implementation is based on an algorithm described in
+ *   C. Loeffler, A. Ligtenberg and G. Moschytz, "Practical Fast 1-D DCT
+ *   Algorithms with 11 Multiplications", Proc. Int'l. Conf. on Acoustics,
+ *   Speech, and Signal Processing 1989 (ICASSP '89), pp. 988-991.
+ * The primary algorithm described there uses 11 multiplies and 29 adds.
+ * We use their alternate method with 12 multiplies and 32 adds.
+ * The advantage of this method is that no data path contains more than one
+ * multiplication; this allows a very simple and accurate implementation in
+ * scaled fixed-point arithmetic, with a minimal number of shifts.
+ */
+
+Original src/avx2/fdct.rs opening notice
+
+/*
+ * Ported from mozjpeg / jfdctint-avx2.asm to rust
+ * Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+ * Copyright (C) 2009, 2016, 2018, 2020, D. R. Commander.
+ *
+ * Based on the x86 SIMD extension for IJG JPEG library
+ * Copyright (C) 1999-2006, MIYASAKA Masaru.
+ */
