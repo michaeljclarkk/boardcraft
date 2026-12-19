@@ -787,6 +787,8 @@ pub struct ItemScreen {
     columns_row_heights: Rc<RefCell<HashMap<u64, f32>>>,
     files_scroll: VirtualListScrollHandle,
     files_row_heights: Rc<RefCell<HashMap<u64, f32>>>,
+    native_files_scroll: VirtualListScrollHandle,
+    native_files_row_heights: Rc<RefCell<HashMap<u64, f32>>>,
     updates: Entity<updates::Updates>,
     activity: Entity<activity::Activity>,
     scheduled: Entity<scheduled::Scheduled>,
@@ -930,6 +932,8 @@ impl ItemScreen {
             columns_row_heights: Rc::new(RefCell::new(HashMap::new())),
             files_scroll: VirtualListScrollHandle::new(),
             files_row_heights: Rc::new(RefCell::new(HashMap::new())),
+            native_files_scroll: VirtualListScrollHandle::new(),
+            native_files_row_heights: Rc::new(RefCell::new(HashMap::new())),
             updates,
             activity,
             scheduled,
@@ -2877,80 +2881,211 @@ impl ItemScreen {
             .into_any_element()
     }
 
+    fn native_files_direct(&self, cx: &App) -> bool {
+        if self.preview.is_none() || self.desktop || self.updates.read(cx).rich_composing() {
+            return false;
+        }
+        let total: u64 = self
+            .files
+            .iter()
+            .filter_map(|group| group.page.as_ref().map(|page| page.total_count))
+            .sum();
+        !(self.files_loaded && total == 0 && self.files.iter().all(|group| group.error.is_none()))
+    }
+
     fn native_files_body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut body = div()
-            .id("mobile-item-files")
-            .test_support()
-            .flex()
-            .flex_col()
-            .gap(px(4.));
-        let mut tiles = div()
-            .id("mobile-item-file-tiles")
-            .test_support()
-            .flex()
-            .flex_wrap()
-            .items_start();
-        for file in self
+        let files: Vec<&FileEntry> = self
             .files
             .iter()
             .filter_map(|group| group.page.as_ref())
             .flat_map(|page| &page.files)
-        {
-            tiles = tiles.child(self.native_file_tile(file, cx));
+            .collect();
+        let bounds_width = f32::from(self.native_files_scroll.bounds().size.width);
+        let columns = if bounds_width > 0. {
+            ((bounds_width / 176.).floor() as usize).max(1)
+        } else {
+            cx.notify();
+            2
+        };
+        let mut rows: Vec<NativeFilesRow> = Vec::new();
+        let mut start = 0;
+        while start < files.len() {
+            rows.push(NativeFilesRow::Tiles(start));
+            start += columns;
         }
-        body = body.child(tiles);
-        for group in &self.files {
-            if let Some(error) = &group.error {
-                body = body
-                    .child(
-                        div()
-                            .id("mobile-item-file-error")
-                            .test_support()
-                            .role(Role::Alert)
-                            .text_size(px(13.))
-                            .my(px(6.))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(error.clone()),
-                    )
-                    .child(
-                        Button::new("mobile-item-files-retry")
-                            .label(format!("Retry — {}", group.title))
-                            .h(px(44.))
-                            .w_full()
-                            .my(px(4.))
-                            .rounded(px(20.))
-                            .on_click(
-                                cx.listener(|screen, _, window, cx| screen.load_files(window, cx)),
-                            ),
-                    );
+        for (index, group) in self.files.iter().enumerate() {
+            if group.error.is_some() {
+                rows.push(NativeFilesRow::GroupError(index));
             }
         }
         if self.files_request.is_some() {
-            body = body.child(
-                div()
-                    .id("mobile-item-files-loading")
-                    .test_support()
-                    .role(Role::Status)
-                    .text_size(px(13.))
-                    .my(px(6.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Loading files…"),
-            );
+            rows.push(NativeFilesRow::Loading);
         }
-        if let Some(error) = &self.file_error {
-            body = body.child(
-                div()
-                    .id("mobile-item-files-error")
-                    .test_support()
-                    .role(Role::Alert)
-                    .aria_label(error.clone())
-                    .text_size(px(13.))
-                    .my(px(6.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(error.clone()),
-            );
+        if self.file_error.is_some() {
+            rows.push(NativeFilesRow::FileError);
         }
-        body.into_any_element()
+        let cache = self.native_files_row_heights.clone();
+        let heights: Vec<f32> = rows
+            .iter()
+            .map(|row| {
+                let measured = cache
+                    .borrow()
+                    .get(&row.code())
+                    .copied()
+                    .unwrap_or_else(|| row.fallback());
+                measured
+                    + if matches!(row, NativeFilesRow::Tiles(_)) {
+                        0.
+                    } else {
+                        4.
+                    }
+            })
+            .collect();
+        let sizes: Rc<Vec<gpui_kit::Size<Pixels>>> = Rc::new(
+            heights
+                .iter()
+                .map(|height| size(px(0.), px(*height)))
+                .collect(),
+        );
+        let row_sizes = sizes.clone();
+        let rows = Rc::new(rows);
+        let cache_in = cache.clone();
+        let list = v_virtual_list(
+            cx.entity(),
+            "mobile-item-file-tiles-list",
+            sizes,
+            move |this, visible, _window, cx| {
+                visible
+                    .filter_map(|index| {
+                        let row = *rows.get(index)?;
+                        let height = row_sizes.get(index)?.height;
+                        let content: AnyElement = match row {
+                            NativeFilesRow::Tiles(start) => {
+                                let files: Vec<&FileEntry> = this
+                                    .files
+                                    .iter()
+                                    .filter_map(|group| group.page.as_ref())
+                                    .flat_map(|page| &page.files)
+                                    .collect();
+                                let end = (start + columns).min(files.len());
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .children(
+                                        files[start..end]
+                                            .iter()
+                                            .map(|file| this.native_file_tile(file, cx)),
+                                    )
+                                    .into_any_element()
+                            }
+                            NativeFilesRow::GroupError(group_index) => {
+                                let Some(group) = this.files.get(group_index) else {
+                                    return None;
+                                };
+                                let Some(error) = group.error.as_ref() else {
+                                    return None;
+                                };
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.))
+                                    .child(
+                                        div()
+                                            .id("mobile-item-file-error")
+                                            .test_support()
+                                            .role(Role::Alert)
+                                            .text_size(px(13.))
+                                            .my(px(6.))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(error.clone()),
+                                    )
+                                    .child(
+                                        Button::new("mobile-item-files-retry")
+                                            .label(format!("Retry — {}", group.title))
+                                            .h(px(44.))
+                                            .w_full()
+                                            .my(px(4.))
+                                            .rounded(px(20.))
+                                            .on_click(cx.listener(|screen, _, window, cx| {
+                                                screen.load_files(window, cx)
+                                            })),
+                                    )
+                                    .into_any_element()
+                            }
+                            NativeFilesRow::Loading => div()
+                                .id("mobile-item-files-loading")
+                                .test_support()
+                                .role(Role::Status)
+                                .text_size(px(13.))
+                                .my(px(6.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Loading files…")
+                                .into_any_element(),
+                            NativeFilesRow::FileError => {
+                                let Some(error) = this.file_error.as_ref() else {
+                                    return None;
+                                };
+                                div()
+                                    .id("mobile-item-files-error")
+                                    .test_support()
+                                    .role(Role::Alert)
+                                    .aria_label(error.clone())
+                                    .text_size(px(13.))
+                                    .my(px(6.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(error.clone())
+                                    .into_any_element()
+                            }
+                        };
+                        let key = row.code();
+                        let weak = cx.weak_entity();
+                        let cache = cache_in.clone();
+                        let content =
+                            div()
+                                .w_full()
+                                .child(content)
+                                .on_prepaint(move |bounds, _, cx| {
+                                    let measured = f32::from(bounds.size.height);
+                                    let changed = {
+                                        let mut map = cache.borrow_mut();
+                                        match map.get(&key) {
+                                            Some(old) if (*old - measured).abs() <= 0.5 => false,
+                                            _ => {
+                                                map.insert(key, measured);
+                                                true
+                                            }
+                                        }
+                                    };
+                                    if changed {
+                                        let _ = weak.update(cx, |_, cx| cx.notify());
+                                    }
+                                });
+                        Some(div().w_full().h(height).child(content).into_any_element())
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .track_scroll(&self.native_files_scroll)
+        .with_sizing_behavior(ListSizingBehavior::Auto)
+        .flex_1()
+        .min_h_0()
+        .w_full();
+        div()
+            .id("mobile-item-files")
+            .test_support()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .id("mobile-item-file-tiles")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .child(list),
+            )
+            .into_any_element()
     }
 
     fn files_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4038,7 +4173,8 @@ impl Render for ItemScreen {
             && !state_loading
             && !state_error
             && self.files_list_direct(cx);
-        let list_direct = columns_direct || files_direct;
+        let native_direct = self.tab == ItemTab::Files && self.native_files_direct(cx);
+        let list_direct = columns_direct || files_direct || native_direct;
         let body = if self.tab == ItemTab::ItemCard {
             self.item_card_body(cx).into_any_element()
         } else if state_loading || state_error {
@@ -4054,8 +4190,7 @@ impl Render for ItemScreen {
             .track_focus(&self.focus)
             .flex()
             .flex_col()
-            .flex_1()
-            .w_full()
+            .size_full()
             .min_h_0()
             .pt(self.safe_top)
             .pb(self.safe_bottom)
@@ -5001,7 +5136,7 @@ mod tests {
             );
             assert_eq!(
                 window.find("mobile-item-files-body").label(),
-                Some("Upload files from your computer · up to 10 MiB")
+        Some("Upload files from your computer · up to 500 MiB")
             );
             assert_ne!(window.find("item-files-upload").disabled(), Some(true));
             assert_ne!(window.find("mobile-item-files-add").disabled(), Some(true));
@@ -6841,6 +6976,7 @@ mod tests {
                 Some(UPDATES_EMPTY_BODY)
             );
             window.click("mobile-item-tab-files", cx);
+            window.render_frame(cx);
             assert!(window.find("mobile-item-files-loading").visible());
         })
         .unwrap();
@@ -8419,6 +8555,34 @@ impl ItemFilesRow {
             ItemFilesRow::GroupLoading(_) => 24.,
             ItemFilesRow::File { .. } => 86.,
             ItemFilesRow::LoadMore(_) => 36.,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum NativeFilesRow {
+    Tiles(usize),
+    GroupError(usize),
+    Loading,
+    FileError,
+}
+
+impl NativeFilesRow {
+    fn code(self) -> u64 {
+        match self {
+            NativeFilesRow::Tiles(start) => start as u64,
+            NativeFilesRow::GroupError(group) => 1_000_000_000 + group as u64,
+            NativeFilesRow::Loading => 2_000_000_000,
+            NativeFilesRow::FileError => 2_000_000_001,
+        }
+    }
+
+    fn fallback(self) -> f32 {
+        match self {
+            NativeFilesRow::Tiles(_) => 184.,
+            NativeFilesRow::GroupError(_) => 120.,
+            NativeFilesRow::Loading => 30.,
+            NativeFilesRow::FileError => 30.,
         }
     }
 }
