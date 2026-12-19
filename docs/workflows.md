@@ -40,13 +40,14 @@ Identity is verified by inspecting the built outputs and manifests, not by the s
 - The server build produces `boardcraft-server.exe`; its usage, startup log and served browser title say Boardcraft.
 - The browser bundle is served by `boardcraft-server` and its page title is `Boardcraft`.
 - The Android manifest declares application ID `com.mjc.boardcraft`, version name `0.1.0`, version code `1`, label `Boardcraft` and native library `boardcraft_android`.
+- The shared sign-in screen shows the Boardcraft beaver icon from the same app artwork beside the Boardcraft wordmark; it uses no third-party brand mark.
 - Application storage, environment variables and migration metadata use Boardcraft names. The compatibility migration is exercised by database tests.
 
-### Identity verification, 2026-12-19
+### Identity verification, 2026-12-19–20
 
 - `cargo check --locked --workspace` and the final debug builds of `boardcraft-server` and `boardcraft-desktop` passed. The outputs are `target/debug/boardcraft-server.exe` and `target/debug/boardcraft.exe`; both carry version `0.1.0` in Windows file metadata. The Windows client launched with the window title `Boardcraft`.
 - The rebuilt browser bundle was served by the final `boardcraft-server` build at `/web/`: HTTP 200, page title `Boardcraft`, application name `Boardcraft`. The server started with `Boardcraft server 0.1.0`.
-- The final signed x86_64 APK has `package='com.mjc.boardcraft'`, `versionCode='1'`, `versionName='0.1.0'`, label `Boardcraft`, and `lib/x86_64/libboardcraft_android.so`. It was installed on the dedicated `emulator-5556`; the running foreground activity was `com.mjc.boardcraft/dev.gpui.mobile.GpuiInputActivity` and its sign-in screen showed Boardcraft branding, `Boardcraft server URL`, and `http://127.0.0.1:5085`. Post-sign-in navigation was not re-exercised in this identity pass.
+- The final signed x86_64 APK has `package='com.mjc.boardcraft'`, `versionCode='1'`, `versionName='0.1.0'`, label `Boardcraft`, and `lib/x86_64/libboardcraft_android.so`. It was installed on the dedicated `emulator-5556`; the running foreground activity was `com.mjc.boardcraft/dev.gpui.mobile.GpuiInputActivity` and its sign-in screen showed the Boardcraft beaver icon and wordmark, `Boardcraft server URL`, and `http://127.0.0.1:5085`. Post-sign-in navigation was not re-exercised in this identity pass.
 - The running persistent database was upgraded in place: `boardcraft_migrations` at version 91 and `boardcraft_jobs_migrations` at version 1 exist and the previous names are absent. The focused board and jobs compatibility tests passed, as did all 17 jobs tests.
 - Focused checks passed: shared sign-in (`4`), item fields/tabs (`1`), desktop argument parsing (`2`), Android host tests (`4`), repository tools (`7`), Android tools (`9`), and the complete shared client suite except one pre-existing label-decoding expectation (`114 passed, 1 failed`). The complete board database suite has eight pre-existing stale-expectation failures (`58 passed`); they concern later schema columns and migration-count assertions, not the migration-name compatibility introduced here.
 

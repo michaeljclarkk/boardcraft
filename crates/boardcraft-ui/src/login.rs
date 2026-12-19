@@ -4,7 +4,7 @@ use boardcraft_client::{Credentials, ServerAddress};
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, EventEmitter, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window,
+    Styled, StyledImage, Subscription, TestSupportExt, Window,
     component::{
         ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
@@ -484,17 +484,28 @@ fn login_page(form: Div, reset: bool, window: &Window, cx: &App) -> Div {
     } else {
         "Log in to your account"
     };
-    let mut brand = div().flex().items_center().justify_center().gap_2().mb_6();
-    let mut mark = div().flex().gap_1().items_center();
-    for color in [theme.danger, theme.warning, theme.success] {
-        mark = mark.child(div().w(px(6.)).h(px(18.)).rounded_full().bg(color));
-    }
-    brand = brand.child(mark).child(
-        div()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(20.))
-            .child("Boardcraft"),
-    );
+    let brand = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .mb_6()
+        .child(
+            div().id("boardcraft-brand-icon").test_support().child(
+                gpui_kit::img(std::sync::Arc::new(gpui_kit::Image::from_bytes(
+                    gpui_kit::ImageFormat::Png,
+                    include_bytes!("../assets/boardcraft-icon.png").to_vec(),
+                )))
+                .size(px(32.))
+                .object_fit(gpui_kit::ObjectFit::Contain),
+            ),
+        )
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(20.))
+                .child(crate::PRODUCT_NAME),
+        );
     let content = div()
         .flex()
         .flex_col()
@@ -698,6 +709,7 @@ mod tests {
                 });
             }
             window.render_frame(cx);
+            assert!(window.find("boardcraft-brand-icon").visible());
             assert_eq!(window.find("identifier").focused(), Some(true));
             window.click("continue", cx);
             assert_eq!(view.read(cx).message.as_ref(), "Enter a username or email");
