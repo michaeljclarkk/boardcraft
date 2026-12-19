@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-19 — Android 100%: server URL, LAN authority, Windows toolbar
+
+Android moved from 48% to 100% under the Owner-confirmed scope matching UI 100% (Pal conversations/execution and account-wide Trash/Archive remain excluded missing services). The shared mobile sign-in gained the validated, remembered `Boardcraft server URL`; Android's no-extra launch now uses that origin, and the host accepts numeric IPv4/`localhost` authorities on its listener port while keeping exact same-origin browser checks, so the phone can reach a PC server without `adb reverse`. The final signed x86_64 APK (`0.1-dev2`, SHA-256 `614A0239...25C2D2`) was installed on 5556 and live-observed over `http://10.0.2.2:5085` with no reverse mapping: invalid URL error, admin sign-in, cold-launch restore, Home, My Work, Notifications, App Settings, Software Development, an item, its update composer and system Back. Windows gained the reference title-bar toolbar menu and a top-bar server entry; the final debug desktop was live-observed for the menu, connection popover validation, a real switch to 5086 and back to 5085 with sign-in, remembered server file and Search. Reference AVD limitations and unobserved deep workflows are recorded. [Evidence and limits](docs/workflows.md#2026-12-19--android-server-url-lan-authority-and-windows-toolbar).
+
 ### 2026-12-19 — UI 100%: final data display, Release measurement
 
 Completed virtualization for directory teams/details, automation rules/history, item Columns/Files (including native Android tile rows) and the Files manager. Final browser, Windows, Android install and focused test results are recorded; Release measurement on Software Development (6,452 items) reported 23 submitted/25 displayed FPS during a 60-event scroll burst, with ghost rows while 557 items resolved. Closed the remaining theme/menu/state audit with no new concrete mismatch. UI moves from 98% to 100% within the Owner-excluded Trash/Archive and Pal scope. [Final evidence](docs/workflows.md#2026-12-19--final-shared-data-display-and-release-checkpoint).

@@ -283,7 +283,8 @@ impl BoardView {
                     | WorkspaceEvent::SessionsChanged(_)
                     | WorkspaceEvent::ChatsOpened(_)
                     | WorkspaceEvent::NotificationsOpened(_)
-                    | WorkspaceEvent::OpenWindow(_) => {}
+                    | WorkspaceEvent::OpenWindow(_)
+                    | WorkspaceEvent::ChangeServer(_) => {}
                 }
             },
         );
@@ -345,7 +346,7 @@ impl BoardView {
         let identifier = if development {
             Login::RetryLoad
         } else {
-            Login::sign_in(window, cx)
+            Login::sign_in(connection.address, window, cx)
         };
         let work = cx
             .background_executor()

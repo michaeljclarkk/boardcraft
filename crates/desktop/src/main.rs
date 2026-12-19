@@ -1,6 +1,6 @@
 use boardcraft_mobile_edit_client::ServerAddress;
 use gpui_kit::{AssetSource, Result, SharedString, application, assets, init};
-use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use uuid::Uuid;
 
 mod connected;
@@ -107,34 +107,54 @@ impl AssetSource for DesktopAssets {
 
 const DEFAULT_SERVER: &str = "http://127.0.0.1:5085";
 
-/// Parse the desktop server contract: `http://IPv4:port`, `IPv4:port`, or a
-/// loopback port for the historical `connect <port>` form.
-fn parse_address(value: &str) -> Option<ServerAddress> {
-    let value = value
-        .strip_prefix("http://")
-        .unwrap_or(value)
-        .trim_end_matches('/');
-    if let Some((host, port)) = value.rsplit_once(':') {
-        let host = host.parse::<Ipv4Addr>().ok()?;
-        let port = port.parse::<u16>().ok().filter(|port| *port != 0)?;
-        return ServerAddress::new(host, port).ok();
+fn stored_server_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|root| PathBuf::from(root).join("boardcraft").join("server-url.txt"))
+}
+
+/// The server most recently accepted in the window's connection entry.
+pub(crate) fn stored_server() -> Option<ServerAddress> {
+    let path = stored_server_path()?;
+    let value = std::fs::read_to_string(path).ok()?;
+    ServerAddress::parse_input(value.trim()).ok()
+}
+
+pub(crate) fn remember_server(address: ServerAddress) {
+    let Some(path) = stored_server_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
     }
-    value
-        .parse::<u16>()
-        .ok()
-        .filter(|port| *port != 0)
-        .map(ServerAddress::loopback)
+    let _ = std::fs::write(path, address.origin());
+}
+
+/// Parse the desktop server contract: `http://host:port` (or bare `host:port`),
+/// or a loopback port for the historical `connect <port>` form.
+fn parse_address(value: &str) -> Option<ServerAddress> {
+    let value = value.trim();
+    if let Ok(port) = value.parse::<u16>() {
+        return (port != 0).then(|| ServerAddress::loopback(port));
+    }
+    if value.contains("://") {
+        ServerAddress::parse_input(value).ok()
+    } else {
+        ServerAddress::parse_input(&format!("http://{value}")).ok()
+    }
 }
 
 fn configured_server() -> Option<ServerAddress> {
-    let value = std::env::var("BOARDCRAFT_SERVER").unwrap_or_else(|_| DEFAULT_SERVER.to_owned());
-    parse_address(&value)
+    match std::env::var("BOARDCRAFT_SERVER") {
+        Ok(value) => parse_address(&value),
+        Err(_) => stored_server()
+            .or_else(|| parse_address(DEFAULT_SERVER)),
+    }
 }
 
 fn usage() -> ! {
     eprintln!(
-        "Usage: boardcraft-desktop <board-uuid> | connect <http://IPv4:port|IPv4:port|loopback-port> <board-uuid> | browse <http://IPv4:port|IPv4:port|loopback-port>\
-         \nBare UUIDs use BOARDCRAFT_SERVER (default {DEFAULT_SERVER}); it accepts http://IPv4:port or IPv4:port."
+        "Usage: boardcraft-desktop [<board-uuid> | connect <http://host:port|host:port|loopback-port> <board-uuid> | browse <http://host:port|host:port|loopback-port>]\
+         \nNo arguments browse the remembered server (default {DEFAULT_SERVER}). Bare UUIDs use BOARDCRAFT_SERVER when set."
     );
     std::process::exit(2);
 }
@@ -152,9 +172,8 @@ fn main() {
     gpui_windows::enable_frame_timing_titles();
 
     let mut args = std::env::args().skip(1);
-    let first = args.next().unwrap_or_else(|| usage());
-    let launch = match first.as_str() {
-        "connect" => {
+    let launch = match args.next().as_deref() {
+        Some("connect") => {
             let address =
                 parse_address(&args.next().unwrap_or_else(|| usage())).unwrap_or_else(|| usage());
             let board = parse_board(&args.next().unwrap_or_else(|| usage()));
@@ -163,7 +182,7 @@ fn main() {
             }
             (address, Some(board))
         }
-        "browse" => {
+        Some("browse") => {
             let address =
                 parse_address(&args.next().unwrap_or_else(|| usage())).unwrap_or_else(|| usage());
             if args.next().is_some() {
@@ -171,7 +190,7 @@ fn main() {
             }
             (address, None)
         }
-        value => {
+        Some(value) => {
             let board = parse_board(value);
             let address = configured_server().unwrap_or_else(|| usage());
             if args.next().is_some() {
@@ -179,6 +198,7 @@ fn main() {
             }
             (address, Some(board))
         }
+        None => (configured_server().unwrap_or_else(|| usage()), None),
     };
 
     application().with_assets(DesktopAssets).run(move |cx| {
@@ -197,6 +217,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::Ipv4Addr;
 
     #[test]
     fn accepts_server_origin_and_address_forms() {
@@ -211,6 +232,6 @@ mod tests {
         assert_eq!(parse_address("https://127.0.0.1:5085"), None);
         assert_eq!(parse_address("0.0.0.0:5085"), None);
         assert_eq!(parse_address("127.0.0.1:0"), None);
-        assert_eq!(parse_address("server.example:5085"), None);
+        assert_eq!(parse_address("-bad.example:5085"), None);
     }
 }

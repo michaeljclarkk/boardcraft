@@ -183,6 +183,11 @@ pub(super) struct Desktop {
     account_focus: FocusHandle,
     theme_menu_open: bool,
     pub(super) theme_loading: bool,
+    /// The top-bar Boardcraft server entry. Only native desktop hosts show it
+    /// and handle the resulting `WorkspaceEvent::ChangeServer`.
+    pub(super) server_open: bool,
+    pub(super) server_error: String,
+    server_input: Entity<InputState>,
     catalogue_loading: bool,
     catalogue_message: String,
     query: Entity<InputState>,
@@ -204,6 +209,23 @@ impl Desktop {
         cx: &mut Context<Workspace>,
     ) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let server_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("http://192.168.1.20:5085"));
+        cx.subscribe_in(
+            &server_input,
+            window,
+            |view, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => view.submit_server(window, cx),
+                InputEvent::Change => {
+                    if !view.desktop.server_error.is_empty() {
+                        view.desktop.server_error.clear();
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            },
+        )
+        .detach();
         let filter = cx.new(|cx| {
             SelectState::new(
                 vec![
@@ -231,6 +253,9 @@ impl Desktop {
             account_focus: cx.focus_handle().tab_stop(true),
             theme_menu_open: false,
             theme_loading: false,
+            server_open: false,
+            server_error: String::new(),
+            server_input,
             catalogue_loading: false,
             catalogue_message: String::new(),
             query,
@@ -434,6 +459,40 @@ impl Workspace {
                 })
             });
         let narrow = window.viewport_size().width < px(680.);
+        let server_trigger = (self.services.can_change_server() && !narrow).then(|| {
+            let label = self.services.server_label();
+            let weak = cx.weak_entity();
+            let content = cx.weak_entity();
+            Popover::new("desktop-server-menu")
+                .anchor(Anchor::TopLeft)
+                .offset(px(8.))
+                .open(self.desktop.server_open)
+                .on_open_change(move |open, window, cx| {
+                    _ = weak.update(cx, |view, cx| {
+                        view.desktop.server_open = *open;
+                        if *open {
+                            view.prepare_server_input(window, cx);
+                        }
+                        cx.notify();
+                    });
+                })
+                .trigger(
+                    Button::new("desktop-server")
+                        .ghost()
+                        .small()
+                        .flex_shrink_0()
+                        .icon(IconName::Globe)
+                        .accessibility_label(format!("Boardcraft server {label}"))
+                        .child(div().max_w(px(168.)).truncate().child(label.clone())),
+                )
+                .content(move |_, window, cx| {
+                    let Some(view) = content.upgrade() else {
+                        return div().into_any_element();
+                    };
+                    let _ = window;
+                    view.update(cx, |view, cx| view.server_popover(cx).into_any_element())
+                })
+        });
         div()
             .id("desktop-top-bar")
             .relative()
@@ -447,7 +506,15 @@ impl Workspace {
             .bg(cx.theme().sidebar)
             .border_b_1()
             .border_color(cx.theme().sidebar_border)
-            .child(Icon::new(IconName::Box).text_color(cx.theme().primary))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(Icon::new(IconName::Box).text_color(cx.theme().primary))
+                    .children(server_trigger),
+            )
             .child(
                 div()
                     .min_w_0()
@@ -505,6 +572,158 @@ impl Workspace {
                             }))
                     })),
             )
+    }
+
+    /// Fill the connection entry from the accepted server origin whenever the
+    /// top-bar popover is opened. The field is the only editor of this origin.
+    pub(super) fn prepare_server_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = self.services.server_label();
+        let value = format!("http://{label}");
+        if self.desktop.server_input.read(cx).value().to_string() != value {
+            self.desktop
+                .server_input
+                .update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        self.desktop.server_error.clear();
+    }
+
+    /// Validate the typed origin with the same client parser Android uses and
+    /// let the native shell reconnect. Invalid text stays in the popover.
+    pub(super) fn submit_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.desktop.server_input.read(cx).value().to_string();
+        match ServerAddress::parse_input(&value) {
+            Ok(address) => {
+                self.desktop.server_error.clear();
+                self.desktop.server_open = false;
+                if address.origin() != format!("http://{}", self.services.server_label()) {
+                    cx.emit(WorkspaceEvent::ChangeServer(address));
+                }
+                let _ = window;
+                cx.notify();
+            }
+            Err(message) => {
+                self.desktop.server_error = message.to_owned();
+                cx.notify();
+            }
+        }
+    }
+
+    fn server_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let connect = Button::new("desktop-server-connect")
+            .primary()
+            .small()
+            .label("Connect")
+            .on_click(cx.listener(|view, _, window, cx| view.submit_server(window, cx)));
+        let cancel = Button::new("desktop-server-cancel")
+            .small()
+            .label("Cancel")
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.desktop.server_open = false;
+                view.desktop.server_error.clear();
+                cx.notify();
+            }));
+        div()
+            .id("desktop-server-menu-content")
+            .w(px(360.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Boardcraft server URL"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Connect this computer to a Boardcraft server. Changing server signs out of this connection and reloads the workspace."),
+            )
+            .child(
+                Input::new(&self.desktop.server_input)
+                    .id("desktop-server-url")
+                    .small(),
+            )
+            .children((!self.desktop.server_error.is_empty()).then(|| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(self.desktop.server_error.clone())
+            }))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(cancel)
+                    .child(connect),
+            )
+    }
+
+    /// Commands from the reference Windows title-bar menu. The return value is
+    /// false when the shared application did not consume the command (so the
+    /// native shell may navigate its own board history for Back/Forward).
+    pub fn desktop_menu(
+        &mut self,
+        action: DesktopMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match action {
+            DesktopMenuAction::Back => self.back(window, cx),
+            DesktopMenuAction::Forward => false,
+            DesktopMenuAction::Refresh => {
+                self.refresh(window, cx);
+                true
+            }
+            DesktopMenuAction::Home => {
+                if self.is_busy(cx) {
+                    return false;
+                }
+                self.navigate(None, window, cx);
+                true
+            }
+            DesktopMenuAction::Workspaces => {
+                if self.is_busy(cx) {
+                    return false;
+                }
+                self.browse_workspaces(window, cx);
+                true
+            }
+            DesktopMenuAction::Search => {
+                if self.is_busy(cx) {
+                    return false;
+                }
+                self.open_global_search(SearchMode::Classic, None, window, cx);
+                true
+            }
+            DesktopMenuAction::CopyLink => {
+                let Some(destination) = self.destination else {
+                    return false;
+                };
+                let link = self.services.board_link(destination.board_id);
+                let copied = self.session.copy_text_to_clipboard(link, cx);
+                cx.spawn(async move |_, _| {
+                    copied.await;
+                })
+                .detach();
+                true
+            }
+            DesktopMenuAction::ConnectionSettings => {
+                if !self.services.can_change_server() {
+                    return false;
+                }
+                self.desktop.server_open = true;
+                self.prepare_server_input(window, cx);
+                cx.notify();
+                true
+            }
+        }
     }
 
     fn account_menu(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {

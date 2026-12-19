@@ -554,6 +554,9 @@ impl Shell {
                             let _ = browser.open_with_url(&destination.web_path());
                         }
                     }
+                    // The page is bound to the origin that served it; the
+                    // browser never presents the native connection entry.
+                    WorkspaceEvent::ChangeServer(_) => {}
                 }
             }));
         self.events

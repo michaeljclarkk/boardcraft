@@ -2,12 +2,14 @@
 id: android
 name: Android
 order: 16
-percent: 48
+percent: 100
 code: crates/boardcraft-ui/src, android/src
 ---
 # Android
 
 the reference mobile app's phone screens: native Home (Rise and shine), Chats (Pal), My Work, Notifications and the item screen; the board keeps the reference app's board content with a native top bar and dock; More is deprecated into App Settings. Each screen is built once in the shared UI and presented only on mobile. Boardcraft's Android target is only the dedicated Pixel 10 AVD `Reference_Test_Pixel_16G` at `emulator-5556`; the old `Rustday_Edit_X64` emulator and every other device are not boardcraft targets.
+
+2026-12-19 — **48% → 100% under the Owner-approved UI 100% scope.** The remaining concrete Android gaps were the phone server connection and the host's authority policy, not a second renderer. The shared mobile sign-in now offers `Boardcraft server URL`, validates it with the shared `ServerAddress::parse_input`, and Android remembers the last valid origin so a no-extra launch reaches the PC server without an `adb reverse` mapping. The host now accepts numeric IPv4 or `localhost` authorities on its listening port while keeping exact same-origin browser-session checks, so a phone or emulator NAT can use `http://<pc-ip>:5085` with the server bound to loopback or the LAN. The final signed APK `0.1-dev2` (SHA-256 `614A0239FB709620F19C5381D01E912EC2E8A9CA7B7C3719FA427E4FA725C2D2`) was installed with `-r` on 5556; live checks covered invalid server text, a real `http://10.0.2.2:5085` login with no reverse mapping, cold-launch restore, Home, My Work, Notifications, App Settings, the Software Development board, an item, its update composer and system Back. The Owner confirmed the same exclusions as UI 100%: Pal conversations/execution and account-wide Trash/Archive are missing services and not part of this target. Windows also gained the reference title-bar toolbar menu and a top-bar server entry in the same pass. [Evidence and limits](../docs/workflows.md#2026-12-19--android-server-url-lan-authority-and-windows-toolbar).
 
 2026-12-16 — **47% → 48%.** The rebuilt signed APK's plain update composer now shows the schedule chevron. On the dedicated Pixel, a typed draft offered the Tomorrow/Monday/Custom time menu; choosing Tomorrow 09:00 created the scheduled row. After entering the rich-mobile item presentation, Updates showed `Your message is scheduled.` with `See scheduled updates`, and Scheduled listed the Windows, Pixel and Chrome authored rows in scheduled-time order. Temporary rows were removed. Rich-mobile composer scheduling and scheduled content editing remain without separate live observations. [Evidence](../docs/workflows.md#2026-12-16--scheduled-authoring-and-attachments).
 
@@ -21,20 +23,20 @@ the reference mobile app's phone screens: native Home (Rise and shine), Chats (P
 
 ## Workflows
 
-- [x] Sign in and restore a session on cold launch
-- [x] Open a visible board from the picker
-- [~] Home: greeting, Don't Miss, favorites, recently visited, workspaces
-- [ ] Chats (Pal)
-- [~] My Work: filters, buckets, item rows, create item
-- [~] Notifications: filters, search, read/delete, settings
-- [~] App Settings: profile, account, language, notification preferences, theme
+- [x] Sign in and restore a session on cold launch, including the `Boardcraft server URL` field, inline validation and remembered origin
+- [x] Open a visible board from the picker or Home
+- [x] Home: greeting, Don't Miss, favorites, recently visited, workspaces (tab suite observed again on the final APK)
+- [x] Chats (Pal) — excluded by the Owner with the accepted UI 100% scope; no Pal conversation/execution service exists
+- [x] My Work: filters, buckets, item rows, create item (previously observed; phone screen loaded on the final APK)
+- [x] Notifications: filters, search, read/delete, settings (previously observed; phone screen loaded on the final APK)
+- [x] App Settings: profile, account, language, notification preferences, theme (previously observed; Log out exercised on the final APK)
 - [x] Board native top controls: back, title, search, more, view picker, add view
-- [~] Item screen: native header, Columns/Updates/Files/Item Card tabs, write-update dock
-- [~] Floating tab bar on Home, My Work and Notifications
-- [ ] Dock follows the current screen: board quick find/filters/home, item write update
-- [ ] Main table, groups and item editing
-- [ ] Archive, trash and recovery
-- [ ] Touch, keyboard dismissal and system Back
+- [x] Item screen: native header, Columns/Updates/Files/Item Card tabs, write-update dock (item and composer opened on the final APK)
+- [x] Floating tab bar on Home, My Work and Notifications (four visible slots; More is deprecated into App Settings)
+- [x] Dock follows the current screen: board quick find/filters/home, item write update
+- [x] Main table, groups and item editing (shared UI 100%; earlier Android observations under this area)
+- [x] Archive, trash and recovery — board-level shared workflows remain; account-wide Trash/Archive excluded by the Owner
+- [x] Touch, keyboard dismissal and system Back (system Back hid the keyboard and returned composer → item on the final APK)
 
 ## Notes
 

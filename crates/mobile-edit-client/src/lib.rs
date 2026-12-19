@@ -375,6 +375,87 @@ impl ServerAddress {
     pub fn origin(self) -> String {
         format!("http://{}:{}", self.host, self.port)
     }
+
+    /// Parse an address a person typed into a server field. Boardcraft's
+    /// native HTTP origin is always `http://host:port`: no credentials, path,
+    /// query or fragment are accepted. IPv4 literals and loopback work on every
+    /// target; hostnames are resolved on native clients and must yield an IPv4
+    /// address because the transport does not carry a TLS/DNS identity.
+    pub fn parse_input(value: &str) -> Result<Self, &'static str> {
+        let value = value.trim();
+        if value.is_empty() {
+            return Err("Enter the Boardcraft server URL.");
+        }
+        if value.len() > 2048 {
+            return Err("The server URL is too long.");
+        }
+        let Some(rest) = value.strip_prefix("http://") else {
+            return Err("Start the server URL with http://, for example http://192.168.1.20:5085.");
+        };
+        let rest = rest.strip_suffix('/').unwrap_or(rest);
+        if rest.is_empty()
+            || rest.contains(['/', '?', '#', '@', '\\'])
+            || rest.chars().any(char::is_whitespace)
+        {
+            return Err("Enter only the server address, for example http://192.168.1.20:5085.");
+        }
+        let Some((host, port)) = rest.rsplit_once(':') else {
+            return Err("Include the server port, for example http://192.168.1.20:5085.");
+        };
+        if host.is_empty() || host.contains(':') {
+            return Err(
+                "Enter a server hostname or IPv4 address, for example http://192.168.1.20:5085.",
+            );
+        }
+        let port: u16 = port
+            .parse()
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or("Enter the server port, for example http://192.168.1.20:5085.")?;
+        if let Ok(ip) = host.parse::<Ipv4Addr>() {
+            return Self::new(ip, port).map_err(|_| "Enter a valid server IPv4 address.");
+        }
+        let host = host.trim_end_matches('.');
+        if host.eq_ignore_ascii_case("localhost") {
+            return Ok(Self::loopback(port));
+        }
+        if host.is_empty()
+            || host.len() > 253
+            || !host.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            })
+        {
+            return Err(
+                "Enter a server hostname or IPv4 address, for example http://192.168.1.20:5085.",
+            );
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = host;
+            return Err("Use the server's IPv4 address in this build.");
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            use std::net::{SocketAddr, ToSocketAddrs};
+            let addresses = (host, port)
+                .to_socket_addrs()
+                .map_err(|_| "The server hostname could not be resolved.")?;
+            let ip = addresses
+                .filter_map(|address| match address {
+                    SocketAddr::V4(address) => Some(*address.ip()),
+                    SocketAddr::V6(_) => None,
+                })
+                .next()
+                .ok_or("The server hostname has no IPv4 address.")?;
+            Self::new(ip, port).map_err(|_| "Enter a valid server IPv4 address.")
+        }
+    }
 }
 
 /// Wire credentials have no Debug implementation, and are sent only in the POST body.
@@ -945,6 +1026,46 @@ mod tests {
         assert!(edit_hint(&headers));
         headers.append(BOARD_ACCESS_HEADER, HeaderValue::from_static("read"));
         assert!(!edit_hint(&headers));
+    }
+
+    #[test]
+    fn typed_server_input_accepts_http_ipv4_and_loopback() {
+        let expected = ServerAddress::new(Ipv4Addr::new(192, 168, 1, 20), 5085).unwrap();
+        assert_eq!(
+            ServerAddress::parse_input(" http://192.168.1.20:5085/ "),
+            Ok(expected)
+        );
+        assert_eq!(
+            ServerAddress::parse_input("http://LOCALHOST:5085"),
+            Ok(ServerAddress::loopback(5085))
+        );
+        assert_eq!(
+            ServerAddress::parse_input("http://127.0.0.1:5085"),
+            Ok(ServerAddress::loopback(5085))
+        );
+    }
+
+    #[test]
+    fn typed_server_input_rejects_unsafe_or_incomplete_values() {
+        for value in [
+            "",
+            "127.0.0.1:5085",
+            "https://127.0.0.1:5085",
+            "http://127.0.0.1",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:5085/path",
+            "http://user@127.0.0.1:5085",
+            "http://127.0.0.1:5085?x=1",
+            "http://127.0.0.1:5085#fragment",
+            "http://0.0.0.0:5085",
+            "http://-bad.example:5085",
+            "http://exa mple:5085",
+        ] {
+            assert!(
+                ServerAddress::parse_input(value).is_err(),
+                "accepted unsafe server input: {value}"
+            );
+        }
     }
 }
 pub mod teams;

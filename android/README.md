@@ -75,6 +75,12 @@ replace the retired frame/edit/reopen/OCR journeys with another UI harness.
 The no-argument app browses the persistent loopback server at `127.0.0.1:5085`
 (or build-configured `BOARDCRAFT_ANDROID_SERVER`). Explicit board/host/port extras
 select that same shared Workspace; no synthetic offline board is rendered.
+The shared mobile sign-in also has a `Boardcraft server URL` field, prefilled with the
+shell's current origin. A valid `http://host:port` (IPv4 literal, `localhost`, or a
+hostname that resolves to IPv4) is validated by the shared parser and remembered in
+the app's no-backup storage, so a later no-extra launch uses that PC server. The
+host must listen on an address the phone can reach (`--bind 0.0.0.0:5085` for a LAN
+phone) and accepts a numeric IPv4/`localhost` authority on that port.
 Use `adb -H 127.0.0.1 -P 5039 -s emulator-5556 reverse tcp:5085 tcp:5085`
 on the boardcraft Pixel and `install -r` with
 subsequent APKs signed by the same key. See the [persistent development

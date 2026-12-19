@@ -6,6 +6,8 @@ Updated 2026-12-16. This file records port priorities. The Owner's request sets 
 
 ## Next task
 
+**Android is 100% under the Owner-confirmed scope, 2026-12-19.** The last concrete gaps were the shared, validated `Boardcraft server URL` entry on the phone sign-in (remembered per device), the host's acceptance of numeric IPv4/`localhost` request authorities on its listener port so a phone can reach a PC server over the LAN/emulator NAT, and the Windows reference title-bar toolbar menu with a top-bar server entry. The final signed APK was installed on 5556 and live-observed over `http://10.0.2.2:5085` with no `adb reverse`: invalid URL text, sign-in, cold-launch restore, Home, My Work, Notifications, App Settings, board, item, update composer and system Back. Same exclusions as UI 100%: Pal conversations/execution and account-wide Trash/Archive remain missing services. [Evidence and limits](workflows.md#2026-12-19--android-server-url-lan-authority-and-windows-toolbar). Earlier entries below are historical.
+
 **Files and conversations, 2026-12-16 — 100% under the [Owner-defined scope](../areas/files.md#owner-defined-100-target-2026-12-16).** Verified rich updates, mentions, reactions, attachment progress and cancellation, local scheduling, Android chat links and multi-cell copy, and inbound SMTP on loopback. The Owner requested the receiving IP only. [Latest evidence and limits](workflows.md#2026-12-16--rich-authoring-and-incoming-mail).
 
 **Previous checkpoint, 2026-12-14.** Native text previews reached 84%. [Earlier observations](workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint).

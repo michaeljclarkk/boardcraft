@@ -31,8 +31,13 @@ pub(super) enum Login {
 }
 
 impl Login {
-    pub(super) fn sign_in(window: &mut Window, cx: &mut Context<BoardView>) -> Self {
+    pub(super) fn sign_in(
+        address: ServerAddress,
+        window: &mut Window,
+        cx: &mut Context<BoardView>,
+    ) -> Self {
         let form = cx.new(|cx| SignIn::new(UiPresentation::Mobile, window, cx));
+        form.update(cx, |form, cx| form.set_server(address.origin(), window, cx));
         cx.subscribe_in(
             &form,
             window,
@@ -76,9 +81,20 @@ impl BoardView {
         let Some(connection) = self.connection else {
             return;
         };
+        // The mobile sign-in carries the Boardcraft origin. A new server is
+        // remembered and used for this attempt and every later launch.
+        let address = event.take_server().unwrap_or(connection.address);
+        let connection = if address != connection.address {
+            let changed = Connection { board: None, address };
+            self.connection = Some(changed);
+            connection::remember_server(address);
+            changed
+        } else {
+            connection
+        };
         if let Some(login) = event.take_reset_login() {
             let work = cx.background_executor().spawn(async move {
-                EditClient::request_password_reset(connection.address, login)
+                EditClient::request_password_reset(address, login)
             });
             cx.spawn_in(window, async move |view, cx| {
                 let sent = matches!(work.await, Ok(true));
@@ -96,8 +112,8 @@ impl BoardView {
         };
         self.message = "";
         let work = cx.background_executor().spawn(async move {
-            EditClient::sign_in_at_with_storage(connection.address, credentials, |token| {
-                session::save(connection.address, token)
+            EditClient::sign_in_at_with_storage(address, credentials, |token| {
+                session::save(address, token)
             })
         });
         cx.spawn_in(window, async move |view, cx| {
@@ -109,7 +125,7 @@ impl BoardView {
                 match result {
                     Ok(client) => {
                         form.update(cx, |form, cx| form.clear_password(window, cx));
-                        let signed_out = Login::sign_in(window, cx);
+                        let signed_out = Login::sign_in(address, window, cx);
                         view.load_board(connection, Some(client), signed_out, window, cx);
                     }
                     Err(error) => form.update(cx, |form, cx| {
@@ -143,7 +159,7 @@ impl BoardView {
                 self.restore(connection, window, cx);
             }
             Some(Login::RetryForget) => {
-                let sign_in = Login::sign_in(window, cx);
+                let sign_in = Login::sign_in(connection.address, window, cx);
                 self.forget_session(connection, sign_in, window, cx);
             }
             Some(Login::Denied) => self.logout(window, cx),
@@ -162,7 +178,7 @@ impl BoardView {
             self.connect_development(conn, password, window, cx);
             return;
         }
-        let identifier = Login::sign_in(window, cx);
+        let identifier = Login::sign_in(conn.address, window, cx);
         self.load_board(conn, None, identifier, window, cx);
     }
 
@@ -251,7 +267,7 @@ impl BoardView {
                 cx.notify();
             }
         } else {
-            let identifier = Login::sign_in(window, cx);
+            let identifier = Login::sign_in(connection.address, window, cx);
             self.forget_session(connection, identifier, window, cx);
         }
     }

@@ -9,9 +9,17 @@ use boardcraft_ui::session::native_file_picker as pick_files;
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
     session::{DateFieldOrder, NativeSessionTransport, Session},
-    workspace::{BoardDestination, Workspace, WorkspaceEvent},
+    workspace::{BoardDestination, DesktopMenuAction, Workspace, WorkspaceEvent},
 };
-use gpui_kit::{component::button::Button, *};
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        ActiveTheme, Disableable, Sizable, TitleBar,
+        button::{Button, ButtonVariants},
+        popover::Popover,
+    },
+    *,
+};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -336,6 +344,17 @@ pub(super) struct Connected {
     events: Vec<Subscription>,
     feed: Option<Arc<AtomicBool>>,
     request: Option<Task<()>>,
+    menu_open: bool,
+    history: Vec<Option<BoardDestination>>,
+    history_index: usize,
+}
+
+fn window_options() -> WindowOptions {
+    let mut options = TitleBar::window_options();
+    if let Some(titlebar) = options.titlebar.as_mut() {
+        titlebar.title = Some("Boardcraft".into());
+    }
+    options
 }
 
 #[cfg(windows)]
@@ -356,7 +375,7 @@ fn configured_session(address: ServerAddress) -> Result<Option<EditClient>, ()> 
 
 pub(super) fn open(address: ServerAddress, destination: Option<Uuid>, cx: &mut App) {
     let destination = destination.map(BoardDestination::board);
-    gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+    gpui_kit::open_window(window_options(), cx, |w, cx| {
         w.set_window_title("Boardcraft");
         #[cfg(windows)]
         if std::env::var_os("BOARDCRAFT_LOG_GPU").is_some()
@@ -378,9 +397,17 @@ impl Connected {
         cx: &mut Context<Self>,
     ) -> Self {
         let sign_in = cx.new(|cx| SignIn::new(UiPresentation::Desktop, w, cx));
+        sign_in.update(cx, |form, cx| form.set_server(address.origin(), w, cx));
         let events =
             vec![
                 cx.subscribe_in(&sign_in, w, |view, _, event: &SignInSubmitted, w, cx| {
+                    if let Some(server) = event.take_server()
+                        && server != view.address
+                    {
+                        view.address = server;
+                        crate::remember_server(server);
+                        view.stored_session = None;
+                    }
                     if let Some(credentials) = event.take_credentials() {
                         view.submit(credentials, w, cx);
                     } else if let Some(login) = event.take_reset_login() {
@@ -409,6 +436,9 @@ impl Connected {
             events,
             feed: None,
             request: None,
+            menu_open: false,
+            history: vec![destination],
+            history_index: 0,
         };
         #[cfg(windows)]
         match configured_session(address) {
@@ -645,7 +675,25 @@ impl Connected {
                     | WorkspaceEvent::SearchClosed(_)
                     | WorkspaceEvent::NotificationsOpened(_) => {}
                     WorkspaceEvent::SessionRejected => view.signed_out(w, cx),
-                    WorkspaceEvent::BoardChanged(destination) => view.destination = *destination,
+                    WorkspaceEvent::BoardChanged(destination) => {
+                        view.destination = *destination;
+                        if view.history.get(view.history_index) != Some(destination) {
+                            if view.history_index > 0
+                                && view.history.get(view.history_index - 1) == Some(destination)
+                            {
+                                // Shared Back (overlay or its own retained route)
+                                // reached the destination before this one: keep
+                                // the forward entry reachable from the toolbar.
+                                view.history_index -= 1;
+                            } else if view.history.get(view.history_index + 1) == Some(destination) {
+                                view.history_index += 1;
+                            } else {
+                                view.history.truncate(view.history_index + 1);
+                                view.history.push(*destination);
+                                view.history_index = view.history.len() - 1;
+                            }
+                        }
+                    }
                     WorkspaceEvent::LinkedItemChanged { destination, .. } => {
                         view.destination = Some(*destination);
                     }
@@ -659,6 +707,7 @@ impl Connected {
                         view.stored_session.clone(),
                         cx,
                     ),
+                    WorkspaceEvent::ChangeServer(address) => view.change_server(*address, w, cx),
                 }
             }));
         self.events
@@ -675,6 +724,9 @@ impl Connected {
         cx.notify();
     }
     fn signed_out(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.menu_open = false;
+        self.history = vec![None];
+        self.history_index = 0;
         if let Some(feed) = self.feed.take() {
             feed.store(true, Ordering::Relaxed);
         }
@@ -751,6 +803,232 @@ impl Connected {
             });
         }));
     }
+    /// The shared top bar or title-bar menu selected another Boardcraft
+    /// server. Stop the current feed, keep the old server's stored sign-in,
+    /// and restore or sign in against the new origin.
+    fn change_server(&mut self, address: ServerAddress, w: &mut Window, cx: &mut Context<Self>) {
+        if address == self.address {
+            return;
+        }
+        if let Some(feed) = self.feed.take() {
+            feed.store(true, Ordering::Relaxed);
+        }
+        self.workspace = None;
+        self.client = None;
+        self.stored_session = None;
+        self.destination = None;
+        self.address = address;
+        self.menu_open = false;
+        self.history = vec![None];
+        self.history_index = 0;
+        self.events.truncate(1);
+        crate::remember_server(address);
+        self.sign_in
+            .update(cx, |form, cx| form.set_server(address.origin(), w, cx));
+        self.sign_in
+            .update(cx, |form, cx| form.reset("", w, cx));
+        #[cfg(windows)]
+        self.restore(w, cx);
+        #[cfg(not(windows))]
+        {
+            self.screen = Screen::SignIn;
+        }
+        cx.notify();
+    }
+
+    fn history_step(&mut self, delta: i32, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.clone() else {
+            return;
+        };
+        let target = self.history_index as i32 + delta;
+        if target < 0 || target as usize >= self.history.len() {
+            return;
+        }
+        self.history_index = target as usize;
+        let destination = self.history[self.history_index];
+        workspace.update(cx, |workspace, cx| {
+            workspace.navigate(destination, w, cx);
+        });
+    }
+
+    fn menu_action(&mut self, action: DesktopMenuAction, w: &mut Window, cx: &mut Context<Self>) {
+        self.menu_open = false;
+        let Some(workspace) = self.workspace.clone() else {
+            cx.notify();
+            return;
+        };
+        match action {
+            DesktopMenuAction::Back => {
+                let consumed = workspace.update(cx, |workspace, cx| {
+                    workspace.desktop_menu(DesktopMenuAction::Back, w, cx)
+                });
+                if !consumed {
+                    self.history_step(-1, w, cx);
+                }
+            }
+            DesktopMenuAction::Forward => self.history_step(1, w, cx),
+            other => {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.desktop_menu(other, w, cx);
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn titlebar_menu(&self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let connected = self.workspace.is_some();
+        let can_forward = connected && self.history_index + 1 < self.history.len();
+        let can_copy = connected && self.destination.is_some();
+        let item = |id: &'static str, label: &'static str, enabled: bool, action: DesktopMenuAction| {
+            Button::new(id)
+                .ghost()
+                .w_full()
+                .justify_start()
+                .disabled(!enabled)
+                .child(div().flex_1().truncate().child(label))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.menu_action(action, window, cx)
+                }))
+        };
+        div()
+            .id("desktop-title-menu-content")
+            .w(px(230.))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .child(item(
+                "desktop-title-menu-back",
+                "Back",
+                connected,
+                DesktopMenuAction::Back,
+            ))
+            .child(item(
+                "desktop-title-menu-forward",
+                "Forward",
+                can_forward,
+                DesktopMenuAction::Forward,
+            ))
+            .child(item(
+                "desktop-title-menu-refresh",
+                "Refresh",
+                connected,
+                DesktopMenuAction::Refresh,
+            ))
+            .child(div().h(px(1.)).my_1().bg(cx.theme().border))
+            .child(item(
+                "desktop-title-menu-home",
+                "Home",
+                connected,
+                DesktopMenuAction::Home,
+            ))
+            .child(item(
+                "desktop-title-menu-workspaces",
+                "Workspaces",
+                connected,
+                DesktopMenuAction::Workspaces,
+            ))
+            .child(item(
+                "desktop-title-menu-search",
+                "Search",
+                connected,
+                DesktopMenuAction::Search,
+            ))
+            .child(item(
+                "desktop-title-menu-copy-link",
+                "Copy link",
+                can_copy,
+                DesktopMenuAction::CopyLink,
+            ))
+            .child(div().h(px(1.)).my_1().bg(cx.theme().border))
+            .child(item(
+                "desktop-title-menu-connection",
+                "Connection settings",
+                connected,
+                DesktopMenuAction::ConnectionSettings,
+            ))
+    }
+
+    fn title_bar(&self, _window: &Window, cx: &mut Context<Self>) -> TitleBar {
+        let connected = self.workspace.is_some();
+        let can_forward = connected && self.history_index + 1 < self.history.len();
+        let open_weak = cx.weak_entity();
+        let content_weak = cx.weak_entity();
+        let menu = Popover::new("desktop-title-menu-popover")
+            .anchor(Anchor::TopLeft)
+            .offset(px(4.))
+            .open(self.menu_open)
+            .on_open_change(move |open, _, cx| {
+                _ = open_weak.update(cx, |view, cx| {
+                    view.menu_open = *open;
+                    cx.notify();
+                });
+            })
+            .trigger(
+                Button::new("desktop-title-menu")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Menu)
+                    .accessibility_label("Menu"),
+            )
+            .content(move |_, window, cx| {
+                let Some(view) = content_weak.upgrade() else {
+                    return div().into_any_element();
+                };
+                view.update(cx, |view, cx| {
+                    view.titlebar_menu(window, cx).into_any_element()
+                })
+            });
+        let back = Button::new("desktop-title-back")
+            .ghost()
+            .small()
+            .icon(IconName::ArrowLeft)
+            .accessibility_label("Back")
+            .disabled(!connected)
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.menu_action(DesktopMenuAction::Back, window, cx)
+            }));
+        let forward = Button::new("desktop-title-forward")
+            .ghost()
+            .small()
+            .icon(IconName::ArrowRight)
+            .accessibility_label("Forward")
+            .disabled(!can_forward)
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.menu_action(DesktopMenuAction::Forward, window, cx)
+            }));
+        let refresh = Button::new("desktop-title-refresh")
+            .ghost()
+            .small()
+            .icon(IconName::RefreshCw)
+            .accessibility_label("Refresh")
+            .disabled(!connected)
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.menu_action(DesktopMenuAction::Refresh, window, cx)
+            }));
+        TitleBar::new().child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .child(menu)
+                .child(back)
+                .child(forward)
+                .child(refresh)
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .justify_center()
+                        .child(div().text_sm().child("Boardcraft")),
+                ),
+        )
+    }
+
     fn start_feed(&mut self, client: EditClient, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(feed) = self.feed.take() {
             feed.store(true, Ordering::Relaxed);
@@ -832,7 +1110,7 @@ fn open_with_client(
     marker: Option<String>,
     cx: &mut App,
 ) {
-    gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+    gpui_kit::open_window(window_options(), cx, |w, cx| {
         w.set_window_title("Boardcraft");
         cx.new(|cx| {
             let mut view = Connected::new(address, Some(destination), w, cx);
@@ -853,34 +1131,56 @@ impl Drop for Connected {
     }
 }
 impl Render for Connected {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(workspace) = &self.workspace {
-            return workspace.clone().into_any_element();
-        }
-        if matches!(self.screen, Screen::SignIn) {
-            return self.sign_in.clone().into_any_element();
-        }
-        #[cfg(windows)]
-        if matches!(self.screen, Screen::RetryStorage) {
-            return LoginForm::status(
-                Button::new("continue").on_click(cx.listener(|view, _, w, cx| view.restore(w, cx))),
-                "Retry storage",
-                "Could not access the stored session.",
-            )
-            .into_any_element();
-        }
-        if matches!(self.screen, Screen::Retry) {
-            LoginForm::retry(
-                Button::new("continue").on_click(cx.listener(|view, _, w, cx| {
-                    if let Some(client) = view.client.clone() {
-                        view.resolve(client, w, cx);
-                    }
-                })),
-                "",
-            )
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body: AnyElement = if let Some(workspace) = &self.workspace {
+            workspace.clone().into_any_element()
+        } else if matches!(self.screen, Screen::SignIn) {
+            self.sign_in.clone().into_any_element()
         } else {
-            LoginForm::loading()
-        }
-        .into_any_element()
+            #[cfg(windows)]
+            if matches!(self.screen, Screen::RetryStorage) {
+                LoginForm::status(
+                    Button::new("continue")
+                        .on_click(cx.listener(|view, _, w, cx| view.restore(w, cx))),
+                    "Retry storage",
+                    "Could not access the stored session.",
+                )
+                .into_any_element()
+            } else if matches!(self.screen, Screen::Retry) {
+                LoginForm::retry(
+                    Button::new("continue").on_click(cx.listener(|view, _, w, cx| {
+                        if let Some(client) = view.client.clone() {
+                            view.resolve(client, w, cx);
+                        }
+                    })),
+                    "",
+                )
+                .into_any_element()
+            } else {
+                LoginForm::loading().into_any_element()
+            }
+            #[cfg(not(windows))]
+            {
+                if matches!(self.screen, Screen::Retry) {
+                    LoginForm::retry(
+                        Button::new("continue").on_click(cx.listener(|view, _, w, cx| {
+                            if let Some(client) = view.client.clone() {
+                                view.resolve(client, w, cx);
+                            }
+                        })),
+                        "",
+                    )
+                    .into_any_element()
+                } else {
+                    LoginForm::loading().into_any_element()
+                }
+            }
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.title_bar(window, cx))
+            .child(div().flex_1().min_h_0().child(body))
     }
 }

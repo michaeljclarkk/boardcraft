@@ -1636,6 +1636,9 @@ impl WorkspaceTransport for NativeSessionTransport {
             .trim_end_matches('/')
             .to_owned()
     }
+    fn can_change_server(&self) -> bool {
+        true
+    }
     fn theme(
         &self,
         surface: &str,

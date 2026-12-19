@@ -27,30 +27,52 @@ pub(super) fn one<'a>(
 }
 
 pub(super) struct Sessions {
-    authority: String,
-    origin: String,
+    port: u16,
     cookie: String,
     disposable_viewer: bool,
 }
 
 impl Sessions {
-    pub(super) fn new(host: std::net::Ipv4Addr, port: u16, disposable_viewer: bool) -> Self {
-        let authority = format!("{host}:{port}");
+    pub(super) fn new(_host: std::net::Ipv4Addr, port: u16, disposable_viewer: bool) -> Self {
         Self {
-            origin: format!("http://{authority}"),
-            authority,
+            port,
             cookie: format!("boardcraft-{port}"),
             disposable_viewer,
         }
     }
 
-    pub(super) fn authority_matches(&self, req: &Request) -> bool {
-        one(req, "Host") == Ok(Some(self.authority.as_str()))
+    /// The authority a request arrived on, for a same-origin browser session.
+    ///
+    /// A PC server is reached from the phone or another LAN machine by the
+    /// PC's numeric IPv4 address, while the listener may be bound to loopback
+    /// or a broader interface. Accept numeric IPv4 and `localhost` on this
+    /// listener's port only; a DNS name is refused, so DNS rebinding cannot
+    /// turn a public page into a same-origin caller. The browser must still
+    /// prove the exact matching `Origin` for every `/web/api` request.
+    fn origin(&self, req: &Request) -> Option<String> {
+        let host = one(req, "Host").ok().flatten()?;
+        let (name, port) = host.rsplit_once(':')?;
+        let port: u16 = port.parse().ok()?;
+        if port != self.port || name.is_empty() {
+            return None;
+        }
+        if name.eq_ignore_ascii_case("localhost") {
+            return Some(format!("http://localhost:{port}"));
+        }
+        let ip: std::net::Ipv4Addr = name.parse().ok()?;
+        if ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() {
+            return None;
+        }
+        Some(format!("http://{ip}:{port}"))
     }
 
-    fn binding<'a>(&self, req: &'a Request) -> Result<&'a str, u16> {
+    pub(super) fn authority_matches(&self, req: &Request) -> bool {
+        self.origin(req).is_some()
+    }
+
+    fn binding<'a>(&self, req: &'a Request, expected: &str) -> Result<&'a str, u16> {
         let origin = one(req, "Origin")?;
-        if origin.is_some_and(|v| v != self.origin)
+        if origin.is_some_and(|v| v != expected)
             || (*req.method() != Method::Get && origin.is_none())
             || one(req, "Sec-Fetch-Site")?.is_some_and(|v| v != "same-origin")
             || one(req, "Authorization")?.is_some()
@@ -75,18 +97,19 @@ impl Sessions {
     }
 
     pub(super) fn event_actor(&self, req: &Request) -> Result<access::Actor, u16> {
-        let binding = self.binding(req)?;
+        let origin = self.origin(req).ok_or(403u16)?;
+        let binding = self.binding(req, &origin)?;
         let pair = self.pair(req, binding)?;
-        Ok(access::Actor::Session(self.token(pair)?))
+        Ok(access::Actor::Session(self.token(pair, &origin)?))
     }
 
     // Neither half is a bearer. Only the issuing origin can supply both.
     // Store only the resulting digest in account_sessions so restart, logout
     // and administrator revocation all follow the native session lifecycle.
-    fn token(&self, pair: (Uuid, Uuid)) -> Result<Token, u16> {
+    fn token(&self, pair: (Uuid, Uuid), origin: &str) -> Result<Token, u16> {
         let mut hash = Sha256::new();
         hash.update(b"boardcraft-web-v1");
-        hash.update(self.origin.as_bytes());
+        hash.update(origin.as_bytes());
         hash.update(pair.0.as_bytes());
         hash.update(pair.1.as_bytes());
         Token::from_encoded(&URL_SAFE_NO_PAD.encode(hash.finalize()))
@@ -102,7 +125,8 @@ impl Sessions {
         cookie_out: &mut Option<Header>,
         hub: &crate::realtime::Hub,
     ) -> ApiResult<ApiError> {
-        let binding = self.binding(req)?;
+        let origin = self.origin(req).ok_or(403u16)?;
+        let binding = self.binding(req, &origin)?;
         if path == VIEWER_BOARD_PATH {
             return if self.disposable_viewer
                 && *req.method() == Method::Get
@@ -136,7 +160,7 @@ impl Sessions {
                 return Err(403.into());
             }
             let pair = (Uuid::new_v4(), Uuid::new_v4());
-            let token = self.token(pair)?;
+            let token = self.token(pair, &origin)?;
             let issued = login(config, req)?;
             let updated = db
                 .execute(
@@ -151,7 +175,7 @@ impl Sessions {
             return Ok((serde_json::to_vec(&pair.1).unwrap(), None));
         }
         let pair = self.pair(req, binding)?;
-        let token = self.token(pair)?;
+        let token = self.token(pair, &origin)?;
         match (req.method(), path) {
             (&Method::Get, "/session") => crate::resolve_session(db, &token)
                 .map(|body| (body, None))

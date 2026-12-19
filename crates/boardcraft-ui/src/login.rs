@@ -1,6 +1,6 @@
 //! Shared sign-in controls. Session and credential handling stay with the host shell.
 use crate::UiPresentation;
-use boardcraft_mobile_edit_client::Credentials;
+use boardcraft_mobile_edit_client::{Credentials, ServerAddress};
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, EventEmitter, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, RenderOnce, SharedString, StatefulInteractiveElement,
@@ -27,6 +27,7 @@ enum SignInStep {
 pub struct SignInSubmitted {
     credentials: RefCell<Option<Credentials>>,
     reset_login: RefCell<Option<String>>,
+    server: RefCell<Option<ServerAddress>>,
 }
 impl SignInSubmitted {
     pub fn take_reset_login(&self) -> Option<String> {
@@ -34,6 +35,11 @@ impl SignInSubmitted {
     }
     pub fn take_credentials(&self) -> Option<Credentials> {
         self.credentials.borrow_mut().take()
+    }
+    /// The parsed server typed on the mobile sign-in screen, when that host
+    /// offers the field. Native shells use it to select their connection.
+    pub fn take_server(&self) -> Option<ServerAddress> {
+        self.server.borrow_mut().take()
     }
 }
 
@@ -49,6 +55,7 @@ pub enum SignInFailure {
 pub struct SignIn {
     identifier: Entity<InputState>,
     password: Entity<InputState>,
+    server: Option<Entity<InputState>>,
     step: SignInStep,
     pending: bool,
     message: SharedString,
@@ -61,7 +68,7 @@ impl SignIn {
     pub fn new(presentation: UiPresentation, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let identifier = cx.new(|cx| InputState::new(window, cx).placeholder("Username or email"));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-        let events = [&identifier, &password]
+        let events: Vec<Subscription> = [&identifier, &password]
             .into_iter()
             .map(|input| {
                 cx.subscribe_in(input, window, |view, source, event, window, cx| {
@@ -85,17 +92,85 @@ impl SignIn {
                 })
             })
             .collect();
-        let view = Self {
+        let mut view = Self {
             identifier,
             password,
+            server: None,
             step: SignInStep::Identifier,
             pending: false,
             message: SharedString::default(),
             presentation,
             _events: events,
         };
+        // Android's reference shell reaches a PC server over the LAN, so the
+        // mobile sign-in offers the Boardcraft origin beside the account.
+        if presentation.is_touch() {
+            view.ensure_server(window, cx);
+        }
         view.focus_first(window, cx);
         view
+    }
+
+    fn ensure_server(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(server) = &self.server {
+            return server.clone();
+        }
+        let server = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("http://192.168.1.20:5085")
+        });
+        let subscription = cx.subscribe_in(&server, window, |view, _, event, window, cx| {
+            if view.pending || view.step != SignInStep::Identifier {
+                return;
+            }
+            match event {
+                InputEvent::PressEnter { .. } => view.advance(window, cx),
+                InputEvent::Change if !view.message.is_empty() => {
+                    view.message = SharedString::default();
+                    cx.notify();
+                }
+                _ => {}
+            }
+        });
+        self._events.push(subscription);
+        self.server = Some(server.clone());
+        server
+    }
+
+    /// Prefill the mobile server field with the address this shell is using.
+    pub fn set_server(
+        &mut self,
+        value: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let server = self.ensure_server(window, cx);
+        server.update(cx, |server, cx| {
+            server.set_value(value.into(), window, cx);
+        });
+    }
+
+    pub fn server_value(&self, cx: &App) -> Option<String> {
+        self.server
+            .as_ref()
+            .map(|server| server.read(cx).value().to_string())
+    }
+
+    fn submitted_server(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ServerAddress> {
+        let value = self.server.as_ref()?.read(cx).value().to_string();
+        match ServerAddress::parse_input(&value) {
+            Ok(address) => Some(address),
+            Err(message) => {
+                self.step = SignInStep::Identifier;
+                self.message = message.into();
+                self.pending = false;
+                cx.notify();
+                None
+            }
+        }
     }
 
     pub fn focus_first(&self, window: &mut Window, cx: &mut App) {
@@ -205,12 +280,23 @@ impl SignIn {
             let login = self.identifier.read(cx).value().to_string();
             if login.trim().is_empty() {
                 self.message = "Enter a username or email".into();
+            } else if self.step == SignInStep::Identifier
+                && let Some(server) = &self.server
+                && let Err(message) = ServerAddress::parse_input(&server.read(cx).value())
+            {
+                self.message = message.into();
             } else if self.step == SignInStep::Forgot {
+                let server = self.submitted_server(window, cx);
+                if self.server.is_some() && server.is_none() {
+                    cx.notify();
+                    return;
+                }
                 self.pending = true;
                 self.message = SharedString::default();
                 cx.emit(SignInSubmitted {
                     credentials: RefCell::new(None),
                     reset_login: RefCell::new(Some(login)),
+                    server: RefCell::new(server),
                 });
             } else {
                 self.step = SignInStep::Password;
@@ -221,10 +307,17 @@ impl SignIn {
             self.message = "Enter your password".into();
             self.focus_first(window, cx);
         } else {
+            let server = self.submitted_server(window, cx);
+            if self.server.is_some() && server.is_none() {
+                self.focus_first(window, cx);
+                cx.notify();
+                return;
+            }
             self.pending = true;
             self.message = SharedString::default();
             cx.emit(SignInSubmitted {
                 reset_login: RefCell::new(None),
+                server: RefCell::new(server),
                 credentials: RefCell::new(Some(Credentials {
                     identifier: self.identifier.read(cx).value().to_string(),
                     password: self.password.read(cx).value().to_string(),
@@ -261,6 +354,26 @@ impl Render for SignIn {
                     "Enter your username or email address",
                 )
             };
+            if let Some(server) = &self.server
+                && self.step == SignInStep::Identifier
+            {
+                form = form
+                    .child(
+                        div()
+                            .text_center()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Boardcraft server URL"),
+                    )
+                    .child(
+                        div().mb_3().child(
+                            Input::new(server)
+                                .id("server")
+                                .disabled(self.pending)
+                                .large()
+                                .min_h(px(if touch { 48. } else { 42. })),
+                        ),
+                    );
+            }
             form = form
                 .child(
                     div()
@@ -562,15 +675,29 @@ mod tests {
         });
         let requests = Rc::new(RefCell::new(Vec::new()));
         let emitted = requests.clone();
+        let touch = presentation.is_touch();
         let _events = cx.update(|cx| {
             cx.subscribe(&view, move |_, event: &SignInSubmitted, _| {
                 emitted
                     .borrow_mut()
                     .push(event.take_credentials().expect("one owned request"));
                 assert!(event.take_credentials().is_none());
+                if touch {
+                    assert_eq!(
+                        event.take_server(),
+                        Some(ServerAddress::parse_input("http://192.168.1.20:5085").unwrap())
+                    );
+                } else {
+                    assert!(event.take_server().is_none());
+                }
             })
         });
         cx.update_window(handle, |_, window, cx| {
+            if touch {
+                view.update(cx, |view, cx| {
+                    view.set_server("http://192.168.1.20:5085", window, cx)
+                });
+            }
             window.render_frame(cx);
             assert_eq!(window.find("identifier").focused(), Some(true));
             window.click("continue", cx);
@@ -667,6 +794,7 @@ mod tests {
             })
         });
         cx.update_window(handle, |_, w, cx| {
+            view.update(cx, |v, cx| v.set_server("http://127.0.0.1:5085", w, cx));
             w.render_frame(cx);
             w.input("member", cx);
             w.click("continue", cx);
@@ -711,5 +839,39 @@ mod tests {
     #[gpui_kit::test]
     fn mobile_sign_in_uses_the_same_state_and_keyboard_journey(cx: &mut TestAppContext) {
         sign_in_flow(cx, UiPresentation::Mobile);
+    }
+
+    #[gpui_kit::test]
+    fn mobile_sign_in_rejects_an_invalid_server_and_keeps_the_typed_value(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| SignIn::new(UiPresentation::Mobile, window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| view.set_server("ftp://phone", window, cx));
+            window.render_frame(cx);
+            window.click("identifier", cx);
+            window.input("member", cx);
+            window.click("continue", cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).step == SignInStep::Identifier);
+            assert_eq!(
+                view.read(cx).message.as_ref(),
+                "Start the server URL with http://, for example http://192.168.1.20:5085."
+            );
+            assert_eq!(window.find("server").value(), Some("ftp://phone"));
+            view.update(cx, |view, cx| {
+                view.set_server("http://127.0.0.1:5085", window, cx)
+            });
+            window.click("continue", cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).step == SignInStep::Password);
+        })
+        .unwrap();
     }
 }

@@ -30,7 +30,7 @@ use boardcraft_mobile_edit_client::{
     QuickSearchRow, RenameBoard, SaveBoardIntegration, SaveMyWorkPreferences,
     SaveNotificationSettings, SaveProfileTitle, SaveStatusDefaults, SavedGlobalSearch, SearchHome,
     SearchMode, SearchResultKind, SearchScopeChoicePage, SetBoardAccess, SetBoardFolder,
-    SetBoardTemplate, ThemePalette, ThemeState, WorkspaceDetails,
+    ServerAddress, SetBoardTemplate, ThemePalette, ThemeState, WorkspaceDetails,
 };
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -287,6 +287,12 @@ pub trait WorkspaceTransport {
     fn server_label(&self) -> String {
         String::new()
     }
+    /// Whether this host can switch to another Boardcraft server. The native
+    /// desktop shell owns one connection per window and handles ChangeServer;
+    /// the browser is bound to the origin that served the page.
+    fn can_change_server(&self) -> bool {
+        false
+    }
     fn theme(&self, _: &str, _: &str) -> WorkspaceFuture<ThemeState> {
         Box::pin(async { Err(EditError::Transport) })
     }
@@ -402,6 +408,23 @@ pub enum WorkspaceEvent {
     LogOut,
     SessionRejected,
     OpenWindow(BoardDestination),
+    /// The desktop top-bar connection entry accepted a new Boardcraft origin.
+    /// A native shell reconnects its transport and session to that server.
+    ChangeServer(ServerAddress),
+}
+
+/// The reference Windows title-bar menu commands. The shared application
+/// decides what each command means for the native screens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopMenuAction {
+    Back,
+    Forward,
+    Refresh,
+    Home,
+    Workspaces,
+    Search,
+    CopyLink,
+    ConnectionSettings,
 }
 
 enum Page {

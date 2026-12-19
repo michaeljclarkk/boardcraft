@@ -4,6 +4,46 @@ use jni::{jni_sig, jni_str, objects::JValue};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use uuid::Uuid;
 
+fn storage_file() -> Option<std::path::PathBuf> {
+    with_env(|env| {
+        let activity = activity(env)?;
+        let directory = env
+            .call_method(
+                &activity,
+                jni_str!("getNoBackupFilesDir"),
+                jni_sig!("()Ljava/io/File;"),
+                &[],
+            )
+            .and_then(|value| value.l())
+            .map_err(|error| error.to_string())?;
+        let name = env
+            .call_method(
+                &directory,
+                jni_str!("getAbsolutePath"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )
+            .and_then(|value| value.l())
+            .map_err(|error| error.to_string())?;
+        Ok(std::path::PathBuf::from(get_string(env, &name)).join("boardcraft-server-url"))
+    })
+    .ok()
+}
+
+/// The last Boardcraft server chosen on the sign-in screen. Plain text is
+/// sufficient: a server URL is not a secret and is already visible above.
+pub fn stored_server() -> Option<ServerAddress> {
+    let path = storage_file()?;
+    let value = std::fs::read_to_string(path).ok()?;
+    ServerAddress::parse_input(value.trim()).ok()
+}
+
+pub fn remember_server(address: ServerAddress) {
+    if let Some(path) = storage_file() {
+        let _ = std::fs::write(path, address.origin());
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Connection {
     /// None is the explicit browse action, never an inferred missing UUID.
@@ -17,6 +57,7 @@ pub struct Connection {
 /// selects a numeric IPv4 listener; without one the port keeps its historical
 /// loopback meaning.
 pub fn launch_connection() -> Result<Option<Connection>, String> {
+    let stored = stored_server();
     with_env(|env| {
         let activity = activity(env)?;
         let args = (|| -> jni::errors::Result<_> {
@@ -108,6 +149,7 @@ pub fn launch_connection() -> Result<Option<Connection>, String> {
             err.to_string()
         })?;
         let Some((browse, has_board, id, number, host)) = args else {
+            let fallback = stored.unwrap_or_else(|| ServerAddress::loopback(5085));
             return match option_env!("BOARDCRAFT_ANDROID_SERVER") {
                 Some(configured) => {
                     let address = configured
@@ -122,7 +164,7 @@ pub fn launch_connection() -> Result<Option<Connection>, String> {
                 }
                 None => Ok(Some(Connection {
                     board: None,
-                    address: ServerAddress::loopback(5085),
+                    address: fallback,
                 })),
             };
         };
