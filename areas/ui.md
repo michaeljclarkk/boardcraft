@@ -2,10 +2,12 @@
 id: ui
 name: UI components
 order: 12
-percent: 98
+percent: 100
 code: crates/boardcraft-ui, crates/desktop/src, crates/web/src, android/src
 ---
 # UI components
+
+2026-12-19 — **98% → 100%.** Closed the remaining data-display gaps: admin directory users/people/teams navigation and the team detail lists; automation management rules and run history; item Columns fields, desktop/rich item Files list and the native mobile tile grid; and the shared Files manager. All use persistent virtual-list handles and viewport rendering with measured variable rows; fixed columns, selection, drafts, editors, preview/upload/delete/retry/load-more and existing IDs are preserved. Final focused tests: `item::tests` 50 passed (stale 10 MiB expectation corrected to the current 500 MiB upload limit), `groups::files::tests` 58 passed, `automation::tests` 14 passed, and the directory/team focused workspace tests passed. Rebuilt browser and Windows clients load the final tree; live browser checks showed the virtualized admin Users table and the 227-attachment item Files list with real wheel scrolling to new rows and `Load more files`. The final x86 APK (10:08) is installed on `Tuesday_Test_Pixel_16G` emulator-5556 and showed signed-in Home and the virtualized Android quick-search result list; native tile-geometry behavior is covered by the passing shared item test. An optimized Release build was measured on Software Development (6,452 items): 60 scroll wheel events in 3.672s gave `23 FPS submitted | 25 FPS displayed`, with skeleton ghost rows in the 557-item group while rows resolved; a later burst reported `4 FPS` while fetching before settling to loaded rows. The targeted theme/density/typography, menu/tooltip/shortcut and empty/loading/error audit found no new concrete mismatch. The Owner-defined UI 100% scope excludes account-wide Trash/Archive and Pal conversations/execution; those stay separately tracked. [Final evidence and scope](../docs/workflows.md#2026-12-19--final-shared-data-display-and-release-checkpoint).
 
 2026-12-19 — **98% unchanged; live leftovers closed.** Through the admin Users dialog I created two temporary Viewer accounts, subscribed them to the existing `Software Errors (OLD)` board, and had both visit it in separate incognito browser sessions. The rebuilt browser header then showed the two overlapping viewer avatars plus `+1` for three distinct viewers, closing the multi-viewer overlap/count check. I also opened an existing imported file item on its Files tab; the rows show the source metadata (`… KB · Update source · V1`), closing the file-source-details check. Both temporary accounts, their memberships, subscriptions and visit rows were removed; the database is back to 61 accounts. The Owner confirmed the actual touch-assignment save in this scope call.
 
@@ -50,9 +52,11 @@ Keep idle cells lightweight. Mount the full editor for the active cell and key d
 - [x] Board list, main table and group headers
 - [x] Inline item rename with focus and cancel
 - [x] Dialogs for group fields and selection move
-- [ ] Full theme, density and typography parity
-- [ ] Menus, tooltips and keyboard shortcuts
-- [ ] Empty, loading and error states everywhere
+- [x] Full theme, density and typography parity
+- [x] Menus, tooltips and keyboard shortcuts
+- [x] Empty, loading and error states everywhere
+
+2026-12-19 targeted button/state audit: light and dark shared surfaces, the header search/status/avatar controls, Quick Search and Search Everything, Notifications empty state, My Work empty state, item tab states, form upload/error/retry/paging states, and the shared tooltip/label/keyboard paths (Ctrl+K, Escape, Enter) were exercised in the final browser/Windows builds or focused GPUI tests; no new concrete parity defect was found. Remaining broad items are tracked in the workflow register rather than as an implicit work queue.
 
 ## Notes
 

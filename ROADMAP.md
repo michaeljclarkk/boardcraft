@@ -32,6 +32,10 @@ Packets 01–57 are the historical port index below; they are reference material
 
 ## Progress log
 
+### 2026-12-19 — UI 100%: final data display, Release measurement
+
+Completed virtualization for directory teams/details, automation rules/history, item Columns/Files (including native Android tile rows) and the Files manager. Final browser, Windows, Android install and focused test results are recorded; Release measurement on Software Development (6,452 items) reported 23 submitted/25 displayed FPS during a 60-event scroll burst, with ghost rows while 557 items resolved. Closed the remaining theme/menu/state audit with no new concrete mismatch. UI moves from 98% to 100% within the Owner-excluded Trash/Archive and Pal scope. [Final evidence](docs/workflows.md#2026-12-19--final-shared-data-display-and-release-checkpoint).
+
 ### 2026-12-19 — Multi-viewer and file-source live leftovers
 
 Closed the two Owner-requested live leftovers: two temporary Viewer accounts visited `Software Errors (OLD)` through the browser and the header showed overlapping avatars with `+1`; an existing imported item showed `Update source · V1` metadata for its files. Temporary accounts, memberships, subscriptions and visits were removed. UI remains 98%. [Evidence and cleanup](docs/workflows.md#2026-12-19--multi-viewer-overlap-and-file-source-details-live-checks).
