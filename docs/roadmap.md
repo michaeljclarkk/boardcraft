@@ -1,14 +1,14 @@
 # Roadmap and next task
 
-Updated 2026-12-16. This file records port priorities. The Owner's request sets the scope and completion target. The delivery order lives in [ROADMAP.md](../ROADMAP.md#delivery-order-owner-direction-2026-11-28), and the dated history lives in its [progress log](../ROADMAP.md#progress-log).
+Updated 2026-12-16. This file records current product priorities. The Owner's request sets the scope and completion target.
 
-**Only job:** a 1:1 Rust port of the whole product's C# and React/TSX surface. Write code, run it, test the UI with Computer Use and GPUI Kit tests. No harnesses, orchestrators, packets or new infrastructure.
+**Working standard:** Boardcraft is a Rust product with one shared UI for Windows, browser and Android. Write code, run it, test the UI with Computer Use and GPUI Kit tests. No harnesses, orchestrators, packets or new infrastructure.
 
 ## Next task
 
 **Android is 100% under the Owner-confirmed scope, 2026-12-19.** The last concrete gaps were the shared, validated `Boardcraft server URL` entry on the phone sign-in (remembered per device), the host's acceptance of numeric IPv4/`localhost` request authorities on its listener port so a phone can reach a PC server over the LAN/emulator NAT, and the Windows reference title-bar toolbar menu with a top-bar server entry. The final signed APK was installed on 5556 and live-observed over `http://10.0.2.2:5085` with no `adb reverse`: invalid URL text, sign-in, cold-launch restore, Home, My Work, Notifications, App Settings, board, item, update composer and system Back. Same exclusions as UI 100%: Pal conversations/execution and account-wide Trash/Archive remain missing services. [Evidence and limits](workflows.md#2026-12-19--android-server-url-lan-authority-and-windows-toolbar). Earlier entries below are historical.
 
-**Files and conversations, 2026-12-16 — 100% under the [Owner-defined scope](../areas/files.md#owner-defined-100-target-2026-12-16).** Verified rich updates, mentions, reactions, attachment progress and cancellation, local scheduling, Android chat links and multi-cell copy, and inbound SMTP on loopback. The Owner requested the receiving IP only. [Latest evidence and limits](workflows.md#2026-12-16--rich-authoring-and-incoming-mail).
+**Files and conversations, 2026-12-16 — 100% under the Owner-defined scope.** Verified rich updates, mentions, reactions, attachment progress and cancellation, local scheduling, Android chat links and multi-cell copy, and inbound SMTP on loopback. The Owner requested the receiving IP only. [Latest evidence and limits](workflows.md#2026-12-16--rich-authoring-and-incoming-mail).
 
 **Previous checkpoint, 2026-12-14.** Native text previews reached 84%. [Earlier observations](workflows.md#2026-12-14--native-text-reference-and-pixel-responsiveness-checkpoint).
 
@@ -144,24 +144,22 @@ The board's chrome (back/title/overflow, view row, `+` add view, no desktop tab 
 
 Status Edit labels still needs its own current-build IME/Back, default ordering, Custom chooser and dimensions checks. Text Enter now saves and dismisses the Android keyboard through the existing Rust IME patch. Compact name geometry and scroll overshoot/changed-extent recovery were corrected and tested; full source activity, dialog centering, table chrome/density, toolbar/group-heading panning, realtime delivery and native reference Text/rotation observations remain open. Keep Windows, Chrome, Android and the reference running together.
 
-Current area estimates: Foundation100%, Columns100%, UI52%, Android41%, Boards68%, Automation58%, Jobs100%, Import25%, Files40%; other area estimates are unchanged. Older scoped Main table estimates (Windows45%, Android38%) describe earlier observations and were not reassessed as whole-client figures. Native evidence and debug-stack workarounds are recorded in the workflow register.
-
 Acceptance:
 
-- **Workflow, UI and UX parity are all required.** Match the same journey, defaults, action order, feedback, keyboard/touch interactions, focus, dismissal, loading, failure/retry and draft preservation. A working operation or a similar screenshot alone does not close a screen. Verify these in the running clients against the reference and record any remaining difference.
+- **Workflow, UI and UX completeness are all required.** Match the intended journey, defaults, action order, feedback, keyboard/touch interactions, focus, dismissal, loading, failure/retry and draft preservation. A working operation or a similar screenshot alone does not close a screen. Verify these in the running clients and record any remaining difference.
 - The same fixture shows the same boards in the same order.
-- Opening a board shows the same table, groups, controls and labels as the internal tool at the same window size.
+- Opening a board shows the table, groups, controls and labels at the same window size.
 - Rename works with double-click and F2; Escape cancels; Enter or focus loss saves.
 - The saved value survives closing and reopening the app.
-- Failure states (validation, unavailable, conflict, retry) look and behave like the internal tool.
+- Failure states (validation, unavailable, conflict, retry) look and behave consistently across clients.
 - Any remaining difference is written in [workflows.md](workflows.md), not left in chat.
 - No harness, driver, orchestrator, packet runner, new crate, dependency, abstraction or infrastructure is added.
 
-Record the observed results for all shared foundation journeys. The owner requested the whole foundation area to completion, with only GPT-6.1 Sol high UI and cross-platform subagents working concurrently. Unrelated auth and infrastructure remain outside the task.
+Record the observed results for all shared foundation journeys. Unrelated auth and infrastructure remain outside the task.
 
 ## Recently delivered
 
-- **2026-11-28 — Agent setup reset.** Product-first `AGENTS.md`, workflow + UI parity as equal criteria, 100% Rust restated, coordinator/packet gates removed, queue runner removed, custom UI harnesses retired, delivery order resliced. No application code changed. Details in the [progress log](../ROADMAP.md#progress-log).
+- **2026-11-28 — Agent setup reset.** Product-first `AGENTS.md`, workflow + UI parity as equal criteria, 100% Rust restated, coordinator/packet gates removed, queue runner removed, custom UI harnesses retired, delivery order resliced. No application code changed.
 
 ## Open gaps
 

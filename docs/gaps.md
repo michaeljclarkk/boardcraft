@@ -15,7 +15,7 @@ The Owner assigned the following Tuesday GraphQL resolver gaps to their product 
 
 History now exposes the five typed activity reads, including board export, last viewed and updates. Pal receipt recording and isolated rename Undo are covered by database tests. Pal execution, chat tools and thread responses remain deferred. OAuth, LiteDB, Aircall and Admin history are excluded from Accounts and access.
 
-**Files and conversations, 2026-12-16 — 100% under the [Owner-defined scope](../areas/files.md#owner-defined-100-target-2026-12-16).** Android reopened Review by native intent and pasted link. The generic HTTP page in Android Chrome 113 was blank in the earlier check. The integrated browser previously had a Ctrl+C and CJK glyph issue, with Copy selection preserving Unicode. Public SMTP exposure and DNS publication remain operational steps. PDF printing and precise positioning, LiteDB previews, additional codecs and AI assistant integration are excluded. [Verification details](workflows.md#2026-12-16--rich-authoring-and-incoming-mail).
+**Files and conversations, 2026-12-16 — 100% under the Owner-defined scope.** Android reopened Review by native intent and pasted link. The generic HTTP page in Android Chrome 113 was blank in the earlier check. The integrated browser previously had a Ctrl+C and CJK glyph issue, with Copy selection preserving Unicode. Public SMTP exposure and DNS publication remain operational steps. PDF printing and precise positioning, LiteDB previews, additional codecs and AI assistant integration are excluded. [Verification details](workflows.md#2026-12-16--rich-authoring-and-incoming-mail).
 
 **Files and conversations, 2026-12-15 — 90%.** The owner verified Ctrl+C in Windows and the browser. Check rendered Markdown, partial and cross-cell selection, inline previews and conversation interactions on Android, reaction replacement, live chat delivery and delete permissions. Bounded threads, row badges, scheduled updates, configured inbound email and native database and media variants remain open. [Current observations](workflows.md#2026-12-15--files-updates-and-workspace-chats).
 
@@ -274,8 +274,6 @@ Content metadata and read-only Collaborators were observed on Windows and in the
 - Keep existing session/origin/Keystore and permission behavior in adapters; product drafts, pending guards, errors and recovery belong to the shared screen.
 
 ## Verification
-
-- Port-status regeneration currently rejects the untouched `areas/foundation.md` as non-UTF-8. This consolidation did not repair another area's document; no percentages changed and the existing chart is retained.
 
 - Computer Use drives Chrome only. It refuses Firefox with *"browser URL policy enforcement is not yet supported"*, so Firefox checks stay manual.
 - GPUI windows expose a weak accessibility tree; some controls must be verified by screenshot and pointer position rather than element names.

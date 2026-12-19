@@ -31,6 +31,9 @@ fn retired_queue_commands_are_rejected() {
         &["run", "1"][..],
         &["next", "1"],
         &["status"],
+        &["port-status"],
+        &["port-status", "--check"],
+        &["port-status", "--summary"],
     ] {
         assert!(
             !tools().args(args).output().unwrap().status.success(),

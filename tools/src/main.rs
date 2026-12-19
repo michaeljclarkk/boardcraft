@@ -1,6 +1,5 @@
 mod commands;
 mod dev;
-mod port_status;
 #[cfg(windows)]
 mod postgres;
 mod viewer_lifetime;

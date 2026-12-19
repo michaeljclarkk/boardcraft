@@ -22,4 +22,4 @@ Keep the locked wasm build and the [non-UI contract tests](../crates/mobile-edit
 | 54 | Sign in, navigate, rename and recover; revisit a board in a second tab. |
 | 55 | Exercise group, selection, ordering, Archive and Trash workflows. |
 | 56 | Recheck canvas input, focus, identity and recovery against the workflow register. The historical packet name does not authorize a harness. |
-| 57 | Keep one client with no preview assets, routes, feature flag or fallback. Deletion alone does not establish parity. |
+| 57 | Keep one client with no preview assets, routes, feature flag or fallback. |

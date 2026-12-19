@@ -9,38 +9,6 @@ boardcraft is a shared workspace for teams to track work on boards. Each item br
 
 Originally built as an internal tool in C# and React, boardcraft is being rebuilt in Rust with PostgreSQL and [GPUI Kit](https://github.com/longbridge/gpui-kit). Windows, the browser and Android share one Rust UI, with layouts and controls tailored to desktop and touch.
 
-<!-- PORT-STATUS:START -->
-## Port map
-
-**100% ported** · Average across 16 areas · [View chart](docs/port-status.svg)
-
-<details>
-<summary>Progress by area</summary>
-
-| Area | Ported |
-|---|---:|
-| [Foundation: database and store](areas/foundation.md) | 100% |
-| [Accounts and access](areas/accounts.md) | 100% |
-| [Teams and users](areas/teams.md) | 100% |
-| [Boards, groups and items](areas/boards.md) | 100% |
-| [Columns and cells](areas/columns.md) | 100% |
-| [Views and charts](areas/views.md) | 100% |
-| [Automation engine](areas/automation.md) | 100% |
-| [Notifications](areas/notifications.md) | 100% |
-| [History and activity](areas/history.md) | 100% |
-| [Realtime](areas/realtime.md) | 100% |
-| [Durable jobs](areas/jobs.md) | 100% |
-| [UI components](areas/ui.md) | 100% |
-| [Files and conversations](areas/files.md) | 100% |
-| [Import and export](areas/import.md) | 100% |
-| [Search](areas/search.md) | 100% |
-| [Android](areas/android.md) | 100% |
-
-Each area counts equally. An area reaches 100% when its workflows and UI match the original tool on every applicable platform. See the [workflow register](docs/workflows.md) for verification details and remaining gaps.
-
-</details>
-<!-- PORT-STATUS:END -->
-
 ## Development requirements
 
 Install Rust with Cargo, rustfmt and Clippy. Windows desktop builds also need Visual Studio’s **Desktop development with C++** workload, the Windows SDK and CMake. Use a development account without production credentials. Run Android only on the dedicated Pixel 10 emulator (`Reference_Test_Pixel_16G`, `emulator-5556`).
