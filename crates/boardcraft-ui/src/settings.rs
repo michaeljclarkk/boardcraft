@@ -2508,9 +2508,7 @@ fn support_card(p: Palette, run: Option<SettingsEventFn>) -> impl IntoElement {
             div()
                 .text_size(px(14.))
                 .text_color(p.secondary)
-                .child(
-                    "For help with Boardcraft, contact your workspace administrator.",
-                ),
+                .child("For help with Boardcraft, contact your workspace administrator."),
         )
 }
 
