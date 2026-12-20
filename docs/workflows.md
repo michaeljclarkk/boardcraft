@@ -51,6 +51,55 @@ Identity is verified by inspecting the built outputs and manifests, not by the s
 - The running persistent database was upgraded in place: `boardcraft_migrations` at version 91 and `boardcraft_jobs_migrations` at version 1 exist and the previous names are absent. The focused board and jobs compatibility tests passed, as did all 17 jobs tests.
 - Focused checks passed: shared sign-in (`4`), item fields/tabs (`1`), desktop argument parsing (`2`), Android host tests (`4`), repository tools (`7`), Android tools (`9`), and the complete shared client suite except one pre-existing label-decoding expectation (`114 passed, 1 failed`). The complete board database suite has eight pre-existing stale-expectation failures (`58 passed`); they concern later schema columns and migration-count assertions, not the migration-name compatibility introduced here.
 
+### Architecture verification, 2026-12-20
+
+Owner decision: the Windows, browser and Android clients are accepted as validated in their
+current states for the completed architecture migrations. This pass therefore did not spend new
+live interaction checks on sign-in, boards, items, updates or mobile screens; the accepted
+baseline above stands. The release server, Windows client, browser bundle and an x86_64 Android
+debug package were rebuilt from the final working tree.
+
+- `cargo build --locked --release -p boardcraft-server -p boardcraft-desktop` succeeded in 3m37s
+  after stopping the verified older listener on 5085 (it held the server executable). The
+  rebuilt server is running from `target/release/boardcraft-server.exe` on
+  `http://127.0.0.1:5085` serving `crates/web/dist`; the rebuilt `target/release/boardcraft.exe`
+  launched against it with window title `Boardcraft` and `Responding=True`, then was closed.
+  This was a launch smoke check only; no new client workflow interaction was observed.
+- `cargo run --locked --manifest-path tools/Cargo.toml -- prepare-web` and `trunk build` (pinned
+  nightly) succeeded in 2m36s. `GET /` returned 200 and referenced the fresh
+  `boardcraft-web-b75c74f5fe08de2d_bg.wasm` and `boardcraft-web-511daaaca848265a.js`.
+- `cargo check --locked --manifest-path android/Cargo.toml --target x86_64-linux-android --lib`
+  passed (one existing jni deprecation warning), `prepare-mobile` succeeded, and
+  `tools/android build-debug --output-apk .private/session4/boardcraft-x86_64-4.apk` built the
+  signed x86_64 debug APK. It was not installed or launched: no device was attached at handoff
+  and the arm64 APK was not built.
+- `cargo fmt --all -- --check`, `cargo fmt --manifest-path android/Cargo.toml -- --check`,
+  `cargo check --locked --workspace --all-targets`, and
+  `cargo +nightly-2026-10-31 check --locked -p boardcraft-web --target wasm32-unknown-unknown`
+  passed.
+- Focused tests on the final tree: board database tests (`scheduled_updates` 7,
+  `board_preferences` 3, `board_workspaces` 4, `board_ownership` 2, `development_seed` 3,
+  `account_import_state` 11, `workspace_chat_and_post_seen` 2, `pal_undo_receipts` 2,
+  `notifications_delivery` 5, `pal_state` 10, plus `postgres_board` `command_` 4 and
+  `board_organization_` 2 = 55 passed); account `account_session` 2 + `personal_account` 13 +
+  `directory_teams` 13 = 28 passed; shared
+  client 60 passed; shared UI `session::` 18 and `notification_policy` 2 passed; desktop
+  clipboard 3 and draft paths 2 passed; server focused integration 19 passed (scheduled
+  updates, workspace chat, account import, item import, accounts/sharing, workspace lifecycle,
+  team directory, My Work, home/search, browser/native login, Pal undo, typed text, status,
+  browser session binding, workspace membership, board organization); server library
+  `settings::tests` 4, `pal::tests` 4, `notification_delivery` 9 passed/1 ignored and
+  `account_import` 1 passed.
+- Workflows not observed live this pass: a cross-client comparison on one persistent board of
+  rename/cell/status/move writes (stored item/revision, activity, automation effects and
+  realtime refresh), Android installation/runtime and arm64 packaging. These gaps are covered
+  by the Owner's stated acceptance of the current client states for the architecture slices,
+  not by a new interaction observation.
+- Existing baseline failures were not treated as regressions: the wide-row/migration-snapshot
+  board tests, the `job_workers` recurring board-import fixture failure (the board-only schema
+  lacks `accounts`; verified unrelated), the loopback status-save `LegacySettings` rejection,
+  and the previous shared-UI baseline failures were not re-run as part of this pass.
+
 ## When recording a new verification
 
 Record the date, the exact running builds, the action and visible result, the focused checks that ran, and any platform or state that remained unobserved. Keep current gaps in [gaps.md](gaps.md); do not append a chronological log here.
