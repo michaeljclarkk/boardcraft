@@ -1326,6 +1326,7 @@ fn handle(
     let fold = matches!(action, Action::Fold(_));
     // Publish only the changed rename acknowledged by the transaction.
     let mut renamed = None;
+    let mut created_item = None;
     // Every other accepted write is a board freshness hint. Reads and an
     // unchanged rename publish nothing.
     let board_write = !matches!(
@@ -1523,6 +1524,7 @@ fn handle(
                 }
             })?;
             if saved.created {
+                created_item = Some(item.as_uuid());
                 automation::apply(
                     &mut tx,
                     board,
@@ -1625,6 +1627,8 @@ fn handle(
     })?;
     if let Some(item) = renamed {
         events.publish_rename(db, requested, item.as_uuid());
+    } else if let Some(item) = created_item {
+        events.publish_board(db, ChangeKind::ItemCreated, requested, item);
     } else if board_write {
         events.publish_board(
             db,

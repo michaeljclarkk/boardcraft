@@ -1595,7 +1595,11 @@ impl Table {
                         .flex_1()
                         .min_w_0()
                         .aria_label(format!("Add subitem to {title}"))
-                        .disabled(self.busy() || !self.read.is_editable()),
+                        .disabled(
+                            self.busy()
+                                || !self.read.is_editable()
+                                || self.subitem_entries[&parent].saving,
+                        ),
                 )
                 .when(!notice.is_empty(), |cell| {
                     cell.child(div().text_sm().text_color(cx.theme().danger).child(notice))
@@ -1678,6 +1682,10 @@ impl Table {
         };
         let name = g.name();
         let entry = &self.entries[&id];
+        let disabled = entry.saving
+            || self.queued_entries.contains(&id)
+            || self.busy()
+            || !self.read.is_editable();
         let group = id.clone();
         let cancel_id = id.clone();
         self.group_grid(
@@ -1718,7 +1726,7 @@ impl Table {
                                     .flex_1()
                                     .min_w_0()
                                     .aria_label(format!("Add item to {name}"))
-                                    .disabled(self.busy() || !self.read.is_editable()),
+                                    .disabled(disabled),
                             )
                             .when(!entry.input.read(cx).value().is_empty(), |cell| {
                                 cell.child(
@@ -1727,7 +1735,7 @@ impl Table {
                                         .ghost()
                                         .label("Add")
                                         .accessibility_id(id.clone())
-                                        .disabled(self.busy() || !self.read.is_editable())
+                                        .disabled(disabled)
                                         .on_click(
                                             cx.listener(move |t, _, w, cx| t.create(&group, w, cx)),
                                         ),

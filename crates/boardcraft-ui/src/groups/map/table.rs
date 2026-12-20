@@ -67,7 +67,6 @@ impl ViewScreen {
             let result = session::save_visual_view(&binding, board, &input, cx.background_executor()).await;
             let _ = screen.update_in(cx, |screen, w, cx| {
                 screen.table_save = None;
-                let _ = screen.owner.update(cx, |table, cx| { table.pending = false; cx.notify(); });
                 match result {
                     Ok(saved) => screen.accept_saved(saved, w, cx),
                     Err(error) => {
@@ -252,9 +251,6 @@ impl Table {
         }
         if !self.read.is_editable() && save {
             return;
-        }
-        if save {
-            self.pending = true;
         }
         w.defer(cx, move |w, cx| {
             screen.update(cx, |screen, cx| {
@@ -615,10 +611,23 @@ impl Table {
         });
     }
 
+    pub(in crate::groups) fn refresh_projection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.search_task.is_some() {
+            self.projection_dirty = true;
+            return;
+        }
+        self.read_projection(true, w, cx);
+    }
+
     pub(in crate::groups) fn project_table_view(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.read_projection(false, w, cx);
+    }
+
+    fn read_projection(&mut self, background: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(query) = self.table_view_query(cx) else {
             return;
         };
+        self.projection_dirty = false;
         if let Some(settings) = &query.settings {
             self.sync_table_presentation(settings);
         }
@@ -633,6 +642,9 @@ impl Table {
                     .copied()
                     .filter(|&page| page != 0),
             );
+            if background {
+                self.row_windows.include_loaded_pages(&mut pages);
+            }
         }
         self.search_task = Some(cx.spawn_in(w, async move |table, cx| {
             let result =
@@ -643,15 +655,29 @@ impl Table {
                 if table.table_view_query(cx).as_ref() != Some(&query) {
                     return;
                 }
+                let again = std::mem::take(&mut table.projection_dirty);
                 match result {
-                    Ok((read, columns, windows)) => {
-                        let mut windows = windows.into_iter();
-                        table.search_failed =
-                            !table.accept_table_view(read, columns, windows.next(), &query, w, cx);
-                        if !table.search_failed {
-                            for window in windows {
-                                if table.window_matches(&window, window.items.len()) {
-                                    table.accept_row_window(window, w, cx);
+                    Ok((read, columns, mut windows)) => {
+                        if background
+                            && table.accepted_table_query.as_ref() == Some(&query)
+                            && table.merge_projected_pages(&read, &columns, &mut windows, w, cx)
+                        {
+                            table.search_failed = false;
+                        } else {
+                            let mut windows = windows.into_iter();
+                            table.search_failed = !table.accept_table_view(
+                                read,
+                                columns,
+                                windows.next(),
+                                &query,
+                                w,
+                                cx,
+                            );
+                            if !table.search_failed {
+                                for window in windows {
+                                    if table.window_matches(&window, window.items.len()) {
+                                        table.accept_row_window(window, w, cx);
+                                    }
                                 }
                             }
                         }
@@ -660,13 +686,18 @@ impl Table {
                         error @ (EditError::PermissionDenied
                         | EditError::SessionRejected
                         | EditError::Missing),
-                    ) => cx.emit(AccessLost(error)),
-                    Err(_) => table.search_failed = true,
+                    ) => return cx.emit(AccessLost(error)),
+                    Err(_) => table.search_failed = !again,
+                }
+                if again {
+                    table.refresh_projection(w, cx);
                 }
                 cx.notify();
             });
         }));
-        cx.notify();
+        if !background {
+            cx.notify();
+        }
     }
 
     pub(in crate::groups) fn accept_table_view(

@@ -232,7 +232,8 @@ impl Table {
             });
             ViewsDialog::new(owner, binding, board, writable, search, events)
         });
-        cx.observe(&dialog, |_, _, cx| cx.notify()).detach();
+        cx.observe(&dialog, |table, _, cx| table.notify_chrome(cx))
+            .detach();
         self.saved_views = Some(dialog.clone());
         dialog
     }

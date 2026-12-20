@@ -116,6 +116,7 @@ impl EventEmitter<OpenItemImport> for Table {}
 struct Entry {
     input: Entity<InputState>,
     proposed: Uuid,
+    saving: bool,
     notice: &'static str,
     uncertain: bool,
     retry: bool,
@@ -297,6 +298,11 @@ pub struct Table {
     search_invalid: bool,
     search_failed: bool,
     search_task: Option<Task<()>>,
+    projection_dirty: bool,
+    chrome_revision: u64,
+    last_append: Option<Uuid>,
+    queued_entries: HashSet<String>,
+    changing_items: HashSet<Uuid>,
     _search_events: Subscription,
     dock_focus: FocusHandle,
     _dock_focus_events: Subscription,
@@ -391,6 +397,11 @@ impl Table {
             search_invalid: false,
             search_failed: false,
             search_task: None,
+            projection_dirty: false,
+            chrome_revision: 0,
+            last_append: None,
+            queued_entries: HashSet::new(),
+            changing_items: HashSet::new(),
             _search_events: search_events,
             dock_focus,
             _dock_focus_events: dock_focus_events,
@@ -535,6 +546,30 @@ impl Table {
         self.view_name.as_deref().unwrap_or("Main table")
     }
 
+    /// Only these table properties are rendered outside the table itself.
+    pub(crate) fn workspace_controls(&self, cx: &App) -> impl PartialEq + use<> {
+        (
+            self.chrome_revision,
+            self.is_name_only(),
+            self.is_editable(),
+            self.read.is_manageable(),
+            self.item_import_source().is_some(),
+            self.busy(),
+            self.is_busy(cx),
+            self.views_open,
+            self.view_name.clone(),
+            self.map_view.as_ref().map(|view| view.entity_id()),
+            self.automation_panel
+                .as_ref()
+                .map(|panel| panel.entity_id()),
+        )
+    }
+
+    fn notify_chrome(&mut self, cx: &mut Context<Self>) {
+        self.chrome_revision = self.chrome_revision.wrapping_add(1);
+        cx.notify();
+    }
+
     pub(crate) fn set_search_placeholder(
         &mut self,
         placeholder: &'static str,
@@ -609,8 +644,26 @@ impl Table {
         if event.board_id != self.board {
             return;
         }
+        // The create acknowledgement already refreshes this visit. Its feed
+        // echo can arrive either before or after the HTTP response.
+        if event.kind == ChangeKind::ItemCreated && self.last_append == Some(event.item_id) {
+            self.last_append = None;
+            return;
+        }
         if event.kind == ChangeKind::CellChanged
-            && self.map_view.is_none()
+            && event
+                .cell
+                .as_ref()
+                .is_some_and(|cell| self.status.expects_cell(cell))
+        {
+            // The authoritative read follows the write, including automation.
+            return;
+        }
+        if event.kind == ChangeKind::CellChanged
+            && self
+                .map_view
+                .as_ref()
+                .is_none_or(|view| view.read(cx).is_table())
             && let Some(cell) = event.cell
             && cell.item_id == event.item_id
             && let Ok(cell) = cell.checked()
@@ -624,6 +677,23 @@ impl Table {
         ) && self.accepted_table_query.is_some()
         {
             self.refresh_item_derived(event.item_id, 1, None, w, cx);
+            return;
+        }
+        if let Some(view) = &self.map_view
+            && !view.read(cx).is_table()
+            && matches!(
+                event.kind,
+                ChangeKind::CellChanged | ChangeKind::ItemRenamed | ChangeKind::ItemCreated
+            )
+        {
+            view.update(cx, |view, cx| view.refresh_items(w, cx));
+            return;
+        }
+        if self.accepted_table_query.is_some() {
+            if event.kind == ChangeKind::BoardChanged {
+                self.load_saved_views(w, cx);
+            }
+            self.refresh_projection(w, cx);
             return;
         }
         if self.map_view.is_some() {
@@ -1587,6 +1657,7 @@ impl Table {
                     Entry {
                         input,
                         proposed,
+                        saving: false,
                         notice: "",
                         uncertain: false,
                         retry: false,
@@ -1724,11 +1795,11 @@ impl Table {
                     entry.notice = "The item draft could not be retained. Keep this editor open until it is saved.";
                 }
             }
-            drafts.queued_create = None;
+            self.queued_entries.clear();
             return;
         }
         if drafts.changed.is_empty() {
-            if let Some(group) = drafts.queued_create.take() {
+            for group in std::mem::take(&mut self.queued_entries) {
                 self.retry_create(&group, w, cx);
             }
             return;
@@ -1827,10 +1898,7 @@ impl Table {
     fn busy_except_filter(&self) -> bool {
         self.host_busy
             || self.pending
-            || self
-                .entry_drafts
-                .as_ref()
-                .is_some_and(|drafts| drafts.queued_create.is_some())
+            || (self.accepted_table_query.is_none() && !self.queued_entries.is_empty())
             || self.reconcile
             || self.editor.is_some()
             || self.views_open
@@ -1853,7 +1921,7 @@ impl Table {
     }
     fn view_actions_blocked(&self, cx: &App) -> bool {
         self.busy()
-            || self.status.is_saving()
+            || self.status.blocks_view_changes()
             || self.has_name_work(cx)
             || self.text_work(cx)
             || self.mirror_write_active(cx)
@@ -2124,10 +2192,13 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy() || !self.read.is_editable() || card.status_label_id == label {
+        if self.busy()
+            || !self.read.is_editable()
+            || card.status_label_id == label
+            || !self.status.begin_card_write(card, column, label.clone())
+        {
             return;
         }
-        self.pending = true;
         let (binding, board, item, revision) =
             (self.binding.clone(), self.board, card.id, card.revision);
         cx.spawn_in(w, async move |table, cx| {
@@ -2144,13 +2215,15 @@ impl Table {
             )
             .await;
             let _ = table.update_in(cx, |table, w, cx| {
-                table.pending = false;
+                table.status.finish_card_write(item);
                 if let Err(error) = result {
                     table.report(&error, cx);
                     table.message =
                         "Status not confirmed. Review the current value before choosing again.";
                 }
-                table.reload(w, cx);
+                if let Some(screen) = &table.map_view {
+                    screen.update(cx, |screen, cx| screen.refresh_items(w, cx));
+                }
                 cx.notify();
             });
         })
@@ -2258,12 +2331,15 @@ impl Table {
         cx.notify();
     }
     fn create(&mut self, group: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() || self.text_pending(cx) || !self.read.is_editable() {
+        if self.busy() || !self.read.is_editable() {
             return;
         }
         let Some(entry) = self.entries.get_mut(group) else {
             return;
         };
+        if entry.saving {
+            return;
+        }
         let title = entry.input.read(cx).value().to_string();
         if title.trim().is_empty() {
             return;
@@ -2280,20 +2356,28 @@ impl Table {
             && drafts.pending
             && !drafts.unavailable
         {
-            drafts.queued_create = Some(group.into());
+            self.queued_entries.insert(group.into());
             cx.notify();
             return;
         }
         let id = entry.proposed;
-        self.row_windows.invalidate();
-        self.pending = true;
+        if self.accepted_table_query.is_none() {
+            self.row_windows.invalidate();
+            self.pending = true;
+        } else {
+            entry.saving = true;
+        }
         self.message = "";
+        self.last_append = Some(id);
         self.submit_item_append(id, group.into(), title, w, cx);
         cx.notify();
     }
 
     fn discard_create(&mut self, group: &str, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(entry) = self.entries.get_mut(group) {
+            if entry.saving {
+                return;
+            }
             entry
                 .input
                 .update(cx, |input, cx| input.set_value("", w, cx));
@@ -2312,7 +2396,9 @@ impl Table {
             self.reconcile = false;
         }
         self.create(group, w, cx);
-        self.reconcile |= was_uncertain && !self.pending;
+        self.reconcile |= was_uncertain
+            && !self.pending
+            && !self.entries.get(group).is_some_and(|entry| entry.saving);
         cx.notify();
     }
 
@@ -2349,6 +2435,7 @@ impl Table {
             Entry {
                 input,
                 proposed: Uuid::new_v4(),
+                saving: false,
                 notice: "",
                 uncertain: false,
                 retry: false,
@@ -2358,12 +2445,14 @@ impl Table {
     }
 
     fn create_subitem(&mut self, parent: Uuid, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() || self.text_pending(cx) || !self.read.is_editable() {
+        if self.busy() || !self.read.is_editable() {
             return;
         }
         let (id, title) = match self.subitem_entries.get(&parent) {
-            Some(entry) => (entry.proposed, entry.input.read(cx).value().to_string()),
-            None => return,
+            Some(entry) if !entry.saving => {
+                (entry.proposed, entry.input.read(cx).value().to_string())
+            }
+            _ => return,
         };
         if title.trim().is_empty() {
             return;
@@ -2409,6 +2498,7 @@ impl Table {
             return;
         };
         if let Some(entry) = self.subitem_entries.get_mut(&parent) {
+            entry.saving = true;
             entry.notice = "";
             entry.retry = false;
         }
@@ -2423,13 +2513,14 @@ impl Table {
             self.board,
             cx.background_executor().clone(),
         );
-        self.row_windows.invalidate();
-        self.pending = true;
+        self.last_append = Some(id);
         self.message = "";
-        self.request = Some(cx.spawn_in(w, async move |table, cx| {
+        cx.spawn_in(w, async move |table, cx| {
             let saved = session::command(&binding, board, &command, &executor).await;
             let _ = table.update_in(cx, |table, w, cx| {
-                table.pending = false;
+                if let Some(entry) = table.subitem_entries.get_mut(&parent) {
+                    entry.saving = false;
+                }
                 match saved {
                     Ok(()) => {
                         if let Some(entry) = table.subitem_entries.get_mut(&parent) {
@@ -2440,7 +2531,11 @@ impl Table {
                             entry.notice = "";
                             entry.retry = false;
                         }
-                        table.reload(w, cx);
+                        if table.accepted_table_query.is_some() {
+                            table.refresh_projection(w, cx);
+                        } else {
+                            table.reload(w, cx);
+                        }
                     }
                     Err(error) => {
                         table.report(&error, cx);
@@ -2461,7 +2556,8 @@ impl Table {
                 }
                 cx.notify();
             });
-        }));
+        })
+        .detach();
         cx.notify();
     }
 
@@ -2492,7 +2588,7 @@ impl Table {
             .iter()
             .map(|group| (group.id().to_owned(), group.item_count()))
             .collect();
-        self.request = Some(cx.spawn_in(w, async move |table, cx| {
+        cx.spawn_in(w, async move |table, cx| {
             let saved = session::command(&binding, board, &command, &executor).await;
             let append = if saved.is_ok() && query.is_none() {
                 Some(
@@ -2503,7 +2599,15 @@ impl Table {
                 None
             };
             let _ = table.update_in(cx, |table, w, cx| {
-                table.pending = false;
+                if query.is_none() {
+                    table.pending = false;
+                } else if let Some(entry) = table.entries.get_mut(&group) {
+                    if entry.proposed != id {
+                        table.refresh_projection(w, cx);
+                        return;
+                    }
+                    entry.saving = false;
+                }
                 match saved {
                     Ok(()) => {
                         table.undo_group = None;
@@ -2513,7 +2617,7 @@ impl Table {
                         }
                         table.discard_create(&group, w, cx);
                         if query.is_some() {
-                            table.project_table_view(w, cx);
+                            table.refresh_projection(w, cx);
                             cx.notify();
                             return;
                         }
@@ -2538,8 +2642,9 @@ impl Table {
                         }
                     }
                     Err(error) => {
+                        table.last_append = None;
                         let uncertain = error == EditError::Transport;
-                        table.reconcile = uncertain
+                        table.reconcile = (uncertain && query.is_none())
                             || matches!(error, EditError::Missing | EditError::PermissionDenied);
                         table.report(&error, cx);
                         if let Some(entry) = table.entries.get_mut(&group) {
@@ -2564,7 +2669,8 @@ impl Table {
                 }
                 cx.notify();
             });
-        }));
+        })
+        .detach();
     }
     fn submit(
         &mut self,
@@ -2573,7 +2679,7 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending || self.reconcile || self.text_pending(cx) {
+        if self.pending || self.reconcile {
             return;
         }
         if self.accepted_table_query.is_none()
@@ -2588,8 +2694,25 @@ impl Table {
             }
             return;
         }
-        self.row_windows.invalidate();
-        self.pending = true;
+        let query = self.accepted_table_query.clone();
+        let targets = match &command {
+            TableCommand::Root { id, .. }
+            | TableCommand::Move { id, .. }
+            | TableCommand::Reorder { id, .. } => vec![*id],
+            TableCommand::Selection { items, .. } => items.iter().map(|(id, _)| *id).collect(),
+            _ => Vec::new(),
+        };
+        if targets
+            .iter()
+            .any(|item| self.changing_items.contains(item))
+        {
+            return;
+        }
+        self.changing_items.extend(&targets);
+        if query.is_none() {
+            self.row_windows.invalidate();
+            self.pending = true;
+        }
         self.message = "";
         let windowed = self.read.is_structure()
             && matches!(
@@ -2607,7 +2730,6 @@ impl Table {
         let search = self.window_search().to_owned();
         let filters = self.view_filters.clone();
         // A batch archive/delete moves each selected root one revision forward
-        let query = self.accepted_table_query.clone();
         // and the board one revision, so the reverse command is known exactly.
         let selection_undo = if let TableCommand::Selection {
             action,
@@ -2633,9 +2755,11 @@ impl Table {
             self.board,
             cx.background_executor().clone(),
         );
-        self.request = Some(cx.spawn_in(w, async move |t, cx| {
+        cx.spawn_in(w, async move |t, cx| {
             let saved = session::command(&binding, board, &command, &executor).await;
-            let read = if saved.is_ok() || saved == Err(EditError::PermissionDenied) {
+            let read = if (saved.is_ok() && query.is_none())
+                || saved == Err(EditError::PermissionDenied)
+            {
                 Some(if let Some(query) = &query {
                     session::read_table_structure(&binding, board, query)
                         .await
@@ -2653,7 +2777,12 @@ impl Table {
                 None
             };
             let _ = t.update_in(cx, |t, w, cx| {
-                t.pending = false;
+                for item in targets {
+                    t.changing_items.remove(&item);
+                }
+                if query.is_none() {
+                    t.pending = false;
+                }
                 match saved {
                     Ok(()) => {
                         t.undo_group = None;
@@ -2661,16 +2790,24 @@ impl Table {
                         if matches!(command, TableCommand::Selection { .. }) {
                             t.clear_selection();
                         }
-                        if let Some(query) = &query {
-                            let accepted = if let Some(Ok((read, Some((columns, _))))) = read {
-                                t.accept_table_view(read, columns, None, query, w, cx)
-                            } else {
-                                false
-                            };
-                            if !accepted {
-                                t.reconcile = true;
-                                t.message = "Saved, but the view could not be read. Reload board.";
+                        if query.is_some() {
+                            if let TableCommand::Group {
+                                id,
+                                restore: false,
+                                delete: false,
+                                board_revision,
+                                ..
+                            } = &command
+                                && let Some(group) =
+                                    t.presented_groups().iter().find(|g| g.id() == id)
+                                && let Some(revision) = board_revision.checked_add(1)
+                            {
+                                t.undo_group =
+                                    Some((id.clone(), group.name().to_owned(), revision));
                             }
+                            // Keep the current rows mounted until the new viewport
+                            // is ready, even if another write changed the layout.
+                            t.refresh_projection(w, cx);
                             if editor.is_some() {
                                 t.close_editor(w, cx);
                             }
@@ -2803,7 +2940,8 @@ impl Table {
                 }
                 cx.notify();
             });
-        }));
+        })
+        .detach();
         cx.notify();
     }
     fn submit_reorder(

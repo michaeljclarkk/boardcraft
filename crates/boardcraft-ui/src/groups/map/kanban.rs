@@ -161,6 +161,34 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn kanban_item_burst_keeps_cards_editable_during_one_read(cx: &mut TestAppContext) {
+        let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
+        cx.update_window(window, |_, w, cx| {
+            let screen = mount(&table, w, cx);
+            let before = screen.read(cx).generation;
+            table.update(cx, |table, cx| {
+                for seq in 1..=10 {
+                    table.external_change(
+                        ChangeEvent {
+                            seq,
+                            board_id: table.board,
+                            item_id: Uuid::from_u128(1),
+                            kind: ChangeKind::CellChanged,
+                            cell: None,
+                        },
+                        w,
+                        cx,
+                    );
+                }
+            });
+            let screen = screen.read(cx);
+            assert_eq!(screen.generation, before + 1);
+            assert!(screen.items_changed && screen.kanban_editable(cx));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn kanban_refresh_failure_and_old_report_keep_the_accepted_cards(cx: &mut TestAppContext) {
         let (window, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
         cx.update_window(window, |_, w, cx| {
@@ -292,7 +320,7 @@ mod tests {
                 );
                 w.press("alt-right", cx);
                 assert_eq!(
-                    table.read(cx).pending,
+                    table.read(cx).status.writing_row(Uuid::from_u128(1)),
                     writable,
                     "the shared control must gate status writes by board edit permission"
                 );
@@ -306,7 +334,7 @@ mod tests {
                 if writable {
                     w.press("alt-right", cx);
                     assert!(
-                        table.read(cx).pending,
+                        table.read(cx).status.writing_row(Uuid::from_u128(1)),
                         "a second key while saving must not clear the in-flight write"
                     );
                 }
@@ -1243,7 +1271,7 @@ impl ViewScreen {
         self.kanban.scope = Some(scope);
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        self.loading = true;
+        self.loading = self.kanban.report.is_none();
         self.error = None;
         self.request = None;
         let (binding, board, view) = (self.binding.clone(), self.board, self.view.id);
@@ -1299,6 +1327,7 @@ impl ViewScreen {
                         .map(|person| (person.id.clone(), person))
                         .collect();
                 }
+                owner.catch_up_items(generation, w, cx);
             });
         }));
         cx.notify();

@@ -365,6 +365,82 @@ fn mount(
 }
 
 #[gpui_kit::test]
+fn table_view_create_reserves_only_the_entry_and_keeps_failed_input(cx: &mut TestAppContext) {
+    let (window, table) = mount(cx, Board::new(102, false));
+    cx.update_window(window, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            table.entries["g-a"]
+                .input
+                .update(cx, |input, cx| input.set_value("Draft", w, cx));
+            table.create("g-a", w, cx);
+            assert!(table.entries["g-a"].saving);
+            assert!(!table.busy());
+            table.external_change(
+                ChangeEvent {
+                    seq: 1,
+                    board_id: table.board,
+                    item_id: table.entries["g-a"].proposed,
+                    kind: ChangeKind::ItemCreated,
+                    cell: None,
+                },
+                w,
+                cx,
+            );
+            assert!(table.search_task.is_none());
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let entry = &table.read(cx).entries["g-a"];
+        assert!(!entry.saving && entry.uncertain);
+        assert_eq!(entry.input.read(cx).value().as_str(), "Draft");
+    });
+}
+
+#[gpui_kit::test]
+fn table_view_bulk_events_keep_unrelated_editors_and_bound_reads(cx: &mut TestAppContext) {
+    let (window, table) = mount(cx, Board::new(102, false));
+    let mut fixture = Board::new(102, false);
+    for row in &mut Rc::get_mut(&mut fixture).unwrap().rows[50..80] {
+        row.revision += 1;
+        row.title.push_str(" updated");
+    }
+    let untouched = fixture.rows[4].id;
+    let editor = cx.read(|cx| table.read(cx).rows[&untouched].clone());
+    cx.update_window(window, |_, w, cx| {
+        table.update(cx, |table, cx| {
+            table.binding = session::Session::new(fixture.clone());
+            for (seq, row) in fixture.rows[50..80].iter().enumerate() {
+                table.external_change(
+                    ChangeEvent {
+                        seq: seq as u64 + 1,
+                        board_id: table.board,
+                        item_id: row.id,
+                        kind: ChangeKind::ItemRenamed,
+                        cell: None,
+                    },
+                    w,
+                    cx,
+                );
+            }
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let table = table.read(cx);
+        assert_eq!(table.rows[&untouched], editor);
+        assert!(fixture.reads.borrow().len() <= 4);
+        assert_eq!(
+            &table.presented_groups()[0].items()[50..80],
+            &fixture.rows[50..80]
+        );
+        assert!(!table.search_failed && !table.pending);
+    });
+}
+
+#[gpui_kit::test]
 fn table_view_cell_save_and_live_event_keep_deep_page(cx: &mut TestAppContext) {
     let mut fixture = Board::new(102, true);
     let board = Rc::get_mut(&mut fixture).unwrap();

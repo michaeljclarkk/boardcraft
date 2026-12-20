@@ -1138,7 +1138,15 @@ impl Workspace {
             });
         }
         self.events.clear();
-        self.events.push(cx.observe(table, |_, _, cx| cx.notify()));
+        // A cell repaint should not invalidate navigation and the workspace.
+        let mut controls = table.read(cx).workspace_controls(cx);
+        self.events.push(cx.observe(table, move |view, table, cx| {
+            let next = table.read(cx).workspace_controls(cx);
+            if next != controls || view.pending_board_import_wait > 0 {
+                controls = next;
+                cx.notify();
+            }
+        }));
         self.events.push(
             cx.subscribe_in(table, w, |view, _, event: &AccessLost, w, cx| {
                 view.table_access_lost(event.0, w, cx)
