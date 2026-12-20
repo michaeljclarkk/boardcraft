@@ -326,8 +326,6 @@ impl GraphqlContext {
         let accepted_table = self
             .hub
             .table_reads
-            .lock()
-            .map_err(|_| internal())?
             .read(&mut tx, board, self.account.id, &input)
             .map_err(table_error)?;
         let projection = accepted_table.structure();
@@ -507,11 +505,7 @@ impl GraphqlContext {
             }
         }
         tx.commit().map_err(|_| internal())?;
-        self.hub
-            .table_reads
-            .lock()
-            .map_err(|_| internal())?
-            .accept(accepted_table);
+        self.hub.table_reads.accept(accepted_table);
         if let Ok(mut metadata) = self.metadata.lock() {
             *metadata = Some(ReadMetadata {
                 can_edit,
@@ -1431,8 +1425,6 @@ impl Query {
             let table = context
                 .hub
                 .table_reads
-                .lock()
-                .map_err(|_| internal())?
                 .read(&mut tx, board, context.account.id, &input)
                 .map_err(table_error)?;
             let page = table
@@ -1484,12 +1476,7 @@ impl Query {
         };
         tx.commit().map_err(|_| internal())?;
         if let Some(accepted_table) = accepted_table {
-            context
-                .hub
-                .table_reads
-                .lock()
-                .map_err(|_| internal())?
-                .accept(accepted_table);
+            context.hub.table_reads.accept(accepted_table);
         }
         let items = items
             .into_iter()
