@@ -16,7 +16,7 @@ across Windows, the browser and Android.
   `rustup show active-toolchain` from the root and from `crates/web` to check the two selections.
 - Change a dated pin only as a deliberate dependency update. Update the pin and the dependency
   that requires it together, then repeat the formatting, Clippy, test and platform-build checks
-  in [development.md](development.md#checks). Do not rely on a developer's default toolchain.
+  in [testing.md](testing.md#rust-checks). Do not rely on a developer's default toolchain.
 
 ## Sources, preparation and lockfiles
 

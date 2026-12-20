@@ -1,8 +1,7 @@
 # Browser input compatibility
 
 `cargo run --locked --manifest-path tools/Cargo.toml -- prepare-web` extracts the checksum-verified public `gpui-pre-web`
-0.3.14 crate into ignored `.deps/`. GPUI core is the unpatched, registry-locked
-`gpui-pre` 0.3.14 release. Native accessibility and ordinary Kit semantics are
+0.3.14 crate into ignored `.deps/`. See the [GPUI patches](../../../docs/dependencies.md#gpui-cosmic-text-and-android-host-overrides). Native accessibility and ordinary Kit semantics are
 unchanged. There is no browser accessibility adapter, semantic DOM tree, action
 forwarder or hidden copy of the canvas controls.
 
@@ -22,7 +21,7 @@ After a frame, upstream's coalesced input sync also reconciles removed editors,
 so async navigation and logout do not leave their text in the receiver. It does
 not add another input event or duplicate command dispatch.
 
-Use the [ordinary browser viewer](../../../docs/development.md#browser-viewer)
+Use the [local server](../../../docs/development.md#start-the-workspace)
 to try the current build. Use Computer Use for live observations and GPUI Kit
 tests for control behavior. Masked text on the canvas alone does not establish
 that the browser's IME protects a password.

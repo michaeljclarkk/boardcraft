@@ -1,32 +1,32 @@
-# Deployment shape
+# Run a Boardcraft server
 
-This proposal describes a shared deployment. The repository does not yet include container images, a Compose file or automated packaging.
+The supported setup is a source-built server, its matching WebAssembly bundle and native
+PostgreSQL. The repository provides no production image, Compose stack or packaged service.
+The following setup listens on the local machine.
 
-## Two containers
+1. [Build the server and browser bundle](development.md#build-the-clients-and-server).
+2. Provision a dedicated PostgreSQL database with schema creation privileges.
+   Set `BOARDCRAFT_DATABASE_URL` in the server process environment. Check the
+   [configuration precedence](configuration.md#server) before starting.
+3. From the checkout root, run the executable in an interactive terminal.
 
-| Service | Role | Port |
-|---|---|---|
-| `boardcraft` | The server, API and Rust/WASM assets | **5078**, published |
-| `db` | PostgreSQL | 5432, internal only |
+```powershell
+.\target\debug\boardcraft-server.exe serve --bind 127.0.0.1:5085 --web crates/web/dist
+```
 
-Clients — desktop, browser and Android — connect to `http://<host>:5078`. They never connect to the database directly.
+On a fresh database the server applies migrations and issues a temporary password for
+`admin`. For unattended startup add `--credentials-file PATH` with a new file in a
+private directory outside the web bundle. Windows inherits directory permissions.
+Unix creates the file with mode 0600. Redirected stdout cannot receive credentials.
+Remove the file after changing the password.
 
-## Compose contract
+Open [the server root](http://127.0.0.1:5085/), sign in and confirm the Welcome board
+opens. Clients connect to the application listener. Keep PostgreSQL private.
+The server uses HTTP and connects to PostgreSQL without TLS. Keep this setup isolated.
 
-- One `compose.yaml` at the repository root, two services, named volumes.
-- `boardcraft-data` for application data; `db-data` for the database.
-- The database publishes no host port. Inspect it with `docker compose exec db psql`.
-- The app waits for a database healthcheck, then applies migrations once and fails fast on error.
-- Values come from the environment or `.env`; no credentials or private paths in images or layers.
-- Restart policy `unless-stopped`; stop grace period long enough to finish a commit.
+## Upgrade
 
-## Network and access
-
-- Development stays source-based and loopback-only.
-- Shared use runs the app on `5078`, reachable on the private interface or tailnet; TLS terminates at the existing reverse proxy.
-- No public ingress before authentication, session handling and access rules are in place.
-- Keep the database private. Only the app container joins its network.
-
-## Current status
-
-Development uses native PostgreSQL. The [pgrust experiment](deferred.md) is deferred. Windows server packaging and the proposed container deployment remain separate release work.
+[Back up and test recovery](database.md) first. Stop the old server, replace the
+binary and web bundle together, then start against the same database. The server
+loads browser assets at startup. Reload the page, sign in again and check an existing
+board and attachment. For rollback use the matching pre-upgrade database and binary.
