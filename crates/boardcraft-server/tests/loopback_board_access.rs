@@ -3439,7 +3439,7 @@ fn typed_text_column_create_edit_clear_reopen_and_atomic_failures() {
         (&*entries[0].field, &*entries[0].before, &*entries[0].after),
         ("Notes", "", exact)
     );
-    // A valid source-sized Text value exceeds the old request-body limit.
+    // A valid large Text value exceeds the old request-body limit.
     let large = "x".repeat(100_000);
     assert_eq!(save(1, Some(&large)).unwrap().revision, 4);
     assert_eq!(

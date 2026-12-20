@@ -925,10 +925,8 @@ fn workspace(
             if account == creator {
                 return Err("The workspace creator remains its owner.".into());
             }
-            if joined {
-                if person(tx, account)? == "guest" {
-                    return Err("Invite guests to an individual shareable board.".into());
-                }
+            if joined && person(tx, account)? == "guest" {
+                return Err("Invite guests to an individual shareable board.".into());
             }
             workspaces::set_workspace_member(tx, id, account, joined)?
         }

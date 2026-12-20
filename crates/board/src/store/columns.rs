@@ -2455,7 +2455,7 @@ pub fn save_cell(
             {
                 return Err(ColumnError::LinkFormat);
             }
-            // Source scalar validation precedes the general Text bound.
+            // Scalar validation precedes the general Text bound.
             if value.address().encode_utf16().count() > 100_000 {
                 return Err(ColumnError::TextLimit);
             }

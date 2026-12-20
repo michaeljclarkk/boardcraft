@@ -2857,7 +2857,7 @@ mod tests {
         assert!(decode::<TableStructure>(&structure, &missing).is_err());
     }
     #[test]
-    fn form_definition_submission_and_rejection_keep_source_contract() {
+    fn form_submission_preserves_answer_whitespace_and_decodes_success_and_rejection() {
         use crate::{
             BoardFormDefinition, BoardFormError, BoardFormResult, FormAnswerInput,
             FormSubmitAgainMode, SubmitBoardForm, ViewKind,

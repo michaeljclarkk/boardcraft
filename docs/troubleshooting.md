@@ -1,5 +1,15 @@
 # Troubleshooting
 
+## Known issues
+
+- **Checkbox items** — Checkbox item support is incomplete. Verify the result of
+  a checkbox edit after reopening the item before relying on it to track completion.
+- **Selected item controls** — Selecting a subitem does not offer a way to
+  convert it back into a top-level item. Check the intended hierarchy before
+  converting a parent item into a subitem.
+
+See [open checks](testing.md#open-checks) for reports that still need reproduction.
+
 ## Locked out of an existing workspace
 
 Contact the person who operates your Boardcraft server privately. Keep passwords and

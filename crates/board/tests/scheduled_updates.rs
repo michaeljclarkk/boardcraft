@@ -573,7 +573,7 @@ fn rich_publish_fails_permanently_when_the_replied_to_root_disappears() {
     .unwrap();
 
     assert_eq!(publish_due(&mut db).unwrap(), 0);
-    assert_eq!(publish_one(&mut db, id).unwrap(), false);
+    assert!(!publish_one(&mut db, id).unwrap());
     let row = db
         .query_one(
             "SELECT state,next_attempt_at IS NULL,error,attempts,automatic_attempts

@@ -29,13 +29,17 @@ For a new installation, [build and run Boardcraft on Windows](docs/development.m
 The first start creates an `admin` account and prints a temporary password in the
 server terminal. Open [the local workspace](http://127.0.0.1:5085/) and change it to sign in.
 
-| Client | How to connect |
-|---|---|
-| Windows | Launch `boardcraft.exe` and choose your server. |
-| Browser | Open the server root. It serves the WebAssembly app under `/web/`. |
-| Android 10+ (API 29) | [Build and install the APK](docs/development.md#android), then choose the server on the sign-in screen. |
+## Supported platforms
 
-All three clients share one Rust UI built with [GPUI Kit](https://github.com/longbridge/gpui-kit).
+| Client | Status | How to connect |
+|---|---|---|
+| Windows x64 | Supported | Launch `boardcraft.exe` and choose your server. |
+| Browser (Chrome) | Supported | Open the server root. It serves the WebAssembly app under `/web/`. A narrow window keeps the desktop controls. |
+| Android 10+ (API 29+, arm64 and x86_64) | Supported | [Install the APK](docs/development.md#android) and choose the server on the sign-in screen. |
+| iOS | Planned | No native build yet. |
+| macOS | Planned | No native build yet. |
+
+The three supported clients share one Rust UI built with [GPUI Kit](https://github.com/longbridge/gpui-kit).
 The Rust server handles access, files and live updates. PostgreSQL stores the workspace.
 
 ## Documentation
@@ -43,7 +47,7 @@ The Rust server handles access, files and live updates. PostgreSQL stores the wo
 - **Run** · [Development](docs/development.md) · [Configuration](docs/configuration.md) · [Troubleshooting](docs/troubleshooting.md)
 - **Operate** · [Deployment](docs/deployment.md) · [Database and recovery](docs/database.md) · [Security](SECURITY.md)
 - **Contribute** · [Contributing](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Dependencies](docs/dependencies.md) · [Testing](docs/testing.md)
-- **Follow the project** · [Changelog](CHANGELOG.md) · [Roadmap](docs/roadmap.md)
+- **Follow the project** · [Known issues](docs/troubleshooting.md#known-issues) · [Changelog](CHANGELOG.md) · [Roadmap](docs/roadmap.md) · [Release checklist](docs/testing.md#release-verification-checklist)
 
 ## Licence
 

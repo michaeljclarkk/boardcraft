@@ -1,6 +1,5 @@
 pub mod automation;
 pub mod columns;
-pub mod welcome;
 pub mod history;
 pub mod notifications;
 pub mod organization;
@@ -9,6 +8,7 @@ pub mod preferences;
 pub mod scheduled_updates;
 pub mod store;
 pub mod views;
+pub mod welcome;
 pub mod workspace_chat;
 pub mod workspaces;
 

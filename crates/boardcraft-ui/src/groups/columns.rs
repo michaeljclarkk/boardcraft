@@ -82,7 +82,7 @@ fn derived_kind(kind: ColumnKind, with_progress: bool) -> bool {
         || (with_progress && kind == ColumnKind::ProgressTracking)
 }
 
-// Source settings order includes unsupported kinds as disabled choices.
+// Column settings include unsupported kinds as disabled choices.
 const SETTINGS_COLUMN_TYPES: [(&str, Option<ColumnKind>); 35] = [
     ("Status", Some(ColumnKind::Status)),
     ("Text", Some(ColumnKind::Text)),

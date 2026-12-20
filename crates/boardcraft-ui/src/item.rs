@@ -6091,7 +6091,7 @@ mod tests {
             );
         })
         .unwrap();
-        // Source margins belong to every tile, including the last tile in a
+        // Margins belong to every tile, including the last tile in a
         // row. At 348px two 176px outer tiles must wrap, despite 344px being
         // enough for two 168px tiles separated by a container gap.
         cx.simulate_window_resize(window, size(px(380.), px(820.)));

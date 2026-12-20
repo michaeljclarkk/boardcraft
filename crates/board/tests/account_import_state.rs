@@ -91,6 +91,10 @@ impl Drop for Fixture {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Fixture arguments mirror the import row"
+)]
 fn insert_run(
     db: &mut Client,
     id: Uuid,
@@ -931,6 +935,10 @@ fn catalog_caps_at_100_newest_runs() {
     assert_eq!(runs[99].created_at, "2026-02-01 00:00:05 UTC");
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Fixture arguments mirror the listing row"
+)]
 fn insert_listing_record(
     db: &mut Client,
     id: Uuid,

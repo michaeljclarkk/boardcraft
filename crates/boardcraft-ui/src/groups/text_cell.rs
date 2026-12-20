@@ -14136,7 +14136,7 @@ mod tests {
         format!("cell-button-{item}-{}", ids().0)
     }
     #[test]
-    fn tags_term_summary_and_retained_value_preserve_source_semantics() {
+    fn tags_normalize_search_terms_show_comma_separated_names_and_round_trip_drafts() {
         assert_eq!(tag_term(" \u{feff}### Alpha \u{feff}"), "Alpha");
         assert_eq!(tag_term(" # #Alpha "), "#Alpha");
         assert!(tag_eq("Alpha", "ALPHA"));
@@ -14513,9 +14513,7 @@ mod tests {
         assert_eq!(writes.get(), 1);
     }
     #[gpui_kit::test]
-    fn tags_editor_create_escape_reopen_and_source_failure_keep_the_journal(
-        cx: &mut TestAppContext,
-    ) {
+    fn tags_editor_create_escape_reopen_and_format_error_keep_the_journal(cx: &mut TestAppContext) {
         let (window, table) = crate::groups::columns::tests::visit(cx);
         cx.update_window(window, |_, w, cx| {
             table.update(cx, |table, cx| {

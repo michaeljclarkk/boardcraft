@@ -409,7 +409,7 @@ pub fn select_view(
     ensure_defaults(db, board, actor)?;
     lock_board(db, board)?;
     visible(db, board, actor, id)?;
-    // Source creates a revision-1 preference and increments it for the first action.
+    // The first action increments a new preference from revision 1 to 2.
     db.execute("INSERT INTO view_selections(board_id,account_id,view_id,revision) VALUES($1,$2,$3,2) ON CONFLICT(board_id,account_id) DO UPDATE SET view_id=excluded.view_id,revision=view_selections.revision+1",
         &[&board.as_uuid(),&actor,&id]).map_err(ViewError::Database)?;
     read_catalog(db, board, actor)

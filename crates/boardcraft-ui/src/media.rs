@@ -1120,7 +1120,7 @@ mod tests {
     }
 
     #[test]
-    fn media_time_matches_the_reference_clock() {
+    fn media_time_truncates_fractional_seconds_and_shows_hours_when_needed() {
         assert_eq!(format_media_time(0.), "0:00");
         assert_eq!(format_media_time(2.4), "0:02");
         assert_eq!(format_media_time(65.9), "1:05");

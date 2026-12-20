@@ -1973,7 +1973,7 @@ mod tests {
     }
 
     #[test]
-    fn mime_wins_and_malformed_previews_keep_raw_with_source_notices() {
+    fn mime_takes_priority_and_malformed_previews_explain_raw_fallback() {
         assert_eq!(format("x.json", "TEXT/CSV; charset=utf-8"), Format::Csv);
         assert_eq!(format("x.md", "application/xml"), Format::Plain);
         assert_eq!(format("x.TSV", "text/plain"), Format::Tsv);
@@ -1997,7 +1997,7 @@ mod tests {
     }
 
     #[test]
-    fn csv_native_unicode_budget_and_second_bom_follow_each_source_presentation() {
+    fn csv_preview_applies_unicode_budget_and_bom_handling_by_presentation() {
         assert_eq!(escaped_len("é🙂", true), 15);
         assert_eq!(escaped_len("é🙂", false), 6);
         let source = vec![vec!["🙂".repeat(23); 50].join(","); 200].join("\n");

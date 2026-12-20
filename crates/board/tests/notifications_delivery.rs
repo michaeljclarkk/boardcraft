@@ -630,14 +630,13 @@ fn read_at_compare_and_set_is_recipient_scoped_and_reversible() {
     assert_eq!(undo.ids, vec![readable]);
     assert_eq!(undo.read_at, first.read_at);
     tx.commit().unwrap();
-    assert_eq!(
+    assert!(
         db.query_one(
             "SELECT read_at IS NULL FROM inbox_notifications WHERE id=$1",
             &[&readable]
         )
         .unwrap()
-        .get::<_, bool>(0),
-        true
+        .get::<_, bool>(0)
     );
     let deleted_state = db
         .query_one(

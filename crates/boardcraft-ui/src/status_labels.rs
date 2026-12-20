@@ -698,7 +698,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn color_palette_has_source_choices_and_commits_only_the_target_label(cx: &mut TestAppContext) {
+    fn palette_shows_all_status_colors_and_updates_only_the_selected_label(
+        cx: &mut TestAppContext,
+    ) {
         let (w, editor) = editor(cx);
         cx.update_window(w, |_, w, cx| {
             w.render_frame(cx);

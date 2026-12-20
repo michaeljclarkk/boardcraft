@@ -63,6 +63,10 @@ impl From<postgres::Error> for RenameError {
 /// publication. A changed title records activity before running matching rules.
 /// `Skip` is for creation flows that emit `ItemCreated` after all initial values:
 /// it changes the title and records history but does not run Name rules.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep actor, revision and automation policy explicit at each rename"
+)]
 pub fn rename_item(
     tx: &mut Transaction<'_>,
     board: BoardId,

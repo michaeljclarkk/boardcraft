@@ -88,8 +88,8 @@ impl Database {
     }
 
     fn set_password(&mut self, account: Uuid) {
-        let salt = vec![1u8; 16];
-        let verifier = vec![2u8; 32];
+        let salt = [1u8; 16];
+        let verifier = [2u8; 32];
         self.client
             .execute(
                 "UPDATE accounts SET password_salt=$2,password_verifier=$3 WHERE id=$1",
@@ -757,12 +757,11 @@ fn team_membership_add_claim_delete_restore_and_bump() {
     ));
     tx.rollback().unwrap();
     assert_eq!(team_member_count(&mut database.client, team, candidate), 0);
-    assert_eq!(
-        teams::lock_team(&mut database.client, team)
+    assert!(
+        !teams::lock_team(&mut database.client, team)
             .unwrap()
             .unwrap()
-            .deleted,
-        false
+            .deleted
     );
 }
 
@@ -807,7 +806,7 @@ fn join_requests_are_pending_idempotent_and_resolved() {
     let state = teams::join_request(&mut tx, request).unwrap().unwrap();
     assert_eq!(state.state, "rejected");
     assert_eq!(state.resolved_by, Some(actor));
-    assert!(state.cancelled_by_deletion == false);
+    assert!(!state.cancelled_by_deletion);
     teams::add_join_member(&mut tx, team, requester).unwrap();
     assert_eq!(team_member_count(&mut tx, team, requester), 1);
     teams::add_join_member(&mut tx, team, requester).unwrap();

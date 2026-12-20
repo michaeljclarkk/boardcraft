@@ -426,8 +426,10 @@ fn notification_channels_apply_defaults_and_reject_unavailable_switches() {
         &[&f.id],
     ));
     let partial = checked(settings::notification_channels(&mut db, f.id));
-    let mut expected = NotificationChannels::default();
-    expected.reply_email = false;
+    let expected = NotificationChannels {
+        reply_email: false,
+        ..Default::default()
+    };
     assert_eq!(partial, expected);
 }
 

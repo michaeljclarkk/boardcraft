@@ -100,7 +100,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn templates_require_unique_names_and_source_colours() {
+    fn templates_require_unique_ids_nonempty_names_and_hex_colours() {
         assert!(valid(&[
             StatusDefaultLabel::new("working", "Working on it", "#579bfc"),
             StatusDefaultLabel::new("done", "Done", "#00c875"),

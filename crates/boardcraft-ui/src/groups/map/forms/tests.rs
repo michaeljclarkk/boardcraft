@@ -1533,7 +1533,7 @@ fn forms_desktop_date_segments_follow_host_order_and_keep_independent_partial_dr
                 w.press("backspace", cx);
                 for key in ["2", "7", "5", "7", "6", "0"] { w.press(key, cx); }
                 assert_eq!(screen.read(cx).forms.desktop_dates[&action].parts[0], Some(275760));
-                assert!(input.read(cx).value().contains("275760"), "the source's six-digit maximum year is retained");
+                assert!(input.read(cx).value().contains("275760"), "the date field retains the six-digit maximum year");
                 w.press("backspace", cx);
                 w.press("2", cx);
                 w.press("0", cx);

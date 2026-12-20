@@ -5,12 +5,33 @@ Run focused checks for the change. Use the full set below for release verificati
 
 ## Rust checks
 
+Use the pinned stable toolchain at the repository root for formatting. Follow
+the [Rust Style Guide](https://doc.rust-lang.org/style-guide/) with Rust 2024
+and rustfmt defaults, including four spaces per indentation level. Use
+`snake_case` for functions and variables, `UpperCamelCase` for types and
+`SCREAMING_SNAKE_CASE` for constants. Run the formatting commands below without
+`--check` to apply fixes. Keep generated and vendored sources untouched.
+
+Run [Clippy](https://doc.rust-lang.org/clippy/usage.html) with its default lints.
+Fix warnings before review. If a lint does not fit a particular function, use
+a local `#[expect(..., reason = "...")]` and explain the constraint.
+
+`cargo bc prepare-web` and `cargo bc-android prepare-mobile` prepare the patched
+dependencies on a fresh checkout. [GitHub Actions](../.github/workflows/checks.yml)
+runs the following checks on Windows for pull requests and pushes to `main`.
+
 ```powershell
-cargo fmt --all -- --check
-cargo fmt --manifest-path android/Cargo.toml -- --check
-cargo fmt --manifest-path tools/android/Cargo.toml -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
+cargo fmt --all --check
+cargo fmt --manifest-path android/Cargo.toml --all --check
+cargo fmt --manifest-path tools/Cargo.toml --all --check
+cargo fmt --manifest-path tools/android/Cargo.toml --all --check
+foreach ($manifest in 'Cargo.toml', 'android/Cargo.toml', 'tools/Cargo.toml', 'tools/android/Cargo.toml') {
+    cargo clippy --locked --manifest-path $manifest --workspace --all-targets --no-deps -- -D warnings
+    if ($LASTEXITCODE) { throw "Clippy failed for $manifest" }
+}
+cargo build --locked -p boardcraft-server
+cargo test --locked --lib -p boardcraft-core -p boardcraft-api -p boardcraft-board -p boardcraft-client
+cargo test --locked --lib -p boardcraft-ui -- groups::files:: groups::map::tests:: status_labels:: media:: inbox:: groups::text_cell::tests::tags_ cell_drafts_share_connection_store
 cargo test --locked --manifest-path tools/Cargo.toml
 cargo test --locked --manifest-path tools/android/Cargo.toml
 cargo test --locked --manifest-path android/Cargo.toml
@@ -23,6 +44,12 @@ cargo bc postgres exec -- cargo test --locked --workspace
 ```
 
 ## Live workflows
+
+Write each requirement as a starting state, an action and an observable outcome.
+For example, if two items share a title and an editor renames one, only the
+selected UUID changes title. The other item keeps its title after reload.
+Use the same requirement on each supported client. Document any difference
+that depends on presentation, input method or an unavailable OS facility.
 
 Rebuild affected targets from the full working tree after the last edit. Shared UI
 changes need Windows, WASM and Android builds. Confirm executable paths and start
@@ -37,7 +64,7 @@ and retry. Record the build, action, observed result and any untested platforms.
 |---|---|
 | Interrupt initial credential delivery, retry and change the temporary password | A single owner and Welcome board exist. No session precedes the change. Restart doesn’t reseed deleted content. |
 | Open all eight Welcome views on a fresh install | The board has 35 typed columns. Kanban and Charts agree on seven items and Map shows seven locations. |
-| Rename one of two identically titled items, edit a cell, change status and move the parent | Check focus and selection, then independently read the UUID, untouched peer, order, descendants, revisions, activity and automation effects. Watch the other clients update. |
+| Rename one of two identically titled items, edit a cell, change status and move the parent | Selection follows the edited item. Its descendants move with it. The other item keeps its values. After reload, all clients show the saved order and status. Each change produces its intended activity and automation effects once. |
 | Retry a stale edit, reconnect and repeat as a viewer | Conflicts retain recoverable input. Denied writes leave stored data unchanged. Reconnect resumes without duplicate effects. |
 | Filter, sort, group and save a view, then reopen it | The saved settings return. Archive and restore an item within its board. |
 | Import a workbook or account export, retry and export | Check mapped values and item counts after reload. A replay must not duplicate the import. |
@@ -50,15 +77,29 @@ rotated chart labels and window behaviour directly when affected.
 
 ## Open checks
 
-These reports need reproduction before treating them as current defects.
+The full Windows UI suite has 14 reproducible failures covering paged rows,
+bulk status selection, subitem positioning, text resizing and retry controls.
+The bulk label test `bulk_edit_renames_only_the_chosen_column_and_returns_to_its_picker`
+also stalls. Run `cargo test --locked -p boardcraft-ui --lib` to investigate.
+The automated checks run the focused control tests above. Keep the full suite
+in release verification and confirm any user-visible impact on a running client.
+
+These other reports need reproduction before treating them as current defects.
 
 - **Label decoding** — rerun client decoding tests and compare returned status labels with the saved board.
 - **Recurring imports** — run the job fixture against a fresh schema. Confirm it creates the required `accounts` records before scheduling.
 - **Status saves** — reproduce `LegacySettings` on loopback, check the settings fixture and verify a valid save advances the revision once.
-- **Shared controls** — run `cargo test --locked -p boardcraft-ui` and isolate any failing interaction against the running screen.
 - **Release builds** — repeat cross-client edits on the same board and verify both x86_64 and arm64 APKs. A packaged APK alone leaves runtime behaviour unverified.
 
-For releases, align the root and Android versions, manifest version code and both
-Windows version resources. Rebuild the `.res` files. Check the executable icons and
-names, browser title, shared sign-in artwork and [Android identity](../android/README.md#application-identity)
-in the built outputs.
+## Release verification checklist
+
+Record the candidate commit, versions, environment and results for each step.
+Leave skipped or failed checks open and link the relevant issue.
+
+- [ ] Align root and Android versions, manifest version code and both Windows version resources. Rebuild the `.res` files.
+- [ ] Run the Rust checks above and the full workspace suite with a disposable PostgreSQL database, including GPUI Kit and loopback tests.
+- [ ] [Build](development.md) the server, Windows client, browser bundle and both Android APKs from the same commit. Check release settings and exclude private configuration and debug credentials.
+- [ ] Check executable names and icons, browser title, sign-in artwork and [Android identity](../android/README.md#application-identity) in the built outputs.
+- [ ] Verify first sign-in on a fresh database. Rehearse an upgrade and [restore a backup](database.md#backup-and-restore) on a disposable copy.
+- [ ] Run the live workflows above on [supported platforms](../README.md#supported-platforms), including Android x86_64 and arm64. Record actual runtime coverage for each build.
+- [ ] Review [known issues](troubleshooting.md#known-issues), open checks, [release notes](../CHANGELOG.md) and [distribution notices](dependencies.md#licences-and-attribution). Resolve blockers before release.

@@ -113,23 +113,12 @@ pub fn person(db: &mut impl GenericClient, account: Uuid) -> Result<Option<Perso
     }))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MyWorkPreferencesRecord {
     pub revision: i64,
     pub board_ids: Vec<Uuid>,
     pub person_ids: Vec<String>,
     pub hide_done: bool,
-}
-
-impl Default for MyWorkPreferencesRecord {
-    fn default() -> Self {
-        Self {
-            revision: 0,
-            board_ids: Vec::new(),
-            person_ids: Vec::new(),
-            hide_done: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -2894,8 +2894,8 @@ impl ViewScreen {
                     .items_start()
                     .px_3()
                     .py_2()
-                    // The card contributes 8px; the source issue block's
-                    // following space totals 10px.
+                    // The card contributes 8px of the 10px gap
+                    // below the issue.
                     .mb(rems(0.125))
                     .rounded(rems(0.25))
                     .bg(colors.notice_background)
@@ -5819,7 +5819,7 @@ mod tests {
             );
             assert!(
                 map.read(cx).camera.zoom > 19.,
-                "source permits temporary zoom-limit bounce"
+                "pinching can temporarily exceed the zoom limit"
             );
             let bounced = map.read(cx).camera;
             w.dispatch_event(
@@ -5994,16 +5994,14 @@ mod tests {
             assert_eq!(
                 map.read(cx).camera.zoom,
                 15.,
-                "source ResizeObserver fits on a real size change"
+                "the map refits when its bounds change"
             );
         })
         .unwrap();
     }
 
     #[gpui_kit::test]
-    fn map_drag_inertia_finishes_at_the_source_endpoint_and_stops_for_controls(
-        cx: &mut TestAppContext,
-    ) {
+    fn map_inertia_reaches_the_projected_endpoint_and_stops_for_controls(cx: &mut TestAppContext) {
         use super::{Camera, offline};
         use gpui_kit::{Pixels, Point, TouchPhase, Window};
         use std::time::Duration;
@@ -6377,7 +6375,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn map_default_pointer_shift_box_and_double_tap_controls_match_source(cx: &mut TestAppContext) {
+    fn map_pointer_shift_box_and_double_tap_zoom_the_camera(cx: &mut TestAppContext) {
         use gpui_kit::{InputEvent, Modifiers, MouseDownEvent, MouseMoveEvent};
         let (handle, table) = crate::groups::tests::visit_titles(cx, true, ["Ink", "Sketch"]);
         cx.update_window(handle, |_, w, cx| {
@@ -7468,7 +7466,7 @@ mod tests {
             assert!(remove.top() >= value.bottom());
             assert!(
                 value.size.width > column.size.width * 1.8,
-                "native values span the source's second row: column={column:?}, value={value:?}"
+                "native values span the second row: column={column:?}, value={value:?}"
             );
             click_label("Filter 2 values", w, cx);
         })

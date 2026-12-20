@@ -1655,7 +1655,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn cell_drafts_share_connection_store_and_preserve_source_sized_text(
+    fn cell_drafts_share_connection_store_and_preserve_large_text(
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let directory =

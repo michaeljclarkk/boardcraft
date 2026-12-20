@@ -7261,7 +7261,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn files_standalone_preview_matches_source_chrome_and_csv_column_growth(
+    fn standalone_preview_sizes_header_and_toolbar_and_expands_csv_columns(
         cx: &mut TestAppContext,
     ) {
         let (window, table) = super::super::columns::tests::visit(cx);
@@ -7337,7 +7337,7 @@ mod tests {
             let notice = w.find("file-text-notice").bounds();
             assert!(
                 (f32::from(notice.size.height) - 14.).abs() <= tolerance,
-                "caption uses the source's normal 12px text line: {notice:?}"
+                "caption uses a 12px text line: {notice:?}"
             );
             assert!(
                 (f32::from(row.size.height) - 30.).abs() <= tolerance,
@@ -7346,7 +7346,7 @@ mod tests {
             let data = w.find("file-text-cell-0-1").bounds();
             assert!(
                 (f32::from(data.size.height) - 33.2).abs() <= tolerance,
-                "data cells retain the source's 1.4 line height: {data:?}"
+                "data cells use a 1.4 line height: {data:?}"
             );
             w.click("file-text-mode-raw", cx);
             w.render_frame(cx);
@@ -7499,9 +7499,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn files_native_fullscreen_image_uses_source_zoom_pan_reset_and_close_while_busy(
-        cx: &mut TestAppContext,
-    ) {
+    fn fullscreen_image_supports_zoom_pan_reset_and_close_while_busy(cx: &mut TestAppContext) {
         use gpui_kit::InputEvent as _;
         let (window, table) = super::super::columns::tests::visit(cx);
         cx.update(|cx| cx.set_reduce_motion(true));

@@ -3142,7 +3142,7 @@ mod tests {
     }
 
     #[test]
-    fn relative_time_and_date_sections_follow_the_reference_clock() {
+    fn inbox_shows_elapsed_time_and_groups_notifications_by_local_date() {
         // 2026-12-02 13:00 UTC.
         let now = 1_796_216_400;
         assert_eq!(
