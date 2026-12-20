@@ -2,9 +2,9 @@
 
 These changes have no scheduled release. Each depends on the conditions listed below.
 
-## Move shared deployment to pgrust
+## Move to pgrust
 
-**Status:** local pgrust development is active; shared deployment remains deferred. The local default is pgrust 0.3 after v0.4-beta rejected the existing board permission query.
+**Status:** deferred for development and deployment. Native PostgreSQL is the default. The earlier 0.3 experiment remains available explicitly. Version 0.4-beta rejected the existing board permission query.
 
 **What:** run Boardcraft against [pgrust](https://github.com/malisper/pgrust) instead of PostgreSQL, using the same SQL and wire protocol.
 

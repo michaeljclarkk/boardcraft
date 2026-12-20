@@ -14,6 +14,7 @@ use std::{
 struct Settings {
     tool_home: Option<PathBuf>,
     postgres_bin: Option<PathBuf>,
+    postgres_root: Option<PathBuf>,
     #[serde(default)]
     database_engine: DatabaseEngine,
     pgrust_distro: Option<String>,
@@ -22,8 +23,8 @@ struct Settings {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum DatabaseEngine {
-    #[default]
     Pgrust,
+    #[default]
     Postgres,
 }
 
@@ -34,6 +35,9 @@ pub(crate) struct Dev {
 }
 
 impl Dev {
+    pub fn postgres_root(&self) -> Option<&Path> {
+        self.settings.postgres_root.as_deref()
+    }
     pub fn pgrust_distro(&self) -> Result<Option<&OsStr>> {
         match self.settings.database_engine {
             DatabaseEngine::Postgres => Ok(None),
@@ -120,15 +124,15 @@ mod tests {
     }
 
     #[test]
-    fn database_defaults_to_pgrust_without_silently_starting_postgres() {
-        assert!(configured("{}").pgrust_distro().is_err());
+    fn database_defaults_to_postgres_and_requires_explicit_pgrust() {
+        assert!(configured("{}").pgrust_distro().unwrap().is_none());
         assert!(
-            configured(r#"{"pgrustDistro":" "}"#)
+            configured(r#"{"databaseEngine":"pgrust","pgrustDistro":" "}"#)
                 .pgrust_distro()
                 .is_err()
         );
         assert_eq!(
-            configured(r#"{"pgrustDistro":"Boardcraft-Docker"}"#)
+            configured(r#"{"databaseEngine":"pgrust","pgrustDistro":"Boardcraft-Docker"}"#)
                 .pgrust_distro()
                 .unwrap(),
             Some(OsStr::new("Boardcraft-Docker"))

@@ -82,7 +82,11 @@ fn decode_wide(bytes: &[u8]) -> Result<String> {
     Ok(String::from_utf16(&units)?)
 }
 
-fn root() -> Result<PathBuf> {
+fn root(dev: &Dev) -> Result<PathBuf> {
+    if let Some(root) = dev.postgres_root() {
+        ensure!(root.is_absolute(), "postgresRoot must be an absolute path");
+        return Ok(root.to_owned());
+    }
     Ok(PathBuf::from(
         env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is required for the local cluster")?,
     )
@@ -147,7 +151,7 @@ fn psql(dev: &Dev, port: &str, role: &str, database: &str, password: &str) -> Re
 pub(crate) fn start(dev: &Dev) -> Result<Zeroizing<String>> {
     match dev.pgrust_distro()? {
         Some(distro) => start_pgrust(dev, distro),
-        None => start_local(dev, &root()?, PORT),
+        None => start_local(dev, &root(dev)?, PORT),
     }
 }
 
@@ -179,7 +183,7 @@ fn pgrust_login(dev: &Dev, password: &str) -> Result<bool> {
 }
 
 fn start_pgrust(dev: &Dev, distro: &OsStr) -> Result<Zeroizing<String>> {
-    let app = credential(&root()?, APP)?;
+    let app = credential(&root(dev)?, APP)?;
     // An attached WSL client keeps the distro alive; systemd/Docker alone do not.
     // Only create it when the verified database is unavailable, so reuse does not
     // accumulate clients. The installed container/volume must already be migrated.
@@ -187,7 +191,7 @@ fn start_pgrust(dev: &Dev, distro: &OsStr) -> Result<Zeroizing<String>> {
         let log = fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(root()?.join("pgrust.log"))?;
+            .open(root(dev)?.join("pgrust.log"))?;
         let mut child = pgrust_command(dev, distro)?
             .args(["start", "--attach", PGRUST_CONTAINER])
             .stdin(Stdio::null())
@@ -303,7 +307,7 @@ pub(crate) fn stop(dev: &Dev) -> Result<()> {
             pgrust_command(dev, distro)?.args(["stop", "--timeout", "30", PGRUST_CONTAINER]),
             "stop pgrust",
         ),
-        None => stop_local(dev, &root()?),
+        None => stop_local(dev, &root(dev)?),
     }
 }
 fn stop_local(dev: &Dev, root: &Path) -> Result<()> {
