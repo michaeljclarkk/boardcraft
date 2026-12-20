@@ -376,15 +376,21 @@ fn table_view_cell_save_and_live_event_keep_deep_page(cx: &mut TestAppContext) {
         value: CellValue::Number(Some("42".into())),
     };
     board.columns.cells.push(saved.clone());
-    let (window, table) = mount(cx, fixture.clone());
+    let mut initial = Board::new(102, true);
+    Rc::get_mut(&mut initial)
+        .unwrap()
+        .columns
+        .cells
+        .push(TypedCell {
+            revision: 1,
+            value: CellValue::Number(None),
+            ..saved.clone()
+        });
+    let (window, table) = mount(cx, initial);
     cx.update_window(window, |_, w, cx| {
         table.update(cx, |table, cx| {
-            let query = table.accepted_table_query.clone().unwrap();
-            let mut page = fixture.window(&query, 48, 48);
-            page.items[15].revision = 1;
-            page.columns.cells[0].revision = 1;
-            page.columns.cells[0].value = CellValue::Number(None);
-            table.accept_row_window(page, w, cx);
+            assert_eq!(table.loaded_item(63), Some(saved.item_id));
+            table.binding = session::Session::new(fixture.clone());
             fixture.pages.borrow_mut().clear();
             table.accept_cell_save(saved.clone(), w, cx);
             table.external_change(
@@ -433,10 +439,9 @@ fn table_view_link_burst_keeps_rows_and_coalesces_reads(cx: &mut TestAppContext)
         value: CellValue::ConnectBoards(ConnectionCell::new(1, 1, vec![], 0, false)),
     });
     let (window, table) = mount(cx, fixture.clone());
-    cx.update_window(window, |_, w, cx| {
+    cx.update_window(window, |_, _, cx| {
         table.update(cx, |table, cx| {
-            let query = table.accepted_table_query.clone().unwrap();
-            table.accept_row_window(fixture.window(&query, 48, 48), w, cx);
+            assert_eq!(table.loaded_item(63), Some(item));
             fixture.pages.borrow_mut().clear();
             fixture.reads.borrow_mut().clear();
             let picker = &table.columns.connections[&(column, item)];

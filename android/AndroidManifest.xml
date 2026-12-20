@@ -11,7 +11,7 @@
     </queries>
     <application android:label="Boardcraft"
         android:icon="@mipmap/boardcraft"
-        android:debuggable="true" android:extractNativeLibs="true"
+        android:extractNativeLibs="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <!-- Deliver Back to GPUI's Rust key handler. Android 16's predictive
              system callback otherwise bypasses the shared UI's cancellation.

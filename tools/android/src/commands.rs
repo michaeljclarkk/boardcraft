@@ -21,16 +21,21 @@ enum Command {
     PrepareMobile,
     /// Run isolated public-source preparation and tamper-rejection checks.
     TestPrepareMobile,
-    /// Build, package and sign; no adb or emulator actions.
-    BuildDebug {
-        #[arg(long)]
-        output_apk: PathBuf,
-        /// Device ABI: x86_64 (default) or arm64.
-        #[arg(long, default_value = "x86_64")]
-        abi: String,
-    },
+    /// Build a debuggable APK signed with the local development key.
+    BuildDebug(Apk),
+    /// Build an aligned, unsigned APK for external release signing.
+    BuildRelease(Apk),
     /// Refuse shared/remote adb and validate the already booted dedicated AVD.
     CheckDevice,
+}
+
+#[derive(clap::Args)]
+struct Apk {
+    #[arg(long)]
+    output_apk: PathBuf,
+    /// Device ABI: x86_64 (default) or arm64.
+    #[arg(long, default_value = "x86_64")]
+    abi: String,
 }
 
 /// Parse the operator command and run it, propagating prerequisite and acceptance failures.
@@ -48,7 +53,8 @@ pub fn run() -> Result<()> {
             prepare::prepare(&root.join("android"))
         }
         Command::TestPrepareMobile => prepare::verify_preparation(&root.join("android")),
-        Command::BuildDebug { output_apk, abi } => package::build(&root, &output_apk, &abi),
+        Command::BuildDebug(apk) => package::build(&root, &apk.output_apk, &apk.abi, false),
+        Command::BuildRelease(apk) => package::build(&root, &apk.output_apk, &apk.abi, true),
         Command::CheckDevice => device::Device::from_env()?.validate(),
     }
 }

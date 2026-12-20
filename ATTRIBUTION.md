@@ -23,6 +23,8 @@ The OpenStreetMap-derived basemap is unmodified. Its license and attribution are
 the map UI; the archive's source, size and SHA-256 are recorded in
 `crates/boardcraft-ui/assets/maps/ATTRIBUTION.txt`.
 
+The documentation screenshots and architecture diagram in `docs/images/` and Windows version resources (`*-version.rc` and `*-version.res`) are Boardcraft contributions under MIT OR Apache-2.0.
+
 ## Embedded by dependencies
 
 These assets are not checked into this repository, but Boardcraft's builds embed them through

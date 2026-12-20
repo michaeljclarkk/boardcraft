@@ -37,6 +37,26 @@ Pop-Location
 Build from `crates/web` so rustup selects the browser nightly. The output is
 `crates/web/dist`. Close the Windows app before replacing its executable.
 
+## Release builds
+
+Prepare pinned sources with `cargo bc prepare-web`. Build directly with the
+locked toolchains. Use a fresh output path for each unsigned APK.
+
+```powershell
+cargo build --locked --release -p boardcraft-server -p boardcraft-desktop
+Push-Location crates/web
+trunk build --release
+Pop-Location
+cargo bc-android build-release --abi x86_64 --output-apk "$PWD/boardcraft-x86_64-unsigned.apk"
+cargo bc-android build-release --abi arm64 --output-apk "$PWD/boardcraft-arm64-unsigned.apk"
+```
+
+Collect both executables from `target/release` and the matching browser
+bundle from `crates/web/dist`. Trunk replaces that directory on each build.
+Exclude PDBs, local settings, database files and keys. Follow the
+[Android signing instructions](../android/README.md#prepare-and-package) and
+[release checklist](testing.md#release-verification-checklist) before distribution.
+
 ## Start the workspace
 
 Install native PostgreSQL with server and client tools. Put its `bin` directory on PATH or

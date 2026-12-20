@@ -20418,8 +20418,14 @@ mod tests {
             cx.update_window(window, |_, w, cx| {
                 w.render_frame(cx);
                 let panel = w.find(long_text_id("editor")).bounds();
-                assert!(panel.left() >= gpui_kit::px(8.) && panel.right() <= gpui_kit::px(352.));
-                assert!(panel.top() >= gpui_kit::px(8.) && panel.bottom() <= gpui_kit::px(372.));
+                // The scaled anchor can place the panel on a half-pixel boundary.
+                let margin = gpui_kit::px(8. - 0.5);
+                assert!(
+                    panel.left() >= margin && panel.right() <= w.viewport_size().width - margin
+                );
+                assert!(
+                    panel.top() >= margin && panel.bottom() <= w.viewport_size().height - margin
+                );
                 w.scroll(
                     long_text_id("editor"),
                     gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
@@ -24143,7 +24149,7 @@ mod tests {
     ) {
         for (width, presentation, inset) in [
             (360., UiPresentation::Mobile, 16.),
-            (673., UiPresentation::Desktop, 24.),
+            (673., UiPresentation::Desktop, 40.),
         ] {
             let (window, table) = crate::groups::columns::tests::visit(cx);
             cx.simulate_window_resize(

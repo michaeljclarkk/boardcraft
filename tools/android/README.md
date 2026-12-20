@@ -11,7 +11,11 @@ cargo bc-android build-debug --output-apk <new-absolute-path>
 cargo bc-android check-device
 ```
 
-`--root <checkout>` is available for relocated binaries. `build-debug` does not contact adb, install a package or start an emulator. It builds crate `boardcraft-android`, produces `libboardcraft_android.so`, and packages it under application ID `com.mjc.boardcraft` with version name `0.1.0`.
+`--root <checkout>` is available for relocated binaries. Neither build contacts adb.
+Use `build-release` with the same arguments for an aligned, unsigned APK.
+See [Android packaging](../../android/README.md#prepare-and-package) for identity and signing.
+
+### Debug signing
 
 Packaging reuses `.private/boardcraft-android-development.p12` (alias `boardcraft`, conventional development password `android`), creating it once if absent. An explicit `BOARDCRAFT_ANDROID_SIGNING_KEY` path selects the same identity in another location; relative paths resolve from the checkout. The key is not deleted on build failure, and an invalid existing key fails closed rather than being replaced. Keep the key private and backed up; subsequent `adb install -r` updates depend on it. Packaging verifies the signature and refuses to overwrite the output. This is a local development key, not a production signing-secret design.
 

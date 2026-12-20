@@ -108,7 +108,6 @@ fn run(args: &[String], reset: Option<&str>) -> Result<(), String> {
     }
     let database = database
         .or_else(|| env.setting("BOARDCRAFT_DATABASE_URL"))
-        .or_else(|| env.setting("BOARDCRAFT_TEST_DATABASE_URL"))
         .ok_or("set --database or BOARDCRAFT_DATABASE_URL")?;
     let config: Config = database
         .parse()

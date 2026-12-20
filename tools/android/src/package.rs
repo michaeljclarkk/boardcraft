@@ -108,7 +108,7 @@ fn file_provider_dex(
     Ok(dex)
 }
 
-pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
+pub(crate) fn build(root: &Path, output: &Path, abi: &str, release: bool) -> Result<()> {
     ensure!(
         output.is_absolute() && !output.exists(),
         "output-apk must be a new absolute file path"
@@ -126,8 +126,6 @@ pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
         std::env::var_os("CARGO_HOME").as_deref().map(Path::new),
     )?;
     prepare::prepare(&root.join("android"))?;
-    let configured_key = std::env::var_os(SIGNING_KEY_ENV).map(PathBuf::from);
-    let key = signing_key(root, configured_key.as_deref())?;
     let mut command = process::cargo(
         root,
         &[
@@ -141,6 +139,9 @@ pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
             "--message-format=json-render-diagnostics",
         ],
     );
+    if release {
+        command.arg("--release");
+    }
     // Android 16 requires native load segments to support 16 KB pages. Keep the
     // ELF alignment explicit so every packaged ABI passes the platform check.
     let mut rustflags = std::env::var("RUSTFLAGS").unwrap_or_default();
@@ -161,6 +162,24 @@ pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
     let lib = payload.join(format!("lib/{lib_abi}"));
     fs::create_dir_all(&lib)?;
     fs::copy(library, lib.join("libboardcraft_android.so"))?;
+    let notices = payload.join("assets/notices");
+    fs::create_dir_all(&notices)?;
+    for file in [
+        "NOTICE",
+        "ATTRIBUTION.md",
+        "LICENSE-MIT",
+        "LICENSE-APACHE",
+        "LICENSE-MPL-2.0.txt",
+        "crates/boardcraft-ui/assets/fonts/Figtree-OFL.txt",
+        "crates/boardcraft-ui/assets/fonts/FiraMono-LICENSE.txt",
+        "crates/boardcraft-ui/assets/fonts/OpenSans-LICENSE.txt",
+        "crates/boardcraft-ui/assets/maps/ATTRIBUTION.txt",
+        "crates/boardcraft-ui/assets/maps/ODbL-1.0.txt",
+    ] {
+        let destination = notices.join(file);
+        fs::create_dir_all(destination.parent().context("notice directory")?)?;
+        fs::copy(root.join(file), destination)?;
+    }
     let classes = work.path().join("classes");
     fs::create_dir(&classes)?;
     // Android OS bridges remain byte-for-byte from the prepared GPUI host.
@@ -183,7 +202,12 @@ pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
     let provider_dex = file_provider_dex(work.path(), &tools, &platform, &payload)?;
     checked(
         Command::new(tools.join("d8.bat"))
-            .args(["--min-api", "29", "--lib"])
+            .args([
+                if release { "--release" } else { "--debug" },
+                "--min-api",
+                "29",
+                "--lib",
+            ])
             .arg(&platform)
             .arg("--output")
             .arg(&payload)
@@ -196,7 +220,9 @@ pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
     let signed = work.path().join("signed.apk");
     checked(
         Command::new(tools.join("aapt.exe"))
-            .args(["package", "-M"])
+            .arg("package")
+            .args((!release).then_some("--debug-mode"))
+            .arg("-M")
             .arg(root.join("android/AndroidManifest.xml"))
             .arg("-S")
             .arg(root.join("android/res"))
@@ -215,30 +241,42 @@ pub(crate) fn build(root: &Path, output: &Path, abi: &str) -> Result<()> {
             .arg(&aligned),
         SHORT,
     )?;
-    checked(
-        Command::new(tools.join("apksigner.bat"))
-            .args(["sign", "--ks"])
-            .arg(&key)
-            .args(["--ks-pass"])
-            .arg(format!("pass:{SIGNING_PASSWORD}"))
-            .args(["--ks-key-alias", SIGNING_ALIAS, "--out"])
-            .arg(&signed)
-            .arg(aligned),
-        SHORT,
-    )?;
-    checked(
-        Command::new(tools.join("apksigner.bat"))
-            .arg("verify")
-            .arg(&signed),
-        SHORT,
-    )?;
+    let artifact = if release {
+        aligned
+    } else {
+        let configured_key = std::env::var_os(SIGNING_KEY_ENV).map(PathBuf::from);
+        let key = signing_key(root, configured_key.as_deref())?;
+        checked(
+            Command::new(tools.join("apksigner.bat"))
+                .args(["sign", "--ks"])
+                .arg(&key)
+                .args(["--ks-pass"])
+                .arg(format!("pass:{SIGNING_PASSWORD}"))
+                .args(["--ks-key-alias", SIGNING_ALIAS, "--out"])
+                .arg(&signed)
+                .arg(aligned),
+            SHORT,
+        )?;
+        checked(
+            Command::new(tools.join("apksigner.bat"))
+                .arg("verify")
+                .arg(&signed),
+            SHORT,
+        )?;
+        signed
+    };
     // persist_noclobber preserves an existing file even if it appeared during compilation.
     let mut published = tempfile::NamedTempFile::new_in(parent)?;
-    std::io::copy(&mut fs::File::open(signed)?, published.as_file_mut())?;
+    std::io::copy(&mut fs::File::open(artifact)?, published.as_file_mut())?;
     published.as_file().sync_all()?;
     published.persist_noclobber(output).map_err(|e| e.error)?;
     work.close()?;
-    println!("Built signed {lib_abi} Android debug APK");
+    let kind = if release {
+        "unsigned release"
+    } else {
+        "signed debug"
+    };
+    println!("Built {lib_abi} Android {kind} APK");
     Ok(())
 }
 
@@ -412,7 +450,7 @@ mod tests {
         fs::write(&existing, b"preserve this output").unwrap();
         for output in [Path::new("relative.apk"), existing.as_path()] {
             assert_eq!(
-                build(work.path(), output, "x86_64")
+                build(work.path(), output, "x86_64", false)
                     .unwrap_err()
                     .to_string(),
                 "output-apk must be a new absolute file path"
@@ -425,13 +463,23 @@ mod tests {
     #[test]
     fn android_manifest_keeps_the_permanent_identity_and_shared_version() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let cargo = fs::read_to_string(root.join("android/Cargo.toml")).unwrap();
-        let version = cargo
-            .lines()
-            .find_map(|line| line.strip_prefix("version = \""))
-            .and_then(|line| line.strip_suffix('"'))
-            .expect("Android workspace version");
+        let workspace_version = |path| {
+            fs::read_to_string(root.join(path))
+                .unwrap()
+                .split_once("[workspace.package]")
+                .unwrap()
+                .1
+                .lines()
+                .take_while(|line| !line.starts_with('['))
+                .find_map(|line| line.strip_prefix("version = \""))
+                .and_then(|line| line.strip_suffix('"'))
+                .unwrap()
+                .to_owned()
+        };
+        let version = workspace_version("Cargo.toml");
+        assert_eq!(workspace_version("android/Cargo.toml"), version);
         let manifest = fs::read_to_string(root.join("android/AndroidManifest.xml")).unwrap();
+        assert!(!manifest.contains("android:debuggable"));
         assert!(manifest.contains("package=\"com.mjc.boardcraft\""));
         assert!(manifest.contains(&format!("android:versionName=\"{version}\"")));
         assert!(manifest.contains("android:label=\"Boardcraft\""));

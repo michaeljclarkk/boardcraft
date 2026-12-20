@@ -15,7 +15,7 @@ and pass `--web` if the bundle lives elsewhere. Keep private files outside the w
 
 | Setting | Effect |
 |---|---|
-| `--database` | Overrides `BOARDCRAFT_DATABASE_URL`. If neither is set, the server tries `BOARDCRAFT_TEST_DATABASE_URL`. |
+| `--database` | Overrides `BOARDCRAFT_DATABASE_URL`. One of these is required. `BOARDCRAFT_TEST_DATABASE_URL` is reserved for tests. |
 | `--bind` | Numeric IPv4 and port. Defaults to `127.0.0.1:5085`. |
 | `--web` | Directory containing the built browser app. Pass `crates/web/dist` from the root. |
 | `--credentials-file` | New private file for [first installation](deployment.md). |

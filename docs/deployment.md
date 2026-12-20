@@ -4,14 +4,14 @@ The supported setup is a source-built server, its matching WebAssembly bundle an
 PostgreSQL. The repository provides no production image, Compose stack or packaged service.
 The following setup listens on the local machine.
 
-1. [Build the server and browser bundle](development.md#build-the-clients-and-server).
+1. [Build the release artifacts](development.md#release-builds).
 2. Provision a dedicated PostgreSQL database with schema creation privileges.
    Set `BOARDCRAFT_DATABASE_URL` in the server process environment. Check the
    [configuration precedence](configuration.md#server) before starting.
 3. From the checkout root, run the executable in an interactive terminal.
 
 ```powershell
-.\target\debug\boardcraft-server.exe serve --bind 127.0.0.1:5085 --web crates/web/dist
+.\target\release\boardcraft-server.exe serve --bind 127.0.0.1:5085 --web crates/web/dist
 ```
 
 On a fresh database the server applies migrations and issues a temporary password for

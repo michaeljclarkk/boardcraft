@@ -3,7 +3,7 @@ name: Rust checks
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [develop, release, main]
 
 permissions:
   contents: read
@@ -36,15 +36,22 @@ jobs:
             cargo clippy --locked --manifest-path $manifest --workspace --all-targets --no-deps -- -D warnings
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-      - name: Build server
-        run: cargo build --locked -p boardcraft-server
+      - name: Check Windows product versions
+        run: |
+          cargo build --locked -p boardcraft-server -p boardcraft-desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          foreach ($bin in 'boardcraft', 'boardcraft-server') {
+            $info = (Get-Item "target/debug/$bin.exe").VersionInfo
+            if ($info.ProductVersion -ne $version -or $info.FileVersion -ne $version -or
+                $info.FileVersionRaw -ne [version]"$version.0" -or $info.ProductVersionRaw -ne [version]"$version.0") {
+              throw "Rebuild the $bin Windows version resource for $version"
+            }
+          }
       - name: Test board rules and client protocol
         run: cargo test --locked --lib -p boardcraft-core -p boardcraft-api -p boardcraft-board -p boardcraft-client
       - name: Test shared controls
-        run: >-
-          cargo test --locked --lib -p boardcraft-ui --
-          groups::files:: groups::map::tests:: status_labels:: media:: inbox::
-          groups::text_cell::tests::tags_ cell_drafts_share_connection_store
+        run: cargo test --locked --lib -p boardcraft-ui
       - name: Test tools and Android host records
         run: |
           foreach ($manifest in 'tools/Cargo.toml', 'tools/android/Cargo.toml', 'android/Cargo.toml') {

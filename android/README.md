@@ -10,7 +10,7 @@ Run from the checkout root. Android is a separate locked Rust workspace. The app
 - Launcher activity: `com.mjc.boardcraft/dev.gpui.mobile.GpuiInputActivity`
 - FileProvider authority: `com.mjc.boardcraft.fileprovider`
 - Application label: `Boardcraft`
-- Version: `0.1.0` (`versionCode` 1)
+- Version name follows the root workspace. The manifest tracks an increasing version code.
 
 Session, server URL and draft data live in the app-private no-backup directory created for `com.mjc.boardcraft`. The application ID is permanent; changing it creates a new app with separate storage. Plan an explicit data transfer if that ever becomes necessary.
 
@@ -28,9 +28,14 @@ cargo bc-android test-prepare-mobile
 cargo build --locked --manifest-path android/Cargo.toml --target x86_64-linux-android --lib
 cargo bc-android build-debug --output-apk <new-absolute-path>
 cargo bc-android build-debug --abi arm64 --output-apk <new-absolute-path>
+cargo bc-android build-release --abi arm64 --output-apk <new-absolute-path>
 ```
 
-`build-debug` defaults to `x86_64`; `--abi arm64` builds `arm64-v8a` for a physical device. Both ABIs link with 16 KB page alignment and `zipalign -P 16` so Android 16 does not put the app into compatibility mode.
+Both commands default to `x86_64`. Use `--abi arm64` for `arm64-v8a`. Both ABIs link with 16 KB page alignment and use `zipalign -P 16`.
+
+`build-release` builds optimized Rust and DEX, leaves debugging disabled and outputs an **unsigned** APK. It skips the development keystore. Sign a separate copy with the approved release identity using Android SDK `apksigner sign`, then run `apksigner verify --verbose` and check that `aapt dump badging` omits `application-debuggable`. Use a separate device for release testing to preserve development data.
+
+### Debug signing
 
 The [preparation recipe](patches/README.md) validates the complete pinned source and rejects tampering. Packaging reuses one ignored development signing key at `.private/boardcraft-android-development.p12` (alias `boardcraft`, development password `android`), creating it once if absent. `BOARDCRAFT_ANDROID_SIGNING_KEY` overrides its location; keep the same key across builds and checkouts. Invalid keys fail closed and are never replaced. Packaging verifies the signed APK and never overwrites an output or contacts a device. Each new path exists so a check cannot reuse a stale artifact; after installing and verifying a build, delete the APK it superseded and keep only the newest file per ABI.
 

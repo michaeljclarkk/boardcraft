@@ -18,6 +18,8 @@ struct Unavailable {
     #[cfg(test)]
     saved_window_cell: Option<TypedCell>,
     #[cfg(test)]
+    later_window: Option<TableWindow>,
+    #[cfg(test)]
     projected_text_removal: Option<(ViewFilters, SavedItem, TableWindow)>,
     #[cfg(test)]
     group_selection: Option<Result<GroupSelection, EditError>>,
@@ -768,6 +770,10 @@ impl BoardTransport for Unavailable {
         if self.expected_search.as_deref().unwrap_or_default() != search {
             return unavailable();
         }
+        // The label fixture only supplies the page from after the rename.
+        if self.status_label_revisions.get().is_some() {
+            return unavailable();
+        }
         let window = self
             .windowed_status
             .as_ref()
@@ -783,6 +789,11 @@ impl BoardTransport for Unavailable {
                             && window.items.len() == limit
                     })
                     .cloned()
+            })
+            .or_else(|| {
+                self.later_window
+                    .clone()
+                    .filter(|page| page.offset == offset)
             })
             .or_else(|| self.item_window.clone());
         let text_removal = self.projected_text_removal.is_some();
@@ -1532,9 +1543,11 @@ impl Session {
         expected_search: &str,
         table: MainTableRead,
         window: TableWindow,
+        later: TableWindow,
         saved: TypedCell,
     ) -> Self {
         Self::new(Rc::new(Unavailable {
+            later_window: Some(later),
             table: Some(table),
             columns: Some(ColumnTable {
                 cells: Vec::new(),

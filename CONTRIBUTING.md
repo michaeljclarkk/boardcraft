@@ -2,7 +2,7 @@
 
 ## Report an issue
 
-Search open and closed issues, pull requests and recent changes on `main` first.
+Search open and closed issues, pull requests and recent changes on `develop` first.
 If someone has reported the same problem, add any new evidence there. Report
 [security issues privately](SECURITY.md).
 
@@ -39,6 +39,10 @@ If you stop, leave a note about what you found.
 
 ## Open a pull request
 
+Branch from `develop` and target `develop` for normal pull requests. Maintainers
+stage changes on `release`. The [publication workflow](docs/testing.md#release-branches-and-versions)
+advances protected `main`.
+
 Check for overlapping work again. Link an existing fix if it already covers
 the issue. Otherwise, use a short title and describe the change in this order.
 
@@ -50,6 +54,6 @@ the issue. Otherwise, use a short title and describe the change in this order.
   and anything you couldn’t verify. Explain any removed or skipped tests.
 
 Keep unfinished work in draft. If a check fails, report what you tried and
-link evidence for any failure you also reproduced on `main`. Aim to respond
+link evidence for any failure you also reproduced on `develop`. Aim to respond
 to review within three days. Explain how you addressed each concern or why
 you kept the existing behaviour.
