@@ -81,14 +81,7 @@ rotated chart labels and window behaviour directly when affected.
 
 ## Open checks
 
-The full Windows UI suite has 14 reproducible failures covering paged rows,
-bulk status selection, subitem positioning, text resizing and retry controls.
-The bulk label test `bulk_edit_renames_only_the_chosen_column_and_returns_to_its_picker`
-also stalls. Run `cargo test --locked -p boardcraft-ui --lib` to investigate.
-The automated checks run the focused control tests above. Keep the full suite
-in release verification and confirm any user-visible impact on a running client.
-
-These other reports need reproduction before treating them as current defects.
+Reproduce these reports before treating them as current defects.
 
 - **Label decoding** — rerun client decoding tests and compare returned status labels with the saved board.
 - **Recurring imports** — run the job fixture against a fresh schema. Confirm it creates the required `accounts` records before scheduling.
