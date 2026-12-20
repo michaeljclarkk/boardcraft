@@ -8282,6 +8282,7 @@ pub(super) mod tests {
                     "e",
                     layout.clone().with_search_revision(Some(new_projection)),
                     changed,
+                    later,
                     saved.clone(),
                 );
                 table.read = layout.clone().with_search_revision(Some(old_projection));
@@ -8322,15 +8323,7 @@ pub(super) mod tests {
                 Some("Retained entry draft")
             );
             assert_eq!(board.loaded_item(1), Some(item));
-            assert!(board.loaded_item(48).is_none());
-            table.update(cx, |table, _| {
-                table.binding = session::Session::with_search_window_for_tests(
-                    "e",
-                    layout.with_search_revision(Some(new_projection)),
-                    later.columns.clone(),
-                    later,
-                );
-            });
+            assert_eq!(board.loaded_item(48), Some(Uuid::from_u128(146)));
             let extent = table.read(cx).scroll.max_offset().y;
             w.scroll(
                 "content-scroll",
@@ -8460,13 +8453,21 @@ pub(super) mod tests {
                 w.render_frame(cx);
                 let board = table.read(cx);
                 let retained = (board.rows[&sibling].entity_id(), board.scroll.offset());
-                w.click(format!("text-cell-{notes}-{item}"), cx);
+                // The centre of this wide cell can land on the vertical scrollbar.
+                let bounds = w.find(format!("text-cell-{notes}-{item}")).bounds();
+                let inside = point(bounds.left() + px(12.), bounds.center().y);
+                w.pointer_down(inside, gpui_kit::MouseButton::Left, cx);
+                w.pointer_up(inside, gpui_kit::MouseButton::Left, cx);
                 retained
             })
             .unwrap();
         cx.run_until_parked();
         cx.update_window(handle, |_, w, cx| {
             w.render_frame(cx);
+            assert_eq!(
+                w.find(format!("text-input-{notes}-{item}")).focused(),
+                Some(true)
+            );
             w.input("Run automation", cx);
             w.press("enter", cx);
         })

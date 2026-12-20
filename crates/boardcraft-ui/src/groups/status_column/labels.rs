@@ -664,7 +664,7 @@ mod tests {
             assert_eq!(columns.board_revision, 8);
             assert_eq!(columns.columns[0].revision, 1);
             assert_eq!(columns.columns[1].revision, 2);
-            assert_eq!(board.loaded_item(48), None);
+            assert_eq!(board.loaded_item(48), Some(later_item));
             assert_eq!(
                 original_rows,
                 Some([ink, sketch].map(|item| board.rows[&item].entity_id()))

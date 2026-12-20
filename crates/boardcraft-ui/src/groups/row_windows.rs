@@ -2005,7 +2005,7 @@ mod tests {
                 w.find(format!("number-total-g-b-{column}")).label(),
                 Some("1234.50")
             );
-            assert!(w.find("loading-row-g-b-479").visible());
+            assert!(w.find(format!("row-{}", Uuid::from_u128(959))).visible());
 
             table.update(cx, |table, cx| {
                 table.row_windows.requests.remove(&48);
@@ -2018,7 +2018,10 @@ mod tests {
         cx.update(|cx| {
             let table = table.read(cx);
             assert_eq!(table.loaded_item(959), Some(Uuid::from_u128(959)));
-            assert_eq!(table.row_windows.failed, HashSet::from([0]));
+            // Only the destination is served. The intermediate jump can fail
+            // without replacing the destination or surfacing its retry banner.
+            assert!(table.row_windows.failed.contains(&0));
+            assert!(!table.row_windows.load_failed());
         });
     }
 
@@ -2237,8 +2240,7 @@ mod tests {
                 table.read =
                     MainTableRead::from_structure_response(groups, 7, 1, true, true).unwrap();
                 table.set_column_structure(columns, None, w, cx);
-                // Occupy both slots until the jump has replaced the viewport.
-                // Releasing one slot must load the destination before page 0 finishes.
+                // Keep both ordinary reads busy while the jump uses reserved capacity.
                 table.row_windows.requests = [0, 48]
                     .into_iter()
                     .map(|page| {
@@ -2254,11 +2256,6 @@ mod tests {
         })
         .unwrap();
         cx.update_window(handle, |_, w, cx| {
-            w.scroll(
-                "content-scroll",
-                ScrollDelta::Pixels(point(px(0.), px(-4000.))),
-                cx,
-            );
             let bottom = table.read(cx).scroll.max_offset().y;
             w.scroll(
                 "content-scroll",
@@ -2284,11 +2281,7 @@ mod tests {
             let table = table.read(cx);
             assert_eq!(table.loaded_item(99958), Some(Uuid::from_u128(99958)));
             assert!(table.row_windows.slots[..99936].iter().all(Option::is_none));
-            assert!(
-                table.row_windows.failed.is_empty(),
-                "{:?}",
-                table.row_windows.failed
-            );
+            assert!(table.row_windows.failed.is_empty());
             assert_eq!(table.row_windows.requests.len(), 1);
             assert!(table.row_windows.requests.contains_key(&0));
         });

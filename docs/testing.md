@@ -31,11 +31,15 @@ foreach ($manifest in 'Cargo.toml', 'android/Cargo.toml', 'tools/Cargo.toml', 't
 }
 cargo build --locked -p boardcraft-server
 cargo test --locked --lib -p boardcraft-core -p boardcraft-api -p boardcraft-board -p boardcraft-client
-cargo test --locked --lib -p boardcraft-ui -- groups::files:: groups::map::tests:: status_labels:: media:: inbox:: groups::text_cell::tests::tags_ cell_drafts_share_connection_store
+cargo test --locked --lib -p boardcraft-ui
 cargo test --locked --manifest-path tools/Cargo.toml
 cargo test --locked --manifest-path tools/android/Cargo.toml
 cargo test --locked --manifest-path android/Cargo.toml
 ```
+
+CI runs the full shared UI library suite. For paginated boards, check which rows are
+loaded before the action. The table can prefetch an adjacent page before scrolling
+and can load a jump destination while earlier reads are still pending.
 
 Database-backed tests require `BOARDCRAFT_TEST_DATABASE_URL` to name a disposable `boardcraft_test` database. Its login must be able to create a schema. Each run uses a fresh schema and drops it on success. No fallback URL is used. The helper passes that URL:
 

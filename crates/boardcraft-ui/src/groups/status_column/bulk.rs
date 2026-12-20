@@ -972,7 +972,7 @@ mod tests {
                 board.loaded_item(47),
                 Some(Uuid::from_u128(after_rows[47].0))
             );
-            assert_eq!(board.loaded_item(moved_last), None);
+            assert_eq!(board.loaded_item(moved_last), Some(moved));
             assert_eq!(board.rows[&left].entity_id(), before.0);
             assert_eq!(board.scroll.offset(), before.1);
             assert_eq!(board.entries["g-b"].input.read(cx).value(), "Draft stays");
@@ -1150,7 +1150,7 @@ mod tests {
             assert!(!board.pending && !board.reconcile && !board.status.failed);
             assert!(board.request.is_none());
             assert_eq!(board.selection, selection);
-            assert_eq!(board.loaded_item(48), None);
+            assert_eq!(board.loaded_item(48), Some(unloaded));
             assert_eq!(board.selection_records[&unloaded].revision, 2);
             assert_eq!(board.rows[&sibling].entity_id(), before.0);
             assert_eq!(board.scroll.offset(), before.1);

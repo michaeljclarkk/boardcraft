@@ -51,10 +51,7 @@ jobs:
       - name: Test board rules and client protocol
         run: cargo test --locked --lib -p boardcraft-core -p boardcraft-api -p boardcraft-board -p boardcraft-client
       - name: Test shared controls
-        run: >-
-          cargo test --locked --lib -p boardcraft-ui --
-          groups::files:: groups::map::tests:: status_labels:: media:: inbox::
-          groups::text_cell::tests::tags_ cell_drafts_share_connection_store
+        run: cargo test --locked --lib -p boardcraft-ui
       - name: Test tools and Android host records
         run: |
           foreach ($manifest in 'tools/Cargo.toml', 'tools/android/Cargo.toml', 'android/Cargo.toml') {

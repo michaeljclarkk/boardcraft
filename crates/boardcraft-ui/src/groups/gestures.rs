@@ -1689,6 +1689,7 @@ impl Table {
             false,
             div()
                 .id(key(format!("add-row-{id}")))
+                .test_support()
                 .role(Role::Row)
                 .border_r_1()
                 .border_color(cx.theme().border)

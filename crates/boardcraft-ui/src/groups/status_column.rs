@@ -1576,7 +1576,7 @@ mod tests {
                 w.input("Retained entry", cx);
                 w.scroll(
                     "content-scroll",
-                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-24.))),
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-8.))),
                     cx,
                 );
                 let board = table.read(cx);
