@@ -325,6 +325,8 @@ pub(super) struct Connected {
     screen: Screen,
     sign_in: Entity<SignIn>,
     client: Option<EditClient>,
+    #[cfg(windows)]
+    cli: Option<Arc<EditClient>>,
     stored_session: Option<String>,
     workspace: Option<Entity<Workspace>>,
     events: Vec<Subscription>,
@@ -422,6 +424,8 @@ impl Connected {
             screen: Screen::SignIn,
             sign_in,
             client: None,
+            #[cfg(windows)]
+            cli: None,
             stored_session: None,
             workspace: None,
             events,
@@ -728,6 +732,10 @@ impl Connected {
                 }
             }));
         self.client = Some(client.clone());
+        #[cfg(windows)]
+        {
+            self.cli = Some(crate::cli::mount(&client));
+        }
         self.workspace = Some(workspace);
         self.screen = Screen::Workspace;
         self.start_feed(client, w, cx);
@@ -741,6 +749,10 @@ impl Connected {
             feed.store(true, Ordering::Relaxed);
         }
         self.workspace = None;
+        #[cfg(windows)]
+        {
+            self.cli = None;
+        }
         self.client = None;
         self.events.truncate(1);
         #[cfg(windows)]
@@ -824,6 +836,10 @@ impl Connected {
             feed.store(true, Ordering::Relaxed);
         }
         self.workspace = None;
+        #[cfg(windows)]
+        {
+            self.cli = None;
+        }
         self.client = None;
         self.stored_session = None;
         self.destination = None;

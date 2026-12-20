@@ -794,7 +794,7 @@ fn parse_browser_address(path: &str, search: &str) -> BrowserAddress {
             "working-status",
             "notifications",
             "language-region",
-            "sidekick",
+            "cli",
             "password",
             "sessions",
         ]

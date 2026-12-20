@@ -59,7 +59,6 @@ pub(crate) mod directory;
 mod item_import;
 mod mobile_browse;
 mod new_board;
-pub(crate) mod pal;
 mod personal;
 mod sharing;
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -305,12 +304,6 @@ pub trait WorkspaceTransport {
     }
     fn request_browser_notification_permission(&self) -> WorkspaceFuture<String> {
         Box::pin(async { Ok("unavailable".into()) })
-    }
-    fn pal_settings(
-        &self,
-        _: boardcraft_client::PalEdit,
-    ) -> WorkspaceFuture<boardcraft_client::PalSettings> {
-        Box::pin(async { Err(EditError::Transport) })
     }
     fn personal_settings(
         &self,
@@ -2814,7 +2807,7 @@ impl Workspace {
         if matches!(
             event,
             SettingsEvent::OpenAccount
-                | SettingsEvent::OpenPal
+                | SettingsEvent::OpenCli
                 | SettingsEvent::OpenLanguage
                 | SettingsEvent::OpenPassword
                 | SettingsEvent::OpenNotifications
@@ -2825,7 +2818,7 @@ impl Workspace {
             SettingsEvent::Back => self.settings_back(window, cx),
             SettingsEvent::Personal(command) => self.personal_event(command.clone(), window, cx),
             SettingsEvent::OpenSchedule => self.settings.section = SettingsSection::Schedule,
-            SettingsEvent::OpenPal => self.settings.section = SettingsSection::Pal,
+            SettingsEvent::OpenCli => self.settings.section = SettingsSection::Cli,
             SettingsEvent::OpenWorkingStatus => {
                 self.settings.section = SettingsSection::WorkingStatus
             }
@@ -2923,7 +2916,7 @@ impl Workspace {
         if matches!(
             event,
             SettingsEvent::OpenProfile
-                | SettingsEvent::OpenPal
+                | SettingsEvent::OpenCli
                 | SettingsEvent::OpenSchedule
                 | SettingsEvent::OpenWorkingStatus
                 | SettingsEvent::OpenSessions
@@ -2931,7 +2924,6 @@ impl Workspace {
                 | SettingsEvent::OpenLanguage
                 | SettingsEvent::OpenPassword
         ) {
-            self.sync_pal(window, cx);
             self.settings_scroll.set_offset(Default::default());
             self.auxiliary_scroll.set_offset(Default::default());
             self.settings.personal.link.clear();
@@ -3145,7 +3137,6 @@ impl Workspace {
             }
             _ => {
                 self.settings.section = SettingsSection::Main;
-                self.settings.pal = None;
                 cx.notify();
             }
         }

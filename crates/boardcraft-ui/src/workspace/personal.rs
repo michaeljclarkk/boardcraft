@@ -82,7 +82,6 @@ fn calendar(
 }
 impl Workspace {
     pub(super) fn dismiss_personal_editors(&mut self) {
-        self.settings.pal = None;
         let p = &mut self.settings.personal;
         p.finish_editing();
         p.zone_search = None;
@@ -122,7 +121,7 @@ impl Workspace {
     ) {
         let section = match section {
             "language-region" => SettingsSection::Language,
-            "sidekick" => SettingsSection::Pal,
+            "cli" => SettingsSection::Cli,
             "schedule" => SettingsSection::Schedule,
             "working-status" => SettingsSection::WorkingStatus,
             "password" => SettingsSection::Password,

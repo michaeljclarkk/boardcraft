@@ -29,6 +29,9 @@ For a new installation, [build and run Boardcraft on Windows](docs/development.m
 The first start creates an `admin` account and prints a temporary password in the
 server terminal. Open [the local workspace](http://127.0.0.1:5085/) and change it to sign in.
 
+With Windows open and signed in, use the [desktop CLI](docs/configuration.md#desktop-cli)
+to search items, change statuses, post updates and list boards or notifications from PowerShell.
+
 ## Supported platforms
 
 | Client | Status | How to connect |

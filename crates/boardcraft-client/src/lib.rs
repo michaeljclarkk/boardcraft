@@ -244,6 +244,11 @@ impl EditClient {
         self.address.port()
     }
 
+    /// Compare mounted windows without exposing credentials to the shell.
+    pub fn same_session(&self, other: &Self) -> bool {
+        self.address == other.address && self.authorization == other.authorization
+    }
+
     pub fn address(&self) -> ServerAddress {
         self.address
     }

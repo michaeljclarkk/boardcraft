@@ -1,10 +1,10 @@
-#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
-
 use boardcraft_client::ServerAddress;
 use gpui_kit::{AssetSource, Result, SharedString, application, assets, init};
 use std::path::PathBuf;
 use uuid::Uuid;
 
+#[cfg(windows)]
+mod cli;
 #[cfg(windows)]
 mod clipboard;
 mod connected;
@@ -176,7 +176,13 @@ fn parse_board(value: &str) -> Uuid {
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    #[cfg(windows)]
+    if args.peek().is_some_and(|first| {
+        !matches!(first.as_str(), "browse" | "connect") && Uuid::parse_str(first).is_err()
+    }) {
+        cli::run(args.collect())
+    }
     let launch = match args.next().as_deref() {
         Some("connect") => {
             let address =
@@ -206,6 +212,20 @@ fn main() {
         None => (configured_server().unwrap_or_else(|| usage()), None),
     };
 
+    #[cfg(windows)]
+    {
+        // PowerShell waits for console executables. Detach only for GUI launches.
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn FreeConsole() -> i32;
+        }
+        unsafe {
+            FreeConsole();
+        }
+        if let Err(e) = cli::start() {
+            eprintln!("Desktop CLI unavailable: {e}");
+        }
+    }
     application().with_assets(DesktopAssets).run(move |cx| {
         init(cx);
         boardcraft_ui::apply_board_theme(None, cx);

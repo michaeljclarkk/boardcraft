@@ -851,6 +851,8 @@ dependencies = [
  "boardcraft-ui",
  "gpui-kit",
  "image",
+ "serde_json",
+ "uds_windows",
  "uuid",
 ]
 

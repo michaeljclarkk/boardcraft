@@ -1307,12 +1307,6 @@ impl WorkspaceTransport for NativeSessionTransport {
         let appearance = appearance.to_owned();
         self.request(move |client| client.set_theme_preference(&surface, &preference, &appearance))
     }
-    fn pal_settings(
-        &self,
-        edit: boardcraft_client::PalEdit,
-    ) -> WorkspaceFuture<boardcraft_client::PalSettings> {
-        self.request(move |client| client.pal_settings(edit))
-    }
     fn personal_settings(
         &self,
         edit: Option<boardcraft_client::PersonalEdit>,

@@ -2,13 +2,6 @@
 
 These are plans, with no release dates committed. See the [README](../README.md) for what you can use today.
 
-## Control the running desktop app
-
-Build one Boardcraft CLI for people and agents. A command should reach the running desktop
-instance and use its current session and permissions. For example, an agent could find a
-board item, change its status and report the saved result. The CLI will replace Pal
-configuration. We won’t add a separate agent runtime.
-
 ## Connect to a device from a board
 
 Add a **Connect** column to parent items and subitems. In the integration wizard,

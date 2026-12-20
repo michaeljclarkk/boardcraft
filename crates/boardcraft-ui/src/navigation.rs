@@ -485,34 +485,28 @@ impl Navigation {
                     ),
             )
             .children(self.authenticated.then(|| {
-                div().flex().flex_col().gap_2().mt_2().children(
-                    [
-                        ("workspace-rail-pal", "Pal", IconName::Sparkles),
-                        ("workspace-rail-chats", "Chats", IconName::MessageCircle),
-                    ]
-                    .map(|(id, label, icon)| {
-                        Button::new(id)
-                            .ghost()
-                            .selected(chats && label == "Chats")
-                            .w_full()
-                            .h_12()
-                            .px_0()
-                            .disabled(self.busy || label != "Chats")
-                            .on_click(cx.listener(|nav, _, _, cx| {
-                                nav.drawer_open = false;
-                                cx.emit(NavigationEvent::Chats);
-                            }))
-                            .accessibility_label(label)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(icon)
-                                    .child(div().text_xs().child(label)),
-                            )
-                    }),
+                div().flex().flex_col().gap_2().mt_2().child(
+                    Button::new("workspace-rail-chats")
+                        .ghost()
+                        .selected(chats)
+                        .w_full()
+                        .h_12()
+                        .px_0()
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|nav, _, _, cx| {
+                            nav.drawer_open = false;
+                            cx.emit(NavigationEvent::Chats);
+                        }))
+                        .accessibility_label("Chats")
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_1()
+                                .child(IconName::MessageCircle)
+                                .child(div().text_xs().child("Chats")),
+                        ),
                 )
             }))
     }

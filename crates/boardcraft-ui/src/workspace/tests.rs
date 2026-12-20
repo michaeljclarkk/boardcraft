@@ -721,36 +721,6 @@ impl WorkspaceTransport for AuxiliaryServices {
         })
     }
 
-    fn pal_settings(
-        &self,
-        edit: boardcraft_client::PalEdit,
-    ) -> WorkspaceFuture<boardcraft_client::PalSettings> {
-        use boardcraft_client::{PalEdit, PalPersonal, PalProvider, PalSettings};
-        Box::pin(async move {
-            let personal = match edit {
-                PalEdit::Personal(mut value) => {
-                    value.revision += 1;
-                    value
-                }
-                _ => PalPersonal {
-                    name: "Pal".into(),
-                    personality: "Short replies".into(),
-                    default_personality: "Explain your reasoning".into(),
-                    owner_id: "0b3d8b5e-8f5f-4b6c-9c0f-2f1b7a6d4c11".into(),
-                    ..Default::default()
-                },
-            };
-            Ok(PalSettings {
-                personal,
-                providers: vec![PalProvider {
-                    provider: "OPEN_AI".into(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            })
-        })
-    }
-
     fn personal_settings(
         &self,
         edit: Option<boardcraft_client::PersonalEdit>,
@@ -1237,7 +1207,7 @@ fn home_profile_opens_app_settings_and_its_real_pages(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn personal_mobile_pal_resets_and_saves_without_retaining_key_inputs(cx: &mut TestAppContext) {
+fn personal_mobile_opens_desktop_cli_guide(cx: &mut TestAppContext) {
     let services = Rc::new(AuxiliaryServices::new(Rc::new(AuxiliaryState::default())));
     let (window, visit) = visit_open_sized(
         cx,
@@ -1256,31 +1226,16 @@ fn personal_mobile_pal_resets_and_saves_without_retaining_key_inputs(cx: &mut Te
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
-        w.click("mobile-app-pal", cx);
+        w.click("mobile-app-cli", cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
-        assert_eq!(w.find("pal-name").value(), Some("Pal"));
-        assert_eq!(workspace.read(cx).settings.section.path(), Some("sidekick"));
-        w.click("pal-reset", cx);
-        w.render_frame(cx);
-        w.click("pal-save", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(window, |_, w, cx| {
-        w.render_frame(cx);
-        let pal = workspace.read(cx).settings.pal.as_ref().unwrap().clone();
-        pal.update(cx, |pal, cx| {
-            pal.check_saved_and_concealed(w, cx);
-        });
+        assert_eq!(workspace.read(cx).settings.section.path(), Some("cli"));
         w.press("escape", cx);
     })
     .unwrap();
-    cx.run_until_parked();
-    cx.read(|cx| assert!(workspace.read(cx).settings.pal.is_none()));
 }
 
 #[gpui_kit::test]
