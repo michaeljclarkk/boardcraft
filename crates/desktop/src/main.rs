@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 use boardcraft_client::ServerAddress;
 use gpui_kit::{AssetSource, Result, SharedString, application, assets, init};
 use std::path::PathBuf;
