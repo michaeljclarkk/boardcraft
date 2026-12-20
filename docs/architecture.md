@@ -1,8 +1,11 @@
 # Architecture
 
-A client edits a retained screen. The server checks access, commits the change to
-PostgreSQL and publishes it to connected clients. The screen reconciles the saved
-value with its draft. Follow a status change through these four steps.
+Start in [boardcraft-ui](../crates/boardcraft-ui/src) for screens and [board](../crates/board/src)
+for board rules. All folders shown are under [crates/](../crates) except [android/](../android).
+
+![Boardcraft dependency map showing the three platform shells, shared UI and client, server, PostgreSQL and shared API and core crates](images/architecture.svg)
+
+Solid arrows show Rust dependencies. Dashed arrows show network and database traffic.
 
 ## 1. Edit the item
 
@@ -62,7 +65,6 @@ to notify the user. Verify both the [visible result and stored revision](testing
 
 ## Production dependencies
 
-`client → api → core`, `ui → client + core`, `board → core` and
-`server → api + board + account + jobs`. Frontends never import backend storage
+The UI uses core types through the client’s re-exports. Frontends never import backend storage
 or include another crate’s source with `#[path]`. The server may use the client
 in tests and examples only.

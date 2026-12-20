@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 440" width="900" height="440" role="img" aria-labelledby="title desc">
+  <title id="title">Boardcraft source map</title>
+  <desc id="desc">Android, desktop and web share boardcraft-ui and boardcraft-client. The client talks to boardcraft-server. The server uses account, jobs and board with PostgreSQL. Client and server share api, which uses core alongside board.</desc>
+  <defs>
+    <marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0 8 4 0 8Z" fill="#9ca9a2"/>
+    </marker>
+    <style>
+      text { font-family: Consolas, monospace; font-size: 18px; text-anchor: middle; fill: #eef1ed }
+      .link { fill: none; stroke: #9ca9a2; stroke-width: 1.8; marker-end: url(#tip) }
+      .io { stroke-dasharray: 5 4 }
+      .ui text { fill: #ceef90 }
+      .server text { fill: #aad6ff }
+      .types text { fill: #ddc5ff }
+    </style>
+  </defs>
+  <rect width="900" height="440" rx="15" fill="#191c1a"/>
+  <g class="link">
+    <path d="M120 64V84H560V64 M340 64V84" style="marker-end:none"/>
+    <path d="M175 84V103"/>
+    <path d="M505 84V103"/>
+    <path d="M320 128H359"/>
+    <path d="M650 128H709"/>
+    <path d="M650 220H680V140H709"/>
+    <path d="M790 152V287"/>
+    <path d="M650 312H709"/>
+    <path class="io" d="M505 152V195"/>
+    <path d="M120 244V287"/>
+    <path d="M340 244V287"/>
+    <path d="M560 244V287"/>
+    <path class="io" d="M120 336V375"/>
+    <path class="io" d="M340 336V375"/>
+    <path class="io" d="M560 336V375"/>
+  </g>
+  <g fill="#2b302d">
+    <rect x="30" y="16" width="180" height="48" rx="8"/>
+    <rect x="250" y="16" width="180" height="48" rx="8"/>
+    <rect x="470" y="16" width="180" height="48" rx="8"/>
+    <text x="120" y="46">android/</text>
+    <text x="340" y="46">desktop/</text>
+    <text x="560" y="46">web/</text>
+  </g>
+  <g class="ui" fill="#2a371f">
+    <rect x="30" y="104" width="290" height="48" rx="8"/>
+    <rect x="360" y="104" width="290" height="48" rx="8"/>
+    <text x="175" y="134">boardcraft-ui/</text>
+    <text x="505" y="134">boardcraft-client/</text>
+  </g>
+  <g class="server" fill="#203343">
+    <rect x="30" y="196" width="620" height="48" rx="8"/>
+    <text x="340" y="226">boardcraft-server/</text>
+    <rect x="30" y="288" width="180" height="48" rx="8"/>
+    <rect x="250" y="288" width="180" height="48" rx="8"/>
+    <rect x="470" y="288" width="180" height="48" rx="8"/>
+    <text x="120" y="318">account/</text>
+    <text x="340" y="318">jobs/</text>
+    <text x="560" y="318">board/</text>
+  </g>
+  <g class="types" fill="#332a40">
+    <rect x="710" y="104" width="160" height="48" rx="8"/>
+    <rect x="710" y="288" width="160" height="48" rx="8"/>
+    <text x="790" y="134">api/</text>
+    <text x="790" y="318">core/</text>
+  </g>
+  <rect x="30" y="376" width="620" height="48" rx="8" fill="#2b302d"/>
+  <text x="340" y="406">PostgreSQL</text>
+</svg>
