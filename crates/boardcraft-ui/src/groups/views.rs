@@ -6,7 +6,7 @@ use gpui_kit::{AnyElement, base::StyledExt, component::button::ButtonVariants};
 mod catalogue;
 pub(super) use catalogue::ViewsDialog;
 
-fn new_visual_settings(
+pub fn new_visual_settings(
     kind: boardcraft_client::ViewKind,
     view: Uuid,
     columns: &[boardcraft_client::BoardColumn],

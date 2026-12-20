@@ -326,7 +326,7 @@ pub(super) struct Connected {
     sign_in: Entity<SignIn>,
     client: Option<EditClient>,
     #[cfg(windows)]
-    cli: Option<Arc<EditClient>>,
+    cli: Option<Arc<crate::cli::Mounted>>,
     stored_session: Option<String>,
     workspace: Option<Entity<Workspace>>,
     events: Vec<Subscription>,
@@ -1088,6 +1088,10 @@ impl Connected {
                 let events = receiver.try_iter().collect::<Vec<_>>();
                 if view
                     .update_in(cx, |view, w, cx| {
+                        #[cfg(windows)]
+                        if let (Some(cli), Some(workspace)) = (&view.cli, &view.workspace) {
+                            cli.capture_if_requested(workspace, w, cx);
+                        }
                         for outcome in events {
                             let event = match outcome {
                                 Ok(event) => event,

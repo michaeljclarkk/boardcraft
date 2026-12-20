@@ -4240,6 +4240,14 @@ impl Render for MapSettings {
 }
 
 impl Table {
+    #[cfg(windows)]
+    pub(crate) fn visual_view_loading(&self, cx: &App) -> bool {
+        self.map_view.as_ref().is_some_and(|view| {
+            let view = view.read(cx);
+            !view.is_table() && (view.loading || view.draft_loading)
+        })
+    }
+
     pub(super) fn render_map(
         &self,
         map: Entity<ViewScreen>,

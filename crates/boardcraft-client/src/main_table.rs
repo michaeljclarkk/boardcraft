@@ -112,27 +112,21 @@ impl EditClient {
         title: &str,
         parent: Option<Uuid>,
     ) -> Result<SavedItem, EditError> {
-        #[derive(Deserialize)]
-        struct Created {
-            group_id: String,
-            #[serde(flatten)]
-            item: SavedItem,
-        }
         let command = TableCommand::Create {
             id,
             group: group.into(),
             title: title.into(),
             parent,
         };
-        let (saved, _): (Created, _) = self.send_op(ops::table::command(board, &command)?)?;
-        if saved.group_id.is_empty()
-            || saved.item.id != id
-            || saved.item.revision < 1
-            || saved.item.parent_item_id != parent
+        let (saved, _): (SavedItem, _) = self.send_op(ops::table::command(board, &command)?)?;
+        if saved.group_id.as_deref().is_none_or(str::is_empty)
+            || saved.id != id
+            || saved.revision < 1
+            || saved.parent_item_id != parent
         {
             return Err(EditError::Transport);
         }
-        Ok(saved.item)
+        Ok(saved)
     }
 
     pub fn rename_main_table_item(

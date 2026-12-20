@@ -1702,7 +1702,7 @@ fn main_table_window_call(
     Ok(Call {
         field: "mainTableWindow",
         document: format!(
-            "query($boardId:UUID!,$offset:Int!,$limit:Int!{declarations}{item_declaration}){{mainTableWindow(boardId:$boardId,offset:$offset,limit:$limit{arguments}{item_argument}){{{stamp}offset boardRevision viewRevision items{{id title revision parentItemId updateCount}} columns{columns} status{status}}}}}"
+            "query($boardId:UUID!,$offset:Int!,$limit:Int!{declarations}{item_declaration}){{mainTableWindow(boardId:$boardId,offset:$offset,limit:$limit{arguments}{item_argument}){{{stamp}offset boardRevision viewRevision items{{id title revision parentItemId groupId updateCount}} columns{columns} status{status}}}}}"
         ),
         variables,
     })

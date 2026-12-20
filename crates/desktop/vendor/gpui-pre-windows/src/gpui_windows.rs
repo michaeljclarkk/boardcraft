@@ -41,5 +41,6 @@ pub(crate) use wrapper::*;
 
 pub use frame_timing::enable_frame_timing_titles;
 pub use platform::WindowsPlatform;
+pub use window::capture_next_frame;
 
 pub(crate) use windows::Win32::Foundation::HWND;

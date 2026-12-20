@@ -30,7 +30,7 @@ The first start creates an `admin` account and prints a temporary password in th
 server terminal. Open [the local workspace](http://127.0.0.1:5085/) and change it to sign in.
 
 With Windows open and signed in, use the [desktop CLI](docs/cli.md)
-to search items, change statuses, post updates and list boards or notifications from PowerShell.
+to manage items, updates, files and views, inspect the schema and run GraphQL queries or mutations from PowerShell.
 
 ## Supported platforms
 

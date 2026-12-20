@@ -491,6 +491,8 @@ struct ItemSearchOrigin {
 }
 
 pub struct Workspace {
+    #[cfg(windows)]
+    board_bounds: Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     session: Session,
     services: Rc<dyn WorkspaceTransport>,
     presentation: UiPresentation,
@@ -783,6 +785,8 @@ impl Workspace {
             navigation,
             boards: Vec::new(),
             destination,
+            #[cfg(windows)]
+            board_bounds: Rc::default(),
             table: None,
             item_import: None,
             new_board: None,
@@ -934,6 +938,14 @@ impl Workspace {
     pub fn destination(&self) -> Option<BoardDestination> {
         self.destination
     }
+    #[cfg(windows)]
+    pub fn board_bounds(&self, cx: &App) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        if self.table.as_ref()?.read(cx).visual_view_loading(cx) {
+            return None;
+        }
+        self.board_bounds.get()
+    }
+
     pub fn displayed_board(&self) -> Option<Uuid> {
         if matches!(self.page, Page::Board) {
             self.destination.map(|destination| destination.board_id)
@@ -4852,6 +4864,14 @@ impl Render for Workspace {
             .or_else(|| self.home.as_ref().map(|home| &home.theme))
             .map(home::Palette::from_server)
             .unwrap_or_else(|| home::Palette::from_theme(cx));
+        #[cfg(windows)]
+        {
+            self.board_bounds.set(None);
+            if !touch && matches!(self.page, Page::Board) && self.table.is_some() {
+                let area = self.board_bounds.clone();
+                content = content.on_prepaint(move |bounds, _, _| area.set(Some(bounds)));
+            }
+        }
         match self.page {
             Page::Board => {
                 let title = self
