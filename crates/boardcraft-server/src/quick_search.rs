@@ -101,16 +101,8 @@ fn read(
         return Err(422);
     }
     if query.is_empty() {
-        let recents = tx
-            .query(
-                "SELECT query FROM quick_search_queries WHERE account_id=$1
-             ORDER BY searched_at DESC,query LIMIT 8",
-                &[&account],
-            )
-            .map_err(unavailable)?
-            .into_iter()
-            .map(|row| row.get(0))
-            .collect();
+        let recents = boardcraft_account::search_history::recent_queries(tx, account)
+            .map_err(history_status)?;
         let sql = format!(
             "{}, visits AS (
                 SELECT kind,target_id,visited_at FROM quick_search_visits WHERE account_id=$1
@@ -205,13 +197,6 @@ fn record_visit(tx: &mut Transaction<'_>, account: Uuid, visit: Visit) -> Result
         QuickSearchKind::Item => "item",
         QuickSearchKind::Workspace => "workspace",
     };
-    // The account lock serializes the upsert and retention across simultaneous visits.
-    // Use the same lock namespace for both collections.
-    tx.query_one(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        &[&format!("boardcraft.quick-search:{account}")],
-    )
-    .map_err(unavailable)?;
     let sql = format!(
         "{} SELECT 1 FROM candidates WHERE kind=$2 AND id=$3 AND ($4::uuid IS NULL OR board_id=$4)",
         candidates()
@@ -220,37 +205,21 @@ fn record_visit(tx: &mut Transaction<'_>, account: Uuid, visit: Visit) -> Result
         .map_err(unavailable)?
         .ok_or(404u16)?;
     if visit.kind != QuickSearchKind::Board {
-        tx.execute(
-            "INSERT INTO quick_search_visits (account_id,kind,target_id)
-             VALUES ($1,$2,$3) ON CONFLICT (account_id,kind,target_id)
-             DO UPDATE SET visited_at=clock_timestamp()",
-            &[&account, &kind, &visit.id],
-        )
-        .map_err(unavailable)?;
-        tx.execute(
-            "DELETE FROM quick_search_visits WHERE account_id=$1 AND (kind,target_id) IN (
-               SELECT kind,target_id FROM quick_search_visits WHERE account_id=$1
-               ORDER BY visited_at DESC,kind,target_id OFFSET 100)",
-            &[&account],
-        )
-        .map_err(unavailable)?;
+        boardcraft_account::search_history::record_visit(tx, account, kind, visit.id)
+            .map_err(history_status)?;
     }
     if query.encode_utf16().count() > 2 {
-        tx.execute(
-            "INSERT INTO quick_search_queries (account_id,query) VALUES ($1,$2)
-             ON CONFLICT (account_id,query) DO UPDATE SET searched_at=clock_timestamp()",
-            &[&account, &query],
-        )
-        .map_err(unavailable)?;
-        tx.execute(
-            "DELETE FROM quick_search_queries WHERE account_id=$1 AND query IN (
-               SELECT query FROM quick_search_queries WHERE account_id=$1
-               ORDER BY searched_at DESC,query OFFSET 20)",
-            &[&account],
-        )
-        .map_err(unavailable)?;
+        boardcraft_account::search_history::record_query(tx, account, query)
+            .map_err(history_status)?;
     }
     Ok(())
+}
+
+fn history_status(error: boardcraft_account::search_history::Error) -> u16 {
+    match error {
+        boardcraft_account::search_history::Error::Invalid => 422,
+        boardcraft_account::search_history::Error::Unavailable => 503,
+    }
 }
 
 fn unavailable(error: postgres::Error) -> u16 {

@@ -7,6 +7,7 @@ use uuid::Uuid;
 pub use boardcraft_core::MAXIMUM_ITEM_IMPORT_BYTES;
 pub use boardcraft_core::MAXIMUM_ITEM_IMPORT_BYTES as MAX_ITEM_IMPORT_BYTES;
 
+pub mod account;
 pub(super) mod csv;
 mod mapping;
 
@@ -45,6 +46,52 @@ pub enum ItemImportState {
     Completed,
     Cancelled,
     Failed,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemImportFormat {
+    Csv,
+    AccountArchive,
+}
+
+/// One saved validation issue as listed to the owner.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ItemImportListingIssue {
+    pub row: i32,
+    pub column: String,
+    pub value: String,
+    pub message: String,
+}
+
+/// One durable import record in an owner's listing across boards.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemImportListing {
+    pub id: Uuid,
+    pub owner_id: Uuid,
+    pub file_name: String,
+    pub state: ItemImportState,
+    pub format: ItemImportFormat,
+    pub source_board_url: Option<String>,
+    pub source_board_id: Option<String>,
+    pub revision: i64,
+    pub workspace_id: Option<Uuid>,
+    pub board_name: String,
+    pub board_id: Option<Uuid>,
+    pub total_rows: i32,
+    pub processed_rows: i32,
+    pub total_posts: i32,
+    pub processed_posts: i32,
+    pub total_files: i32,
+    pub processed_files: i32,
+    pub progress_stage: String,
+    pub ignored_rows: i32,
+    pub error_count: i32,
+    pub error: Option<String>,
+    pub issues: Vec<ItemImportListingIssue>,
+    pub warnings: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -381,6 +428,101 @@ pub fn recent(
     .iter()
     .map(record)
     .collect()
+}
+
+/// List an owner's durable import records newest first, optionally narrowed to
+/// one id. The listing is capped at 100 records.
+pub fn list_records(
+    db: &mut Client,
+    owner: Uuid,
+    id: Option<Uuid>,
+) -> Result<Vec<ItemImportListing>, ItemImportError> {
+    let rows = db.query(
+        "SELECT id,owner_id,file_name,state,format,source_board_url,source_board_id,
+        revision,workspace_id,board_name,board_id,total_rows,processed_rows,
+        total_posts,processed_posts,total_files,processed_files,progress_stage,ignored_rows,error_count,error_text,
+        issues::text,warnings::text,
+        to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+        to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
+        FROM board_item_imports WHERE owner_id=$1 AND ($2::uuid IS NULL OR id=$2)
+        ORDER BY created_at DESC,id LIMIT 100",
+        &[&owner, &id],
+    )?;
+    rows.iter().map(listing_record).collect()
+}
+
+fn listing_record(row: &Row) -> Result<ItemImportListing, ItemImportError> {
+    let state = match row.get::<_, i16>(3) {
+        0 => ItemImportState::Uploaded,
+        1 => ItemImportState::Invalid,
+        2 => ItemImportState::Ready,
+        3 => ItemImportState::Queued,
+        4 => ItemImportState::Running,
+        5 => ItemImportState::Completed,
+        6 => ItemImportState::Cancelled,
+        7..=11 => ItemImportState::Failed,
+        _ => return Err(rejected("Could not read the saved import.")),
+    };
+    let format = if row.get::<_, i16>(4) == 1 {
+        ItemImportFormat::AccountArchive
+    } else {
+        ItemImportFormat::Csv
+    };
+    let issues: Vec<ItemImportListingIssue> =
+        decode(row.get::<_, Option<&str>>(21).unwrap_or("[]"))?;
+    let warnings: Vec<String> = decode(row.get::<_, Option<&str>>(22).unwrap_or("[]"))?;
+    Ok(ItemImportListing {
+        id: row.get(0),
+        owner_id: row.get(1),
+        file_name: row.get(2),
+        state,
+        format,
+        source_board_url: row.get(5),
+        source_board_id: row.get(6),
+        revision: row.get(7),
+        workspace_id: row.get(8),
+        board_name: row.get::<_, Option<String>>(9).unwrap_or_default(),
+        board_id: row.get(10),
+        total_rows: row.get(11),
+        processed_rows: row.get(12),
+        total_posts: row.get(13),
+        processed_posts: row.get(14),
+        total_files: row.get(15),
+        processed_files: row.get(16),
+        progress_stage: row.get::<_, Option<String>>(17).unwrap_or_default(),
+        ignored_rows: row.get(18),
+        error_count: row.get(19),
+        error: row.get(20),
+        issues,
+        warnings,
+        created_at: row.get(23),
+        updated_at: row.get(24),
+    })
+}
+
+/// Store a reviewer-chosen delimiter for an unapplied spreadsheet import.
+///
+/// The update only applies to the owner's CSV import at the reviewed revision
+/// before a receipt exists; every other row is left untouched.
+pub fn set_csv_delimiter(
+    tx: &mut Transaction<'_>,
+    board: BoardId,
+    actor: Uuid,
+    id: Uuid,
+    expected_revision: i64,
+    delimiter: &str,
+) -> Result<u64, postgres::Error> {
+    tx.execute(
+        "UPDATE board_item_imports SET csv_delimiter=$1 WHERE id=$2 AND owner_id=$3
+         AND board_id=$4 AND revision=$5 AND format=0 AND receipt IS NULL",
+        &[
+            &delimiter,
+            &id,
+            &actor,
+            &board.as_uuid(),
+            &expected_revision,
+        ],
+    )
 }
 
 pub fn validate(

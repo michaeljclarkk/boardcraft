@@ -372,3 +372,104 @@ pub fn fail_turn(
     )?;
     Ok(())
 }
+
+/// One Pal rename receipt joined to its immutable activity and owning account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UndoReceipt {
+    pub item_id: Uuid,
+    pub revision: i64,
+    pub before_value: String,
+    pub after_value: String,
+    pub undone_by: Option<Uuid>,
+    pub owner_name: String,
+    pub turn_state: String,
+    pub tool_receipt_id: Uuid,
+}
+
+/// Lock and read the Pal receipt for an undo attempt.
+///
+/// Only an activity for a name change on the board owned by the account is
+/// returned. The row lock on the receipt and share lock on its turn preserve
+/// the server's undo transaction order.
+pub fn undo_receipt(
+    tx: &mut Transaction<'_>,
+    activity_id: Uuid,
+    owner_id: Uuid,
+    board: crate::BoardId,
+) -> Result<Option<UndoReceipt>, PalError> {
+    let row = tx.query_opt(
+        "SELECT a.item_id,a.revision,a.before_value,a.after_value,r.undone_by,u.username,t.state,r.tool_receipt_id
+            FROM pal_activity_receipts r JOIN item_activity a ON a.id=r.activity_id
+            JOIN pal_turns t ON t.id=r.turn_id AND t.owner_id=r.owner_id
+            JOIN pal_chats c ON c.id=t.chat_id AND c.owner_id=r.owner_id
+            JOIN accounts u ON u.id=r.owner_id
+            WHERE r.activity_id=$1 AND r.owner_id=$2 AND a.board_id=$3 AND a.field='name' AND a.column_id IS NULL FOR UPDATE OF r FOR SHARE OF t",
+        &[&activity_id, &owner_id, &board.as_uuid()],
+    )?;
+    Ok(row.map(|row| UndoReceipt {
+        item_id: row.get(0),
+        revision: row.get(1),
+        before_value: row.get(2),
+        after_value: row.get(3),
+        undone_by: row.get(4),
+        owner_name: row.get(5),
+        turn_state: row.get(6),
+        tool_receipt_id: row.get(7),
+    }))
+}
+
+/// Take the board row's exclusive lock before checking undo conflicts.
+pub fn lock_undo_board(tx: &mut Transaction<'_>, board: crate::BoardId) -> Result<(), PalError> {
+    tx.query_one(
+        "SELECT id FROM boards WHERE id=$1 FOR UPDATE",
+        &[&board.as_uuid()],
+    )?;
+    Ok(())
+}
+
+/// True when a live automation or another receipt of the same tool call makes
+/// this undo unsafe.
+pub fn undo_conflict(
+    tx: &mut Transaction<'_>,
+    board: crate::BoardId,
+    tool_receipt_id: Uuid,
+    activity_id: Uuid,
+) -> Result<bool, PalError> {
+    let row = tx.query_one(
+        "SELECT EXISTS(SELECT 1 FROM automations WHERE board_id=$1 AND enabled AND NOT archived)
+            OR EXISTS(SELECT 1 FROM pal_activity_receipts WHERE tool_receipt_id=$2 AND activity_id<>$3)",
+        &[&board.as_uuid(), &tool_receipt_id, &activity_id],
+    )?;
+    Ok(row.get(0))
+}
+
+/// Current title when the item is live in an active group.
+pub fn undo_current_title(
+    tx: &mut Transaction<'_>,
+    board: crate::BoardId,
+    item_id: Uuid,
+) -> Result<Option<String>, PalError> {
+    Ok(tx
+        .query_opt(
+            "SELECT i.title FROM board_items i JOIN board_groups g
+             ON (g.board_id,g.id)=(i.board_id,i.group_id)
+             WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0",
+            &[&board.as_uuid(), &item_id],
+        )?
+        .map(|row| row.get(0)))
+}
+
+/// Point the receipt at the activity row created by the undo rename.
+pub fn mark_undone(
+    tx: &mut Transaction<'_>,
+    activity_id: Uuid,
+    board: crate::BoardId,
+    item_id: Uuid,
+    revision: i64,
+) -> Result<(), PalError> {
+    tx.execute(
+        "UPDATE pal_activity_receipts SET undone_by=(SELECT id FROM item_activity WHERE board_id=$2 AND item_id=$3 AND revision=$4 AND field='name' AND column_id IS NULL) WHERE activity_id=$1",
+        &[&activity_id, &board.as_uuid(), &item_id, &revision],
+    )?;
+    Ok(())
+}

@@ -422,11 +422,6 @@ pub(super) fn founding_owner(
     board: uuid::Uuid,
     actor: uuid::Uuid,
 ) -> Result<(), postgres::Error> {
-    tx.execute(
-        "INSERT INTO board_owners(board_id,account_id)
-                SELECT $1,id FROM accounts WHERE id=$2 AND active AND role='owner'
-                AND password_verifier IS NOT NULL",
-        &[&board, &actor],
-    )?;
+    boardcraft_board::organization::add_founding_owner(tx, board, actor)?;
     Ok(())
 }

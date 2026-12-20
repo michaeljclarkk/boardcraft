@@ -1,4 +1,5 @@
 //! Per-account appearance preferences and their resolved Boardcraft palettes.
+use boardcraft_account::theme as account_theme;
 use boardcraft_api::{ThemePalette, ThemeState};
 use postgres::Transaction;
 use uuid::Uuid;
@@ -11,6 +12,13 @@ pub(crate) fn state(preference: &str, appearance: &str) -> ThemeState {
     }
 }
 
+fn status(error: account_theme::Error) -> u16 {
+    match error {
+        account_theme::Error::Invalid => 422,
+        account_theme::Error::Unavailable => 503,
+    }
+}
+
 /// App and web preferences are independent. Both follow the platform's
 /// current appearance by default.
 pub(crate) fn preference(
@@ -18,15 +26,7 @@ pub(crate) fn preference(
     account: Uuid,
     surface: &str,
 ) -> Result<String, u16> {
-    let preference: Option<String> = tx
-        .query_opt(
-            "SELECT preference FROM account_theme_preferences
-             WHERE account_id=$1 AND surface=$2",
-            &[&account, &surface],
-        )
-        .map_err(unavailable)?
-        .map(|row| row.get(0));
-    Ok(preference.unwrap_or_else(|| "system".into()))
+    account_theme::preference(tx, account, surface).map_err(status)
 }
 
 /// Store one of the stable appearance identifiers.
@@ -36,23 +36,5 @@ pub(crate) fn set_preference(
     surface: &str,
     preference: &str,
 ) -> Result<(), u16> {
-    if !matches!(surface, "app" | "web")
-        || !matches!(preference, "system" | "light" | "dark" | "night")
-    {
-        return Err(422);
-    }
-    tx.execute(
-        "INSERT INTO account_theme_preferences (account_id,surface,preference)
-         VALUES ($1,$2,$3)
-         ON CONFLICT (account_id,surface) DO UPDATE
-         SET preference=excluded.preference, updated_at=now()",
-        &[&account, &surface, &preference],
-    )
-    .map_err(unavailable)?;
-    Ok(())
-}
-
-fn unavailable(error: postgres::Error) -> u16 {
-    log::error!("theme preference unavailable sqlstate={:?}", error.code());
-    503
+    account_theme::set_preference(tx, account, surface, preference).map_err(status)
 }

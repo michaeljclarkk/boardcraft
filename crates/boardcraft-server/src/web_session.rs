@@ -166,13 +166,9 @@ impl Sessions {
             let pair = (Uuid::new_v4(), Uuid::new_v4());
             let token = self.token(pair, &origin)?;
             let issued = login(config, req)?;
-            let updated = db
-                .execute(
-                    "UPDATE account_sessions SET token_digest=$1 WHERE token_digest=$2",
-                    &[&token.digest_bytes(), &issued.digest_bytes()],
-                )
-                .map_err(|_| 503u16)?;
-            if updated != 1 {
+            if !boardcraft_account::rotate_token(&mut *db, &issued, &token)
+                .map_err(access::account_status)?
+            {
                 return Err(401u16.into());
             }
             *cookie_out = Some(self.set_cookie(&pair.0.to_string()));

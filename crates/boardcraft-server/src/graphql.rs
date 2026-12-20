@@ -10,7 +10,8 @@ use std::{collections::HashMap, sync::Mutex};
 use boardcraft_account::Account;
 use boardcraft_api::{MainTableRead, SavedStatusLabel, StatusLabelRevisions, TableWindow};
 use boardcraft_board::{
-    BoardId, ItemId, columns as status_store, history, store, views::ViewFilters,
+    BoardId, ItemId, columns as status_store, history, pal as pal_state, store, views::ViewFilters,
+    workspace_chat as chat_store,
 };
 use juniper::http::GraphQLRequest;
 use juniper::{
@@ -2352,14 +2353,24 @@ impl Query {
         if !(1..=100).contains(&take) || before_sequence.is_some_and(|s| s <= 0) {
             return Err(bad_input());
         }
-        context.with_chat(false,|tx,account|{
-            let Some(channel)=chat_channels(tx,account,Some(workspace_id),0,1,"")?.pop() else {return Ok(None)};
-            let sql=format!("SELECT {CHAT_FIELDS} FROM workspace_chat_messages WHERE workspace_id=$1 AND ($2::int IS NULL OR sequence<$2) ORDER BY sequence DESC LIMIT $3");
-            let mut messages:Vec<_>=tx.query(&sql,&[&workspace_id,&before_sequence,&i64::from(take+1)]).map_err(|_|internal())?.into_iter().map(|row|chat_message(row,account)).collect();
-            let has_more=messages.len()>take as usize;
-            messages.truncate(take as usize);
-            messages.reverse();
-            Ok(Some(ChatDetail{channel,next_before_sequence:has_more.then(||messages[0].sequence),messages,has_more}))
+        context.with_chat(false, |tx, account| {
+            let Some(channel) = chat_channels(tx, account, Some(workspace_id), 0, 1, "")?.pop()
+            else {
+                return Ok(None);
+            };
+            let page = chat_store::message_page(tx, workspace_id, before_sequence, take)
+                .map_err(|_| internal())?;
+            let messages = page
+                .messages
+                .into_iter()
+                .map(|message| chat_message(message, account))
+                .collect();
+            Ok(Some(ChatDetail {
+                channel,
+                next_before_sequence: page.next_before_sequence,
+                messages,
+                has_more: page.has_more,
+            }))
         })
     }
     fn pal_chat(context: &GraphqlContext, chat_id: Uuid) -> FieldResult<GqlPalChat> {
@@ -2627,36 +2638,25 @@ impl Mutation {
             access::Operation::SelectedWrite,
         )
         .map_err(|s| status_error(ApiError::from(s)))?;
-        let row=tx.query_opt("SELECT a.item_id,a.revision,a.before_value,a.after_value,r.undone_by,u.username,t.state,r.tool_receipt_id
-            FROM pal_activity_receipts r JOIN item_activity a ON a.id=r.activity_id
-            JOIN pal_turns t ON t.id=r.turn_id AND t.owner_id=r.owner_id
-            JOIN pal_chats c ON c.id=t.chat_id AND c.owner_id=r.owner_id
-            JOIN accounts u ON u.id=r.owner_id
-            WHERE r.activity_id=$1 AND r.owner_id=$2 AND a.board_id=$3 AND a.field='name' AND a.column_id IS NULL FOR UPDATE OF r FOR SHARE OF t",
-            &[&id,&context.account.id,&board_id]).map_err(|_|internal())?.ok_or_else(||status_error(ApiError::Status(404)))?;
-        if row.get::<_, Option<Uuid>>(4).is_some() {
+        let receipt = pal_state::undo_receipt(&mut tx, id, context.account.id, board)
+            .map_err(|_| internal())?
+            .ok_or_else(|| status_error(ApiError::Status(404)))?;
+        if receipt.undone_by.is_some() {
             return Ok(true);
         }
-        tx.query_one("SELECT id FROM boards WHERE id=$1 FOR UPDATE", &[&board_id])
+        pal_state::lock_undo_board(&mut tx, board).map_err(|_| internal())?;
+        if matches!(receipt.turn_state.as_str(), "queued" | "running")
+            || pal_state::undo_conflict(&mut tx, board, receipt.tool_receipt_id, id)
+                .map_err(|_| internal())?
+        {
+            return Err(status_error(ApiError::Status(409)));
+        }
+        let item = ItemId::new(receipt.item_id).ok_or_else(bad_input)?;
+        let revision = receipt.revision;
+        let before = receipt.before_value;
+        let after = receipt.after_value;
+        let current = pal_state::undo_current_title(&mut tx, board, item.as_uuid())
             .map_err(|_| internal())?;
-        let tool: Uuid = row.get(7);
-        if matches!(row.get::<_,&str>(6),"queued"|"running") ||
-            tx.query_one("SELECT EXISTS(SELECT 1 FROM automations WHERE board_id=$1 AND enabled AND NOT archived)
-                OR EXISTS(SELECT 1 FROM pal_activity_receipts WHERE tool_receipt_id=$2 AND activity_id<>$3)",&[&board_id,&tool,&id])
-                .map_err(|_|internal())?.get::<_,bool>(0) {return Err(status_error(ApiError::Status(409)))}
-        let item = ItemId::new(row.get(0)).ok_or_else(bad_input)?;
-        let revision: i64 = row.get(1);
-        let before: String = row.get(2);
-        let after: String = row.get(3);
-        let current = tx
-            .query_opt(
-                "SELECT i.title FROM board_items i JOIN board_groups g
-                 ON (g.board_id,g.id)=(i.board_id,i.group_id)
-                 WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0",
-                &[&board_id, &item.as_uuid()],
-            )
-            .map_err(|_| internal())?
-            .map(|row| row.get::<_, String>(0));
         if current.as_deref() != Some(after.as_str()) {
             return Err(status_error(ApiError::Status(409)));
         }
@@ -2667,7 +2667,7 @@ impl Mutation {
             revision,
             &before,
             context.account.id,
-            &row.get::<_, String>(5),
+            &receipt.owner_name,
             history::RenameAutomation::Apply,
         )
         .map_err(|e| match e {
@@ -2679,8 +2679,8 @@ impl Mutation {
         if !outcome.changed || outcome.previous_title != after {
             return Err(status_error(ApiError::Status(409)));
         }
-        tx.execute("UPDATE pal_activity_receipts SET undone_by=(SELECT id FROM item_activity WHERE board_id=$2 AND item_id=$3 AND revision=$4 AND field='name' AND column_id IS NULL) WHERE activity_id=$1",
-            &[&id,&board_id,&item.as_uuid(),&outcome.revision]).map_err(|_|internal())?;
+        pal_state::mark_undone(&mut tx, id, board, item.as_uuid(), outcome.revision)
+            .map_err(|_| internal())?;
         tx.commit().map_err(|_| internal())?;
         context
             .hub
@@ -2973,35 +2973,37 @@ impl Mutation {
         if !(0..=100000).contains(&offset) {
             return Err(bad_input());
         }
-        context.with_chat(false, |tx,account|{
-            access::authorize(tx,account,board,access::Operation::SelectedRead)
-                .map_err(|s|status_error(s.into()))?;
-            tx.query_opt("SELECT u.id FROM item_updates u
-                JOIN board_items i ON (i.board_id,i.id)=(u.board_id,u.item_id)
-                JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
-                WHERE u.board_id=$1 AND u.item_id=$2 AND u.id=$3 AND NOT u.deleted AND i.state=0 AND g.active
-                AND (i.parent_item_id IS NULL OR EXISTS(SELECT 1 FROM board_items p
-                JOIN board_groups pg ON (pg.board_id,pg.id)=(p.board_id,p.group_id)
-                WHERE p.board_id=i.board_id AND p.id=i.parent_item_id AND p.state=0 AND pg.active FOR SHARE))
-                FOR SHARE OF u,i,g",&[&board_id,&item_id,&post_id])
-                .map_err(|_|internal())?.ok_or_else(||status_error(ApiError::Status(404)))?;
-            if mark {
-                tx.execute("INSERT INTO item_update_seen(post_id,person_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-                    &[&post_id,&account.id]).map_err(|_|internal())?;
-            }
-            let count=tx.query_one("SELECT count(*)::int FROM item_update_seen WHERE post_id=$1",&[&post_id]).map_err(|_|internal())?.get(0);
-            let readers=tx.query("SELECT person_id,a.username,to_char(seen_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
-                FROM item_update_seen s JOIN accounts a ON a.id=s.person_id
-                WHERE post_id=$1 ORDER BY seen_at,person_id LIMIT 50 OFFSET $2",&[&post_id,&i64::from(offset)])
-                .map_err(|_|internal())?.into_iter().map(|row|PostReader{person_id:row.get(0),display_name:row.get(1),seen_at:row.get(2)}).collect();
-            Ok(PostSeenPage{count,readers,has_more:offset+50<count})
+        context.with_chat(false, |tx, account| {
+            access::authorize(tx, account, board, access::Operation::SelectedRead)
+                .map_err(|s| status_error(s.into()))?;
+            let page = store::conversations::receipts::post_seen(
+                tx, board, item_id, post_id, account.id, offset, mark,
+            )
+            .map_err(|error| match error {
+                store::conversations::receipts::ReceiptError::Missing => {
+                    status_error(ApiError::Status(404))
+                }
+                store::conversations::receipts::ReceiptError::Database(_) => internal(),
+            })?;
+            Ok(PostSeenPage {
+                count: page.count,
+                readers: page
+                    .readers
+                    .into_iter()
+                    .map(|reader| PostReader {
+                        person_id: reader.person_id,
+                        display_name: reader.display_name,
+                        seen_at: reader.seen_at,
+                    })
+                    .collect(),
+                has_more: page.has_more,
+            })
         })
     }
     fn send_workspace_chat_message(
         context: &GraphqlContext,
         input: ChatSend,
     ) -> FieldResult<ChatMessage> {
-        use sha2::{Digest, Sha256};
         let ChatSend {
             workspace_id,
             client_message_id: id,
@@ -3015,20 +3017,15 @@ impl Mutation {
         {
             return Err(bad_input());
         }
-        context.with_chat(true,|tx,account|{
-            let key=format!("workspace-chat-message:{}",id.simple());
-            tx.query_one("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",&[&key]).map_err(|_|internal())?;
-            lock_chat(tx,account,workspace_id)?;
-            let hash=Sha256::digest(text.as_bytes()).to_vec();
-            let lookup=format!("SELECT {CHAT_FIELDS},content_hash FROM workspace_chat_messages WHERE id=$1");
-            if let Some(row)=tx.query_opt(&lookup,&[&id]).map_err(|_|internal())?{
-                if row.get::<_,Uuid>(1)!=workspace_id || row.get::<_,Uuid>(3)!=account.id || row.get::<_,Vec<u8>>(8)!=hash{return Err(status_error(ApiError::Status(409)))}
-                return Ok(chat_message(row,account))
-            }
-            let sql=format!("INSERT INTO workspace_chat_messages(id,workspace_id,sequence,author_id,author_name,body,content_hash)
-                VALUES($1,$2,(SELECT COALESCE(max(sequence),0)+1 FROM workspace_chat_messages WHERE workspace_id=$2),
-                    $3,(SELECT username FROM accounts WHERE id=$3),$4,$5) RETURNING {CHAT_FIELDS}");
-            Ok(chat_message(tx.query_one(&sql,&[&id,&workspace_id,&account.id,&text,&hash]).map_err(|_|internal())?,account))
+        context.with_chat(true, |tx, account| {
+            chat_store::lock_message_identity(tx, id).map_err(|_| internal())?;
+            lock_chat(tx, account, workspace_id)?;
+            let message = chat_store::send_message(tx, workspace_id, id, account.id, &text)
+                .map_err(|error| match error {
+                    chat_store::WorkspaceChatError::Conflict => status_error(ApiError::Status(409)),
+                    _ => internal(),
+                })?;
+            Ok(chat_message(message, account))
         })
     }
     fn delete_workspace_chat_message(
@@ -3036,12 +3033,17 @@ impl Mutation {
         workspace_id: Uuid,
         message_id: Uuid,
     ) -> FieldResult<ChatMessage> {
-        context.with_chat(true,|tx,account|{
-            lock_chat(tx,account,workspace_id)?;
-            let author:Uuid=tx.query_opt("SELECT author_id FROM workspace_chat_messages WHERE id=$1 AND workspace_id=$2",&[&message_id,&workspace_id]).map_err(|_|internal())?.ok_or_else(||status_error(ApiError::Status(404)))?.get(0);
-            if author!=account.id && account.role!=boardcraft_account::Role::Owner{return Err(status_error(ApiError::Status(403)))}
-            let sql=format!("UPDATE workspace_chat_messages SET body='',deleted_at=coalesce(deleted_at,clock_timestamp()) WHERE id=$1 AND workspace_id=$2 RETURNING {CHAT_FIELDS}");
-            Ok(chat_message(tx.query_one(&sql,&[&message_id,&workspace_id]).map_err(|_|internal())?,account))
+        context.with_chat(true, |tx, account| {
+            lock_chat(tx, account, workspace_id)?;
+            let author = chat_store::message_author(tx, workspace_id, message_id)
+                .map_err(|_| internal())?
+                .ok_or_else(|| status_error(ApiError::Status(404)))?;
+            if author != account.id && account.role != boardcraft_account::Role::Owner {
+                return Err(status_error(ApiError::Status(403)));
+            }
+            let message = chat_store::soft_delete_message(tx, workspace_id, message_id)
+                .map_err(|_| internal())?;
+            Ok(chat_message(message, account))
         })
     }
     fn save_board(context: &GraphqlContext, input: SaveBoardInput) -> FieldResult<GqlBoardRecord> {
@@ -3520,16 +3522,13 @@ impl Mutation {
             .map_err(|_| bad_input())?;
         context.item_import(board_id, |tx, board, actor| {
             if let Some(separator) = delimiter {
-                tx.execute(
-                    "UPDATE board_item_imports SET csv_delimiter=$1 WHERE id=$2 AND owner_id=$3
-                    AND board_id=$4 AND revision=$5 AND format=0 AND receipt IS NULL",
-                    &[
-                        &separator,
-                        &input.id,
-                        &actor,
-                        &board_id,
-                        &i64::from(input.revision),
-                    ],
+                store::item_import::set_csv_delimiter(
+                    tx,
+                    board,
+                    actor,
+                    input.id,
+                    i64::from(input.revision),
+                    &separator,
                 )
                 .map_err(|_| ApiError::Status(503))?;
             }
@@ -3774,24 +3773,20 @@ impl Mutation {
     ) -> FieldResult<String> {
         context.import_owner()?;
         let mut db = context.db.lock().map_err(|_| internal())?;
-        let row = if cancel || paused.is_some() {
-            db.query_opt("UPDATE account_import_progress SET cancelled=cancelled OR $2,paused=COALESCE($3,paused)
-                WHERE owner_id=$1 RETURNING stage,cancelled,paused",&[&context.account.id,&cancel,&paused])
+        let state = if cancel || paused.is_some() {
+            store::item_import::account::set_progress(&mut db, context.account.id, cancel, paused)
         } else {
-            db.query_opt(
-                "SELECT stage,cancelled,paused FROM account_import_progress WHERE owner_id=$1",
-                &[&context.account.id],
-            )
-        };
-        Ok(row
-            .map_err(|_| internal())?
-            .map(|r| {
-                if r.get::<_, bool>(1) {
+            store::item_import::account::progress(&mut db, context.account.id)
+        }
+        .map_err(|_| internal())?;
+        Ok(state
+            .map(|state| {
+                if state.cancelled {
                     "Cancelling import…".to_owned()
-                } else if r.get::<_, bool>(2) {
-                    format!("Paused · {}", r.get::<_, String>(0))
+                } else if state.paused {
+                    format!("Paused · {}", state.stage)
                 } else {
-                    r.get(0)
+                    state.stage
                 }
             })
             .unwrap_or_default())
@@ -3845,14 +3840,23 @@ impl Mutation {
                 |stage, i, n| progress.report(stage, i, n),
             )
             .map_err(|e| status_error(progress.rejected(item_import::import_error(e))))?;
-        while tx.execute("DELETE FROM account_import_progress WHERE owner_id=$1 AND NOT paused AND NOT cancelled",
-            &[&context.account.id]).map_err(|_|internal())? == 0 {
-            if !progress.report("Finishing import",1,1) {
-                return Err(status_error(ApiError::ItemImportRejected(422,"Account import cancelled.".into())));
+        while !store::item_import::account::clear_finished_progress(&mut tx, context.account.id)
+            .map_err(|_| internal())?
+        {
+            if !progress.report("Finishing import", 1, 1) {
+                return Err(status_error(ApiError::ItemImportRejected(
+                    422,
+                    "Account import cancelled.".into(),
+                )));
             }
         }
-        tx.execute("UPDATE account_import_runs SET state='Completed',message=$2,archive_digest=$3 WHERE id=$1",
-            &[&progress.run,&progress.history_message(&message),&digest]).map_err(|_|internal())?;
+        store::item_import::account::complete_run(
+            &mut tx,
+            progress.run,
+            &progress.history_message(&message),
+            &digest,
+        )
+        .map_err(|_| internal())?;
         tx.commit().map_err(|_| internal())?;
         Ok(message)
     }
@@ -5138,12 +5142,9 @@ fn chat_channels(
     {
         return Err(bad_input());
     }
-    let sql=format!("SELECT w.id,w.name,left(m.body,160),to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
-        FROM workspaces w LEFT JOIN LATERAL (
-            SELECT body,created_at FROM workspace_chat_messages WHERE workspace_id=w.id AND deleted_at IS NULL ORDER BY sequence DESC LIMIT 1
-        ) m ON true WHERE {} AND ($2::uuid IS NULL OR w.id=$2) AND strpos(lower(w.name),lower($3))>0
+    let sql=format!("SELECT w.id,w.name FROM workspaces w WHERE {} AND ($2::uuid IS NULL OR w.id=$2) AND strpos(lower(w.name),lower($3))>0
         ORDER BY w.position,w.id LIMIT $4 OFFSET $5", access::workspace_visible(""));
-    Ok(tx
+    let rows = tx
         .query(
             &sql,
             &[
@@ -5154,36 +5155,43 @@ fn chat_channels(
                 &i64::from(skip),
             ],
         )
-        .map_err(|_| internal())?
+        .map_err(|_| internal())?;
+    let workspace_ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
+    let latest: HashMap<Uuid, chat_store::LatestMessage> =
+        chat_store::latest_messages(tx, &workspace_ids)
+            .map_err(|_| internal())?
+            .into_iter()
+            .map(|latest| (latest.workspace_id, latest))
+            .collect();
+    Ok(rows
         .into_iter()
-        .map(|r| ChatChannel {
-            workspace_id: r.get(0),
-            name: r.get(1),
-            can_send: !account.role.is_read_only(),
-            latest_message_text: r.get(2),
-            latest_message_at: r.get(3),
+        .map(|r| {
+            let workspace_id: Uuid = r.get(0);
+            let message = latest.get(&workspace_id);
+            ChatChannel {
+                workspace_id,
+                name: r.get(1),
+                can_send: !account.role.is_read_only(),
+                latest_message_text: message.map(|message| message.text.clone()),
+                latest_message_at: message.map(|message| message.created_at.clone()),
+            }
         })
         .collect())
 }
 
-const CHAT_FIELDS: &str = "id,workspace_id,sequence,author_id,author_name,body,
-    to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
-    to_char(deleted_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')";
-fn chat_message(r: postgres::Row, account: &Account) -> ChatMessage {
-    let author: Uuid = r.get(3);
-    let deleted_at: Option<String> = r.get(7);
+fn chat_message(message: chat_store::ChatMessage, account: &Account) -> ChatMessage {
     ChatMessage {
-        id: r.get(0),
-        workspace_id: r.get(1),
-        sequence: r.get(2),
-        author_id: author.to_string(),
-        author_name: r.get(4),
-        text: r.get(5),
-        created_at: r.get(6),
-        can_delete: deleted_at.is_none()
+        id: message.id,
+        workspace_id: message.workspace_id,
+        sequence: message.sequence,
+        author_id: message.author_id.to_string(),
+        author_name: message.author_name,
+        text: message.body,
+        created_at: message.created_at,
+        can_delete: message.deleted_at.is_none()
             && !account.role.is_read_only()
-            && (account.role == boardcraft_account::Role::Owner || author == account.id),
-        deleted_at,
+            && (account.role == boardcraft_account::Role::Owner || message.author_id == account.id),
+        deleted_at: message.deleted_at,
     }
 }
 fn lock_chat(tx: &mut Transaction<'_>, account: &Account, workspace: Uuid) -> FieldResult<()> {

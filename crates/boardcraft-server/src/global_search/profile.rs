@@ -13,17 +13,16 @@ pub(super) struct Profile {
 }
 
 fn read(tx: &mut Transaction<'_>, account: Uuid, lock: bool) -> Result<Profile, u16> {
-    let statement = if lock {
-        "SELECT data::text FROM global_search_profiles WHERE account_id=$1 FOR UPDATE"
+    let data = if lock {
+        boardcraft_account::search_profile::lock(tx, account)
     } else {
-        "SELECT data::text FROM global_search_profiles WHERE account_id=$1"
-    };
-    tx.query_opt(statement, &[&account])
-        .map_err(unavailable)?
-        .map_or_else(
-            || Ok(Profile::default()),
-            |row| serde_json::from_str(row.get::<_, &str>(0)).map_err(|_| 503),
-        )
+        boardcraft_account::search_profile::read(tx, account)
+    }
+    .map_err(|_| 503u16)?;
+    match data {
+        None => Ok(Profile::default()),
+        Some(data) => serde_json::from_str(&data).map_err(|_| 503),
+    }
 }
 
 pub(super) fn change(
@@ -31,19 +30,10 @@ pub(super) fn change(
     account: Uuid,
     edit: impl FnOnce(&mut Transaction<'_>, &mut Profile) -> Result<(), u16>,
 ) -> Result<(), u16> {
-    tx.execute(
-        "INSERT INTO global_search_profiles(account_id) VALUES ($1) ON CONFLICT DO NOTHING",
-        &[&account],
-    )
-    .map_err(unavailable)?;
     let mut profile = read(tx, account, true)?;
     edit(tx, &mut profile)?;
     let data = serde_json::to_string(&profile).map_err(|_| 503u16)?;
-    tx.execute(
-        "UPDATE global_search_profiles SET data=$2::text::jsonb WHERE account_id=$1",
-        &[&account, &data],
-    )
-    .map_err(unavailable)?;
+    boardcraft_account::search_profile::save(tx, account, &data).map_err(|_| 503u16)?;
     Ok(())
 }
 

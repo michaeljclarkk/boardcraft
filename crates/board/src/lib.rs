@@ -1,11 +1,16 @@
 pub mod automation;
 pub mod columns;
+pub mod development;
 pub mod history;
 pub mod notifications;
 pub mod organization;
 pub mod pal;
+pub mod preferences;
+pub mod scheduled_updates;
 pub mod store;
 pub mod views;
+pub mod workspace_chat;
+pub mod workspaces;
 
 pub use boardcraft_core::{
     BoardId, ItemId, REACTIONS, RenameError, can_add_reaction, can_remove_reaction,

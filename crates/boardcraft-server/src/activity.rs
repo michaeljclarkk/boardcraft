@@ -1,4 +1,4 @@
-use crate::{ApiResult, access, realtime};
+﻿use crate::{ApiResult, access, realtime};
 use boardcraft_api::ActivityEntry;
 use boardcraft_board::{BoardId, ItemId, history};
 use postgres::Client;
@@ -481,71 +481,4 @@ pub(super) fn board_log(
     .map_err(|_| 500u16)?;
     tx.commit().map_err(|_| 503u16)?;
     Ok((body, None))
-}
-
-/// Only user-facing fields from explicit structure commands are recorded. Take both
-/// snapshots under the board lock so temporary positions and retries never leak.
-type Fields = std::collections::BTreeMap<String, String>;
-pub(super) struct Structure {
-    board: Uuid,
-    rows: std::collections::BTreeMap<(String, String), Fields>,
-}
-
-impl Structure {
-    pub(super) fn capture(tx: &mut postgres::Transaction<'_>, board: Uuid) -> Result<Self, u16> {
-        tx.query_one("SELECT id FROM boards WHERE id=$1 FOR UPDATE", &[&board])
-            .map_err(|_| 503u16)?;
-        let mut rows = std::collections::BTreeMap::new();
-        for row in tx.query("SELECT 'board',board_id::text,jsonb_build_object('Name',name,'WorkspaceId',workspace_id,'State',state,'Position',position)::text FROM board_policies WHERE board_id=$1
-            UNION ALL SELECT 'group',id,jsonb_build_object('Name',name,'Color',colour,'State',CASE WHEN deleted THEN 'Deleted' WHEN active THEN 'Active' ELSE 'Archived' END,'Position',position)::text FROM board_groups WHERE board_id=$1
-            UNION ALL SELECT 'column',id::text,jsonb_build_object('Name',title,'Kind',kind,'State',state,'Position',position,'Width',width)::text FROM board_columns WHERE board_id=$1
-            UNION ALL SELECT 'label',l.column_id::text||':'||l.key,jsonb_build_object('Name',l.label,'Color',l.color,'Position',l.position,'State',l.state)::text FROM status_labels l JOIN board_columns c ON c.id=l.column_id WHERE c.board_id=$1",
-            &[&board]).map_err(|_|503u16)?{
-            let values:serde_json::Map<String,serde_json::Value>=serde_json::from_str(row.get(2)).map_err(|_|503u16)?;
-            let fields=values.into_iter().filter(|(_,v)|!v.is_null()).map(|(k,v)|(k,v.as_str().map(str::to_owned).unwrap_or_else(||v.to_string()))).collect();
-            rows.insert((row.get(0),row.get(1)),fields);
-        }
-        Ok(Self { board, rows })
-    }
-    pub(super) fn record(
-        mut self,
-        tx: &mut postgres::Transaction<'_>,
-        actor: Uuid,
-    ) -> Result<(), u16> {
-        let final_rows = Self::capture(tx, self.board)?.rows;
-        let mut add = |name: &str,
-                       description: String,
-                       field: &str,
-                       before: &str,
-                       after: &str|
-         -> Result<(), u16> {
-            tx.execute("INSERT INTO board_structure_activity(board_id,actor_id,actor_name,target_name,description,field,before_value,after_value)
-                SELECT $1,id,username,$3,$4,$5,left($6,1000),left($7,1000) FROM accounts WHERE id=$2",
-                &[&self.board,&actor,&name,&description,&field,&before,&after]).map_err(|_|503u16)?;
-            Ok(())
-        };
-        for (key, fields) in final_rows {
-            let name = fields.get("Name").map_or("", String::as_str);
-            let Some(old) = self.rows.remove(&key) else {
-                add(name, format!("Created {}", key.0), "", "", "")?;
-                continue;
-            };
-            for (field, after) in &fields {
-                let before = old.get(field).map_or("", String::as_str);
-                if before != after {
-                    add(name, format!("Changed {field}"), field, before, after)?;
-                }
-            }
-        }
-        for ((kind, _), fields) in self.rows {
-            add(
-                fields.get("Name").map_or("", String::as_str),
-                format!("Removed {kind}"),
-                "",
-                "",
-                "",
-            )?;
-        }
-        Ok(())
-    }
 }

@@ -350,6 +350,24 @@ where
     finish(tx, board, actor, before)
 }
 
+/// Record the account that created a new board as its owner.
+///
+/// Only an active account with the Owner role and a stored sign-in credential
+/// becomes the founding owner, matching the eligibility rule used when a
+/// personal board is created. Returns whether an ownership row was inserted.
+pub fn add_founding_owner(
+    tx: &mut Transaction<'_>,
+    board: Uuid,
+    account: Uuid,
+) -> Result<u64, postgres::Error> {
+    tx.execute(
+        "INSERT INTO board_owners(board_id,account_id)
+         SELECT $1,id FROM accounts WHERE id=$2 AND active AND role='owner'
+         AND password_verifier IS NOT NULL",
+        &[&board, &account],
+    )
+}
+
 /// Duplicate an active board's structure, and optionally its items, into a new
 /// board identity in the source workspace.
 ///
@@ -457,17 +475,37 @@ pub fn create_board(
     })
 }
 
+/// Grant an account ownership of a board.
+///
+/// Returns true when this call inserted the ownership row and false when the
+/// account already owned the board. The caller owns the board locks, the
+/// revision check and which accounts are eligible to receive ownership.
+pub fn grant_board_owner(
+    tx: &mut Transaction<'_>,
+    board: Uuid,
+    account: Uuid,
+) -> Result<bool, postgres::Error> {
+    Ok(tx.execute(
+        "INSERT INTO board_owners(board_id,account_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+        &[&board, &account],
+    )? == 1)
+}
+
 /// The user-facing fields of a board and its structure that changed in one
 /// explicit organization command, captured under the board lock.
 type StructureFields = BTreeMap<String, String>;
 
-struct Structure {
+/// User-facing fields of a board and its structure captured under the board
+/// lock before an explicit organization command, then compared with the final
+/// state to record structure history.
+pub struct Structure {
     board: Uuid,
     rows: BTreeMap<(String, String), StructureFields>,
 }
 
 impl Structure {
-    fn capture(tx: &mut Transaction<'_>, board: Uuid) -> Result<Self, OrganizationError> {
+    /// Snapshot the fields that a structure edit should describe in history.
+    pub fn capture(tx: &mut Transaction<'_>, board: Uuid) -> Result<Self, OrganizationError> {
         if tx
             .query_opt("SELECT id FROM boards WHERE id=$1 FOR UPDATE", &[&board])?
             .is_none()
@@ -502,7 +540,12 @@ impl Structure {
         Ok(Self { board, rows })
     }
 
-    fn record(mut self, tx: &mut Transaction<'_>, actor: Uuid) -> Result<(), OrganizationError> {
+    /// Compare the snapshot with the current structure and record each change.
+    pub fn record(
+        mut self,
+        tx: &mut Transaction<'_>,
+        actor: Uuid,
+    ) -> Result<(), OrganizationError> {
         let final_rows = Self::capture(tx, self.board)?.rows;
         let mut add = |name: &str,
                        description: String,

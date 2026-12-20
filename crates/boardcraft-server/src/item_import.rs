@@ -304,61 +304,58 @@ pub(crate) fn import_records(
     owner: Uuid,
     id: Option<Uuid>,
 ) -> Result<Vec<GqlItemImportRecord>, u16> {
-    let rows=db.query("SELECT id,owner_id::text,file_name,state,format,source_board_url,source_board_id,
-        revision,workspace_id,board_name,board_id,total_rows,processed_rows,
-        total_posts,processed_posts,total_files,processed_files,progress_stage,ignored_rows,error_count,error_text,
-        issues::text,warnings::text,
-        to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
-        to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
-        FROM board_item_imports WHERE owner_id=$1 AND ($2::uuid IS NULL OR id=$2)
-        ORDER BY created_at DESC,id LIMIT 100",
-        &[&owner,&id]).map_err(|_|503u16)?;
+    let rows = store::list_records(db, owner, id).map_err(|_| 503u16)?;
     rows.into_iter()
         .map(|r| {
-            use GqlItemImportState::*;
-            let state = match r.get::<_, i16>(3) {
-                0 => Uploaded,
-                1 => Invalid,
-                2 => Ready,
-                3 => Queued,
-                4 => Running,
-                5 => Completed,
-                6 => Cancelled,
-                7..=11 => Failed,
-                _ => return Err(503),
+            use store::ItemImportState as State;
+            let state = match r.state {
+                State::Uploaded => GqlItemImportState::Uploaded,
+                State::Invalid => GqlItemImportState::Invalid,
+                State::Ready => GqlItemImportState::Ready,
+                State::Queued => GqlItemImportState::Queued,
+                State::Running => GqlItemImportState::Running,
+                State::Completed => GqlItemImportState::Completed,
+                State::Cancelled => GqlItemImportState::Cancelled,
+                State::Failed => GqlItemImportState::Failed,
             };
             Ok(GqlItemImportRecord {
-                id: r.get(0),
-                owner_id: r.get(1),
-                file_name: r.get(2),
+                id: r.id,
+                owner_id: r.owner_id.to_string(),
+                file_name: r.file_name,
                 state,
-                format: if r.get::<_, i16>(4) == 1 {
-                    BoardImportFormat::AccountArchive
-                } else {
-                    BoardImportFormat::Csv
+                format: match r.format {
+                    store::ItemImportFormat::AccountArchive => BoardImportFormat::AccountArchive,
+                    store::ItemImportFormat::Csv => BoardImportFormat::Csv,
                 },
-                source_board_url: r.get(5),
-                source_board_id: r.get(6),
-                revision: i32::try_from(r.get::<_, i64>(7)).map_err(|_| 503u16)?,
-                workspace_id: r.get(8),
-                board_name: r.get::<_, Option<String>>(9).unwrap_or_default(),
-                board_id: r.get(10),
-                total_rows: r.get(11),
-                processed_rows: r.get(12),
-                total_posts: r.get(13),
-                processed_posts: r.get(14),
-                total_files: r.get(15),
-                processed_files: r.get(16),
-                progress_stage: r.get::<_, Option<String>>(17).unwrap_or_default(),
-                ignored_rows: r.get(18),
-                error_count: r.get(19),
-                error: r.get(20),
-                issues: serde_json::from_str(r.get::<_, Option<&str>>(21).unwrap_or("[]"))
-                    .map_err(|_| 503u16)?,
-                warnings: serde_json::from_str(r.get::<_, Option<&str>>(22).unwrap_or("[]"))
-                    .map_err(|_| 503u16)?,
-                created_at: r.get(23),
-                updated_at: r.get(24),
+                source_board_url: r.source_board_url,
+                source_board_id: r.source_board_id,
+                revision: i32::try_from(r.revision).map_err(|_| 503u16)?,
+                workspace_id: r.workspace_id,
+                board_name: r.board_name,
+                board_id: r.board_id,
+                total_rows: r.total_rows,
+                processed_rows: r.processed_rows,
+                total_posts: r.total_posts,
+                processed_posts: r.processed_posts,
+                total_files: r.total_files,
+                processed_files: r.processed_files,
+                progress_stage: r.progress_stage,
+                ignored_rows: r.ignored_rows,
+                error_count: r.error_count,
+                error: r.error,
+                issues: r
+                    .issues
+                    .into_iter()
+                    .map(|issue| GqlItemImportIssue {
+                        row: issue.row,
+                        column: issue.column,
+                        value: issue.value,
+                        message: issue.message,
+                    })
+                    .collect(),
+                warnings: r.warnings,
+                created_at: r.created_at,
+                updated_at: r.updated_at,
                 preview: None,
                 configuration: None,
                 receipt: None,
@@ -398,26 +395,8 @@ impl AccountProgress {
                 "An account import is already running.".into(),
             ));
         }
-        let run = Uuid::new_v4();
         let mut tx = db.transaction().map_err(|_| 503u16)?;
-        tx.execute(
-            "UPDATE account_import_runs SET state='Failed',message='Import interrupted.'
-            WHERE owner_id=$1 AND state='Running'",
-            &[&owner],
-        )
-        .map_err(|_| 503u16)?;
-        tx.execute(
-            "INSERT INTO account_import_runs(id,owner_id,file_name,subdomain,state)
-            VALUES($1,$2,$3,$4,'Running')",
-            &[&run, &owner, &file, &domain],
-        )
-        .map_err(|_| 503u16)?;
-        tx.execute(
-            "INSERT INTO account_import_progress(owner_id,stage) VALUES($1,'Reading ZIP')
-            ON CONFLICT(owner_id) DO UPDATE SET stage=EXCLUDED.stage,cancelled=false,paused=false",
-            &[&owner],
-        )
-        .map_err(|_| 503u16)?;
+        let run = store::account::begin_run(&mut tx, owner, file, domain).map_err(|_| 503u16)?;
         tx.commit().map_err(|_| 503u16)?;
         Ok(Self {
             db,
@@ -457,20 +436,14 @@ impl AccountProgress {
         }
         self.last = Some(std::time::Instant::now());
         let stage = format!("{label} · {done} of {total}");
-        let mut state = self.db.query_opt(
-            "UPDATE account_import_progress SET stage=$2 WHERE owner_id=$1 AND NOT cancelled RETURNING paused",
-            &[&self.owner, &stage],
-        );
+        let mut state = store::account::update_progress_stage(&mut self.db, self.owner, &stage);
         loop {
             match state {
-                Ok(Some(row)) if !row.get::<_, bool>(0) => return true,
+                Ok(Some(false)) => return true,
                 Ok(Some(_)) => std::thread::sleep(std::time::Duration::from_millis(400)),
                 _ => return false,
             }
-            state = self.db.query_opt(
-                "SELECT paused FROM account_import_progress WHERE owner_id=$1 AND NOT cancelled",
-                &[&self.owner],
-            );
+            state = store::account::progress_paused(&mut self.db, self.owner);
         }
     }
 }
@@ -481,14 +454,7 @@ impl Drop for AccountProgress {
             .failure
             .as_deref()
             .map(|message| self.history_message(message));
-        let _ = self.db.execute(
-            "UPDATE account_import_runs SET state=CASE WHEN p.cancelled THEN 'Cancelled' ELSE 'Failed' END,
-             message=COALESCE($3,p.stage) FROM account_import_progress p
-             WHERE p.owner_id=$1 AND id=$2 AND state='Running'", &[&self.owner,&self.run,&reason]);
-        let _ = self.db.execute(
-            "DELETE FROM account_import_progress WHERE owner_id=$1",
-            &[&self.owner],
-        );
+        let _ = store::account::abort_run(&mut self.db, self.owner, self.run, reason.as_deref());
     }
 }
 
@@ -572,18 +538,10 @@ pub(super) fn completed_digest(
     owner: Uuid,
     run: &str,
 ) -> Result<String, ApiError> {
-    let unavailable = || zip_error("The completed account import is unavailable.");
-    let id = Uuid::parse_str(run).map_err(|_| unavailable())?;
-    let digest: String = db
-        .query_opt(
-            "SELECT archive_digest FROM account_import_runs WHERE owner_id=$1 AND id=$2
-         AND state='Completed' AND archive_digest ~ '^[A-F0-9]{64}$'",
-            &[&owner, &id],
-        )
-        .map_err(|_| 503u16)?
-        .ok_or_else(unavailable)?
-        .get(0);
-    Ok(digest)
+    store::account::completed_digest(db, owner, run).map_err(|error| match error {
+        store::account::AccountImportError::Database(_) => 503u16.into(),
+        _ => zip_error("The completed account import is unavailable."),
+    })
 }
 
 pub(super) fn archive_path(digest: &str) -> std::path::PathBuf {
@@ -609,17 +567,12 @@ pub(super) fn account_details(
     let mut rows = Vec::new();
     if team {
         let workspace = AccountArchive::workspace_id(&digest);
-        for row in db
-            .query(
-                "SELECT profile::text FROM account_import_roster WHERE workspace_id=$1
-             AND strpos(lower(concat_ws(' ',profile->>'Name',profile->>'Email')),lower($2))>0
-             ORDER BY source_row LIMIT 101 OFFSET $3",
-                &[&workspace, &search, &i64::from(offset)],
-            )
-            .map_err(|_| 503u16)?
-        {
-            let mut profile: std::collections::BTreeMap<String, String> =
-                serde_json::from_str(row.get(0)).map_err(|_| unavailable())?;
+        let profiles = store::account::roster_page(db, workspace, search, i64::from(offset))
+            .map_err(|error| match error {
+                store::account::AccountImportError::Database(_) => 503u16.into(),
+                _ => unavailable(),
+            })?;
+        for mut profile in profiles {
             rows.push(MondayAccountDetail {
                 title: profile.remove("Name").unwrap_or_default(),
                 subtitle: profile.remove("Email").unwrap_or_default(),
@@ -704,30 +657,21 @@ pub(super) fn account_catalog(
         Err(_) => return Err(zip_error("Could not read the server import folder.")),
     }
     files.sort_unstable();
-    let imports = db
-        .query(
-            "SELECT r.file_name,r.subdomain,r.state,
-         CASE WHEN r.state='Running' THEN COALESCE(p.stage,r.message) ELSE r.message END,
-         to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS UTC'),r.id::text
-         FROM account_import_runs r LEFT JOIN account_import_progress p ON p.owner_id=r.owner_id
-         WHERE r.owner_id=$1 ORDER BY r.created_at DESC LIMIT 100",
-            &[&owner],
-        )
+    let imports = store::account::catalog(db, owner)
         .map_err(|_| 503u16)?
         .into_iter()
-        .map(|row| MondayAccountRun {
-            id: row.get(5),
-            file_name: row.get(0),
-            subdomain: row.get(1),
-            state: row.get(2),
+        .map(|run| MondayAccountRun {
+            id: run.id,
+            file_name: run.file_name,
+            subdomain: run.subdomain,
+            state: run.state,
             message: {
-                let message: String = row.get(3);
-                match message.strip_prefix("1 ZIP entries · ") {
+                match run.message.strip_prefix("1 ZIP entries · ") {
                     Some(reason) => format!("1 ZIP entry · {reason}"),
-                    None => message,
+                    None => run.message,
                 }
             },
-            created_at: row.get(4),
+            created_at: run.created_at,
         })
         .collect();
     Ok(MondayAccountCatalog { files, imports })

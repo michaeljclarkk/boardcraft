@@ -199,40 +199,26 @@ fn ensure_review_board_locked(
     owner: Uuid,
     explicit: Option<Uuid>,
 ) -> Result<Uuid, String> {
-    let workspace: Uuid = match db
-        .query_opt(
-            "SELECT id FROM workspaces WHERE name='Review' AND active ORDER BY position,id LIMIT 1",
-            &[],
-        )
-        .map_err(|_| "cannot read the Review workspace".to_owned())?
-    {
-        Some(row) => row.get(0),
-        None => {
-            let id = Uuid::new_v4();
-            db.execute(
-                "INSERT INTO workspaces(id,creator_id,name,position,active,is_open) VALUES ($1,$2,'Review',0,true,false)",
-                &[&id, &owner],
-            )
-            .map_err(|_| "cannot create the Review workspace".to_owned())?;
-            id
-        }
-    };
+    let workspace: Uuid =
+        match boardcraft_board::development::find_active_workspace_named(db, "Review")
+            .map_err(|_| "cannot read the Review workspace".to_owned())?
+        {
+            Some(id) => id,
+            None => {
+                let id = Uuid::new_v4();
+                boardcraft_board::development::create_closed_workspace(db, id, owner, "Review")
+                    .map_err(|_| "cannot create the Review workspace".to_owned())?;
+                id
+            }
+        };
 
     let existing = match explicit {
-        Some(id) => db
-            .query_opt(
-                "SELECT board_id FROM board_policies WHERE board_id=$1",
-                &[&id],
-            )
-            .map_err(|_| "cannot read the configured board".to_owned())?
-            .map(|row| row.get::<_, Uuid>(0)),
-        None => db
-            .query_opt(
-                "SELECT board_id FROM board_policies WHERE workspace_id=$1 AND name='Review' AND active ORDER BY position,board_id LIMIT 1",
-                &[&workspace],
-            )
-            .map_err(|_| "cannot read the Review board".to_owned())?
-            .map(|row| row.get::<_, Uuid>(0)),
+        Some(id) => boardcraft_board::development::board_policy_for(db, id)
+            .map_err(|_| "cannot read the configured board".to_owned())?,
+        None => {
+            boardcraft_board::development::active_board_named_in_workspace(db, workspace, "Review")
+                .map_err(|_| "cannot read the Review board".to_owned())?
+        }
     };
     if let Some(board) = existing {
         return Ok(board);
@@ -240,17 +226,11 @@ fn ensure_review_board_locked(
 
     let board = explicit.unwrap_or_else(Uuid::new_v4);
     let board_id = BoardId::new(board).ok_or("invalid board identity")?;
-    let already_exists = db
-        .query_opt("SELECT 1 FROM boards WHERE id=$1", &[&board])
-        .map_err(|_| "cannot read the board".to_owned())?
-        .is_some();
+    let already_exists = boardcraft_board::development::board_exists(db, board)
+        .map_err(|_| "cannot read the board".to_owned())?;
     if already_exists {
-        db.execute(
-            "INSERT INTO board_policies(board_id,workspace_id,name,position,kind,creator_id,active)
-             SELECT $1,$2,'Review',COALESCE(MAX(position)+1,0),'private',$3,true FROM board_policies WHERE workspace_id=$2",
-            &[&board, &workspace, &owner],
-        )
-        .map_err(|_| "cannot attach the configured board".to_owned())?;
+        boardcraft_board::development::attach_board_policy(db, board, workspace, "Review", owner)
+            .map_err(|_| "cannot attach the configured board".to_owned())?;
         return Ok(board);
     }
 
@@ -276,11 +256,7 @@ fn ensure_review_board_locked(
     }
     tx.commit()
         .map_err(|_| "cannot commit the Review board seed".to_owned())?;
-    db.execute(
-        "INSERT INTO board_policies(board_id,workspace_id,name,position,kind,creator_id,active)
-         SELECT $1,$2,'Review',COALESCE(MAX(position)+1,0),'private',$3,true FROM board_policies WHERE workspace_id=$2",
-        &[&board, &workspace, &owner],
-    )
-    .map_err(|_| "cannot publish the Review board".to_owned())?;
+    boardcraft_board::development::attach_board_policy(db, board, workspace, "Review", owner)
+        .map_err(|_| "cannot publish the Review board".to_owned())?;
     Ok(board)
 }

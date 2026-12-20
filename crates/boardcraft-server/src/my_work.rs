@@ -95,27 +95,20 @@ enum Action {
 }
 
 fn preferences(tx: &mut Transaction<'_>, account: Uuid) -> Result<MyWorkPreferences, u16> {
-    let profile = tx
-        .query_opt(
-            "SELECT revision,my_work_board_ids,my_work_person_ids,my_work_hide_done
-             FROM personal_profiles WHERE account_id=$1",
-            &[&account],
-        )
-        .map_err(unavailable)?;
-    Ok(profile.map_or(
-        MyWorkPreferences {
-            revision: 0,
-            board_ids: Vec::new(),
-            person_ids: Vec::new(),
-            hide_done: false,
-        },
-        |row| MyWorkPreferences {
-            revision: row.get(0),
-            board_ids: row.get(1),
-            person_ids: row.get(2),
-            hide_done: row.get(3),
-        },
-    ))
+    let record =
+        boardcraft_account::profile::my_work_preferences(tx, account).map_err(|_| 503u16)?;
+    Ok(my_work_preferences_wire(record))
+}
+
+fn my_work_preferences_wire(
+    record: boardcraft_account::profile::MyWorkPreferencesRecord,
+) -> MyWorkPreferences {
+    MyWorkPreferences {
+        revision: record.revision,
+        board_ids: record.board_ids,
+        person_ids: record.person_ids,
+        hide_done: record.hide_done,
+    }
 }
 
 fn visible_boards() -> String {
@@ -421,17 +414,9 @@ fn save_preferences(
     {
         return Err(422);
     }
-    tx.execute(
-        "INSERT INTO personal_profiles(account_id) VALUES ($1) ON CONFLICT DO NOTHING",
-        &[&account],
-    )
-    .map_err(unavailable)?;
-    tx.query_one(
-        "SELECT account_id FROM personal_profiles WHERE account_id=$1 FOR UPDATE",
-        &[&account],
-    )
-    .map_err(unavailable)?;
-    let current = preferences(tx, account)?;
+    let current = my_work_preferences_wire(
+        boardcraft_account::profile::lock_my_work_preferences(tx, account).map_err(|_| 503u16)?,
+    );
     if current.revision != input.expected_revision {
         return if current.revision > input.expected_revision
             && current.board_ids == input.board_ids
@@ -472,18 +457,21 @@ fn save_preferences(
     {
         return Err(422);
     }
-    tx.execute(
-        "UPDATE personal_profiles SET my_work_board_ids=$2,my_work_person_ids=$3,
-             my_work_hide_done=$4,revision=revision+1,updated_at=now() WHERE account_id=$1",
-        &[
-            &account,
-            &input.board_ids,
-            &input.person_ids,
-            &input.hide_done,
-        ],
+    let saved = boardcraft_account::profile::save_my_work_preferences(
+        tx,
+        account,
+        boardcraft_account::profile::MyWorkPreferencesEdit {
+            expected_revision: input.expected_revision,
+            board_ids: input.board_ids,
+            person_ids: input.person_ids,
+            hide_done: input.hide_done,
+        },
     )
-    .map_err(unavailable)?;
-    Ok((preferences(tx, account)?, true))
+    .map_err(|error| match error {
+        boardcraft_account::profile::Error::Conflict => 409u16,
+        _ => 503u16,
+    })?;
+    Ok((my_work_preferences_wire(saved), true))
 }
 
 fn groups(

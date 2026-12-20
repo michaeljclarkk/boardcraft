@@ -259,20 +259,8 @@ fn set_favorite(
     if !visible_board(tx, account, board)? {
         return Err(403);
     }
-    if favorite {
-        tx.execute(
-            "INSERT INTO board_favorites (account_id,board_id) VALUES ($1,$2)
-             ON CONFLICT (account_id,board_id) DO NOTHING",
-            &[&account, &board],
-        )
+    boardcraft_board::preferences::set_board_favorite(tx, account, board, favorite)
         .map_err(unavailable)?;
-    } else {
-        tx.execute(
-            "DELETE FROM board_favorites WHERE account_id=$1 AND board_id=$2",
-            &[&account, &board],
-        )
-        .map_err(unavailable)?;
-    }
     Ok(())
 }
 
@@ -280,12 +268,7 @@ fn record_visit(tx: &mut Transaction<'_>, account: Uuid, board: Uuid) -> Result<
     if !visible_board(tx, account, board)? {
         return Err(403);
     }
-    tx.execute(
-        "INSERT INTO board_visits (account_id,board_id) VALUES ($1,$2)
-         ON CONFLICT (account_id,board_id) DO UPDATE SET visited_at=now()",
-        &[&account, &board],
-    )
-    .map_err(unavailable)?;
+    boardcraft_board::preferences::record_board_visit(tx, account, board).map_err(unavailable)?;
     Ok(())
 }
 

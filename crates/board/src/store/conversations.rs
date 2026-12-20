@@ -1,6 +1,7 @@
 //! Item updates and direct replies. All operations share the item's write lock.
 pub mod activity;
 pub mod content;
+pub mod receipts;
 use crate::{BoardId, ItemId};
 use boardcraft_core::{MAX_POST_ATTACHMENTS, MAXIMUM_FILE_BYTES};
 pub use boardcraft_core::{

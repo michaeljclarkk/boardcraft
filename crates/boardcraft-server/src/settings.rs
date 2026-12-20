@@ -1,7 +1,10 @@
 //! App Settings' server destinations: the reader's profile and their
 //! notification preferences.
 //!
-//! Profile and notification saves compare against the accepted revision.
+//! Profile and notification saves compare against the accepted revision. The
+//! persistent reads and compare-and-set live in `boardcraft-account`; this
+//! module keeps the wire mapping, validation and HTTP status mapping.
+use boardcraft_account::settings as account_settings;
 use boardcraft_api::{
     NotificationSettings, PersonalProfile, SaveProfileTitle, profile_title_value,
 };
@@ -22,34 +25,51 @@ pub(crate) struct NotificationSettingsDraft {
     automations: bool,
 }
 
+fn status(error: account_settings::Error) -> u16 {
+    match error {
+        account_settings::Error::Invalid => 422,
+        account_settings::Error::Conflict => 409,
+        account_settings::Error::NotFound => 404,
+        account_settings::Error::Unavailable => 503,
+    }
+}
+
+fn wire_profile(record: account_settings::ProfileRecord) -> PersonalProfile {
+    PersonalProfile {
+        id: record.id.to_string(),
+        name: record.name,
+        email: Some(record.email),
+        role: record.role.as_str().to_owned(),
+        title: record.title,
+        phone: record.phone,
+        mobile_phone: record.mobile_phone,
+        location: record.location,
+        birthday: record.birthday,
+        work_anniversary: record.work_anniversary,
+        avatar_data_url: record.avatar_data_url,
+        revision: record.revision,
+    }
+}
+
+fn wire_notifications(record: account_settings::NotificationRecord) -> NotificationSettings {
+    NotificationSettings {
+        revision: record.revision,
+        email: record.email,
+        push_enabled: record.preferences.push_enabled,
+        email_enabled: record.preferences.email_enabled,
+        mentions: record.preferences.mentions,
+        assignments: record.preferences.assignments,
+        replies: record.preferences.replies,
+        reactions: record.preferences.reactions,
+        automations: record.preferences.automations,
+        delivery_status: crate::notification_delivery::Relay::status(),
+    }
+}
+
 pub(crate) fn profile(tx: &mut Transaction<'_>, account: Uuid) -> Result<PersonalProfile, u16> {
-    let row = tx
-        .query_opt(
-            "SELECT a.username, a.email, a.role,
-                    p.title, p.phone, p.mobile_phone, p.location,
-                    p.birthday::text, p.work_anniversary::text, p.avatar_data_url,
-                    COALESCE(p.revision, 0)
-             FROM accounts a
-             LEFT JOIN personal_profiles p ON p.account_id = a.id
-             WHERE a.id = $1",
-            &[&account],
-        )
-        .map_err(unavailable)?
-        .ok_or(404u16)?;
-    Ok(PersonalProfile {
-        id: account.to_string(),
-        name: row.get(0),
-        email: row.get(1),
-        role: row.get::<_, String>(2),
-        title: row.get(3),
-        phone: row.get(4),
-        mobile_phone: row.get(5),
-        location: row.get(6),
-        birthday: row.get(7),
-        work_anniversary: row.get(8),
-        avatar_data_url: row.get(9),
-        revision: row.get(10),
-    })
+    account_settings::profile(tx, account)
+        .map(wire_profile)
+        .map_err(status)
 }
 
 pub(crate) fn save_profile_title(
@@ -61,42 +81,18 @@ pub(crate) fn save_profile_title(
         return Err(422);
     }
     let title = profile_title_value(&input.title).map_err(|_| 422u16)?;
-    // Materialize the default baseline under the unique account key. Both an
-    // absent row and an existing row go through the same revision comparison.
-    tx.execute(
-        "INSERT INTO personal_profiles (account_id) VALUES ($1)
-         ON CONFLICT (account_id) DO NOTHING",
-        &[&account],
-    )
-    .map_err(unavailable)?;
-    let changed = tx
-        .execute(
-            "UPDATE personal_profiles SET title=$3, revision=revision+1, updated_at=now()
-             WHERE account_id=$1 AND revision=$2",
-            &[&account, &input.expected_revision, &title],
-        )
-        .map_err(unavailable)?;
-    if changed == 0 {
-        return Err(409);
-    }
-    profile(tx, account)
+    account_settings::save_profile_title(tx, account, input.expected_revision, title)
+        .map(wire_profile)
+        .map_err(status)
 }
 
 pub(crate) fn notification_settings(
     tx: &mut Transaction<'_>,
     account: Uuid,
 ) -> Result<NotificationSettings, u16> {
-    // The first read materialises the account's defaults, including the
-    // account address as the initial notification email. This is the row every
-    // later save is compared against, so the revision starts at zero.
-    tx.execute(
-        "INSERT INTO account_notification_preferences (account_id, email)
-         SELECT $1, email FROM accounts WHERE id = $1
-         ON CONFLICT (account_id) DO NOTHING",
-        &[&account],
-    )
-    .map_err(unavailable)?;
-    read(tx, account)
+    account_settings::notification_settings(tx, account)
+        .map(wire_notifications)
+        .map_err(status)
 }
 
 pub(crate) fn save_notification_settings(
@@ -105,110 +101,31 @@ pub(crate) fn save_notification_settings(
     draft: NotificationSettingsDraft,
 ) -> Result<NotificationSettings, u16> {
     let email = email(draft.email)?;
-    // Make sure the baseline row exists even if the save arrives first.
-    tx.execute(
-        "INSERT INTO account_notification_preferences (account_id, email)
-         SELECT $1, email FROM accounts WHERE id = $1
-         ON CONFLICT (account_id) DO NOTHING",
-        &[&account],
+    account_settings::save_notification_settings(
+        tx,
+        account,
+        account_settings::NotificationEdit {
+            expected_revision: draft.expected_revision,
+            email,
+            preferences: account_settings::NotificationPreferences {
+                push_enabled: draft.push_enabled,
+                email_enabled: draft.email_enabled,
+                mentions: draft.mentions,
+                assignments: draft.assignments,
+                replies: draft.replies,
+                reactions: draft.reactions,
+                automations: draft.automations,
+            },
+        },
     )
-    .map_err(unavailable)?;
-    if draft.expected_revision < 0 {
-        return Err(422);
-    }
-    let changed = tx
-        .execute(
-            "UPDATE account_notification_preferences
-             SET email=$3, push_enabled=$4, email_enabled=$5, mentions=$6,
-                 assignments=$7, replies=$8, reactions=$9, automations=$10,
-                 revision=revision+1, updated_at=now()
-             WHERE account_id=$1 AND revision=$2",
-            &[
-                &account,
-                &draft.expected_revision,
-                &email,
-                &draft.push_enabled,
-                &draft.email_enabled,
-                &draft.mentions,
-                &draft.assignments,
-                &draft.replies,
-                &draft.reactions,
-                &draft.automations,
-            ],
-        )
-        .map_err(unavailable)?;
-    if changed == 0 {
-        // A save at a stale revision is a conflict: the stored preferences are
-        // untouched and the reader keeps the edits that produced the rejection.
-        return Err(409);
-    }
-    read(tx, account)
-}
-
-fn read(tx: &mut Transaction<'_>, account: Uuid) -> Result<NotificationSettings, u16> {
-    let row = tx
-        .query_opt(
-            "SELECT revision, email, push_enabled, email_enabled, mentions,
-                    assignments, replies, reactions, automations
-             FROM account_notification_preferences WHERE account_id=$1",
-            &[&account],
-        )
-        .map_err(unavailable)?
-        .ok_or(404u16)?;
-    Ok(NotificationSettings {
-        revision: row.get(0),
-        email: row.get(1),
-        push_enabled: row.get(2),
-        email_enabled: row.get(3),
-        mentions: row.get(4),
-        assignments: row.get(5),
-        replies: row.get(6),
-        reactions: row.get(7),
-        automations: row.get(8),
-        delivery_status: crate::notification_delivery::Relay::status(),
-    })
+    .map(wire_notifications)
+    .map_err(status)
 }
 
 /// Trim and validate the notification address. Empty is "not set"; a value has
 /// to be one bare address, not a display name or a list.
 pub(super) fn email(value: Option<String>) -> Result<Option<String>, u16> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    if value.chars().any(char::is_control) {
-        return Err(422);
-    }
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed.chars().count() > 254
-        || trimmed.chars().any(|c| {
-            c.is_whitespace() || matches!(c, '<' | '>' | ',' | ';' | '"' | '(' | ')' | '\\')
-        })
-    {
-        return Err(422);
-    }
-    let Some((local, domain)) = trimmed.split_once('@') else {
-        return Err(422);
-    };
-    if local.is_empty()
-        || domain.is_empty()
-        || domain.contains('@')
-        || !domain.contains('.')
-        || domain.starts_with('.')
-        || domain.ends_with('.')
-        || local.starts_with('.')
-        || local.ends_with('.')
-    {
-        return Err(422);
-    }
-    Ok(Some(trimmed.to_owned()))
-}
-
-fn unavailable(error: postgres::Error) -> u16 {
-    log::error!("personal settings unavailable sqlstate={:?}", error.code());
-    503
+    account_settings::email(value).map_err(|_| 422)
 }
 
 #[cfg(test)]

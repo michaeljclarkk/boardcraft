@@ -1,5 +1,7 @@
 use super::*;
 use crate::settings;
+use boardcraft_account::profile as account_profile;
+use boardcraft_account::settings as account_settings;
 use juniper::{GraphQLEnum, GraphQLInputObject, GraphQLObject};
 use serde::{Deserialize, Serialize};
 
@@ -161,82 +163,85 @@ fn valid_date(s: &str) -> bool {
             }
         })
 }
-fn days(tx: &mut Transaction<'_>, a: &str, b: &str) -> FieldResult<i32> {
-    let err = || invalid("Choose dates from 1900–2100 with no more than 366 inclusive days.");
-    if !valid_date(a) || !valid_date(b) || a > b || a < "1900-01-01" || b > "2100-12-31" {
-        return Err(err());
-    }
-    let r=tx.query_one("SELECT $2::text::date-$1::text::date,count(*)::int FROM generate_series(0,least(365,$2::text::date-$1::text::date)) AS d WHERE extract(isodow from $1::text::date+d)<=5",&[&a,&b]).map_err(|_|err())?;
-    if r.get::<_, i32>(0) >= 366 {
-        return Err(err());
-    }
-    Ok(r.get(1))
+fn conflict() -> FieldError {
+    FieldError::new(
+        "Personal settings changed. Reload and try again.",
+        graphql_value!({"http":409,"code":"CONFLICT"}),
+    )
 }
-fn load(tx: &mut Transaction<'_>, id: Uuid) -> FieldResult<ProfileUser> {
-    let p = settings::profile(tx, id).map_err(|s| status_error(s.into()))?;
-    let n = settings::notification_settings(tx, id).map_err(|s| status_error(s.into()))?;
-    let r=tx.query_one("SELECT p.display_name,p.time_zone,p.week_start,p.date_format,p.time_format,p.time_off::text,p.working_status::text,n.channels::text,(now() AT TIME ZONE p.time_zone)::date::text FROM personal_profiles p JOIN account_notification_preferences n ON n.account_id=p.account_id WHERE p.account_id=$1",&[&id]).map_err(|_|internal())?;
-    let channels: Value = serde_json::from_str(r.get(7)).map_err(|_| internal())?;
-    let flag = |k: &str, default| channels[k].as_bool().unwrap_or(default);
-    let working_status: UserWorkingStatus = if r.get::<_, &str>(6) == "{}" {
-        UserWorkingStatus {
-            kind: UserWorkingStatusKind::InOffice,
-            start_date: None,
-            end_date: None,
-            disable_online_indication: false,
-            disable_notifications_while_away: false,
-        }
-    } else {
-        serde_json::from_str(r.get(6)).map_err(|_| internal())?
+
+fn load_error(error: account_profile::Error) -> FieldError {
+    match error {
+        account_profile::Error::NotFound => status_error(404u16.into()),
+        account_profile::Error::Unavailable => status_error(503u16.into()),
+        _ => internal(),
+    }
+}
+
+fn working_kind(kind: &str) -> Option<UserWorkingStatusKind> {
+    Some(match kind {
+        "IN_OFFICE" => UserWorkingStatusKind::InOffice,
+        "WORKING_FROM_HOME" => UserWorkingStatusKind::WorkingFromHome,
+        "OUT_SICK" => UserWorkingStatusKind::OutSick,
+        "ON_BREAK" => UserWorkingStatusKind::OnBreak,
+        "OUT_OF_OFFICE" => UserWorkingStatusKind::OutOfOffice,
+        "WORKING_OUTSIDE" => UserWorkingStatusKind::WorkingOutside,
+        "FAMILY_TIME" => UserWorkingStatusKind::FamilyTime,
+        "DO_NOT_DISTURB" => UserWorkingStatusKind::DoNotDisturb,
+        _ => return None,
+    })
+}
+
+fn profile_user(record: &account_profile::PersonalRecord) -> FieldResult<ProfileUser> {
+    let today = record.today.as_str();
+    let working_status = UserWorkingStatus {
+        kind: working_kind(&record.working_status.kind).ok_or_else(internal)?,
+        start_date: record.working_status.start_date.clone(),
+        end_date: record.working_status.end_date.clone(),
+        disable_notifications_while_away: record.working_status.disable_notifications_while_away,
+        disable_online_indication: record.working_status.disable_online_indication,
     };
-    let today: &str = r.get(8);
     let effective_working_status = match (&working_status.start_date, &working_status.end_date) {
         (None, None) => working_status.kind,
         (Some(a), Some(b)) if a.as_str() <= today && today <= b.as_str() => working_status.kind,
         _ => UserWorkingStatusKind::InOffice,
     };
-    let (time_zones, time_zone_offsets) = tx
-        .query(
-            "SELECT DISTINCT name, (extract(epoch FROM utc_offset)/60)::int
-         FROM pg_timezone_names WHERE (name LIKE '%/%' OR name='UTC')
-         AND name NOT LIKE 'posix/%' AND name NOT LIKE 'right/%' ORDER BY name",
-            &[],
-        )
-        .map_err(|_| internal())?
-        .into_iter()
-        .map(|v| (v.get::<_, String>(0), v.get::<_, i32>(1)))
-        .unzip();
+    let time_zones = record.time_zones.iter().map(|z| z.name.clone()).collect();
+    let time_zone_offsets = record.time_zones.iter().map(|z| z.offset_minutes).collect();
     Ok(ProfileUser {
         time_zones,
         time_zone_offsets,
         current_year: today[..4].parse().map_err(|_| internal())?,
         email_status: notices::email_settings().status,
-        id: id.to_string(),
-        name: r.get::<_, Option<String>>(0).unwrap_or(p.name),
-        email: n.email,
-        revision: i32_revision(n.revision + p.revision)?,
+        id: record.profile.id.to_string(),
+        name: record
+            .display_name
+            .clone()
+            .unwrap_or_else(|| record.profile.name.clone()),
+        email: record.notification.email.clone(),
+        revision: i32_revision(record.notification.revision + record.profile.revision)?,
         profile: UserProfile {
-            title: p.title,
-            phone: p.phone,
-            mobile_phone: p.mobile_phone,
-            location: p.location,
-            birthday: p.birthday,
-            work_anniversary: p.work_anniversary,
-            avatar_data_url: p.avatar_data_url,
+            title: record.profile.title.clone(),
+            phone: record.profile.phone.clone(),
+            mobile_phone: record.profile.mobile_phone.clone(),
+            location: record.profile.location.clone(),
+            birthday: record.profile.birthday.clone(),
+            work_anniversary: record.profile.work_anniversary.clone(),
+            avatar_data_url: record.profile.avatar_data_url.clone(),
         },
         regional_preferences: UserRegionalPreferences {
-            time_zone: r.get(1),
-            week_start: if r.get::<_, &str>(2) == "sunday" {
+            time_zone: record.time_zone.clone(),
+            week_start: if record.week_start == "sunday" {
                 UserWeekStart::Sunday
             } else {
                 UserWeekStart::Monday
             },
-            date_format: if r.get::<_, &str>(3) == "MONTH_FIRST" {
+            date_format: if record.date_format == "MONTH_FIRST" {
                 UserDateFormat::MonthFirst
             } else {
                 UserDateFormat::DayFirst
             },
-            time_format: if r.get::<_, &str>(4) == "TWELVE_HOUR" {
+            time_format: if record.time_format == "TWELVE_HOUR" {
                 UserTimeFormat::TwelveHour
             } else {
                 UserTimeFormat::TwentyFourHour
@@ -244,34 +249,49 @@ fn load(tx: &mut Transaction<'_>, id: Uuid) -> FieldResult<ProfileUser> {
             language: UserLanguage::English,
         },
         notification_preferences: NotificationPreferences {
-            email_enabled: n.email_enabled,
-            push_enabled: n.push_enabled,
-            mentions: n.mentions,
-            assignments: n.assignments,
-            replies: n.replies,
-            reactions: n.reactions,
-            automations: n.automations,
+            email_enabled: record.notification.preferences.email_enabled,
+            push_enabled: record.notification.preferences.push_enabled,
+            mentions: record.notification.preferences.mentions,
+            assignments: record.notification.preferences.assignments,
+            replies: record.notification.preferences.replies,
+            reactions: record.notification.preferences.reactions,
+            automations: record.notification.preferences.automations,
         },
         notification_channels: UserNotificationChannels {
-            mention_in_app: true,
-            mention_email: flag("mention_email", true),
-            assignment_in_app: flag("assignment_in_app", true),
-            assignment_email: flag("assignment_email", true),
-            reply_in_app: flag("reply_in_app", true),
-            reply_email: flag("reply_email", true),
-            reaction_in_app: flag("reaction_in_app", true),
-            reaction_email: false,
-            automation_in_app: flag("automation_in_app", true),
-            automation_email: flag("automation_email", true),
-            owned_item_update_in_app: flag("owned_item_update_in_app", false),
-            owned_item_update_email: flag("owned_item_update_email", false),
+            mention_in_app: record.channels.mention_in_app,
+            mention_email: record.channels.mention_email,
+            assignment_in_app: record.channels.assignment_in_app,
+            assignment_email: record.channels.assignment_email,
+            reply_in_app: record.channels.reply_in_app,
+            reply_email: record.channels.reply_email,
+            reaction_in_app: record.channels.reaction_in_app,
+            reaction_email: record.channels.reaction_email,
+            automation_in_app: record.channels.automation_in_app,
+            automation_email: record.channels.automation_email,
+            owned_item_update_in_app: record.channels.owned_item_update_in_app,
+            owned_item_update_email: record.channels.owned_item_update_email,
         },
         schedule: UserSchedule {
-            time_off: serde_json::from_str(r.get(5)).map_err(|_| internal())?,
+            time_off: record
+                .time_off
+                .iter()
+                .map(|entry| UserTimeOff {
+                    id: entry.id,
+                    start_date: entry.start_date.clone(),
+                    end_date: entry.end_date.clone(),
+                    days: entry.days,
+                    removed: entry.removed,
+                })
+                .collect(),
         },
         working_status,
         effective_working_status,
     })
+}
+
+fn load(tx: &mut Transaction<'_>, id: Uuid) -> FieldResult<ProfileUser> {
+    let record = account_profile::load(tx, id).map_err(load_error)?;
+    profile_user(&record)
 }
 
 pub(super) fn personal(c: &GraphqlContext, edit: Option<Edit>) -> FieldResult<ProfileUser> {
@@ -286,24 +306,9 @@ pub(super) fn personal(c: &GraphqlContext, edit: Option<Edit>) -> FieldResult<Pr
         .map_err(|s| status_error(s.into()))?;
     let notify = matches!(&edit, Some(Edit::Preferences(_) | Edit::Channels(_)));
     let id = actor.id;
-    tx.execute(
-        "INSERT INTO personal_profiles(account_id) VALUES($1) ON CONFLICT DO NOTHING",
-        &[&id],
-    )
-    .map_err(|_| internal())?;
-    tx.query_one(
-        "SELECT FROM personal_profiles WHERE account_id=$1 FOR UPDATE",
-        &[&id],
-    )
-    .map_err(|_| internal())?;
-    let prefs = settings::notification_settings(&mut tx, id).map_err(|s| status_error(s.into()))?;
-    tx.query_one(
-        "SELECT FROM account_notification_preferences WHERE account_id=$1 FOR UPDATE",
-        &[&id],
-    )
-    .map_err(|_| internal())?;
+    let current = account_profile::lock(&mut tx, id).map_err(load_error)?;
     if let Some(edit) = edit {
-        let mut u = load(&mut tx, id)?;
+        let u = profile_user(&current)?;
         let revision = match &edit {
             Edit::Add(e) => {
                 if let Some(t) = u.schedule.time_off.iter().find(|t| t.id == e.id) {
@@ -330,12 +335,12 @@ pub(super) fn personal(c: &GraphqlContext, edit: Option<Edit>) -> FieldResult<Pr
             Edit::Preferences(e) => e.expected_revision,
             Edit::Channels(e) => e.expected_revision,
         };
-        if revision != u.revision {
-            return Err(FieldError::new(
-                "Personal settings changed. Reload and try again.",
-                graphql_value!({"http":409,"code":"CONFLICT"}),
-            ));
-        }
+        account_profile::require_revision(&mut tx, id, i64::from(revision)).map_err(|error| {
+            match error {
+                account_profile::Error::Conflict => conflict(),
+                _ => internal(),
+            }
+        })?;
         match edit {
             Edit::Profile(e) => {
                 let p = e.profile;
@@ -367,14 +372,34 @@ pub(super) fn personal(c: &GraphqlContext, edit: Option<Edit>) -> FieldResult<Pr
                 {
                     return Err(invalid("Choose a valid date."));
                 }
-                tx.execute("UPDATE personal_profiles SET display_name=$2,title=$3,phone=$4,mobile_phone=$5,location=$6,birthday=$7::text::date,work_anniversary=$8::text::date,avatar_data_url=$9,revision=revision+1,updated_at=now() WHERE account_id=$1",
-                    &[&id,&name,&clean(p.title,160)?,&clean(p.phone,80)?,&clean(p.mobile_phone,80)?,&clean(p.location,500)?,&p.birthday,&p.work_anniversary,&avatar]).map_err(|_|invalid("Choose valid personal information."))?;
-                tx.execute("UPDATE account_notification_preferences SET email=$2,updated_at=now() WHERE account_id=$1",&[&id,&email]).map_err(|_|internal())?;
+                account_profile::save_profile(
+                    &mut tx,
+                    id,
+                    account_profile::ProfileEdit {
+                        expected_revision: i64::from(e.expected_revision),
+                        name,
+                        email,
+                        title: clean(p.title, 160)?,
+                        phone: clean(p.phone, 80)?,
+                        mobile_phone: clean(p.mobile_phone, 80)?,
+                        location: clean(p.location, 500)?,
+                        birthday: p.birthday,
+                        work_anniversary: p.work_anniversary,
+                        avatar_data_url: avatar,
+                    },
+                )
+                .map_err(|error| match error {
+                    account_profile::Error::Invalid => {
+                        invalid("Choose valid personal information.")
+                    }
+                    account_profile::Error::Conflict => conflict(),
+                    _ => internal(),
+                })?;
             }
             Edit::Regional(e) => {
                 let p = e.regional_preferences;
-                let zone = p.time_zone.trim();
-                if !u.time_zones.iter().any(|z| z == zone) {
+                let zone = p.time_zone.trim().to_owned();
+                if !u.time_zones.iter().any(|z| z == &zone) {
                     return Err(invalid("Choose a valid time zone."));
                 }
                 let date = match p.date_format {
@@ -389,15 +414,22 @@ pub(super) fn personal(c: &GraphqlContext, edit: Option<Edit>) -> FieldResult<Pr
                     UserWeekStart::Monday => "monday",
                     UserWeekStart::Sunday => "sunday",
                 };
-                tx.execute("UPDATE personal_profiles SET time_zone=$2,date_format=$3,time_format=$4,week_start=$5,revision=revision+1,updated_at=now() WHERE account_id=$1",&[&id,&zone,&date,&time,&week]).map_err(|_|internal())?;
-                tx.execute(
-                    "INSERT INTO personal_users(id, revision, date_format, time_format)
-                     VALUES ($1, 1, lower($2), lower($3))
-                     ON CONFLICT (id) DO UPDATE SET revision=personal_users.revision+1,
-                     date_format=excluded.date_format, time_format=excluded.time_format",
-                    &[&id, &date, &time],
+                account_profile::save_regional(
+                    &mut tx,
+                    id,
+                    account_profile::RegionalEdit {
+                        expected_revision: i64::from(e.expected_revision),
+                        time_zone: zone,
+                        date_format: date.into(),
+                        time_format: time.into(),
+                        week_start: week.into(),
+                    },
                 )
-                .map_err(|_| internal())?;
+                .map_err(|error| match error {
+                    account_profile::Error::Invalid => invalid("Choose a valid time zone."),
+                    account_profile::Error::Conflict => conflict(),
+                    _ => internal(),
+                })?;
             }
             Edit::Status(e) => {
                 let mut status: UserWorkingStatus = e.working_status.into();
@@ -406,7 +438,11 @@ pub(super) fn personal(c: &GraphqlContext, edit: Option<Edit>) -> FieldResult<Pr
                 }
                 match (&status.start_date, &status.end_date) {
                     (Some(a), Some(b)) => {
-                        days(&mut tx, a, b)?;
+                        account_profile::weekdays(&mut tx, a, b).map_err(|_| {
+                            invalid(
+                                "Choose dates from 1900–2100 with no more than 366 inclusive days.",
+                            )
+                        })?;
                     }
                     (None, None) => {}
                     _ => return Err(invalid("Choose both a start and end date.")),
@@ -416,35 +452,88 @@ pub(super) fn personal(c: &GraphqlContext, edit: Option<Edit>) -> FieldResult<Pr
                     status.end_date = None;
                     status.disable_notifications_while_away = false
                 }
-                tx.execute("UPDATE personal_profiles SET working_status=$2::text::jsonb,revision=revision+1,updated_at=now() WHERE account_id=$1",&[&id,&serde_json::to_string(&status).map_err(|_|internal())?]).map_err(|_|internal())?;
+                let kind = match status.kind {
+                    UserWorkingStatusKind::InOffice => "IN_OFFICE",
+                    UserWorkingStatusKind::WorkingFromHome => "WORKING_FROM_HOME",
+                    UserWorkingStatusKind::OutSick => "OUT_SICK",
+                    UserWorkingStatusKind::OnBreak => "ON_BREAK",
+                    UserWorkingStatusKind::OutOfOffice => "OUT_OF_OFFICE",
+                    UserWorkingStatusKind::WorkingOutside => "WORKING_OUTSIDE",
+                    UserWorkingStatusKind::FamilyTime => "FAMILY_TIME",
+                    UserWorkingStatusKind::DoNotDisturb => "DO_NOT_DISTURB",
+                };
+                account_profile::save_working_status(
+                    &mut tx,
+                    id,
+                    account_profile::WorkingStatusEdit {
+                        expected_revision: i64::from(e.expected_revision),
+                        working_status: account_profile::WorkingStatus {
+                            kind: kind.into(),
+                            start_date: status.start_date,
+                            end_date: status.end_date,
+                            disable_notifications_while_away: status
+                                .disable_notifications_while_away,
+                            disable_online_indication: status.disable_online_indication,
+                        },
+                    },
+                )
+                .map_err(|error| match error {
+                    account_profile::Error::Invalid => {
+                        invalid("Choose dates from 1900–2100 with no more than 366 inclusive days.")
+                    }
+                    account_profile::Error::Conflict => conflict(),
+                    _ => internal(),
+                })?;
             }
-            Edit::Add(_) | Edit::Remove(_) => {
-                let entries = &mut u.schedule.time_off;
-                match edit {
-                    Edit::Add(e) => {
-                        if e.id.is_nil() || entries.len() >= 1000 {
-                            return Err(bad_input());
-                        }
-                        let days = days(&mut tx, &e.start_date, &e.end_date)?;
-                        entries.push(UserTimeOff {
+            Edit::Add(_) | Edit::Remove(_) => match edit {
+                Edit::Add(e) => {
+                    if e.id.is_nil() || u.schedule.time_off.len() >= 1000 {
+                        return Err(bad_input());
+                    }
+                    account_profile::weekdays(&mut tx, &e.start_date, &e.end_date).map_err(
+                        |_| {
+                            invalid(
+                                "Choose dates from 1900–2100 with no more than 366 inclusive days.",
+                            )
+                        },
+                    )?;
+                    account_profile::add_time_off(
+                        &mut tx,
+                        id,
+                        account_profile::AddTimeOffEdit {
+                            expected_revision: i64::from(e.expected_revision),
                             id: e.id,
                             start_date: e.start_date,
                             end_date: e.end_date,
-                            days,
-                            removed: false,
-                        });
-                    }
-                    Edit::Remove(e) => {
-                        entries
-                            .iter_mut()
-                            .find(|t| t.id == e.id)
-                            .ok_or_else(|| status_error(404u16.into()))?
-                            .removed = true
-                    }
-                    _ => unreachable!(),
+                        },
+                    )
+                    .map_err(|error| match error {
+                        account_profile::Error::TimeOffConflict => status_error(409u16.into()),
+                        account_profile::Error::Conflict => conflict(),
+                        account_profile::Error::Invalid => invalid(
+                            "Choose dates from 1900–2100 with no more than 366 inclusive days.",
+                        ),
+                        account_profile::Error::NotFound => status_error(404u16.into()),
+                        account_profile::Error::Unavailable => internal(),
+                    })?;
                 }
-                tx.execute("UPDATE personal_profiles SET time_off=$2::text::jsonb,revision=revision+1,updated_at=now() WHERE account_id=$1",&[&id,&serde_json::to_string(entries).map_err(|_|internal())?]).map_err(|_|internal())?;
-            }
+                Edit::Remove(e) => {
+                    account_profile::remove_time_off(
+                        &mut tx,
+                        id,
+                        account_profile::RemoveTimeOffEdit {
+                            expected_revision: i64::from(e.expected_revision),
+                            id: e.id,
+                        },
+                    )
+                    .map_err(|error| match error {
+                        account_profile::Error::NotFound => status_error(404u16.into()),
+                        account_profile::Error::Conflict => conflict(),
+                        _ => internal(),
+                    })?;
+                }
+                _ => unreachable!(),
+            },
             Edit::Channels(_) | Edit::Preferences(_) => {
                 let (email, n) = match edit {
                     Edit::Channels(e) => {
@@ -454,29 +543,71 @@ pub(super) fn personal(c: &GraphqlContext, edit: Option<Edit>) -> FieldResult<Pr
                                 "Mentions are required in-app and reaction email is unavailable.",
                             ));
                         }
-                        tx.execute("UPDATE account_notification_preferences SET channels=$2::text::jsonb WHERE account_id=$1",&[&id,&serde_json::to_string(&channels).map_err(|_|internal())?]).map_err(|_|internal())?;
+                        let saved_channels = account_settings::NotificationChannels {
+                            mention_in_app: channels.mention_in_app,
+                            mention_email: channels.mention_email,
+                            assignment_in_app: channels.assignment_in_app,
+                            assignment_email: channels.assignment_email,
+                            reply_in_app: channels.reply_in_app,
+                            reply_email: channels.reply_email,
+                            reaction_in_app: channels.reaction_in_app,
+                            reaction_email: channels.reaction_email,
+                            automation_in_app: channels.automation_in_app,
+                            automation_email: channels.automation_email,
+                            owned_item_update_in_app: channels.owned_item_update_in_app,
+                            owned_item_update_email: channels.owned_item_update_email,
+                        };
+                        account_settings::save_notification_channels(
+                            &mut tx,
+                            id,
+                            &saved_channels,
+                        )
+                        .map_err(|error| match error {
+                            account_settings::Error::Invalid => invalid(
+                                "Mentions are required in-app and reaction email is unavailable.",
+                            ),
+                            _ => internal(),
+                        })?;
                         (e.email, e.notification_preferences)
                     }
                     Edit::Preferences(e) => (e.email, e.notification_preferences),
                     _ => unreachable!(),
                 };
-                let mut data = serde_json::to_value(NotificationPreferences::from(n))
-                    .map_err(|_| internal())?;
-                data["expected_revision"] = serde_json::json!(prefs.revision);
-                data["email"] = serde_json::json!(email);
-                settings::save_notification_settings(
+                let preferences = NotificationPreferences::from(n);
+                account_settings::save_notification_settings(
                     &mut tx,
                     id,
-                    serde_json::from_value(data).map_err(|_| bad_input())?,
+                    account_settings::NotificationEdit {
+                        expected_revision: current.notification.revision,
+                        email,
+                        preferences: account_settings::NotificationPreferences {
+                            push_enabled: preferences.push_enabled,
+                            email_enabled: preferences.email_enabled,
+                            mentions: preferences.mentions,
+                            assignments: preferences.assignments,
+                            replies: preferences.replies,
+                            reactions: preferences.reactions,
+                            automations: preferences.automations,
+                        },
+                    },
                 )
-                .map_err(|s| status_error(s.into()))?;
+                .map_err(|error| match error {
+                    account_settings::Error::Invalid => status_error(422u16.into()),
+                    account_settings::Error::Conflict => status_error(409u16.into()),
+                    account_settings::Error::NotFound => status_error(404u16.into()),
+                    account_settings::Error::Unavailable => status_error(503u16.into()),
+                })?;
             }
         }
+        let u = load(&mut tx, id)?;
+        tx.commit().map_err(|_| internal())?;
+        if notify {
+            c.hub.publish_profile_title(id);
+        }
+        Ok(u)
+    } else {
+        let u = profile_user(&current)?;
+        tx.commit().map_err(|_| internal())?;
+        Ok(u)
     }
-    let u = load(&mut tx, id)?;
-    tx.commit().map_err(|_| internal())?;
-    if notify {
-        c.hub.publish_profile_title(id);
-    }
-    Ok(u)
 }

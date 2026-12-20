@@ -1,4 +1,12 @@
 //! Blocking operations for a trusted local caller.
+pub mod api_keys;
+pub mod directory;
+pub mod profile;
+pub mod search_history;
+pub mod search_profile;
+pub mod settings;
+pub mod teams;
+pub mod theme;
 pub mod users;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -33,6 +41,16 @@ pub enum Role {
 }
 
 impl Role {
+    pub(crate) fn from_database(raw: &str) -> Option<Self> {
+        match raw {
+            "owner" => Some(Self::Owner),
+            "member" => Some(Self::Member),
+            "viewer" => Some(Self::Viewer),
+            "guest" => Some(Self::Guest),
+            _ => None,
+        }
+    }
+
     /// A role restriction, not an authorization check for any particular board.
     pub fn is_read_only(self) -> bool {
         matches!(self, Self::Viewer | Self::Guest)
@@ -239,5 +257,38 @@ pub fn revoke(config: &Config, token: &Token) -> Result<(), Error> {
         &[&token.digest().as_ref()],
     )
     .map_err(unavailable("revoke"))?;
+    Ok(())
+}
+
+/// Move a freshly issued native session digest to its browser transport digest.
+/// Returns false when the source session no longer exists (already rotated or
+/// revoked).
+pub fn rotate_token(
+    db: &mut impl postgres::GenericClient,
+    from: &Token,
+    to: &Token,
+) -> Result<bool, Error> {
+    let updated = db
+        .execute(
+            "UPDATE account_sessions SET token_digest=$1 WHERE token_digest=$2",
+            &[&to.digest().as_ref(), &from.digest().as_ref()],
+        )
+        .map_err(unavailable("rotate session"))?;
+    Ok(updated == 1)
+}
+
+/// Insert the passwordless active Owner used only by the disposable Review
+/// viewer seed. The server keeps the review identity and when to seed it.
+pub fn seed_passwordless_owner(
+    db: &mut impl postgres::GenericClient,
+    id: Uuid,
+    username: &str,
+    email: &str,
+) -> Result<(), Error> {
+    db.execute(
+        "INSERT INTO accounts(id,username,email,role,active) VALUES ($1,$2,$3,'owner',true)",
+        &[&id, &username, &email],
+    )
+    .map_err(unavailable("seed review owner"))?;
     Ok(())
 }

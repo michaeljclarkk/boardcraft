@@ -301,8 +301,13 @@ impl Host {
             .connect(NoTls)
             .map_err(|_| "database connection failed")?;
         if disposable_viewer {
-            db.execute("INSERT INTO accounts(id,username,email,role,active) VALUES ($1,'Review','review@example.invalid','owner',true)", &[&REVIEW_OWNER])
-                .map_err(|_| "cannot seed disposable Review owner")?;
+            boardcraft_account::seed_passwordless_owner(
+                &mut db,
+                REVIEW_OWNER,
+                "Review",
+                "review@example.invalid",
+            )
+            .map_err(|_| "cannot seed disposable Review owner")?;
         }
         // Establish every connection before starting workers: a failed startup
         // must not leave a partially running listener behind.
@@ -1254,7 +1259,9 @@ fn handle(
             | Action::CreateGroup(..)
             | Action::Group(..)
     )
-    .then(|| activity::Structure::capture(&mut tx, requested))
+    .then(|| {
+        boardcraft_board::organization::Structure::capture(&mut tx, requested).map_err(|_| 503u16)
+    })
     .transpose()?;
     let fold = matches!(action, Action::Fold(_));
     // Publish only the changed rename acknowledged by the transaction.
@@ -1533,7 +1540,7 @@ fn handle(
         }
     };
     if let Some(before) = structure {
-        before.record(&mut tx, account.id)?;
+        before.record(&mut tx, account.id).map_err(|_| 503u16)?;
     }
     tx.commit().map_err(|error| {
         if fold {

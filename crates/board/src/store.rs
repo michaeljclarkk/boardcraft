@@ -1171,20 +1171,10 @@ pub(crate) fn cascade_children(
         .collect())
 }
 
-/// Move the existing row within the caller's authorized transaction. The
-/// group stamp, unlike equality of group IDs, detects an intervening round trip.
-pub fn move_group_item(
-    tx: &mut postgres::Transaction<'_>,
-    board: BoardId,
-    item: ItemId,
-    destination: &str,
-    expected: i64,
-) -> Result<GroupItem, MoveError> {
-    move_group_item_with_previous(tx, board, item, destination, expected).map(|(saved, _, _)| saved)
-}
-
 /// The accepted move also names the group the item left, plus every direct
-/// child that followed it, so history sees the whole subtree.
+/// child that followed it, so history sees the whole subtree. This is the
+/// board-internal row writer used by `history::move_item`; callers outside the
+/// board crate use that settled operation instead.
 pub fn move_group_item_with_previous(
     tx: &mut postgres::Transaction<'_>,
     board: BoardId,

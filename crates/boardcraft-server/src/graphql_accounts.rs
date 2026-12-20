@@ -79,28 +79,25 @@ pub(super) fn personal_key(
                 }
             }
         })?;
-    let row = tx
-        .query_opt(
-            r#"SELECT id::text,
-           to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-           to_char(last_used_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-           FROM personal_api_keys WHERE account_id=$1"#,
-            &[&account.id],
-        )
-        .map_err(|_| internal())?;
+    let metadata =
+        boardcraft_account::api_keys::metadata(&mut tx, account.id).map_err(|_| internal())?;
     tx.commit().map_err(|_| internal())?;
     Ok(ApiKeySecret {
         token: status.secret.unwrap_or_default(),
         key: ApiKeyStatus {
-            id: row
+            id: metadata
                 .as_ref()
                 .filter(|_| status.prefix.is_some())
-                .map(|r| juniper::ID::new(r.get::<_, String>(0))),
+                .map(|record| juniper::ID::new(record.id.to_string())),
             revision: status.revision,
             exists: status.prefix.is_some(),
             prefix: status.prefix,
-            created_at: row.as_ref().and_then(|r| r.get(1)),
-            last_used_at: row.as_ref().and_then(|r| r.get(2)),
+            created_at: metadata
+                .as_ref()
+                .and_then(|record| record.created_at.clone()),
+            last_used_at: metadata
+                .as_ref()
+                .and_then(|record| record.last_used_at.clone()),
             role: role.into(),
             user_id: account.id.to_string(),
         },
@@ -691,36 +688,45 @@ pub(super) fn defaults(
     let mut db = c.db.lock().map_err(|_| internal())?;
     let mut tx = db.transaction().map_err(|_| internal())?;
     require_settings_access(c, &mut tx, owner || save.is_some())?;
-    if let Some((revision, page, i)) = save {
-        let my_work = matches!(page, LandingPage::MyWork);
-        let changed=tx.execute("UPDATE account_defaults SET
-          revision=revision+((my_work,mentions,assignments,replies,reactions,automations,push_enabled)
-          IS DISTINCT FROM ($2,$3,$4,$5,$6,$7,$8))::int,
-          my_work=$2,mentions=$3,assignments=$4,replies=$5,reactions=$6,automations=$7,push_enabled=$8
-          WHERE revision=$1",&[&revision,&my_work,&i.mentions,&i.assignments,&i.replies,&i.reactions,&i.automations,&i.push_enabled]).map_err(|_|internal())?;
-        if changed != 1 {
-            return Err(FieldError::new(
+    let result = if let Some((revision, page, i)) = save {
+        boardcraft_account::settings::save_account_defaults(
+            &mut tx,
+            boardcraft_account::settings::AccountDefaultsEdit {
+                expected_revision: revision,
+                my_work: matches!(page, LandingPage::MyWork),
+                mentions: i.mentions,
+                assignments: i.assignments,
+                replies: i.replies,
+                reactions: i.reactions,
+                automations: i.automations,
+                push_enabled: i.push_enabled,
+            },
+        )
+        .map_err(|error| match error {
+            boardcraft_account::settings::Error::Conflict => FieldError::new(
                 "Account defaults changed. Reload before saving.",
                 graphql_value!({"code":"CONFLICT","http":409}),
-            ));
-        }
-    }
-    let r=tx.query_one("SELECT revision,my_work,mentions,assignments,replies,reactions,automations,push_enabled FROM account_defaults",&[]).map_err(|_|internal())?;
+            ),
+            _ => internal(),
+        })?
+    } else {
+        boardcraft_account::settings::account_defaults(&mut tx).map_err(|_| internal())?
+    };
     tx.commit().map_err(|_| internal())?;
     Ok(AccountUserDefaults {
-        revision: r.get(0),
-        landing_page: if r.get(1) {
+        revision: result.revision,
+        landing_page: if result.my_work {
             LandingPage::MyWork
         } else {
             LandingPage::Home
         },
         inbox: InboxDefaults {
-            mentions: r.get(2),
-            assignments: r.get(3),
-            replies: r.get(4),
-            reactions: r.get(5),
-            automations: r.get(6),
-            push_enabled: r.get(7),
+            mentions: result.mentions,
+            assignments: result.assignments,
+            replies: result.replies,
+            reactions: result.reactions,
+            automations: result.automations,
+            push_enabled: result.push_enabled,
         },
     })
 }
@@ -728,7 +734,7 @@ pub(super) fn name(c: &GraphqlContext, save: Option<(i32, String)>) -> FieldResu
     let mut db = c.db.lock().map_err(|_| internal())?;
     let mut tx = db.transaction().map_err(|_| internal())?;
     require_settings_access(c, &mut tx, save.is_some())?;
-    if let Some((revision, raw)) = save {
+    let result = if let Some((revision, raw)) = save {
         let name = raw.trim();
         if name.is_empty()
             || name.encode_utf16().count() > 100
@@ -739,20 +745,22 @@ pub(super) fn name(c: &GraphqlContext, save: Option<(i32, String)>) -> FieldResu
                 graphql_value!({"code":"VALIDATION","http":422}),
             ));
         }
-        if tx.execute("UPDATE account_defaults SET display_name=$2,name_revision=name_revision+(display_name<>$2)::int WHERE name_revision=$1",&[&revision,&name]).map_err(|_|internal())?!=1{
-            return Err(FieldError::new("Account name changed. Reload before saving.",graphql_value!({"code":"CONFLICT","http":409})))
-        }
-    }
-    let r = tx
-        .query_one(
-            "SELECT display_name,name_revision FROM account_defaults",
-            &[],
-        )
-        .map_err(|_| internal())?;
+        boardcraft_account::settings::save_account_name(&mut tx, revision, name).map_err(
+            |error| match error {
+                boardcraft_account::settings::Error::Conflict => FieldError::new(
+                    "Account name changed. Reload before saving.",
+                    graphql_value!({"code":"CONFLICT","http":409}),
+                ),
+                _ => internal(),
+            },
+        )?
+    } else {
+        boardcraft_account::settings::account_name(&mut tx).map_err(|_| internal())?
+    };
     tx.commit().map_err(|_| internal())?;
     Ok(AccountName {
-        display_name: r.get(0),
-        revision: r.get(1),
+        display_name: result.display_name,
+        revision: result.revision,
     })
 }
 
@@ -761,12 +769,12 @@ pub(super) fn person(c: &GraphqlContext, id: String) -> FieldResult<Option<Perso
         return Ok(None);
     };
     let mut db = c.db.lock().map_err(|_| internal())?;
-    let r=db.query_opt("SELECT a.username,NULLIF(p.title,''),p.avatar_data_url FROM accounts a LEFT JOIN personal_profiles p ON p.account_id=a.id WHERE a.id=$1",&[&key]).map_err(|_|internal())?;
-    Ok(r.map(|r| PersonProfile {
+    let record = boardcraft_account::profile::person(&mut *db, key).map_err(|_| internal())?;
+    Ok(record.map(|record| PersonProfile {
         id,
-        name: r.get(0),
-        label: r.get(1),
-        avatar_data_url: r.get(2),
+        name: record.username,
+        label: record.title,
+        avatar_data_url: record.avatar_data_url,
     }))
 }
 
@@ -898,7 +906,8 @@ fn ownership_in(
         let board_id = r.get(0);
         let revision = i32_revision(r.get(2))?;
         if revisions.get(&board_id) == Some(&revision) {
-            changed+=tx.execute("INSERT INTO board_owners(board_id,account_id) VALUES($1,$2) ON CONFLICT DO NOTHING",&[&board_id,&recipient]).map_err(|_|internal())? as i32;
+            changed += boardcraft_board::organization::grant_board_owner(tx, board_id, recipient)
+                .map_err(|_| internal())? as i32;
         }
         boards.push(BoardOwnershipCandidate {
             board_id,
