@@ -1572,7 +1572,7 @@ fn payload(kind: GqlColumnKind, value: Value) -> Result<GqlCellPayload, String> 
         GqlColumnKind::Formula => GqlCellPayload::Formula(read(value, "formula")?),
         GqlColumnKind::Mirror => GqlCellPayload::Mirror(read(value, "mirror")?),
         GqlColumnKind::TimeTracking => {
-            let tracked: boardcraft_client::TimeTrackingValue = read(value, "time tracking")?;
+            let tracked: boardcraft_api::TimeTrackingValue = read(value, "time tracking")?;
             GqlCellPayload::TimeTracking(GqlTimeTrackingCellValue {
                 completed_seconds: tracked.completed_seconds.to_string(),
                 running_since: tracked.running_since,

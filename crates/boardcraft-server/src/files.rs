@@ -1,7 +1,7 @@
 //! Selected-board authorization and binary framing for shared Files controls.
 use crate::{ApiError, ApiResult, access, read_json};
+use boardcraft_api::{FileEntry, FilePage, MAXIMUM_FILE_BYTES, RemoveColumnFile};
 use boardcraft_board::{BoardId, ItemId, store};
-use boardcraft_client::{FileEntry, FilePage, MAXIMUM_FILE_BYTES, RemoveColumnFile};
 use postgres::Client;
 use tiny_http::Method;
 use uuid::Uuid;
@@ -162,7 +162,7 @@ pub(super) fn route(
     if req.method() != &Method::Get {
         hub.publish_board(
             db,
-            boardcraft_client::ChangeKind::CellChanged,
+            boardcraft_api::ChangeKind::CellChanged,
             board.as_uuid(),
             item.as_uuid(),
         );
@@ -312,7 +312,7 @@ fn item_route(
     if req.method() != &Method::Get {
         hub.publish_board(
             db,
-            boardcraft_client::ChangeKind::CellChanged,
+            boardcraft_api::ChangeKind::CellChanged,
             board.as_uuid(),
             item.as_uuid(),
         );

@@ -1,6 +1,6 @@
 //! The phone's bounded, access-filtered search and personal recent destinations.
 use crate::{ApiResult, access, read_json};
-use boardcraft_client::{QuickSearchKind, QuickSearchPage, QuickSearchRow};
+use boardcraft_api::{QuickSearchKind, QuickSearchPage, QuickSearchRow};
 use postgres::{Client, Row, Transaction};
 use tiny_http::Method;
 use uuid::Uuid;

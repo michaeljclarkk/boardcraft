@@ -1,7 +1,7 @@
 use crate::{ApiResult, access, wire::WireRequest};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use boardcraft_account::{Account, Role, users};
-use boardcraft_client::teams::*;
+use boardcraft_api::teams::*;
 use postgres::{Client, Row, Transaction};
 use sha2::{Digest, Sha256};
 use tiny_http::Method;

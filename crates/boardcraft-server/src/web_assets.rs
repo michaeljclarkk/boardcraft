@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use boardcraft_client::MY_WORK_WEB_PATH;
+use boardcraft_api::MY_WORK_WEB_PATH;
 use tiny_http::{Header, Method, Request, Response};
 
 const MAX_BUNDLE: u64 = 256 * 1024 * 1024;

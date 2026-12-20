@@ -102,13 +102,22 @@ Crates live in `crates/`, lowest layer first:
 
 | Crate | Responsibility |
 |---|---|
+| `core` | Pure IDs, values, limits and validation shared by every target; no UI, database, network or OS dependencies |
+| `api` | Serialisable wire records, commands, errors, pagination and realtime messages shared by clients and the server |
 | `account` | Sessions: sign in, resolve, revoke |
-| `board` | Board rules, the PostgreSQL store and its migrations |
+| `jobs` | Durable queue, schedules, claims, leases and retries |
+| `board` | Board rules, persistent operations, the PostgreSQL store and its migrations |
+| `boardcraft-client` | Shared GraphQL request construction, decoding and native transport; re-exports the wire and core surface the shared UI uses |
 | `boardcraft-ui` | The one shared application UI: screens, presentation state, interactions, controls and conditional platform presentation |
-| `boardcraft-client` | The HTTP client native and browser clients share |
-| `boardcraft-server` | The loopback host, access policy and browser client assets |
+| `boardcraft-server` | Authorised endpoint adapters, access policy, transaction coordination, realtime publication and browser client assets |
 | `web` | Rust/WASM bootstrap, browser session/transport and browser OS adapters for the shared UI |
 | `desktop` | Windows bootstrap, transport, native menus/files/window adapters for the shared UI |
+
+Production dependency directions are `client -> api -> core`, `ui -> client`/`core`, `board -> core`,
+and `server -> api`/`board`/`account`/`jobs`. The server must not depend on the client or UI in
+normal dependencies; frontend crates must not pull in backend storage or another crate's source
+through `#[path]`. Board-owned persistent operations stay in `board`, with access checks, protocol
+translation and commit/publication ownership in the server.
 
 `android/` is a separate workspace. `docs/` holds the shared documents. `tools/` only prepares,
 builds and runs the app.

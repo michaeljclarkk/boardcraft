@@ -1,12 +1,12 @@
 //! Due scheduled updates become one durable item update and one receipt.
 //! [Boardcraft] The publisher is the only writer that turns an intent into a
 //! visible post; replaying a published receipt is a no-op.
-use boardcraft_board::store::conversations::{ConversationError, content};
-use boardcraft_board::store::{content_type, prepare_form_file};
-use boardcraft_client::{
+use boardcraft_api::{
     FileEntry, PostAttachment, SchedulePostInput, ScheduledPost, ScheduledPostPage,
     ScheduledPostState,
 };
+use boardcraft_board::store::conversations::{ConversationError, content};
+use boardcraft_board::store::{content_type, prepare_form_file};
 use postgres::{Client, Transaction};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;

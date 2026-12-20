@@ -68,7 +68,7 @@ fn read_groups(
     let revision: i64 = tx
         .query_opt(
             "SELECT revision FROM boards WHERE id=$1 FOR SHARE",
-            &[&board.0],
+            &[&board.as_uuid()],
         )?
         .ok_or(ReorderError::Missing)?
         .get(0);
@@ -85,7 +85,7 @@ fn read_groups(
              WHEN 'deleted' THEN deleted
              ELSE true END
          ORDER BY position,id LIMIT 101 OFFSET $2",
-        &[&board.0, &offset, &filter.as_str()],
+        &[&board.as_uuid(), &offset, &filter.as_str()],
     )?;
     Ok(GroupPage {
         revision,
@@ -122,7 +122,7 @@ pub fn transition_group(
     let row = tx
         .query_opt(
             "SELECT active,deleted FROM board_groups WHERE board_id=$1 AND id=$2 FOR UPDATE",
-            &[&board.0, &group],
+            &[&board.as_uuid(), &group],
         )?
         .ok_or(ReorderError::Missing)?;
     let active = matches!(action, Lifecycle::Restore);
@@ -131,7 +131,7 @@ pub fn transition_group(
     }
     tx.execute(
         "UPDATE board_groups SET active=$3,deleted=false,revision=revision+1 WHERE board_id=$1 AND id=$2",
-        &[&board.0, &group, &active],
+        &[&board.as_uuid(), &group, &active],
     )?;
     if active {
         check_active_group_limit(tx, board)?;
@@ -140,7 +140,7 @@ pub fn transition_group(
     }
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
-        &[&board.0],
+        &[&board.as_uuid()],
     )?;
     Ok(())
 }
@@ -162,7 +162,7 @@ pub fn delete_group(
     let row = tx
         .query_opt(
             "SELECT active,deleted FROM board_groups WHERE board_id=$1 AND id=$2 FOR UPDATE",
-            &[&board.0, &group],
+            &[&board.as_uuid(), &group],
         )?
         .ok_or(ReorderError::Missing)?;
     if !row.get::<_, bool>(0) || row.get::<_, bool>(1) {
@@ -174,7 +174,7 @@ pub fn delete_group(
                 .query_opt(
                     "SELECT id FROM board_groups
                      WHERE board_id=$1 AND id=$2 AND active AND NOT deleted FOR SHARE",
-                    &[&board.0, &destination],
+                    &[&board.as_uuid(), &destination],
                 )?
                 .is_none()
         {
@@ -184,18 +184,18 @@ pub fn delete_group(
             "UPDATE board_items
              SET group_id=$3,revision=revision+1,group_revision=revision+1
              WHERE board_id=$1 AND group_id=$2",
-            &[&board.0, &group, &destination],
+            &[&board.as_uuid(), &group, &destination],
         )?;
     }
     disable_group_rules(tx, board, group)?;
     tx.execute(
         "UPDATE board_groups SET active=false,deleted=true,revision=revision+1
          WHERE board_id=$1 AND id=$2",
-        &[&board.0, &group],
+        &[&board.as_uuid(), &group],
     )?;
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
-        &[&board.0],
+        &[&board.as_uuid()],
     )?;
     Ok(())
 }
@@ -206,7 +206,7 @@ pub(super) fn check_active_group_limit(
 ) -> Result<(), ReorderError> {
     let overflow = tx.query_opt(
         "SELECT 1 FROM board_groups WHERE board_id=$1 AND active OFFSET $2 LIMIT 1",
-        &[&board.0, &MAIN_TABLE_GROUP_LIMIT],
+        &[&board.as_uuid(), &MAIN_TABLE_GROUP_LIMIT],
     )?;
     if overflow.is_some() {
         return Err(ReorderError::TooLarge);

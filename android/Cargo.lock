@@ -779,13 +779,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "boardcraft-api"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "boardcraft-core",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "boardcraft-client"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "boardcraft-api",
  "serde",
  "serde_json",
  "ureq",
+ "uuid",
+]
+
+[[package]]
+name = "boardcraft-core"
+version = "0.1.0"
+dependencies = [
  "uuid",
 ]
 

@@ -41,8 +41,8 @@ pub fn reorder_group_item(
     let args: &[&(dyn ToSql + Sync)] = &[
         &r.operation,
         &actor,
-        &board.0,
-        &item.0,
+        &board.as_uuid(),
+        &item.as_uuid(),
         &r.group,
         &r.anchor,
         &r.after,
@@ -60,7 +60,7 @@ pub fn reorder_group_item(
             Err(Conflict)
         };
     }
-    if r.operation.is_nil() || r.anchor == item.0 || r.anchor.is_nil() {
+    if r.operation.is_nil() || r.anchor == item.as_uuid() || r.anchor.is_nil() {
         return Err(Invalid);
     }
     if revision != r.board_revision || r.item_revision < 1 {
@@ -68,7 +68,10 @@ pub fn reorder_group_item(
     }
     let rows = lock_group_order(tx, board, r.group, REORDER_SIBLING_LIMIT)?;
     let mut order: Vec<Uuid> = rows.iter().map(|r| r.get(0)).collect();
-    let source = order.iter().position(|id| *id == item.0).ok_or(Missing)?;
+    let source = order
+        .iter()
+        .position(|id| *id == item.as_uuid())
+        .ok_or(Missing)?;
     if rows[source].get::<_, i32>(2) != 0 {
         return Err(Missing);
     }
@@ -86,15 +89,15 @@ pub fn reorder_group_item(
         .iter()
         .position(|id| *id == r.anchor)
         .ok_or(Conflict)?;
-    order.insert(anchor + usize::from(r.after), item.0);
+    order.insert(anchor + usize::from(r.after), item.as_uuid());
 
     // Another board may have claimed the same operation UUID concurrently.
     if tx.execute("INSERT INTO group_reorder_receipts (operation_id,actor_id,board_id,item_id,group_id,anchor_id,after_anchor,board_revision,item_revision) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING", args)? != 1 { return Err(Conflict); }
     renumber(tx, &order)?;
-    tx.execute("UPDATE board_items SET revision=revision+1,group_revision=revision+1,position_revision=revision+1 WHERE id=$1", &[&item.0])?;
+    tx.execute("UPDATE board_items SET revision=revision+1,group_revision=revision+1,position_revision=revision+1 WHERE id=$1", &[&item.as_uuid()])?;
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
-        &[&board.0],
+        &[&board.as_uuid()],
     )?;
     Ok(())
 }
@@ -103,7 +106,7 @@ pub(super) fn lock_board(tx: &mut Transaction<'_>, board: BoardId) -> Result<i64
     Ok(tx
         .query_opt(
             "SELECT revision FROM boards WHERE id=$1 FOR NO KEY UPDATE",
-            &[&board.0],
+            &[&board.as_uuid()],
         )?
         .ok_or(ReorderError::Missing)?
         .get(0))
@@ -117,13 +120,13 @@ pub(super) fn lock_group_order(
 ) -> Result<Vec<postgres::Row>, ReorderError> {
     tx.query_opt(
         "SELECT id FROM board_groups WHERE board_id=$1 AND id=$2 AND active FOR SHARE",
-        &[&board.0, &group],
+        &[&board.as_uuid(), &group],
     )?
     .ok_or(ReorderError::Invalid)?;
     let rows = tx.query(
         "SELECT id,revision,state FROM board_items WHERE board_id=$1 AND group_id=$2
          ORDER BY position,created_at NULLS FIRST,id LIMIT $3 FOR UPDATE",
-        &[&board.0, &group, &(limit + 1)],
+        &[&board.as_uuid(), &group, &(limit + 1)],
     )?;
     if rows.len() > limit as usize {
         return Err(ReorderError::TooLarge);

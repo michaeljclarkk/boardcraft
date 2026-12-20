@@ -1,7 +1,7 @@
 //! Typed team operations backed by the shared directory transaction.
 use super::*;
 use crate::teams::{MISSING, TeamMetadata};
-use boardcraft_client::teams::{
+use boardcraft_api::teams::{
     self as wire, DirectoryAction, DirectoryPage, DirectoryQuery, DirectoryRequest, JoinDecision,
     TeamChange,
 };

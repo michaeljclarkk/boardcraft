@@ -1,7 +1,6 @@
 //! Authorized typed column operations for the one shared board screen.
 use crate::{ApiError, ApiResult, access, read_json, read_json_limit};
-use boardcraft_board::{BoardId, ItemId, automation, history, store};
-use boardcraft_client::{
+use boardcraft_api::{
     AutoNumberSettings, BoardColumn, ButtonColumnSettings, CellEdit, CellValue, ChangeTimeSession,
     ColumnKind, ColumnState, ColumnTable, CountryValue, CreateColumn, DateValue, DocValue,
     DropdownOption, DropdownValue, EmailValue, FormulaScope, FormulaSettings, FormulaValue,
@@ -12,10 +11,11 @@ use boardcraft_client::{
     TrackedHistory, TrackedSession, TypedCell, UserDateFormat, UserPresentation, UserTimeFormat,
     UserWeekStart, VoteValue,
 };
-use boardcraft_client::{
+use boardcraft_api::{
     ExtractionAvailability, ExtractionMode, ExtractionRequest, ExtractionResult,
     ExtractionSettings, SaveExtractedValue,
 };
+use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use postgres::Client;
 use std::collections::{HashMap, HashSet};
 use tiny_http::Method;
@@ -176,9 +176,9 @@ pub(super) fn route(
         Action::Save(..)
         | Action::Run(..)
         | Action::ChangeTime(..)
-        | Action::SaveExtraction(..) => Some(boardcraft_client::ChangeKind::CellChanged),
+        | Action::SaveExtraction(..) => Some(boardcraft_api::ChangeKind::CellChanged),
         Action::Create(_) | Action::Reorder(_) | Action::State(..) | Action::Options(..) => {
-            Some(boardcraft_client::ChangeKind::BoardChanged)
+            Some(boardcraft_api::ChangeKind::BoardChanged)
         }
         _ => None,
     };
@@ -211,12 +211,9 @@ pub(super) fn route(
             | Action::SaveExtraction(..) => access::Operation::SelectedWrite,
         },
     )?;
-    let structure = matches!(
-        change_kind,
-        Some(boardcraft_client::ChangeKind::BoardChanged)
-    )
-    .then(|| crate::activity::Structure::capture(&mut tx, board.as_uuid()))
-    .transpose()?;
+    let structure = matches!(change_kind, Some(boardcraft_api::ChangeKind::BoardChanged))
+        .then(|| crate::activity::Structure::capture(&mut tx, board.as_uuid()))
+        .transpose()?;
     let mut changed_cell = None;
     let body = match action {
         Action::Read => table(
@@ -817,10 +814,7 @@ pub(super) fn project_table(
                     },
                 ),
                 connection_config: column.connection_config.map(|config| {
-                    boardcraft_client::ConnectionConfig::new(
-                        config.board_ids,
-                        config.allow_multiple,
-                    )
+                    boardcraft_api::ConnectionConfig::new(config.board_ids, config.allow_multiple)
                 }),
                 button: column
                     .button
@@ -874,10 +868,7 @@ pub(super) fn project_table(
                     },
                 ),
                 connection_config: column.connection_config.map(|config| {
-                    boardcraft_client::ConnectionConfig::new(
-                        config.board_ids,
-                        config.allow_multiple,
-                    )
+                    boardcraft_api::ConnectionConfig::new(config.board_ids, config.allow_multiple)
                 }),
                 button: column
                     .button
@@ -1539,15 +1530,15 @@ pub(super) fn to_value(value: CellValue) -> Result<store::CellValue, ApiError> {
         }
     })
 }
-fn from_connection(value: store::ConnectionCell) -> boardcraft_client::ConnectionCell {
-    boardcraft_client::ConnectionCell::new(
+fn from_connection(value: store::ConnectionCell) -> boardcraft_api::ConnectionCell {
+    boardcraft_api::ConnectionCell::new(
         value.item_revision,
         value.column_revision,
         value
             .links
             .into_iter()
             .map(|link| {
-                boardcraft_client::ConnectionLink::new(
+                boardcraft_api::ConnectionLink::new(
                     link.item_id,
                     link.board_id,
                     link.item_name,

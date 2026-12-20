@@ -886,7 +886,7 @@ fn publish_board(
         let Some(content) = original(&id)? else {
             continue;
         };
-        if content.is_empty() || content.len() > super::files::MAXIMUM_BYTES {
+        if content.is_empty() || content.len() as u64 > boardcraft_core::MAXIMUM_FILE_BYTES {
             continue;
         }
         let name = text(asset, "name").chars().take(240).collect::<String>();
@@ -914,7 +914,9 @@ fn publish_board(
                 continue;
             };
             let name = text(asset, "name");
-            if content.is_empty() || content.len() > super::files::MAXIMUM_BYTES || name.is_empty()
+            if content.is_empty()
+                || content.len() as u64 > boardcraft_core::MAXIMUM_FILE_BYTES
+                || name.is_empty()
             {
                 continue;
             }

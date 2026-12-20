@@ -1,10 +1,10 @@
 //! Authorized Connect boards transport; persistence rules remain in board::store.
 use crate::{ApiError, ApiResult, access, read_json};
-use boardcraft_board::{BoardId, ItemId, store};
-use boardcraft_client::{
+use boardcraft_api::{
     CellValue, ColumnKind, ConnectionCell, ConnectionItemChoice, ConnectionItemPage,
     ConnectionLink, ConnectionPreview, SaveBoardConnections, StatusChoice, StatusLabels, TeamName,
 };
+use boardcraft_board::{BoardId, ItemId, store};
 use postgres::Client;
 use tiny_http::Method;
 use uuid::Uuid;
@@ -240,7 +240,7 @@ pub(super) fn route(
     if let Some(item) = changed_item {
         hub.publish_board(
             db,
-            boardcraft_client::ChangeKind::CellChanged,
+            boardcraft_api::ChangeKind::CellChanged,
             board.as_uuid(),
             item,
         );
@@ -250,7 +250,7 @@ pub(super) fn route(
 
 pub(super) fn masked(
     cell: store::ConnectionCell,
-    visible: &[boardcraft_client::ConnectionBoardChoice],
+    visible: &[boardcraft_api::ConnectionBoardChoice],
 ) -> ConnectionCell {
     ConnectionCell::new(
         cell.item_revision,

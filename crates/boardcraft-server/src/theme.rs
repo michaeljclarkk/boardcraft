@@ -1,5 +1,5 @@
 //! Per-account appearance preferences and their resolved Boardcraft palettes.
-use boardcraft_client::{ThemePalette, ThemeState};
+use boardcraft_api::{ThemePalette, ThemeState};
 use postgres::Transaction;
 use uuid::Uuid;
 

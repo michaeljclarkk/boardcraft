@@ -125,28 +125,13 @@ fn purge_file(context: &mut Context<'_>) -> Result<(), JobError> {
         .db
         .transaction()
         .map_err(|_| JobError::retry("The file purge could not start its transaction."))?;
-    if let Some(file) = file {
-        transaction
-            .execute(
-                "UPDATE column_files SET content='', content_purged_at=now()
-                 WHERE id=$1 AND deleted AND content_purged_at IS NULL",
-                &[&file],
-            )
-            .map_err(|_| JobError::retry("The deleted file could not be purged."))?;
-    } else {
-        transaction
-            .execute(
-                "UPDATE column_files SET content='', content_purged_at=now()
-                 WHERE id IN (
-                     SELECT id FROM column_files
-                     WHERE deleted AND content_purged_at IS NULL
-                     ORDER BY created_at, id
-                     LIMIT 50
-                 )",
-                &[],
-            )
-            .map_err(|_| JobError::retry("The deleted files could not be purged."))?;
-    }
+    boardcraft_board::store::purge_deleted_files(&mut transaction, file).map_err(|_| {
+        JobError::retry(if file.is_some() {
+            "The deleted file could not be purged."
+        } else {
+            "The deleted files could not be purged."
+        })
+    })?;
     transaction
         .commit()
         .map_err(|_| JobError::retry("The file purge could not be committed."))

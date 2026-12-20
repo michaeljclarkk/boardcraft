@@ -392,7 +392,7 @@ fn parse(item: Uuid, data: &[u8]) -> Result<posts::SavePost, ConversationError> 
                 if let Some(id) = images.get(&cid) {
                     return Some(*id);
                 }
-                if attachments.len() >= boardcraft_client::MAX_POST_ATTACHMENTS {
+                if attachments.len() >= boardcraft_api::MAX_POST_ATTACHMENTS {
                     return None;
                 }
                 let part = message.attachments().find(|part| {
@@ -459,14 +459,11 @@ fn deliver(db: &Config, hub: &Hub, item: Uuid, data: &[u8]) -> Result<(), Conver
         false,
         &post,
     )?;
-    tx.execute(
-        "UPDATE item_updates SET source_id='inbound-email' WHERE id=$1",
-        &[&post.id],
-    )?;
+    posts::mark_inbound_email_source(&mut tx, post.id)?;
     tx.commit()?;
     hub.publish_board(
         &mut db,
-        boardcraft_client::ChangeKind::CellChanged,
+        boardcraft_api::ChangeKind::CellChanged,
         board.as_uuid(),
         item,
     );

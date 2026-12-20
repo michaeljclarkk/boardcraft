@@ -1,5 +1,6 @@
 //! The conversation save boundary: literal authoring source and accepted display
 //! HTML are separate. Reads of a document never replay mention or task effects.
+use boardcraft_core::{POST_BODY_LIMIT, POST_RENDER_LIMIT};
 use html5ever::{
     Attribute, QualName, namespace_url, ns, parse_document, serialize, tendril::TendrilSink,
 };
@@ -70,7 +71,7 @@ pub struct Rendered {
 }
 
 pub fn normalize_source(source: &str) -> Result<String, RenderError> {
-    if source.encode_utf16().count() > 100_000 {
+    if source.encode_utf16().count() > POST_BODY_LIMIT {
         return Err(RenderError::SourceLimit);
     }
     Ok(source.replace('\0', ""))
@@ -857,7 +858,7 @@ fn finish_render(
     files: &HashMap<Uuid, LocalFile>,
     previous_html: Option<&str>,
 ) -> Result<Rendered, RenderError> {
-    if html(&root, true).encode_utf16().count() > 500_000 {
+    if html(&root, true).encode_utf16().count() > POST_RENDER_LIMIT {
         return Err(RenderError::RenderLimit);
     }
     prepare_tasks(&root);

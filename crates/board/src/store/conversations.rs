@@ -1,14 +1,14 @@
 //! Item updates and direct replies. All operations share the item's write lock.
 pub mod activity;
 pub mod content;
-mod reactions;
 use crate::{BoardId, ItemId};
+use boardcraft_core::{MAX_POST_ATTACHMENTS, MAXIMUM_FILE_BYTES};
+pub use boardcraft_core::{
+    POST_PAGE_SIZE as PAGE_SIZE, REACTIONS, can_add_reaction, can_remove_reaction,
+};
 use postgres::Transaction;
-pub use reactions::REACTIONS;
 use std::collections::HashMap;
 use uuid::Uuid;
-
-pub const PAGE_SIZE: u32 = 100;
 
 #[derive(Debug)]
 pub enum ConversationError {
@@ -478,6 +478,18 @@ pub fn read_replies(
     })
 }
 
+/// Identify an already accepted update as originating from the item's inbound email address.
+pub fn mark_inbound_email_source(
+    tx: &mut Transaction<'_>,
+    post: Uuid,
+) -> Result<(), postgres::Error> {
+    tx.execute(
+        "UPDATE item_updates SET source_id='inbound-email' WHERE id=$1",
+        &[&post],
+    )?;
+    Ok(())
+}
+
 pub fn save(
     db: &mut Transaction<'_>,
     board: BoardId,
@@ -487,13 +499,13 @@ pub fn save(
     input: &SavePost,
 ) -> Result<(), ConversationError> {
     if input.id.is_nil()
-        || input.attachments.len() > 20
+        || input.attachments.len() > MAX_POST_ATTACHMENTS
         || input
             .attachments
             .iter()
             .map(|file| file.content.len() as u64)
             .sum::<u64>()
-            > super::files::MAXIMUM_BYTES as u64
+            > MAXIMUM_FILE_BYTES
     {
         return Err(ConversationError::Invalid);
     }
@@ -627,13 +639,13 @@ pub fn save(
     };
     let mut mentions = rendered.mention_ids;
     mentions.sort_unstable();
-    if accepted_assets.get::<_, i64>(0) as usize + prepared.len() > 20
+    if accepted_assets.get::<_, i64>(0) as usize + prepared.len() > MAX_POST_ATTACHMENTS
         || accepted_assets.get::<_, i64>(1) as u64
             + prepared
                 .iter()
                 .map(|(file, _)| file.content.len() as u64)
                 .sum::<u64>()
-            > super::files::MAXIMUM_BYTES as u64
+            > MAXIMUM_FILE_BYTES
     {
         return Err(ConversationError::Invalid);
     }
@@ -880,13 +892,12 @@ pub fn change(
             )?;
         }
         Change::React { kind, value } => {
-            if !reactions::REACTIONS.iter().any(|entry| entry.0 == kind)
-                && (value
-                    || !matches!(
-                        kind.as_str(),
-                        "love" | "laugh" | "wow" | "sad" | "angry" | "celebrate" | "thumbsup"
-                    ))
-            {
+            let allowed = if value {
+                can_add_reaction(&kind)
+            } else {
+                can_remove_reaction(&kind)
+            };
+            if !allowed {
                 return Err(ConversationError::Invalid);
             }
             let changed = if value {

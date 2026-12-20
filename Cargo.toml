@@ -1,5 +1,16 @@
 [workspace]
-members = ["crates/account", "crates/board", "crates/boardcraft-ui", "crates/desktop", "crates/jobs", "crates/boardcraft-client", "crates/boardcraft-server", "crates/web"]
+members = [
+    "crates/account",
+    "crates/api",
+    "crates/board",
+    "crates/boardcraft-ui",
+    "crates/core",
+    "crates/desktop",
+    "crates/jobs",
+    "crates/boardcraft-client",
+    "crates/boardcraft-server",
+    "crates/web",
+]
 resolver = "3"
 
 [workspace.package]

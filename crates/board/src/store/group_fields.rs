@@ -34,17 +34,17 @@ pub fn edit_group(
     if lock_board(tx, board)? != board_revision {
         return Err(ReorderError::Conflict);
     }
-    let current: i64 = tx.query_opt("SELECT revision FROM board_groups WHERE board_id=$1 AND id=$2 AND active AND NOT deleted FOR UPDATE", &[&board.0, &id])?.ok_or(ReorderError::Missing)?.get(0);
+    let current: i64 = tx.query_opt("SELECT revision FROM board_groups WHERE board_id=$1 AND id=$2 AND active AND NOT deleted FOR UPDATE", &[&board.as_uuid(), &id])?.ok_or(ReorderError::Missing)?.get(0);
     if current != group_revision {
         return Err(ReorderError::Conflict);
     }
     tx.execute(
         "UPDATE board_groups SET name=$3,colour=$4,revision=revision+1 WHERE board_id=$1 AND id=$2",
-        &[&board.0, &id, &name, &colour],
+        &[&board.as_uuid(), &id, &name, &colour],
     )?;
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
-        &[&board.0],
+        &[&board.as_uuid()],
     )?;
     Ok(())
 }
@@ -68,7 +68,7 @@ pub fn create_group(
     if tx
         .query_opt(
             "SELECT 1 FROM board_groups WHERE board_id=$1 AND id=$2",
-            &[&board.0, &id],
+            &[&board.as_uuid(), &id],
         )?
         .is_some()
     {
@@ -80,12 +80,12 @@ pub fn create_group(
     tx.execute(
         "INSERT INTO board_groups(board_id,id,name,position,active,colour)
         SELECT $1,$2,$3,count(*),true,$4 FROM board_groups WHERE board_id=$1 AND active",
-        &[&board.0, &id, &name, &colour],
+        &[&board.as_uuid(), &id, &name, &colour],
     )?;
     check_active_group_limit(tx, board)?;
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
-        &[&board.0],
+        &[&board.as_uuid()],
     )?;
     Ok(())
 }

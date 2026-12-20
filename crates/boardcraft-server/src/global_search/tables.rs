@@ -1,6 +1,6 @@
 use super::{query, unavailable};
+use boardcraft_api::*;
 use boardcraft_board::BoardId;
-use boardcraft_client::*;
 use postgres::Transaction;
 use uuid::Uuid;
 

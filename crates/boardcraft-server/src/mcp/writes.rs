@@ -5,11 +5,11 @@ use crate::{
     realtime::Hub,
 };
 use boardcraft_account::Account;
-use boardcraft_board::{BoardId, ItemId, automation, history, store};
-use boardcraft_client::{
+use boardcraft_api::{
     CellEdit, CellValue as C, ChangeKind, CountryValue, DateValue, DropdownValue, EmailValue,
     LinkValue, LocationValue, PeopleValue, PhoneValue, TagsValue, TimelineValue, VoteValue,
 };
+use boardcraft_board::{BoardId, ItemId, automation, history, store};
 use postgres::{Client, Transaction};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,6 +31,18 @@ fn status(code: u16) -> String {
         _ => FAILED,
     }
     .into()
+}
+fn rename_failure(error: history::RenameError) -> String {
+    match error {
+        history::RenameError::Rejected(boardcraft_board::RenameError::MissingItem(_)) => {
+            ACCESS.into()
+        }
+        history::RenameError::Rejected(_) => INVALID.into(),
+        history::RenameError::Conflict { .. } => CONFLICT.into(),
+        history::RenameError::AutomationRejected(_) | history::RenameError::Database(_) => {
+            FAILED.into()
+        }
+    }
 }
 fn id(input: &Value, key: &str) -> Result<Uuid> {
     input[key]
@@ -434,18 +446,17 @@ fn item(db: &mut Client, actor: &Actor, hub: &Hub, input: ItemInput) -> Result<V
             }
         }
         if changed("name") {
-            let (saved, renamed, before) =
-                history::rename_item(&mut tx, b, id, rev, &input.name, a.id, &actor_name)
-                    .map_err(|e| status(crate::name_status(e)))?;
-            if renamed {
-                automation::apply(
-                    &mut tx,
-                    b,
-                    id,
-                    automation::Event::renamed(a.id, &before, &saved.title),
-                )
-                .map_err(failed)?;
-            }
+            history::rename_item(
+                &mut tx,
+                b,
+                id,
+                rev,
+                &input.name,
+                a.id,
+                &actor_name,
+                history::RenameAutomation::Apply,
+            )
+            .map_err(rename_failure)?;
         }
         true
     };
@@ -750,16 +761,7 @@ fn compound_batch(
                 },
             )
             .map_err(|_| CONFLICT)?;
-            tx.execute(
-                "UPDATE item_updates SET board_id=$1 WHERE board_id=$2 AND item_id=ANY($3)",
-                &[&dest, &source, &moved],
-            )
-            .map_err(failed)?;
-            tx.execute(
-                "UPDATE scheduled_updates SET board_id=$1 WHERE board_id=$2 AND item_id=ANY($3)",
-                &[&dest, &source, &moved],
-            )
-            .map_err(failed)?;
+            store::rehome_transferred_items(&mut tx, b, destination, &moved).map_err(failed)?;
         }
         if let Some(mut anchor) = input.before_item_id.or(input.after_item_id) {
             if tx.query_opt("SELECT 1 FROM board_items WHERE board_id=$1 AND id=$2 AND group_id=$3 AND state=0 AND parent_item_id IS NOT DISTINCT FROM $4", &[&dest, &anchor, &group, &input.parent_item_id]).map_err(failed)?.is_none() {
@@ -808,14 +810,20 @@ fn compound_batch(
             }
         }
     }
-    if tx
-        .execute(
-            "INSERT INTO group_reorder_receipts(operation_id,actor_id,board_id,board_revision,selected_ids,selected_revisions,selection_payload,affected_ids,group_id)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$5,'selection') ON CONFLICT DO NOTHING",
-            &[&input.operation_id, &a.id, &source, &version, &ids, &revisions, &payload],
-        )
-        .map_err(failed)?
-        != 1
+    if !store::record_selection_receipt(
+        &mut tx,
+        &store::SelectionReceipt {
+            operation: input.operation_id,
+            actor: a.id,
+            board: b,
+            board_revision: version,
+            selected_ids: &ids,
+            selected_revisions: &revisions,
+            selection_payload: &payload,
+            affected_ids: &ids,
+        },
+    )
+    .map_err(failed)?
     {
         return Err(CONFLICT.into());
     }

@@ -1,10 +1,10 @@
 //! Files-cell assets. Call within the caller's transaction; errors must roll it back.
 use crate::{BoardId, ItemId};
+use boardcraft_core::MAXIMUM_FILE_BYTES;
 use postgres::{GenericClient, Transaction};
 use uuid::Uuid;
 
-pub(super) const MAXIMUM_BYTES: usize = 500 * 1024 * 1024;
-const PAGE_SIZE: usize = 50;
+const PAGE_SIZE: usize = boardcraft_core::FILE_PAGE_SIZE as usize;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -242,7 +242,7 @@ fn sanitized_name(name: &str) -> Result<String, FileError> {
 }
 
 pub fn prepare_form_file(id: Uuid, name: &str, content: &[u8]) -> Result<String, FileError> {
-    if id.is_nil() || content.is_empty() || content.len() > MAXIMUM_BYTES {
+    if id.is_nil() || content.is_empty() || content.len() as u64 > MAXIMUM_FILE_BYTES {
         return Err(FileError::Invalid);
     }
     sanitized_name(name)
@@ -404,7 +404,7 @@ pub fn upload_file(
     if input.id.is_nil()
         || actor.is_nil()
         || input.content.is_empty()
-        || input.content.len() > MAXIMUM_BYTES
+        || input.content.len() as u64 > MAXIMUM_FILE_BYTES
     {
         return Err(FileError::Invalid);
     }
@@ -481,6 +481,35 @@ pub fn remove_file(
     }
     advance(db, board, column, item)?;
     Ok(())
+}
+
+/// Empty one named deleted asset, or the oldest 50 due deleted assets.
+///
+/// A named purge only touches a hidden row that has not already been purged.
+/// The recurring sweep keeps advancing when earlier work was lost; both forms
+/// are idempotent and leave the caller to commit the transaction.
+pub fn purge_deleted_files(
+    tx: &mut Transaction<'_>,
+    file: Option<Uuid>,
+) -> Result<u64, postgres::Error> {
+    if let Some(file) = file {
+        tx.execute(
+            "UPDATE column_files SET content='', content_purged_at=now()
+             WHERE id=$1 AND deleted AND content_purged_at IS NULL",
+            &[&file],
+        )
+    } else {
+        tx.execute(
+            "UPDATE column_files SET content='', content_purged_at=now()
+             WHERE id IN (
+                 SELECT id FROM column_files
+                 WHERE deleted AND content_purged_at IS NULL
+                 ORDER BY created_at, id
+                 LIMIT 50
+             )",
+            &[],
+        )
+    }
 }
 
 /// Content is scoped to the selected active board/item/column, not a globally readable UUID.

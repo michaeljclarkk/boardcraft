@@ -468,6 +468,18 @@ fn item_error(error: SaveError) -> ItemImportError {
     }
 }
 
+fn rename_error(error: history::RenameError) -> ItemImportError {
+    match error {
+        history::RenameError::Database(error) => ItemImportError::Database(error),
+        history::RenameError::AutomationRejected(message) => rejected(message),
+        history::RenameError::Rejected(_) | history::RenameError::Conflict { .. } => {
+            ItemImportError::Conflict(
+                "A matching item is no longer available. Review the file again.".into(),
+            )
+        }
+    }
+}
+
 fn created_item_error(error: CreateError) -> ItemImportError {
     match error {
         CreateError::Database(error) => ItemImportError::Database(error),
@@ -663,7 +675,7 @@ pub(super) fn apply(
     for (row, existing) in chosen {
         let item = if let Some(item) = existing {
             let current = current_item(tx, board, item).map_err(item_error)?;
-            let (saved, changed, previous) = history::rename_item(
+            history::rename_item(
                 tx,
                 board,
                 item,
@@ -671,17 +683,9 @@ pub(super) fn apply(
                 &row.name,
                 actor,
                 actor_name,
+                history::RenameAutomation::Apply,
             )
-            .map_err(item_error)?;
-            if changed {
-                automation::apply(
-                    tx,
-                    board,
-                    item,
-                    automation::Event::renamed(actor, &previous, &saved.title),
-                )
-                .map_err(engine_error)?;
-            }
+            .map_err(rename_error)?;
             receipt.updated += 1;
             item
         } else {

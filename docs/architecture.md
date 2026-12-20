@@ -2,14 +2,28 @@
 
 The [GPUI WebAssembly client](web-client-stack.md) is the browser UI. Host authorization, contract checks and PostgreSQL operations remain authoritative across clients.
 
+## Crate boundaries
+
+| Layer | Crates | Owns |
+|---|---|---|
+| Shared foundations | `boardcraft-core`, `boardcraft-api` | Pure IDs, values, limits and validation; serialisable wire contracts, commands, errors, pagination and realtime messages |
+| Shared frontend | `boardcraft-client`, `boardcraft-ui` | Request construction, decoding and native transport; screens, drafts, interactions, feedback and recovery |
+| Backend | `boardcraft-server`, `boardcraft-board`, `boardcraft-account`, `boardcraft-jobs` | Access and endpoint adapters; persistent board operations; identity and sessions; durable scheduling and retries |
+
+Production edges are `client -> api -> core`, `ui -> client`/`core`, `board -> core`, and
+`server -> api`/`board`/`account`/`jobs`. The server uses the client only from tests/examples.
+Frontend crates import wire values through `boardcraft-client`; they do not include backend source
+with `#[path]`.
+
 | Boundary | Owner | Responsibility |
 |---|---|---|
 | Shared signed-in UI | [`Workspace`](../crates/boardcraft-ui/src/workspace.rs), [`Navigation`](../crates/boardcraft-ui/src/navigation.rs), [`Table`](../crates/boardcraft-ui/src/groups.rs) | One navigation/table/auxiliary-page state and rendering implementation on every platform. Visit generations reject stale reads; product drafts stay with the shared screen. |
 | Shared editing | [Name](../crates/boardcraft-ui/src/item_name.rs), [Status](../crates/boardcraft-ui/src/groups/status_column.rs), [labels](../crates/boardcraft-ui/src/status_labels.rs), [views](../crates/boardcraft-ui/src/groups/views.rs), [automation](../crates/boardcraft-ui/src/automation.rs) | Same inputs, validation, commands, focus, pending/error/retry and draft lifetime. Mobile presentation adapts layout and touch behaviour within these controls. |
+| Shared rules and wire contracts | [Core](../crates/core/src/lib.rs), [API](../crates/api/src/lib.rs) | Reaction catalogue and membership, UTF-16 title/post limits, upload and pagination limits, pure validation; JSON wire records, commands, error codes and realtime payloads. |
 | Client adapters | [Native](../crates/boardcraft-ui/src/session/native.rs), [browser](../crates/web/src/board_transport.rs) | Existing I/O and app-private draft storage only; feed results back to the shared state owners. |
 | Platform lifetime | [Windows](../crates/desktop/src/connected.rs), [browser](../crates/web/src/shell.rs), [Android](../android/src/lib.rs) | Window/activity bootstrap, resolved session, origin binding, Keystore, history, native menus/files, change-feed lifecycle and OS events. |
 | Accounts and access | [Account](../crates/account/src/lib.rs), [host policy](../crates/boardcraft-server/src/access.rs) | Resolve current account/access on every protected operation. UI permission hints never authorize a write. |
-| Board operations | [Store](../crates/board/src/store.rs), [host](../crates/boardcraft-server/src/lib.rs) | Durable rules and revisions; transactions authorize, serialize and commit before returning accepted values. |
+| Board operations | [Item commands](../crates/board/src/history/operations.rs), [Store](../crates/board/src/store.rs), [host](../crates/boardcraft-server/src/lib.rs) | Durable rules, revisions and feature SQL; the host authorizes, serializes, commits and publishes only after commit. `history::rename_item` owns title validation, the known-positive revision check, no-op semantics, activity, automation and the post-effect item read. |
 | Browser binding | [Binding](../crates/web/src/binding.rs), [web session](../crates/boardcraft-server/src/web_session.rs) | Exact-origin binding and HttpOnly cookie select a host-owned bearer. The same authorized operations serve the shared UI. |
 | Android session storage | [Session](../android/src/session.rs), [Keystore](../android/src/session_store.rs) | Persist and restore only the exact loopback origin; revoke/forget on rejection or acknowledged logout, retain on transport failure. |
 

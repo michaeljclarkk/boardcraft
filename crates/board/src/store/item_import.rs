@@ -4,10 +4,12 @@ use postgres::{Client, Row, Transaction};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
+pub use boardcraft_core::MAXIMUM_ITEM_IMPORT_BYTES;
+pub use boardcraft_core::MAXIMUM_ITEM_IMPORT_BYTES as MAX_ITEM_IMPORT_BYTES;
+
 pub(super) mod csv;
 mod mapping;
 
-pub const MAX_ITEM_IMPORT_BYTES: usize = 50 * 1024 * 1024;
 const MAX_ROWS: usize = 1_000;
 const STALE_REVIEW: &str = "This import changed. Reload the review and try again.";
 const STALE_BOARD: &str =
@@ -196,7 +198,7 @@ pub fn upload(
     }) {
         return Err(rejected("Choose a CSV, XLSX or TSV spreadsheet."));
     }
-    if content.is_empty() || content.len() > MAX_ITEM_IMPORT_BYTES {
+    if content.is_empty() || content.len() as u64 > MAXIMUM_ITEM_IMPORT_BYTES {
         return Err(rejected("Choose a nonempty file up to 50 MB."));
     }
     // Validate the spreadsheet before creating a durable, recoverable draft.

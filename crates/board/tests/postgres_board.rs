@@ -1,4 +1,3 @@
-use boardcraft_board::store::SaveError;
 use boardcraft_board::{Board, BoardId, ItemId, RenameError, automation, history, store};
 use postgres::{Client, Config, NoTls, error::SqlState};
 use uuid::Uuid;
@@ -932,6 +931,266 @@ fn item_import_keeps_reviews_and_replays_a_duplicate_only_receipt() {
         .unwrap();
     assert_eq!(counts, (2, 1));
     tx.commit().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn file_purge_is_scoped_idempotent_and_caller_transactional() {
+    let config = test_config();
+    let schema = format!("purge_files_{}", Uuid::new_v4().simple());
+    let mut db = config.connect(NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let board = BoardId::new(Uuid::from_u128(301)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(302)).unwrap();
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Sketch").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let column: Uuid = db
+        .query_one(
+            "SELECT id FROM board_columns WHERE board_id=$1 LIMIT 1",
+            &[&board.as_uuid()],
+        )
+        .unwrap()
+        .get(0);
+    let owner = Uuid::from_u128(303);
+    let insert = |db: &mut Client, id: Uuid, deleted: bool, content: &[u8]| {
+        db.execute(
+            "INSERT INTO column_files
+             (id,board_id,item_id,column_id,original_column_id,owner_id,name,size,
+              content_type,content,deleted,created_at)
+             VALUES($1,$2,$3,NULL,$4,$5,'asset',$6,'application/octet-stream',$7,$8,clock_timestamp())",
+            &[
+                &id,
+                &board.as_uuid(),
+                &item.as_uuid(),
+                &column,
+                &owner,
+                &(content.len() as i64),
+                &content.to_vec(),
+                &deleted,
+            ],
+        )
+        .unwrap();
+    };
+    let first = Uuid::from_u128(304);
+    let second = Uuid::from_u128(305);
+    let live = Uuid::from_u128(306);
+    insert(&mut db, first, true, b"one");
+    insert(&mut db, second, true, b"two");
+    insert(&mut db, live, false, b"live");
+
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(store::purge_deleted_files(&mut tx, Some(live)).unwrap(), 0);
+    assert_eq!(store::purge_deleted_files(&mut tx, Some(first)).unwrap(), 1);
+    assert_eq!(store::purge_deleted_files(&mut tx, Some(first)).unwrap(), 0);
+    assert_eq!(store::purge_deleted_files(&mut tx, None).unwrap(), 1);
+    tx.commit().unwrap();
+
+    for (id, empty, purged) in [
+        (first, true, true),
+        (second, true, true),
+        (live, false, false),
+    ] {
+        let row = db
+            .query_one(
+                "SELECT content,content_purged_at IS NOT NULL FROM column_files WHERE id=$1",
+                &[&id],
+            )
+            .unwrap();
+        assert_eq!(row.get::<_, Vec<u8>>(0).is_empty(), empty);
+        assert_eq!(row.get::<_, bool>(1), purged);
+    }
+
+    let rolled_back = Uuid::from_u128(307);
+    insert(&mut db, rolled_back, true, b"keep");
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        store::purge_deleted_files(&mut tx, Some(rolled_back)).unwrap(),
+        1
+    );
+    tx.rollback().unwrap();
+    let row = db
+        .query_one(
+            "SELECT content,content_purged_at FROM column_files WHERE id=$1",
+            &[&rolled_back],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, Vec<u8>>(0), b"keep");
+    assert!(row.get::<_, Option<std::time::SystemTime>>(1).is_none());
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn selection_rehome_and_receipt_are_board_owned_operations() {
+    let config = test_config();
+    let schema = format!("selection_ownership_{}", Uuid::new_v4().simple());
+    let mut db = config.connect(NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    let source = BoardId::new(Uuid::from_u128(401)).unwrap();
+    let destination = BoardId::new(Uuid::from_u128(402)).unwrap();
+    let moved_item = ItemId::new(Uuid::from_u128(403)).unwrap();
+    let kept_item = ItemId::new(Uuid::from_u128(404)).unwrap();
+    let mut source_seed = Board::new(source);
+    source_seed.add_item(moved_item, "Move me").unwrap();
+    source_seed.add_item(kept_item, "Keep me").unwrap();
+    store::create_board(&mut db, &source_seed).unwrap();
+    store::create_board(&mut db, &Board::new(destination)).unwrap();
+    db.batch_execute(
+        "CREATE TABLE scheduled_updates(
+             id uuid PRIMARY KEY,
+             board_id uuid NOT NULL,
+             item_id uuid NOT NULL
+         )",
+    )
+    .unwrap();
+    let actor = Uuid::from_u128(406);
+    let moved_post = Uuid::from_u128(407);
+    let kept_post = Uuid::from_u128(408);
+    for (id, item) in [(moved_post, moved_item), (kept_post, kept_item)] {
+        db.execute(
+            "INSERT INTO item_updates(id,board_id,item_id,author_id,body)
+             VALUES($1,$2,$3,$4,'Update')",
+            &[&id, &source.as_uuid(), &item.as_uuid(), &actor],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO scheduled_updates(id,board_id,item_id) VALUES($1,$2,$3)",
+            &[&Uuid::new_v4(), &source.as_uuid(), &item.as_uuid()],
+        )
+        .unwrap();
+    }
+    let mut tx = db.transaction().unwrap();
+    tx.batch_execute("SET CONSTRAINTS item_updates_board_id_item_id_fkey DEFERRED")
+        .unwrap();
+    assert_eq!(
+        store::rehome_transferred_items(&mut tx, source, destination, &[moved_item.as_uuid()],)
+            .unwrap(),
+        (1, 1)
+    );
+    assert_eq!(
+        store::rehome_transferred_items(&mut tx, source, destination, &[moved_item.as_uuid()],)
+            .unwrap(),
+        (0, 0)
+    );
+    tx.execute(
+        "UPDATE board_items SET board_id=$1 WHERE board_id=$2 AND id=$3",
+        &[
+            &destination.as_uuid(),
+            &source.as_uuid(),
+            &moved_item.as_uuid(),
+        ],
+    )
+    .unwrap();
+    let selected = [moved_item.as_uuid()];
+    let revisions = [1_i64];
+    let operation = Uuid::from_u128(409);
+    let receipt = store::SelectionReceipt {
+        operation,
+        actor,
+        board: source,
+        board_revision: 1,
+        selected_ids: &selected,
+        selected_revisions: &revisions,
+        selection_payload: r#"{"kind":"transfer"}"#,
+        affected_ids: &selected,
+    };
+    assert!(store::record_selection_receipt(&mut tx, &receipt).unwrap());
+    assert!(!store::record_selection_receipt(&mut tx, &receipt).unwrap());
+    tx.commit().unwrap();
+
+    let row = db
+        .query_one(
+            "SELECT board_id FROM item_updates WHERE id=$1",
+            &[&moved_post],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, Uuid>(0), destination.as_uuid());
+    let row = db
+        .query_one(
+            "SELECT board_id FROM item_updates WHERE id=$1",
+            &[&kept_post],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, Uuid>(0), source.as_uuid());
+    let row = db
+        .query_one(
+            "SELECT count(*) FROM scheduled_updates WHERE board_id=$1 AND item_id=$2",
+            &[&destination.as_uuid(), &moved_item.as_uuid()],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, i64>(0), 1);
+    let row = db
+        .query_one(
+            "SELECT group_id,selected_ids,selected_revisions,affected_ids,selection_payload
+             FROM group_reorder_receipts WHERE operation_id=$1",
+            &[&operation],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "selection");
+    assert_eq!(row.get::<_, Vec<Uuid>>(1), selected);
+    assert_eq!(row.get::<_, Vec<i64>>(2), revisions);
+    assert_eq!(row.get::<_, Vec<Uuid>>(3), selected);
+    assert_eq!(row.get::<_, String>(4), r#"{"kind":"transfer"}"#);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn my_work_flag_and_inbound_mail_source_use_board_operations() {
+    let config = test_config();
+    let schema = format!("item_ownership_{}", Uuid::new_v4().simple());
+    let mut db = config.connect(NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    db.batch_execute(
+        "ALTER TABLE board_items ADD COLUMN my_work_create boolean NOT NULL DEFAULT false",
+    )
+    .unwrap();
+    let board = BoardId::new(Uuid::from_u128(501)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(502)).unwrap();
+    let author = Uuid::from_u128(503);
+    let post = Uuid::from_u128(504);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Sketch").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    db.execute(
+        "INSERT INTO item_updates(id,board_id,item_id,author_id,body)
+         VALUES($1,$2,$3,$4,'Mail update')",
+        &[&post, &board.as_uuid(), &item.as_uuid(), &author],
+    )
+    .unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    store::mark_my_work_created(&mut tx, item).unwrap();
+    store::conversations::mark_inbound_email_source(&mut tx, post).unwrap();
+    tx.commit().unwrap();
+    let row = db
+        .query_one(
+            "SELECT my_work_create FROM board_items WHERE id=$1",
+            &[&item.as_uuid()],
+        )
+        .unwrap();
+    assert!(row.get::<_, bool>(0));
+    let row = db
+        .query_one("SELECT source_id FROM item_updates WHERE id=$1", &[&post])
+        .unwrap();
+    assert_eq!(
+        row.get::<_, Option<String>>(0).as_deref(),
+        Some("inbound-email")
+    );
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
@@ -5962,20 +6221,22 @@ fn date_automation_cascades_persist_only_final_values_and_rollback_together() {
         .unwrap();
     }
     let change = |tx: &mut postgres::Transaction<'_>, title: &str, expected| {
-        let (saved, _, before) =
-            history::rename_item(tx, board, item, expected, title, actor, "Review").unwrap();
-        automation::apply(
+        history::rename_item(
             tx,
             board,
             item,
-            automation::Event::renamed(actor, &before, &saved.title),
+            expected,
+            title,
+            actor,
+            "Review",
+            history::RenameAutomation::Apply,
         )
     };
     db.batch_execute("ALTER TABLE item_activity ADD CONSTRAINT reject_settled_date CHECK(after_value<>'2023-06-17') NOT VALID").unwrap();
     let mut tx = db.transaction().unwrap();
     assert!(matches!(
         change(&mut tx, "Ink", 1),
-        Err(automation::EngineError::Database(_))
+        Err(history::RenameError::Database(_))
     ));
     tx.rollback().unwrap();
     let row = db
@@ -6007,8 +6268,15 @@ fn date_automation_cascades_persist_only_final_values_and_rollback_together() {
     db.batch_execute("ALTER TABLE item_activity DROP CONSTRAINT reject_settled_date")
         .unwrap();
     let mut tx = db.transaction().unwrap();
-    assert_eq!(change(&mut tx, "Ink", 1).unwrap(), 4);
+    let renamed = change(&mut tx, "Ink", 1).unwrap();
+    assert_eq!((renamed.revision, renamed.item.revision), (2, 2));
     tx.commit().unwrap();
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM automation_runs", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        4
+    );
     assert_eq!(
         store::current_cell(&mut db, board, first, item)
             .unwrap()
@@ -6046,8 +6314,15 @@ fn date_automation_cascades_persist_only_final_values_and_rollback_together() {
     assert_eq!(prior.get::<_, i64>(1), 2);
     db.batch_execute("ALTER TABLE item_cells ADD CONSTRAINT reject_intermediate_date CHECK(date_value<>DATE '2023-06-16') NOT VALID").unwrap();
     let mut tx = db.transaction().unwrap();
-    assert_eq!(change(&mut tx, "Wash", 2).unwrap(), 4);
+    let renamed = change(&mut tx, "Wash", 2).unwrap();
+    assert_eq!((renamed.revision, renamed.item.revision), (3, 3));
     tx.commit().unwrap();
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM automation_runs", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        8
+    );
     let final_row = db
         .query_one(
             "SELECT xmin::text,revision FROM item_cells WHERE column_id=$1",
@@ -7221,8 +7496,18 @@ fn text_column_and_cell_survive_reconnect_and_rejected_transactions() {
         raw
     );
     let mut tx = db.transaction().unwrap();
-    let (renamed, _, _) =
-        history::rename_item(&mut tx, board, first, 1, "Sketch review", actor, "Owner").unwrap();
+    let renamed = history::rename_item(
+        &mut tx,
+        board,
+        first,
+        1,
+        "Sketch review",
+        actor,
+        "Owner",
+        history::RenameAutomation::Apply,
+    )
+    .unwrap()
+    .item;
     assert_eq!(renamed.revision, 3);
     tx.commit().unwrap();
     let mut tx = db.transaction().unwrap();
@@ -7874,8 +8159,18 @@ fn status_shares_item_revision_and_commits_captured_history_atomically() {
 
     // A different scalar field advances the same clock. Known older baselines remain valid.
     let mut tx = db.transaction().unwrap();
-    let (renamed, _, _) =
-        history::rename_item(&mut tx, board, item, 1, "Ink wash", actor, "Owner").unwrap();
+    let renamed = history::rename_item(
+        &mut tx,
+        board,
+        item,
+        1,
+        "Ink wash",
+        actor,
+        "Owner",
+        history::RenameAutomation::Apply,
+    )
+    .unwrap()
+    .item;
     assert_eq!(renamed.revision, 3);
     tx.commit().unwrap();
     let mut tx = db.transaction().unwrap();
@@ -7989,8 +8284,18 @@ fn reconnect_after_save_rejection_and_failed_commit() {
     let max_title = format!("{}!", "🪴".repeat(127)); // 255 UTF-16 units
     let draft = format!("\t{max_title}  ");
     let mut tx = db.transaction().unwrap();
-    let (renamed, _, _) =
-        history::rename_item(&mut tx, board, second, 1, &draft, actor, "Owner").unwrap();
+    let renamed = history::rename_item(
+        &mut tx,
+        board,
+        second,
+        1,
+        &draft,
+        actor,
+        "Owner",
+        history::RenameAutomation::Apply,
+    )
+    .unwrap()
+    .item;
     assert_eq!(renamed.title, max_title);
     tx.commit().unwrap();
     expected.rename_item(second, &max_title).unwrap();
@@ -8012,9 +8317,18 @@ fn reconnect_after_save_rejection_and_failed_commit() {
         ),
     ] {
         let mut tx = db.transaction().unwrap();
-        let renamed = history::rename_item(&mut tx, board, item, 2, &draft, actor, "Owner");
+        let renamed = history::rename_item(
+            &mut tx,
+            board,
+            item,
+            2,
+            &draft,
+            actor,
+            "Owner",
+            history::RenameAutomation::Apply,
+        );
         assert!(matches!(renamed,
-            Err(SaveError::Rejected(actual)) if actual == error));
+            Err(history::RenameError::Rejected(actual)) if actual == error));
     }
 
     // Test-only constraint: UPDATE ... RETURNING succeeds, but COMMIT fails.
@@ -8023,7 +8337,17 @@ fn reconnect_after_save_rejection_and_failed_commit() {
     )
     .unwrap();
     let mut tx = db.transaction().unwrap();
-    history::rename_item(&mut tx, board, second, 2, "Outline", actor, "Owner").unwrap();
+    history::rename_item(
+        &mut tx,
+        board,
+        second,
+        2,
+        "Outline",
+        actor,
+        "Owner",
+        history::RenameAutomation::Apply,
+    )
+    .unwrap();
     assert!(matches!(tx.commit(), Err(e) if e.code() == Some(&SqlState::UNIQUE_VIOLATION)));
     drop(db);
 
@@ -8036,6 +8360,349 @@ fn reconnect_after_save_rejection_and_failed_commit() {
         store::load_board(&mut db, other).unwrap().unwrap(),
         untouched
     );
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn rename_command_applies_automation_once_and_returns_final_item() {
+    use automation::{
+        Action, ActionKind, ConditionMode, Definition, Outcome, SaveInput, Trigger, TriggerKind,
+    };
+
+    let config = test_config();
+    let schema = format!("rename_command_{}", Uuid::new_v4().simple());
+    let mut db = config.connect(NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    db.batch_execute(
+        "CREATE TABLE accounts(id uuid PRIMARY KEY, username text NOT NULL,
+         email text NOT NULL, role text NOT NULL, active boolean NOT NULL)",
+    )
+    .unwrap();
+    let board = BoardId::new(Uuid::from_u128(101)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(102)).unwrap();
+    let other = ItemId::new(Uuid::from_u128(103)).unwrap();
+    let actor = Uuid::from_u128(104);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Ink").unwrap();
+    seed.add_item(other, "Other").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    db.execute(
+        "INSERT INTO accounts(id,username,email,role,active)
+         VALUES($1,'Owner','owner@example.test','owner',true)",
+        &[&actor],
+    )
+    .unwrap();
+    let catalog = automation::catalog(&mut db, board.as_uuid()).unwrap();
+    let status = catalog
+        .columns
+        .iter()
+        .find(|column| column.kind == "status")
+        .unwrap()
+        .clone();
+    automation::save(
+        &mut db,
+        board.as_uuid(),
+        &SaveInput {
+            id: format!("custom-{}", Uuid::from_u128(105).simple()),
+            expected_revision: 0,
+            name: "Finish renamed work".into(),
+            enabled: true,
+            definition: Definition {
+                trigger: Trigger {
+                    kind: TriggerKind::ColumnChanged,
+                    column_id: Some("Name".into()),
+                    value: None,
+                    previous_value: None,
+                },
+                conditions: Vec::new(),
+                actions: vec![Action {
+                    kind: ActionKind::ChangeStatus,
+                    column_id: Some(status.id.clone()),
+                    value: Some("done".into()),
+                    person_ids: Vec::new(),
+                    days: 0,
+                    recipient: None,
+                    title: None,
+                    message: None,
+                    date_basis: None,
+                }],
+                conditions_mode: ConditionMode::All,
+                action_groups: Vec::new(),
+            },
+        },
+        actor,
+    )
+    .unwrap();
+    let status_id = Uuid::parse_str(&status.id).unwrap();
+    let status_value = |tx: &mut postgres::Transaction<'_>, item: ItemId| -> Option<String> {
+        tx.query_opt(
+            "SELECT value FROM item_cells
+             WHERE board_id=$1 AND item_id=$2 AND column_id=$3",
+            &[&board.as_uuid(), &item.as_uuid(), &status_id],
+        )
+        .unwrap()
+        .and_then(|row| row.get(0))
+    };
+
+    let mut tx = db.transaction().unwrap();
+    let unchanged = history::rename_item(
+        &mut tx,
+        board,
+        item,
+        1,
+        "  Ink  ",
+        actor,
+        "Owner",
+        history::RenameAutomation::Apply,
+    )
+    .unwrap();
+    assert!(!unchanged.changed);
+    assert_eq!(unchanged.previous_title, "Ink");
+    assert_eq!(unchanged.item.title, "Ink");
+    assert_eq!(unchanged.item.revision, 1);
+    assert!(history::entries(&mut tx, board, item).unwrap().is_empty());
+    assert!(status_value(&mut tx, item).is_none());
+
+    let changed = history::rename_item(
+        &mut tx,
+        board,
+        item,
+        1,
+        "  Ink wash  ",
+        actor,
+        "Owner",
+        history::RenameAutomation::Apply,
+    )
+    .unwrap();
+    assert!(changed.changed);
+    assert_eq!(changed.previous_title, "Ink");
+    assert_eq!(changed.item.title, "Ink wash");
+    assert_eq!(changed.item.revision, 2);
+    assert_eq!(status_value(&mut tx, item).as_deref(), Some("done"));
+    let entries = history::entries(&mut tx, board, item).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| (
+                entry.field.as_str(),
+                entry.before.as_str(),
+                entry.after.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [("Status", "", "Done"), ("name", "Ink", "Ink wash"),]
+    );
+    assert!(entries.iter().all(|entry| entry.revision == 2));
+
+    let noop = history::rename_item(
+        &mut tx,
+        board,
+        item,
+        1,
+        "Ink wash",
+        actor,
+        "Owner",
+        history::RenameAutomation::Apply,
+    )
+    .unwrap();
+    assert!(!noop.changed);
+    assert_eq!(noop.previous_title, "Ink wash");
+    assert_eq!(noop.item.revision, 2);
+    assert_eq!(history::entries(&mut tx, board, item).unwrap().len(), 2);
+
+    let skipped = history::rename_item(
+        &mut tx,
+        board,
+        other,
+        1,
+        "Other renamed",
+        actor,
+        "Owner",
+        history::RenameAutomation::Skip,
+    )
+    .unwrap();
+    assert!(skipped.changed);
+    assert_eq!(skipped.previous_title, "Other");
+    assert_eq!(skipped.item.title, "Other renamed");
+    assert_eq!(skipped.item.revision, 2);
+    assert!(status_value(&mut tx, other).is_none());
+    assert_eq!(
+        history::entries(&mut tx, board, other)
+            .unwrap()
+            .iter()
+            .map(|entry| entry.field.as_str())
+            .collect::<Vec<_>>(),
+        ["name"]
+    );
+    tx.commit().unwrap();
+
+    let runs = automation::history(&mut db, board.as_uuid(), None, 0).unwrap();
+    assert_eq!(runs.runs.len(), 1);
+    assert_eq!(runs.runs[0].outcome, Outcome::Succeeded);
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn rename_command_leaves_rollback_to_the_caller() {
+    use automation::{
+        Action, ActionKind, ConditionMode, Definition, SaveInput, Trigger, TriggerKind,
+    };
+
+    let config = test_config();
+    let schema = format!("rename_rollback_{}", Uuid::new_v4().simple());
+    let mut db = config.connect(NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    db.batch_execute(
+        "CREATE TABLE accounts(id uuid PRIMARY KEY, username text NOT NULL,
+         email text NOT NULL, role text NOT NULL, active boolean NOT NULL)",
+    )
+    .unwrap();
+    let board = BoardId::new(Uuid::from_u128(201)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(202)).unwrap();
+    let actor = Uuid::from_u128(203);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    db.execute(
+        "INSERT INTO accounts(id,username,email,role,active)
+         VALUES($1,'Owner','owner@example.test','owner',true)",
+        &[&actor],
+    )
+    .unwrap();
+    let catalog = automation::catalog(&mut db, board.as_uuid()).unwrap();
+    let status = catalog
+        .columns
+        .iter()
+        .find(|column| column.kind == "status")
+        .unwrap()
+        .clone();
+    automation::save(
+        &mut db,
+        board.as_uuid(),
+        &SaveInput {
+            id: format!("custom-{}", Uuid::from_u128(204).simple()),
+            expected_revision: 0,
+            name: "Finish renamed work".into(),
+            enabled: true,
+            definition: Definition {
+                trigger: Trigger {
+                    kind: TriggerKind::ColumnChanged,
+                    column_id: Some("Name".into()),
+                    value: None,
+                    previous_value: None,
+                },
+                conditions: Vec::new(),
+                actions: vec![Action {
+                    kind: ActionKind::ChangeStatus,
+                    column_id: Some(status.id.clone()),
+                    value: Some("done".into()),
+                    person_ids: Vec::new(),
+                    days: 0,
+                    recipient: None,
+                    title: None,
+                    message: None,
+                    date_basis: None,
+                }],
+                conditions_mode: ConditionMode::All,
+                action_groups: Vec::new(),
+            },
+        },
+        actor,
+    )
+    .unwrap();
+
+    db.batch_execute(
+        "ALTER TABLE item_activity ADD CONSTRAINT reject_rename_history
+         CHECK (after_value <> 'Rejected title') NOT VALID",
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    let rejected = history::rename_item(
+        &mut tx,
+        board,
+        item,
+        1,
+        "Rejected title",
+        actor,
+        "Owner",
+        history::RenameAutomation::Apply,
+    );
+    assert!(matches!(rejected, Err(history::RenameError::Database(_))));
+    tx.rollback().unwrap();
+    let row = db
+        .query_one(
+            "SELECT title,revision FROM board_items WHERE id=$1",
+            &[&item.as_uuid()],
+        )
+        .unwrap();
+    assert_eq!(
+        (row.get::<_, String>(0), row.get::<_, i64>(1)),
+        ("Ink".into(), 1)
+    );
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM item_activity", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM automation_runs", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    db.batch_execute("ALTER TABLE item_activity DROP CONSTRAINT reject_rename_history")
+        .unwrap();
+
+    db.batch_execute(
+        "ALTER TABLE automation_runs ADD CONSTRAINT reject_rename_run
+         CHECK (item_revision <> 2) NOT VALID",
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    let failed = history::rename_item(
+        &mut tx,
+        board,
+        item,
+        1,
+        "Ink wash",
+        actor,
+        "Owner",
+        history::RenameAutomation::Apply,
+    );
+    assert!(matches!(failed, Err(history::RenameError::Database(_))));
+    tx.rollback().unwrap();
+    let row = db
+        .query_one(
+            "SELECT title,revision FROM board_items WHERE id=$1",
+            &[&item.as_uuid()],
+        )
+        .unwrap();
+    assert_eq!(
+        (row.get::<_, String>(0), row.get::<_, i64>(1)),
+        ("Ink".into(), 1)
+    );
+    for table in ["item_activity", "automation_runs", "item_cells"] {
+        assert_eq!(
+            db.query_one(&format!("SELECT count(*) FROM {table}"), &[])
+                .unwrap()
+                .get::<_, i64>(0),
+            0,
+            "{table} must roll back with the caller's transaction"
+        );
+    }
+    db.batch_execute("ALTER TABLE automation_runs DROP CONSTRAINT reject_rename_run")
+        .unwrap();
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }

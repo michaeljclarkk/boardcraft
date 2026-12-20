@@ -6,6 +6,7 @@ publish = false
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+boardcraft-core = { path = "../core" }
 log = "0.4"
 postgres = { version = "0.19", features = ["with-uuid-1"] }
 serde = { version = "1", features = ["derive"] }

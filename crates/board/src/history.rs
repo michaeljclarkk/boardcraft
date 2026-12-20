@@ -1,8 +1,10 @@
 mod item;
 pub use item::{
     Entry, board_entries, entries, record_cell_change, record_group_moves, record_status_change,
-    rename_item, set_status,
+    set_status,
 };
+mod operations;
+pub use operations::{RenameAutomation, RenameError, RenameOutcome, rename_item};
 mod workbook;
 pub use workbook::{search_workbook, workbook};
 

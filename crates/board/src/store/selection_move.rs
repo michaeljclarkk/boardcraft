@@ -36,7 +36,7 @@ pub fn move_selected_items(
     let args: &[&(dyn ToSql + Sync)] = &[
         &cmd.operation,
         &actor,
-        &board.0,
+        &board.as_uuid(),
         &cmd.group,
         &cmd.board_revision,
         &ids,
@@ -64,7 +64,7 @@ pub fn move_selected_items(
         JOIN board_items i ON i.board_id=$1 AND i.id=r.id AND i.state=0
         JOIN board_groups g ON g.board_id=i.board_id AND g.id=i.group_id AND g.active
         ORDER BY r.n FOR UPDATE OF i FOR SHARE OF g",
-        &[&board.0, &ids],
+        &[&board.as_uuid(), &ids],
     )?;
     if roots.len() != ids.len() {
         return Err(Missing);
@@ -141,7 +141,7 @@ pub fn move_selected_items(
     )?;
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
-        &[&board.0],
+        &[&board.as_uuid()],
     )?;
     Ok(affected)
 }

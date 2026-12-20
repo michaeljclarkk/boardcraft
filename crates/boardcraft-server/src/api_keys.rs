@@ -4,7 +4,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use boardcraft_account::{Account, Role};
-use boardcraft_client::teams::{KeyOperation as Op, KeyStatus};
+use boardcraft_api::teams::{KeyOperation as Op, KeyStatus};
 use postgres::Transaction;
 use ring::{
     aead,

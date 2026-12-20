@@ -31,6 +31,23 @@ pub(crate) fn parse(raw: &str, creating: bool) -> FieldResult<Vec<(String, Value
     }
     Ok(fields)
 }
+fn rename_failure(error: boardcraft_board::history::RenameError) -> FieldError {
+    match error {
+        boardcraft_board::history::RenameError::Rejected(
+            boardcraft_board::RenameError::MissingItem(_),
+        ) => failed(404),
+        boardcraft_board::history::RenameError::Rejected(_) => failed(422),
+        boardcraft_board::history::RenameError::Conflict { .. } => failed(409),
+        boardcraft_board::history::RenameError::AutomationRejected(message) => {
+            log::warn!("automation rejected: {message}");
+            failed(422)
+        }
+        boardcraft_board::history::RenameError::Database(error) => {
+            log::error!("rename automation or storage sqlstate={:?}", error.code());
+            failed(500)
+        }
+    }
+}
 pub(crate) fn write(
     tx: &mut Transaction<'_>,
     a: &Account,
@@ -60,18 +77,22 @@ pub(crate) fn write(
             }
             let title = field(&value, "text")?;
             let actor = crate::history_actor_name(tx, a.id).map_err(failed)?;
-            let (saved, changed, before) =
-                boardcraft_board::history::rename_item(tx, b, id, rev, &title, a.id, &actor)
-                    .map_err(|e| failed(crate::name_status(e)))?;
-            if changed && !creating {
-                automation::apply(
-                    tx,
-                    b,
-                    id,
-                    automation::Event::renamed(a.id, &before, &saved.title),
-                )
-                .map_err(|e| failed(crate::engine_error(e)))?;
-            }
+            let automation_mode = if creating {
+                boardcraft_board::history::RenameAutomation::Skip
+            } else {
+                boardcraft_board::history::RenameAutomation::Apply
+            };
+            boardcraft_board::history::rename_item(
+                tx,
+                b,
+                id,
+                rev,
+                &title,
+                a.id,
+                &actor,
+                automation_mode,
+            )
+            .map_err(rename_failure)?;
             continue;
         }
         let col = col.ok_or_else(missing)?;

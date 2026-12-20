@@ -101,7 +101,7 @@ fn read_recovery_items(
         FROM boards b LEFT JOIN (
             SELECT * FROM matching ORDER BY position,created_at NULLS FIRST,id LIMIT 100 OFFSET $4::int4
         ) p ON true WHERE b.id=$1 ORDER BY p.position,p.created_at NULLS FIRST,p.id",
-        &[&board.0, &trash, &search, &offset, &include_parent],
+        &[&board.as_uuid(), &trash, &search, &offset, &include_parent],
     )?;
     let first = rows.first().ok_or(ReorderError::Missing)?;
     Ok(ArchivePage {
@@ -143,7 +143,7 @@ pub fn recovery_columns(
         .query(
             "SELECT id,title,kind,state FROM board_columns
              WHERE board_id=$1 AND state IN (1,2) ORDER BY position,id",
-            &[&board.0],
+            &[&board.as_uuid()],
         )?
         .into_iter()
         .map(|row| RecoveryColumn {
@@ -192,8 +192,8 @@ pub fn transition_root(
     let args: &[&(dyn ToSql + Sync)] = &[
         &cmd.operation,
         &actor,
-        &board.0,
-        &item.0,
+        &board.as_uuid(),
+        &item.as_uuid(),
         &cmd.board_revision,
         &cmd.item_revision,
         &kind,
@@ -210,8 +210,14 @@ pub fn transition_root(
     if version != cmd.board_revision {
         return Err(Conflict);
     }
-    validate_roots(tx, board, &[item.0], &[cmd.item_revision], cmd.action)?;
-    apply_transition(tx, board, &[item.0], cmd.action)?;
+    validate_roots(
+        tx,
+        board,
+        &[item.as_uuid()],
+        &[cmd.item_revision],
+        cmd.action,
+    )?;
+    apply_transition(tx, board, &[item.as_uuid()], cmd.action)?;
     let inserted = tx.execute(
         "INSERT INTO group_reorder_receipts(operation_id,actor_id,board_id,item_id,
                                             board_revision,item_revision,lifecycle)
@@ -221,7 +227,7 @@ pub fn transition_root(
     if inserted != 1 {
         return Err(Conflict);
     }
-    record_archive_state(tx, board, actor, actor_name, &[item.0], cmd.action)?;
+    record_archive_state(tx, board, actor, actor_name, &[item.as_uuid()], cmd.action)?;
     Ok(())
 }
 
@@ -296,7 +302,7 @@ fn transition_selected_roots(
     let args: &[&(dyn ToSql + Sync)] = &[
         &operation,
         &actor,
-        &board.0,
+        &board.as_uuid(),
         &board_revision,
         &ids,
         &revisions,
@@ -349,7 +355,7 @@ fn record_archive_state(
         "INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,occurred_at,field,before_value,after_value)
          SELECT board_id,id,revision,$3,$4,statement_timestamp(),'State',$5,$6
          FROM board_items WHERE board_id=$1 AND id=ANY($2)",
-        &[&board.0, &ids, &actor, &actor_name, &before, &after],
+        &[&board.as_uuid(), &ids, &actor, &actor_name, &before, &after],
     )?;
     Ok(())
 }
@@ -372,7 +378,7 @@ fn validate_roots(
             WHERE (parent.board_id,parent.id)=(i.board_id,i.parent_item_id) AND parent.state<>0
         )
         ORDER BY r.n FOR UPDATE OF i FOR SHARE OF g",
-        &[&board.0, &ids],
+        &[&board.as_uuid(), &ids],
     )?;
     if rows.len() != ids.len() {
         return Err(ReorderError::Missing);
@@ -407,11 +413,11 @@ fn apply_transition(
     };
     tx.execute(
         "UPDATE board_items SET state=$3,revision=revision+1 WHERE board_id=$1 AND id=ANY($2)",
-        &[&board.0, &ids, &to],
+        &[&board.as_uuid(), &ids, &to],
     )?;
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
-        &[&board.0],
+        &[&board.as_uuid()],
     )?;
     Ok(())
 }

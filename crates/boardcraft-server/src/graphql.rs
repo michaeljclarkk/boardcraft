@@ -8,10 +8,10 @@
 use std::{collections::HashMap, sync::Mutex};
 
 use boardcraft_account::Account;
+use boardcraft_api::{MainTableRead, SavedStatusLabel, StatusLabelRevisions, TableWindow};
 use boardcraft_board::{
-    BoardId, ItemId, automation, columns as status_store, history, store, views::ViewFilters,
+    BoardId, ItemId, columns as status_store, history, store, views::ViewFilters,
 };
-use boardcraft_client::{MainTableRead, SavedStatusLabel, StatusLabelRevisions, TableWindow};
 use juniper::http::GraphQLRequest;
 use juniper::{
     DefaultScalarValue, EmptySubscription, FieldError, FieldResult, RootNode, graphql_object,
@@ -619,7 +619,7 @@ impl GraphqlContext {
         if self.mode == Mode::Scoped && board != self.board {
             return Err(status_error(ApiError::Status(404)));
         }
-        let edit: boardcraft_client::NameEdit =
+        let edit: boardcraft_api::NameEdit =
             serde_json::from_str(input).map_err(|_| bad_input())?;
         let operation = if self.mode == Mode::Scoped {
             access::Operation::ScopedRename
@@ -648,7 +648,7 @@ impl GraphqlContext {
             )
             .map_err(|_| internal())?
             .get(0);
-        let (mut saved, changed, before) = history::rename_item(
+        let outcome = history::rename_item(
             &mut tx,
             board,
             item,
@@ -656,29 +656,20 @@ impl GraphqlContext {
             &edit.title,
             self.account.id,
             &actor_name,
+            history::RenameAutomation::Apply,
         )
         .map_err(|error| match error {
-            store::SaveError::Rejected(boardcraft_board::RenameError::MissingItem(_)) => {
+            history::RenameError::Rejected(boardcraft_board::RenameError::MissingItem(_)) => {
                 status_error(ApiError::Status(404))
             }
-            store::SaveError::Rejected(_) => status_error(ApiError::Status(422)),
-            store::SaveError::Conflict { .. } => status_error(ApiError::Status(409)),
-            store::SaveError::Database(_) => internal(),
+            history::RenameError::Rejected(_) => status_error(ApiError::Status(422)),
+            history::RenameError::Conflict { .. } => status_error(ApiError::Status(409)),
+            history::RenameError::AutomationRejected(_) | history::RenameError::Database(_) => {
+                internal()
+            }
         })?;
-        if changed {
-            automation::apply(
-                &mut tx,
-                board,
-                item,
-                automation::Event::renamed(self.account.id, &before, &saved.title),
-            )
-            .map_err(|_| internal())?;
-            saved = store::current_item(&mut tx, board, item).map_err(|error| match error {
-                store::SaveError::Rejected(_) => status_error(ApiError::Status(404)),
-                store::SaveError::Conflict { .. } => status_error(ApiError::Status(409)),
-                store::SaveError::Database(_) => internal(),
-            })?;
-        }
+        let changed = outcome.changed;
+        let saved = outcome.item;
         let row = tx
             .query_one(
                 "SELECT group_id,parent_item_id FROM board_items WHERE board_id=$1 AND id=$2",
@@ -831,7 +822,7 @@ impl Query {
         })
     }
     fn api_key(context: &GraphqlContext) -> FieldResult<accounts::ApiKeyStatus> {
-        accounts::personal_key(context, boardcraft_client::teams::KeyOperation::Status, 0)
+        accounts::personal_key(context, boardcraft_api::teams::KeyOperation::Status, 0)
             .map(|s| s.key)
     }
     fn board_ownership_accounts(
@@ -1886,7 +1877,7 @@ impl Query {
         board_id: Uuid,
         search: Option<String>,
     ) -> FieldResult<Vec<String>> {
-        let query = boardcraft_client::encode_query(search.as_deref().unwrap_or(""));
+        let query = boardcraft_api::encode_query(search.as_deref().unwrap_or(""));
         payload(context.call(
             Method::Get,
             format!("/navigation/tags/{board_id}?q={query}"),
@@ -1901,7 +1892,7 @@ impl Query {
         let path = match search.as_deref().filter(|search| !search.is_empty()) {
             Some(search) => format!(
                 "/navigation/users?q={}",
-                boardcraft_client::encode_query(search)
+                boardcraft_api::encode_query(search)
             ),
             None => "/navigation/users".into(),
         };
@@ -2032,7 +2023,7 @@ impl Query {
         }
         payload(context.call(
             Method::Get,
-            boardcraft_client::captured_activity_path(board_id, item_id, offset as u32, &search),
+            boardcraft_api::captured_activity_path(board_id, item_id, offset as u32, &search),
             None,
         )?)
     }
@@ -2197,7 +2188,7 @@ impl Query {
             Method::Get,
             format!(
                 "/navigation/connections/{board_id}/boards?search={}&offset={}",
-                boardcraft_client::encode_query(search.as_deref().unwrap_or("")),
+                boardcraft_api::encode_query(search.as_deref().unwrap_or("")),
                 offset.unwrap_or(0)
             ),
             None,
@@ -2395,7 +2386,7 @@ impl Query {
             Method::Get,
             format!(
                 "/navigation/connections/{board_id}/{column_id}/items?target_board={target_board_id}&search={}&offset={}",
-                boardcraft_client::encode_query(search.as_deref().unwrap_or("")),
+                boardcraft_api::encode_query(search.as_deref().unwrap_or("")),
                 offset.unwrap_or(0)
             ),
             None,
@@ -2578,9 +2569,9 @@ struct SaveWorkspaceInput {
 fn change_workspace(
     context: &GraphqlContext,
     id: Uuid,
-    change: boardcraft_client::teams::WorkspaceChange,
+    change: boardcraft_api::teams::WorkspaceChange,
 ) -> FieldResult<GqlWorkspaceRecord> {
-    use boardcraft_client::teams::{DirectoryAction, DirectoryPage, DirectoryRequest};
+    use boardcraft_api::teams::{DirectoryAction, DirectoryPage, DirectoryRequest};
     let request = DirectoryRequest {
         query: Default::default(),
         action: Some(DirectoryAction::WorkspaceAccess { id, change }),
@@ -2657,7 +2648,19 @@ impl Mutation {
         let revision: i64 = row.get(1);
         let before: String = row.get(2);
         let after: String = row.get(3);
-        let (saved, changed, current) = history::rename_item(
+        let current = tx
+            .query_opt(
+                "SELECT i.title FROM board_items i JOIN board_groups g
+                 ON (g.board_id,g.id)=(i.board_id,i.group_id)
+                 WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0",
+                &[&board_id, &item.as_uuid()],
+            )
+            .map_err(|_| internal())?
+            .map(|row| row.get::<_, String>(0));
+        if current.as_deref() != Some(after.as_str()) {
+            return Err(status_error(ApiError::Status(409)));
+        }
+        let outcome = history::rename_item(
             &mut tx,
             board,
             item,
@@ -2665,23 +2668,19 @@ impl Mutation {
             &before,
             context.account.id,
             &row.get::<_, String>(5),
+            history::RenameAutomation::Apply,
         )
         .map_err(|e| match e {
-            store::SaveError::Database(_) => internal(),
+            history::RenameError::AutomationRejected(_) | history::RenameError::Database(_) => {
+                internal()
+            }
             _ => status_error(ApiError::Status(409)),
         })?;
-        if !changed || current != after {
+        if !outcome.changed || outcome.previous_title != after {
             return Err(status_error(ApiError::Status(409)));
         }
-        automation::apply(
-            &mut tx,
-            board,
-            item,
-            automation::Event::renamed(context.account.id, &current, &saved.title),
-        )
-        .map_err(|_| internal())?;
         tx.execute("UPDATE pal_activity_receipts SET undone_by=(SELECT id FROM item_activity WHERE board_id=$2 AND item_id=$3 AND revision=$4 AND field='name' AND column_id IS NULL) WHERE activity_id=$1",
-            &[&id,&board_id,&item.as_uuid(),&saved.revision]).map_err(|_|internal())?;
+            &[&id,&board_id,&item.as_uuid(),&outcome.revision]).map_err(|_|internal())?;
         tx.commit().map_err(|_| internal())?;
         context
             .hub
@@ -2722,7 +2721,7 @@ impl Mutation {
     ) -> FieldResult<accounts::ApiKeySecret> {
         accounts::personal_key(
             context,
-            boardcraft_client::teams::KeyOperation::Create,
+            boardcraft_api::teams::KeyOperation::Create,
             expected_revision,
         )
     }
@@ -2732,7 +2731,7 @@ impl Mutation {
     ) -> FieldResult<accounts::ApiKeySecret> {
         accounts::personal_key(
             context,
-            boardcraft_client::teams::KeyOperation::Reveal,
+            boardcraft_api::teams::KeyOperation::Reveal,
             expected_revision,
         )
     }
@@ -2742,7 +2741,7 @@ impl Mutation {
     ) -> FieldResult<accounts::ApiKeySecret> {
         accounts::personal_key(
             context,
-            boardcraft_client::teams::KeyOperation::Regenerate,
+            boardcraft_api::teams::KeyOperation::Regenerate,
             expected_revision,
         )
     }
@@ -2752,7 +2751,7 @@ impl Mutation {
     ) -> FieldResult<accounts::ApiKeyStatus> {
         accounts::personal_key(
             context,
-            boardcraft_client::teams::KeyOperation::Revoke,
+            boardcraft_api::teams::KeyOperation::Revoke,
             expected_revision,
         )
         .map(|s| s.key)
@@ -2871,7 +2870,7 @@ impl Mutation {
         change_workspace(
             context,
             input.id,
-            boardcraft_client::teams::WorkspaceChange::Save {
+            boardcraft_api::teams::WorkspaceChange::Save {
                 name: input.name,
                 revision: input.expected_revision,
                 position: input.position.unwrap_or_default(),
@@ -2884,7 +2883,7 @@ impl Mutation {
         expected_revision: i32,
         state: GqlResourceState,
     ) -> FieldResult<GqlWorkspaceRecord> {
-        use boardcraft_client::teams::WorkspaceChange;
+        use boardcraft_api::teams::WorkspaceChange;
         let revision = expected_revision;
         change_workspace(
             context,
@@ -2906,7 +2905,7 @@ impl Mutation {
         change_workspace(
             context,
             workspace_id,
-            boardcraft_client::teams::WorkspaceChange::SetOpen {
+            boardcraft_api::teams::WorkspaceChange::SetOpen {
                 open: !closed,
                 revision: expected_revision,
             },
@@ -2921,7 +2920,7 @@ impl Mutation {
         change_workspace(
             context,
             workspace_id,
-            boardcraft_client::teams::WorkspaceChange::Member {
+            boardcraft_api::teams::WorkspaceChange::Member {
                 account: person_id.parse().map_err(|_| bad_input())?,
                 joined,
             },
@@ -3568,7 +3567,7 @@ impl Mutation {
             match store::item_import::process_one(&mut db, id) {
                 Ok(true) => context.hub.publish_board(
                     &mut db,
-                    boardcraft_client::ChangeKind::BoardChanged,
+                    boardcraft_api::ChangeKind::BoardChanged,
                     board_id,
                     Uuid::nil(),
                 ),
@@ -4797,7 +4796,7 @@ fn status_error(error: ApiError) -> FieldError<DefaultScalarValue> {
         }
         (ApiError::DependencyExists, _) => "This board already has an active Dependency column.",
         (ApiError::SelectionRejected(code), _) => selection::message(code),
-        (ApiError::ViewRejected(code), _) => boardcraft_client::ViewValidation::from_code(code)
+        (ApiError::ViewRejected(code), _) => boardcraft_api::ViewValidation::from_code(code)
             .map_or("The view settings were rejected.", |reason| {
                 reason.message()
             }),
@@ -4991,7 +4990,7 @@ fn read_request(
     }
     let body = crate::read_body(
         req,
-        boardcraft_client::POST_ATTACHMENTS_LIMIT as u64 * 4 + 24 * 1024 * 1024,
+        boardcraft_api::POST_ATTACHMENTS_LIMIT as u64 * 4 + 24 * 1024 * 1024,
     )?;
     let request: GraphQLRequest<DefaultScalarValue> =
         serde_json::from_slice(&body).map_err(|_| {

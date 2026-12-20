@@ -20,7 +20,7 @@ pub fn reorder_groups(
     if ids.len() > GROUPED_ROW_LIMIT as usize {
         return Err(ReorderError::TooLarge);
     }
-    let rows = tx.query("SELECT id FROM board_groups WHERE board_id=$1 AND active AND NOT deleted ORDER BY id LIMIT $2 FOR UPDATE", &[&board.0, &(GROUPED_ROW_LIMIT + 1)])?;
+    let rows = tx.query("SELECT id FROM board_groups WHERE board_id=$1 AND active AND NOT deleted ORDER BY id LIMIT $2 FOR UPDATE", &[&board.as_uuid(), &(GROUPED_ROW_LIMIT + 1)])?;
     if rows.len() > GROUPED_ROW_LIMIT as usize {
         return Err(ReorderError::TooLarge);
     }
@@ -28,10 +28,10 @@ pub fn reorder_groups(
     if ids.len() != remaining.len() || !ids.iter().all(|id| remaining.remove(id.as_str())) {
         return Err(ReorderError::Conflict);
     }
-    tx.execute("UPDATE board_groups g SET position=o.n-1, revision=g.revision+1 FROM unnest($2::text[]) WITH ORDINALITY o(id,n) WHERE g.board_id=$1 AND g.id=o.id", &[&board.0,&ids])?;
+    tx.execute("UPDATE board_groups g SET position=o.n-1, revision=g.revision+1 FROM unnest($2::text[]) WITH ORDINALITY o(id,n) WHERE g.board_id=$1 AND g.id=o.id", &[&board.as_uuid(),&ids])?;
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
-        &[&board.0],
+        &[&board.as_uuid()],
     )?;
     Ok(())
 }

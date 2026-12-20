@@ -1,6 +1,6 @@
 use super::unavailable;
 use crate::{access, my_work};
-use boardcraft_client::*;
+use boardcraft_api::*;
 use postgres::{Row, Transaction};
 use uuid::Uuid;
 

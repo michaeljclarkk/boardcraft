@@ -1,8 +1,8 @@
 use boardcraft_account::Role;
-use boardcraft_board::{BoardId, store};
-use boardcraft_client::{
+use boardcraft_api::{
     BoardSummary, CreateBoard, WorkspaceAsset, WorkspaceCollaborator, WorkspaceDetails,
 };
+use boardcraft_board::{BoardId, store};
 use postgres::{Client, IsolationLevel, Transaction};
 use tiny_http::Method;
 use uuid::Uuid;

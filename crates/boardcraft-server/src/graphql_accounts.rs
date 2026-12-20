@@ -1,6 +1,6 @@
 use super::*;
-use boardcraft_client::teams::KeyOperation;
-use boardcraft_client::teams::{
+use boardcraft_api::teams::KeyOperation;
+use boardcraft_api::teams::{
     DirectoryAction, DirectoryPage, DirectoryQuery, DirectoryRequest, ManagedUser,
 };
 use juniper::{GraphQLEnum, GraphQLInputObject, GraphQLObject};
@@ -603,7 +603,7 @@ struct AccountPermissionRow {
 }
 pub(super) fn permissions(c: &GraphqlContext) -> FieldResult<Vec<AccountPermissionGroup>> {
     admin(c)?;
-    Ok(boardcraft_client::teams::PERMISSION_GROUPS
+    Ok(boardcraft_api::teams::PERMISSION_GROUPS
         .iter()
         .map(|&(name, entries)| AccountPermissionGroup {
             name: name.into(),
@@ -918,10 +918,10 @@ fn ownership_in(
 
 pub(crate) fn ownership_directory(
     tx: &mut Transaction<'_>,
-    action: Option<boardcraft_client::teams::OwnershipAction>,
-) -> crate::teams::Result<boardcraft_client::teams::OwnershipPage> {
+    action: Option<boardcraft_api::teams::OwnershipAction>,
+) -> crate::teams::Result<boardcraft_api::teams::OwnershipPage> {
     use crate::teams::Failure;
-    use boardcraft_client::teams::{
+    use boardcraft_api::teams::{
         OwnershipAccount, OwnershipAction::*, OwnershipBoard, OwnershipPage,
     };
     let mut page = OwnershipPage::default();

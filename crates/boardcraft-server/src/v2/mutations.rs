@@ -1,6 +1,6 @@
 use super::*;
+use boardcraft_api::ChangeKind;
 use boardcraft_board::store::conversations as posts;
-use boardcraft_client::ChangeKind;
 
 pub(super) struct Mutation;
 #[derive(GraphQLObject)]

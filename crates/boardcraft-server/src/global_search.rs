@@ -1,5 +1,5 @@
 use crate::{ApiResult, access, read_json, read_json_limit};
-use boardcraft_client::*;
+use boardcraft_api::*;
 use postgres::{Client, IsolationLevel, Transaction};
 use serde::Serialize;
 use tiny_http::Method;

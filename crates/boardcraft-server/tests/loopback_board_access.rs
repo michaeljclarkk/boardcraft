@@ -1856,11 +1856,27 @@ fn item_activity_only_undoes_owned_unmodified_pal_receipts() {
         tx.execute("UPDATE pal_turns SET state='running' WHERE id=$1", &[&turn])
             .unwrap();
         tx.execute("INSERT INTO pal_messages(id,chat_id,turn_id,role,body) VALUES ($1,$2,$3,'tool','Rename')",&[&tool,&chat,&turn]).unwrap();
-        let (saved, _, _) =
-            history::rename_item(&mut tx, board, item, revision, "From Pal", owner, "reader")
-                .unwrap();
+        let outcome = history::rename_item(
+            &mut tx,
+            board,
+            item,
+            revision,
+            "From Pal",
+            owner,
+            "reader",
+            history::RenameAutomation::Apply,
+        )
+        .unwrap();
         assert!(
-            history::record_pal_change(&mut tx, tool, owner, board, item, saved.revision, "name")
+            history::record_pal_change(
+                &mut tx,
+                tool,
+                owner,
+                board,
+                item,
+                outcome.revision,
+                "name",
+            )
                 .unwrap()
         );
         tx.commit().unwrap();

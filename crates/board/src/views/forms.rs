@@ -1,5 +1,6 @@
 use super::*;
 use crate::{ItemId, automation, store};
+use boardcraft_core::{MAXIMUM_FORM_FILES, MAXIMUM_FORM_UPLOAD_BYTES};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
@@ -415,9 +416,9 @@ pub fn submit_board_form(
             "Choose a stable response identity and up to 200 distinct answers within the form limits.",
         ));
     }
-    if uploads.len() > 10
+    if uploads.len() > MAXIMUM_FORM_FILES
         || uploads.iter().map(|u| u.id).collect::<HashSet<_>>().len() != uploads.len()
-        || uploads.iter().map(|u| u.content.len()).sum::<usize>() > 20 * 1024 * 1024
+        || uploads.iter().map(|u| u.content.len()).sum::<usize>() > MAXIMUM_FORM_UPLOAD_BYTES
     {
         return Err(reject(
             "VALIDATION",

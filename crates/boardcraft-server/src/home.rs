@@ -4,7 +4,7 @@
 //! workspace/board visibility predicates the navigation list uses, so Home can
 //! never advertise a destination the account cannot open.
 use crate::{ApiResult, access, read_json};
-use boardcraft_client::{HomeData, HomeDestination, HomeWorkspace};
+use boardcraft_api::{HomeData, HomeDestination, HomeWorkspace};
 use postgres::{Client, Transaction};
 use tiny_http::Method;
 use uuid::Uuid;
@@ -117,7 +117,7 @@ enum Action {
     Theme(String, String),
     SetTheme(String, String, String),
     Profile,
-    SaveProfileTitle(boardcraft_client::SaveProfileTitle),
+    SaveProfileTitle(boardcraft_api::SaveProfileTitle),
     NotificationSettings,
     SaveNotificationSettings(crate::settings::NotificationSettingsDraft),
     Favorite(Uuid, bool),
@@ -243,7 +243,7 @@ fn home(
         favorites,
         recent,
         workspaces,
-        theme: boardcraft_client::ThemePalette::for_preference(
+        theme: boardcraft_api::ThemePalette::for_preference(
             &crate::theme::preference(tx, account, "app")?,
             appearance,
         ),

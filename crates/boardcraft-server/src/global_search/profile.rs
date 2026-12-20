@@ -1,5 +1,5 @@
 use super::{accepted_input, accepted_query, query, unavailable};
-use boardcraft_client::*;
+use boardcraft_api::*;
 use postgres::{Row, Transaction};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

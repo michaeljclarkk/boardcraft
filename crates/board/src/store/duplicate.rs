@@ -20,7 +20,7 @@ pub fn duplicate_board_structure(
     lock_board(tx, source)?;
     if tx.execute(
         "INSERT INTO boards(id) VALUES($1) ON CONFLICT DO NOTHING",
-        &[&copy.0],
+        &[&copy.as_uuid()],
     )? != 1
     {
         return Err(ReorderError::Conflict);
@@ -31,13 +31,13 @@ pub fn duplicate_board_structure(
         "CREATE TEMP TABLE duplicate_groups ON COMMIT DROP AS
          SELECT id AS old_id, 'g-'||replace(gen_random_uuid()::text,'-','') AS new_id
          FROM board_groups WHERE board_id=$1",
-        &[&source.0],
+        &[&source.as_uuid()],
     )?;
     tx.execute(
         "CREATE TEMP TABLE duplicate_columns ON COMMIT DROP AS
          SELECT id AS old_id, gen_random_uuid() AS new_id
          FROM board_columns WHERE board_id=$1",
-        &[&source.0],
+        &[&source.as_uuid()],
     )?;
 
     tx.execute(
@@ -45,7 +45,7 @@ pub fn duplicate_board_structure(
          SELECT $2::uuid,m.new_id,g.name,g.position,g.active,g.deleted,1,g.colour
          FROM board_groups g JOIN duplicate_groups m ON m.old_id=g.id
          WHERE g.board_id=$1",
-        &[&source.0, &copy.0],
+        &[&source.as_uuid(), &copy.as_uuid()],
     )?;
     tx.execute(
         "INSERT INTO board_columns
@@ -53,7 +53,7 @@ pub fn duplicate_board_structure(
              to_jsonb(c) || jsonb_build_object('board_id',$2::uuid,'id',m.new_id))).*
          FROM board_columns c JOIN duplicate_columns m ON m.old_id=c.id
          WHERE c.board_id=$1",
-        &[&source.0, &copy.0],
+        &[&source.as_uuid(), &copy.as_uuid()],
     )?;
     // The status-label insert trigger seeds default labels on the copied
     // columns. Replace them with the source spelling, colour, position,
@@ -88,14 +88,14 @@ pub fn duplicate_board_structure(
                    LEFT JOIN duplicate_groups m ON m.old_id=g.id),v.kind,
              (SELECT m.new_id FROM duplicate_columns m WHERE m.old_id=v.location_column_id),1,v.configuration_note,v.position,v.is_main
          FROM saved_views v WHERE v.board_id=$1 AND v.settings IS NULL AND NOT v.deleted AND(v.shared OR v.created_by=$3)",
-        &[&source.0, &copy.0, &created_by],
+        &[&source.as_uuid(), &copy.as_uuid(), &created_by],
     )?;
     duplicate_view_settings(tx, source, copy, created_by)?;
     tx.execute(
         "INSERT INTO main_tables(board_id,revision)
          SELECT $2::uuid,1 FROM main_tables WHERE board_id=$1
          ON CONFLICT DO NOTHING",
-        &[&source.0, &copy.0],
+        &[&source.as_uuid(), &copy.as_uuid()],
     )?;
     tx.execute(
         "INSERT INTO main_table_folds(board_id,group_id)
@@ -103,7 +103,7 @@ pub fn duplicate_board_structure(
          JOIN duplicate_groups m ON m.old_id=f.group_id
          WHERE f.board_id=$1
          ON CONFLICT DO NOTHING",
-        &[&source.0, &copy.0],
+        &[&source.as_uuid(), &copy.as_uuid()],
     )?;
 
     if include_items {
@@ -111,7 +111,7 @@ pub fn duplicate_board_structure(
             "CREATE TEMP TABLE duplicate_items ON COMMIT DROP AS
              SELECT id AS old_id, gen_random_uuid() AS new_id
              FROM board_items WHERE board_id=$1",
-            &[&source.0],
+            &[&source.as_uuid()],
         )?;
         tx.batch_execute("CREATE UNIQUE INDEX duplicate_items_old ON duplicate_items(old_id)")?;
         tx.execute(
@@ -132,7 +132,7 @@ pub fn duplicate_board_structure(
              LEFT JOIN duplicate_groups cg ON cg.old_id=i.creation_group_id
              LEFT JOIN duplicate_items pm ON pm.old_id=i.parent_item_id
              WHERE i.board_id=$1",
-            &[&source.0, &copy.0],
+            &[&source.as_uuid(), &copy.as_uuid()],
         )?;
         tx.execute(
             "INSERT INTO item_cells
@@ -146,7 +146,7 @@ pub fn duplicate_board_structure(
              JOIN duplicate_columns cm ON cm.old_id=c.column_id
              JOIN duplicate_items im ON im.old_id=c.item_id
              WHERE c.board_id=$1",
-            &[&source.0, &copy.0],
+            &[&source.as_uuid(), &copy.as_uuid()],
         )?;
         // Files cells belong to the copied item and the remapped column. The
         // bytes are copied so later uploads/removals on either board are
@@ -163,7 +163,7 @@ pub fn duplicate_board_structure(
              JOIN duplicate_columns cm ON cm.old_id=f.column_id
              JOIN duplicate_columns com ON com.old_id=f.original_column_id
              WHERE f.board_id=$1 AND f.column_id IS NOT NULL",
-            &[&source.0, &copy.0],
+            &[&source.as_uuid(), &copy.as_uuid()],
         )?;
         tx.execute(
             "INSERT INTO item_field_revisions(board_id,item_id,field,revision)
@@ -176,7 +176,7 @@ pub fn duplicate_board_structure(
              JOIN duplicate_items im ON im.old_id=c.item_id
              JOIN duplicate_columns cm ON cm.old_id=c.column_id
              WHERE c.board_id=$1",
-            &[&source.0, &copy.0],
+            &[&source.as_uuid(), &copy.as_uuid()],
         )?;
         tx.execute(
             "INSERT INTO item_connections(board_id,column_id,item_id,target_item_id)
@@ -186,7 +186,7 @@ pub fn duplicate_board_structure(
              JOIN duplicate_items im ON im.old_id=e.item_id
              LEFT JOIN duplicate_items tm ON tm.old_id=e.target_item_id
              WHERE e.board_id=$1",
-            &[&source.0, &copy.0],
+            &[&source.as_uuid(), &copy.as_uuid()],
         )?;
         tx.execute(
             "INSERT INTO item_connection_overrides(board_id,column_id,item_id)
@@ -195,7 +195,7 @@ pub fn duplicate_board_structure(
              JOIN duplicate_columns cm ON cm.old_id=o.column_id
              JOIN duplicate_items im ON im.old_id=o.item_id
              WHERE o.board_id=$1",
-            &[&source.0, &copy.0],
+            &[&source.as_uuid(), &copy.as_uuid()],
         )?;
         tx.execute(
             "INSERT INTO time_tracking_sessions(id,board_id,item_id,column_id,
@@ -206,7 +206,7 @@ pub fn duplicate_board_structure(
              JOIN duplicate_items im ON im.old_id=s.item_id
              JOIN duplicate_columns cm ON cm.old_id=s.column_id
              WHERE s.board_id=$1 AND s.ended_at IS NOT NULL",
-            &[&source.0, &copy.0],
+            &[&source.as_uuid(), &copy.as_uuid()],
         )?;
     }
 
@@ -265,7 +265,7 @@ fn duplicate_view_settings(
     }
     for row in tx.query(
         "SELECT name,shared,created_at,settings::text,kind,position,is_main,filter,status_values,include_empty_status,group_ids FROM saved_views WHERE board_id=$1 AND settings IS NOT NULL AND NOT deleted AND(shared OR created_by=$2)",
-        &[&source.0,&created_by],
+        &[&source.as_uuid(),&created_by],
     )? {
         let mut settings: ViewSettings = serde_json::from_str(&row.get::<_,String>(3)).map_err(|_| ReorderError::Invalid)?;
         // Derived Status group identities include their column identity. Preserve
@@ -310,7 +310,7 @@ fn duplicate_view_settings(
         for value in &mut legacy_groups {remap(value,&groups);}
         let json = serde_json::to_string(&settings).map_err(|_| ReorderError::Invalid)?;
         tx.execute("INSERT INTO saved_views(id,board_id,name,filter,created_by,shared,created_at,kind,revision,settings,position,is_main,status_values,include_empty_status,group_ids) VALUES(gen_random_uuid(),$1,$2,$10,$3,$4,$5,$7,1,$6::text::jsonb,$8,$9,$11,$12,$13)",
-            &[&copy.0,&row.get::<_,String>(0),&created_by,&row.get::<_,bool>(1),&row.get::<_,std::time::SystemTime>(2),&json,&row.get::<_,String>(4),&row.get::<_,i64>(5),&row.get::<_,bool>(6),&row.get::<_,String>(7),&row.get::<_,Vec<String>>(8),&row.get::<_,bool>(9),&legacy_groups])?;
+            &[&copy.as_uuid(),&row.get::<_,String>(0),&created_by,&row.get::<_,bool>(1),&row.get::<_,std::time::SystemTime>(2),&json,&row.get::<_,String>(4),&row.get::<_,i64>(5),&row.get::<_,bool>(6),&row.get::<_,String>(7),&row.get::<_,Vec<String>>(8),&row.get::<_,bool>(9),&legacy_groups])?;
     }
     Ok(())
 }
@@ -330,7 +330,7 @@ fn remap_column_settings(
                 mirror_board_ids,mirror_column_ids,extraction_source_column_id,
                 connected_board_ids
          FROM board_columns WHERE board_id=$1",
-        &[&copy.0],
+        &[&copy.as_uuid()],
     )?;
     for row in rows {
         let id: Uuid = row.get(0);
@@ -342,14 +342,20 @@ fn remap_column_settings(
         let mirror_boards: Vec<Uuid> = row
             .get::<_, Vec<Uuid>>(4)
             .into_iter()
-            .map(|board| if board == source.0 { copy.0 } else { board })
+            .map(|board| {
+                if board == source.as_uuid() {
+                    copy.as_uuid()
+                } else {
+                    board
+                }
+            })
             .collect();
         let source_columns: Vec<Uuid> = row.get(5);
         let mirror_columns: Vec<Uuid> = source_columns
             .into_iter()
             .zip(mirror_boards.iter().copied())
             .map(|(column, board)| {
-                if board == copy.0 {
+                if board == copy.as_uuid() {
                     mapping.get(&column).copied().unwrap_or(column)
                 } else {
                     column
@@ -362,7 +368,13 @@ fn remap_column_settings(
         let connected: Vec<Uuid> = row
             .get::<_, Vec<Uuid>>(7)
             .into_iter()
-            .map(|board| if board == source.0 { copy.0 } else { board })
+            .map(|board| {
+                if board == source.as_uuid() {
+                    copy.as_uuid()
+                } else {
+                    board
+                }
+            })
             .collect();
         tx.execute(
             "UPDATE board_columns SET formula_expression=$2,progress_sources=$3,
@@ -370,7 +382,7 @@ fn remap_column_settings(
                  extraction_source_column_id=$7,connected_board_ids=$8
              WHERE board_id=$1 AND id=$9",
             &[
-                &copy.0,
+                &copy.as_uuid(),
                 &formula,
                 &progress,
                 &mirror_connection,

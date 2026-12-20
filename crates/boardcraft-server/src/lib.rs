@@ -44,12 +44,12 @@ use std::{
 use wire::WireRequest;
 
 use boardcraft_account::Token;
+use boardcraft_api::{BOARD_ACCESS_HEADER, ChangeKind, Credentials, NameEdit, SavedItem};
 use boardcraft_board::{
     BoardId, ItemId, RenameError, automation, history,
     store::{self, SaveError, StoredItem},
     views,
 };
-use boardcraft_client::{BOARD_ACCESS_HEADER, ChangeKind, Credentials, NameEdit, SavedItem};
 use postgres::{Client, Config, NoTls};
 use tiny_http::{Header, Method, Response, Server};
 use uuid::Uuid;
@@ -1570,7 +1570,7 @@ fn handle(
         Action::Rename(item, edit) => {
             let edit = edit?;
             let actor_name = history_actor_name(&mut tx, account.id)?;
-            let (mut saved, changed, before) = history::rename_item(
+            let outcome = history::rename_item(
                 &mut tx,
                 board,
                 item,
@@ -1578,20 +1578,13 @@ fn handle(
                 &edit.title,
                 account.id,
                 &actor_name,
+                history::RenameAutomation::Apply,
             )
-            .map_err(name_status)?;
-            if changed {
+            .map_err(rename_status)?;
+            if outcome.changed {
                 renamed = Some(item);
-                automation::apply(
-                    &mut tx,
-                    board,
-                    item,
-                    automation::Event::renamed(account.id, &before, &saved.title),
-                )
-                .map_err(engine_error)?;
-                saved = store::current_item(&mut tx, board, item).map_err(name_status)?;
             }
-            serde_json::to_vec(&wire(saved)).expect("serializable item")
+            serde_json::to_vec(&wire(outcome.item)).expect("serializable item")
         }
     };
     if let Some(before) = structure {
@@ -1666,6 +1659,22 @@ fn name_status(error: SaveError) -> u16 {
         SaveError::Rejected(_) => 422,
         SaveError::Conflict { .. } => 409,
         SaveError::Database(_) => 500,
+    }
+}
+
+fn rename_status(error: history::RenameError) -> u16 {
+    match error {
+        history::RenameError::Rejected(RenameError::MissingItem(_)) => 404,
+        history::RenameError::Rejected(_) => 422,
+        history::RenameError::Conflict { .. } => 409,
+        history::RenameError::AutomationRejected(message) => {
+            log::warn!("automation rejected: {message}");
+            422
+        }
+        history::RenameError::Database(error) => {
+            log::error!("rename automation or storage sqlstate={:?}", error.code());
+            500
+        }
     }
 }
 

@@ -1,11 +1,11 @@
 use crate::{ApiResult, access, read_json, realtime::Hub, wire::WireRequest};
 use boardcraft_account::Account;
-use boardcraft_board::{BoardId, ItemId, automation, store};
-use boardcraft_client::{
+use boardcraft_api::{
     CreateMyWorkItem, CreatedMyWorkItem, MyWorkBoard, MyWorkBucket, MyWorkBucketKind, MyWorkColumn,
     MyWorkData, MyWorkGroup, MyWorkInput, MyWorkItem, MyWorkPerson, MyWorkPreferences,
     MyWorkStatus, SaveMyWorkPreferences,
 };
+use boardcraft_board::{BoardId, ItemId, automation, store};
 use postgres::{Client, IsolationLevel, Row, Transaction};
 use std::collections::HashSet;
 use tiny_http::Method;
@@ -82,7 +82,7 @@ pub(super) fn route(
         }
         // The creating person is not always in the explicit recipient list,
         // and every other board reader still needs the new row.
-        hub.publish_board(db, boardcraft_client::ChangeKind::ItemCreated, board, item);
+        hub.publish_board(db, boardcraft_api::ChangeKind::ItemCreated, board, item);
     }
     Ok((body, None))
 }
@@ -544,11 +544,7 @@ fn create(
             store::CellValue::People(Some(store::PeopleValue::new(vec![account.id.to_string()]))),
         )
         .map_err(|error| crate::column_cells::error(error).wire().0)?;
-        tx.execute(
-            "UPDATE board_items SET my_work_create=true WHERE id=$1",
-            &[&input.id],
-        )
-        .map_err(unavailable)?;
+        store::mark_my_work_created(tx, item).map_err(unavailable)?;
         automation::apply(tx, board, item, automation::Event::item_created(account.id))
             .map_err(crate::engine_error)?;
         Some(

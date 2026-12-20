@@ -3,8 +3,8 @@
 //! hands each connection its own reader. Only live, authorized readers receive
 //! inline values. Replay contains hints so reconnects use current read access.
 use crate::access;
+use boardcraft_api::{CellValue, ChangeEvent, ChangeKind, SavedItem, TypedCell};
 use boardcraft_board::{BoardId, ItemId, store::StoredItem};
-use boardcraft_client::{CellValue, ChangeEvent, ChangeKind, SavedItem, TypedCell};
 use postgres::{Client, Transaction};
 use std::collections::{HashSet, VecDeque};
 use std::io::Read;
@@ -593,7 +593,7 @@ mod tests {
         publish(Some(&active));
         let frame = event_frame(&live.try_recv().unwrap());
         let mut decoded = Vec::new();
-        let mut decoder = boardcraft_client::ChangeDecoder::default();
+        let mut decoder = boardcraft_api::ChangeDecoder::default();
         for bytes in frame.chunks(7) {
             decoder.push(bytes, |event| decoded.push(event)).unwrap();
         }

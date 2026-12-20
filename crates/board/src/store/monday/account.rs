@@ -441,7 +441,7 @@ impl AccountArchive {
                 };
                 let entry = self.archive.by_index(*index).map_err(|_| invalid())?;
                 referenced.insert(*index, entry.size());
-                let limit = crate::store::files::MAXIMUM_BYTES;
+                let limit = boardcraft_core::MAXIMUM_FILE_BYTES as usize;
                 if entry.size() > limit as u64 {
                     return Err(rejected(format!(
                         "Asset {id} exceeds the board file size limit."

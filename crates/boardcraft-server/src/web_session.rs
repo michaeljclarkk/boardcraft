@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 
 use boardcraft_account::Token;
-use boardcraft_client::{DISPOSABLE_VIEWER, VIEWER_BOARD_PATH};
+use boardcraft_api::{DISPOSABLE_VIEWER, VIEWER_BOARD_PATH};
 use tiny_http::{Header, Method, Request};
 use uuid::Uuid;
 

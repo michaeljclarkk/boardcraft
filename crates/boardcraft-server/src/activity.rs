@@ -1,6 +1,6 @@
 use crate::{ApiResult, access, realtime};
+use boardcraft_api::ActivityEntry;
 use boardcraft_board::{BoardId, ItemId, history};
-use boardcraft_client::ActivityEntry;
 use postgres::Client;
 use std::collections::{HashMap, HashSet};
 use tiny_http::Method;
@@ -62,7 +62,7 @@ pub(super) fn read_captured_as(
                 .occurred_at
                 .as_ref()
                 .and_then(|stamp| local.get(stamp));
-            boardcraft_client::CapturedActivityEntry::new(
+            boardcraft_api::CapturedActivityEntry::new(
                 entry.id,
                 entry.actor_name,
                 entry.occurred_at,
@@ -77,7 +77,7 @@ pub(super) fn read_captured_as(
             )
         })
         .collect();
-    let page = boardcraft_client::CapturedActivityPage::new(
+    let page = boardcraft_api::CapturedActivityPage::new(
         board.as_uuid(),
         item.as_uuid(),
         offset,
@@ -210,7 +210,7 @@ fn query_value<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     })
 }
 
-use boardcraft_client::{BoardLogEntry, BoardLogPage, BoardLogQuery};
+use boardcraft_api::{BoardLogEntry, BoardLogPage, BoardLogQuery};
 
 pub(super) fn board_log(
     db: &mut Client,
@@ -437,7 +437,7 @@ pub(super) fn board_log(
         }
         page.mention_targets = targets
             .into_iter()
-            .map(|t| boardcraft_client::PostMentionTarget {
+            .map(|t| boardcraft_api::PostMentionTarget {
                 id: t.id,
                 label: t.label,
                 kind: t.kind,

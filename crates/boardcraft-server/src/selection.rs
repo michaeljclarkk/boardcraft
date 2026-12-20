@@ -2,8 +2,8 @@ use crate::{
     ApiError, ApiResult, access, history_actor_name, order_error, read_json_limit, realtime,
     wire::WireRequest,
 };
+use boardcraft_api::{ChangeKind, EditError};
 use boardcraft_board::{BoardId, ItemId, automation, store};
-use boardcraft_client::{ChangeKind, EditError};
 use postgres::Client;
 use serde::Deserialize;
 use tiny_http::Method;
@@ -130,14 +130,11 @@ pub(super) fn change(
             store::SelectionToolError::Rejected(code) => ApiError::SelectionRejected(code),
         })?;
         if let Some(destination) = destination.filter(|_| !transferred.is_empty()) {
-            tx.execute(
-                "UPDATE item_updates SET board_id=$1 WHERE board_id=$2 AND item_id=ANY($3)",
-                &[&destination, &source_id, &transferred],
-            )
-            .map_err(store_error)?;
-            tx.execute(
-                "UPDATE scheduled_updates SET board_id=$1 WHERE board_id=$2 AND item_id=ANY($3)",
-                &[&destination, &source_id, &transferred],
+            store::rehome_transferred_items(
+                &mut tx,
+                source,
+                BoardId::new(destination).ok_or(422u16)?,
+                &transferred,
             )
             .map_err(store_error)?;
         }

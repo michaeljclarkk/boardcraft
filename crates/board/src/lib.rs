@@ -1,5 +1,3 @@
-use uuid::Uuid;
-
 pub mod automation;
 pub mod columns;
 pub mod history;
@@ -7,25 +5,10 @@ pub mod notifications;
 pub mod store;
 pub mod views;
 
-macro_rules! record_id {
-    ($name:ident) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub struct $name(Uuid);
-
-        impl $name {
-            pub const fn new(id: Uuid) -> Option<Self> {
-                if id.is_nil() { None } else { Some(Self(id)) }
-            }
-
-            pub const fn as_uuid(self) -> Uuid {
-                self.0
-            }
-        }
-    };
-}
-
-record_id!(BoardId);
-record_id!(ItemId);
+pub use boardcraft_core::{
+    BoardId, ItemId, REACTIONS, RenameError, can_add_reaction, can_remove_reaction,
+    interactive_title,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
@@ -35,25 +18,6 @@ pub struct Item {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DuplicateItem(pub ItemId);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RenameError {
-    BlankTitle,
-    TitleTooLong,
-    MissingItem(ItemId),
-}
-
-/// Only direct edits use this rule; loading an existing title preserves its spelling.
-pub fn interactive_title(draft: &str) -> Result<&str, RenameError> {
-    let title = draft.trim();
-    if title.is_empty() {
-        Err(RenameError::BlankTitle)
-    } else if title.encode_utf16().nth(255).is_some() {
-        Err(RenameError::TitleTooLong)
-    } else {
-        Ok(title)
-    }
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Board {

@@ -50,7 +50,7 @@ fn rename_then_reconnect() {
     let board = BoardId::new(f.board).unwrap();
     let item = ItemId::new(SECOND).unwrap();
     let mut tx = db.transaction().unwrap();
-    let (approved, changed, before) = history::rename_item(
+    let outcome = history::rename_item(
         &mut tx,
         board,
         item,
@@ -58,11 +58,13 @@ fn rename_then_reconnect() {
         "Approved",
         member.id,
         "member",
+        history::RenameAutomation::Apply,
     )
     .unwrap();
-    assert!(changed);
-    assert_eq!(before, saved.title);
-    assert_eq!(approved.title, "Approved");
+    assert!(outcome.changed);
+    assert_eq!(outcome.previous_title, saved.title);
+    assert_eq!(outcome.item.title, "Approved");
+    let approved = outcome.item;
     tx.commit().unwrap();
     let after_desktop = fresh.read(f.board).unwrap();
     assert_eq!(after_desktop[0], rows[0]);

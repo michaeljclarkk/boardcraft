@@ -1,10 +1,10 @@
 //! Authorized item update operations; HTTP and GraphQL call this same boundary.
 use crate::{ApiError, ApiResult, access};
-use boardcraft_board::{BoardId, ItemId, store::conversations as posts};
-use boardcraft_client::{
+use boardcraft_api::{
     ChangePost, ConversationPage, ConversationPost, ConversationReplies, LinkedUpdate, PostAction,
     PostMentionTarget, PostReaction, SavePost, SchedulePostInput,
 };
+use boardcraft_board::{BoardId, ItemId, store::conversations as posts};
 use postgres::Client;
 use tiny_http::Method;
 pub(crate) mod mail;
@@ -231,11 +231,11 @@ pub(super) fn route(
         (Method::Post, None) if query.is_empty() => {
             let input: SavePost = crate::read_json_limit(
                 req,
-                boardcraft_client::POST_ATTACHMENTS_LIMIT as u64 * 4 + 24 * 1024 * 1024,
+                boardcraft_api::POST_ATTACHMENTS_LIMIT as u64 * 4 + 24 * 1024 * 1024,
             )?;
             input.validate().map_err(|error| match error {
-                boardcraft_client::EditError::PostContent(reason) => {
-                    use boardcraft_client::PostContentError as P;
+                boardcraft_api::EditError::PostContent(reason) => {
+                    use boardcraft_api::PostContentError as P;
                     use posts::content::RenderError as R;
                     ApiError::PostContent(match reason {
                         P::SourceLimit => R::SourceLimit,
@@ -332,7 +332,7 @@ pub(super) fn route(
     if write {
         hub.publish_board(
             db,
-            boardcraft_client::ChangeKind::CellChanged,
+            boardcraft_api::ChangeKind::CellChanged,
             board.as_uuid(),
             item.as_uuid(),
         );

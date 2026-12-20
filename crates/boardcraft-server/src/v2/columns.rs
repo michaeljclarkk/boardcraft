@@ -1,6 +1,6 @@
 use super::*;
 use crate::column_cells;
-use boardcraft_client::{
+use boardcraft_api::{
     BoardColumn, CellValue as C, ColumnKind as K, CountryValue, DateValue, DropdownValue,
     EmailValue, LinkValue, LocationValue, PeopleValue, PhoneValue, TagsValue, TimelineValue,
 };

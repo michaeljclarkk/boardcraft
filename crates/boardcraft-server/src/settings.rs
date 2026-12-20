@@ -2,7 +2,7 @@
 //! notification preferences.
 //!
 //! Profile and notification saves compare against the accepted revision.
-use boardcraft_client::{
+use boardcraft_api::{
     NotificationSettings, PersonalProfile, SaveProfileTitle, profile_title_value,
 };
 use postgres::Transaction;
@@ -214,7 +214,7 @@ fn unavailable(error: postgres::Error) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boardcraft_client::SaveNotificationSettings;
+    use boardcraft_api::SaveNotificationSettings;
 
     #[test]
     fn email_accepts_one_bare_address_and_clears_empty() {

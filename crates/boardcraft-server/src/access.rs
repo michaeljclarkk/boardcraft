@@ -1,6 +1,6 @@
 use boardcraft_account::{Account, Error, Token};
+use boardcraft_api::BoardSummary;
 use boardcraft_board::BoardId;
-use boardcraft_client::BoardSummary;
 use postgres::{Client, Transaction};
 
 pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
@@ -225,7 +225,7 @@ pub(super) fn visible_connection_boards(
     tx: &mut Transaction<'_>,
     account_id: uuid::Uuid,
     board_ids: &[uuid::Uuid],
-) -> Result<Vec<boardcraft_client::ConnectionBoardChoice>, u16> {
+) -> Result<Vec<boardcraft_api::ConnectionBoardChoice>, u16> {
     connection_boards_with_grants(tx, account_id, board_ids, "")
 }
 
@@ -233,7 +233,7 @@ pub(super) fn visible_mirror_boards(
     tx: &mut Transaction<'_>,
     account_id: uuid::Uuid,
     board_ids: &[uuid::Uuid],
-) -> Result<Vec<boardcraft_client::ConnectionBoardChoice>, u16> {
+) -> Result<Vec<boardcraft_api::ConnectionBoardChoice>, u16> {
     connection_boards_with_grants(tx, account_id, board_ids, "FOR SHARE")
 }
 
@@ -242,7 +242,7 @@ fn connection_boards_with_grants(
     account_id: uuid::Uuid,
     board_ids: &[uuid::Uuid],
     lock: &str,
-) -> Result<Vec<boardcraft_client::ConnectionBoardChoice>, u16> {
+) -> Result<Vec<boardcraft_api::ConnectionBoardChoice>, u16> {
     if board_ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -255,9 +255,7 @@ fn connection_boards_with_grants(
         .query(&sql, &[&account_id, &board_ids])
         .map_err(navigation_unavailable)?
         .into_iter()
-        .map(|row| {
-            boardcraft_client::ConnectionBoardChoice::new(row.get(0), row.get(1), row.get(2))
-        })
+        .map(|row| boardcraft_api::ConnectionBoardChoice::new(row.get(0), row.get(1), row.get(2)))
         .collect())
 }
 
@@ -267,7 +265,7 @@ pub(super) fn connection_board_page(
     account_id: uuid::Uuid,
     search: &str,
     offset: u32,
-) -> Result<boardcraft_client::ConnectionBoardPage, u16> {
+) -> Result<boardcraft_api::ConnectionBoardPage, u16> {
     let sql = format!(
         "SELECT b.board_id,b.name,w.name FROM board_policies b JOIN workspaces w ON w.id=b.workspace_id WHERE {} AND {} AND strpos(lower(b.name),lower($2))>0 ORDER BY b.name,b.board_id LIMIT 51 OFFSET $3",
         board_visible(""),
@@ -280,11 +278,9 @@ pub(super) fn connection_board_page(
     let items = rows
         .into_iter()
         .take(50)
-        .map(|row| {
-            boardcraft_client::ConnectionBoardChoice::new(row.get(0), row.get(1), row.get(2))
-        })
+        .map(|row| boardcraft_api::ConnectionBoardChoice::new(row.get(0), row.get(1), row.get(2)))
         .collect();
-    Ok(boardcraft_client::ConnectionBoardPage::new(items, has_more))
+    Ok(boardcraft_api::ConnectionBoardPage::new(items, has_more))
 }
 
 /// Current board visibility for a recipient named by a durable notification.
@@ -395,7 +391,7 @@ pub(super) fn authorize(
 pub(super) fn connection_people(
     tx: &mut Transaction<'_>,
     board: BoardId,
-) -> Result<Vec<boardcraft_client::DirectoryUser>, u16> {
+) -> Result<Vec<boardcraft_api::DirectoryUser>, u16> {
     let sql = format!(
         "SELECT a.id,a.username,a.email,a.role FROM accounts a
          JOIN board_policies b ON b.board_id=$1
@@ -410,7 +406,7 @@ pub(super) fn connection_people(
         .query(&sql, &[&board.as_uuid()])
         .map_err(navigation_unavailable)?
         .into_iter()
-        .map(|row| boardcraft_client::DirectoryUser {
+        .map(|row| boardcraft_api::DirectoryUser {
             id: row.get(0),
             username: row.get(1),
             email: row.get(2),

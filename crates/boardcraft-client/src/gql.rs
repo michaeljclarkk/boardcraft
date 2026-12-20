@@ -83,25 +83,7 @@ pub fn post_upload(path: &str, input: &impl serde::Serialize) -> Result<(Call, S
     Ok((call, payload))
 }
 
-/// Authorization and revision metadata decoded from GraphQL response extensions.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Meta {
-    pub editable: bool,
-    pub manageable: bool,
-    pub board_revision: Option<i64>,
-    pub view_revision: Option<i64>,
-    pub search_revision: Option<Uuid>,
-}
-
-impl Meta {
-    pub fn board_revision(&self) -> Result<i64, EditError> {
-        self.board_revision.ok_or(EditError::Transport)
-    }
-
-    pub fn view_revision(&self) -> Result<i64, EditError> {
-        self.view_revision.ok_or(EditError::Transport)
-    }
-}
+pub use crate::{Meta, decode_segment};
 
 /// Build the GraphQL document and variables for one operation.
 pub fn translate(method: &str, path: &str, body: Option<&Value>) -> Result<Call, EditError> {
@@ -1865,27 +1847,6 @@ fn int(value: &str) -> Result<i64, EditError> {
     value.parse().map_err(|_| EditError::Transport)
 }
 
-pub(crate) fn decode_segment(value: &str) -> Result<String, EditError> {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            let hex = bytes
-                .get(index + 1..index + 3)
-                .and_then(|pair| std::str::from_utf8(pair).ok())
-                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-                .ok_or(EditError::Transport)?;
-            out.push(hex);
-            index += 3;
-        } else {
-            out.push(bytes[index]);
-            index += 1;
-        }
-    }
-    String::from_utf8(out).map_err(|_| EditError::Transport)
-}
-
 /// Decode one GraphQL response into the caller's DTO and its metadata.
 pub fn decode<T: DeserializeOwned>(call: &Call, response: &Value) -> Result<(T, Meta), EditError> {
     if let Some(errors) = response.get("errors").and_then(Value::as_array)
@@ -2740,11 +2701,9 @@ mod tests {
         let item = Uuid::from_u128(704);
         let column = Uuid::from_u128(705);
         let fingerprint = Uuid::from_u128(706);
-        let preview = ViewSettings {
-            search: "Preview search".into(),
-            group_by_column_id: Some(column),
-            ..ViewSettings::default()
-        };
+        let mut preview = ViewSettings::default();
+        preview.search = "Preview search".into();
+        preview.group_by_column_id = Some(column);
         let query = TableViewQuery::preview(Some(view), preview);
         let body = serde_json::to_value(&query).unwrap();
         let structure = translate(
@@ -2939,10 +2898,8 @@ mod tests {
                 .unwrap_err()
                 .uncertain()
         );
-        let form = BoardFormDefinition {
-            title: "Intake".into(),
-            ..BoardFormDefinition::default()
-        };
+        let mut form = BoardFormDefinition::default();
+        form.title = "Intake".into();
         let save = translate("PUT", &format!("/navigation/boards/{board}/visual-views"), Some(&json!({"id":view,"name":"Form","expected_revision":4,"kind":"form","settings":{"form":form}}))).unwrap();
         assert!(save.document.contains("showWhen{columnId values}"));
         assert!(save.document.contains("issues"));
@@ -3099,11 +3056,9 @@ mod tests {
             decode::<crate::VisualReport>(&read, &missing),
             Err(EditError::Transport)
         ));
-        let settings = crate::ViewSettings {
-            date_column_id: Some(status),
-            end_date_column_id: Some(Uuid::from_u128(4)),
-            ..crate::ViewSettings::default()
-        };
+        let mut settings = crate::ViewSettings::default();
+        settings.date_column_id = Some(status);
+        settings.end_date_column_id = Some(Uuid::from_u128(4));
         let calendar = serde_json::to_value(crate::SaveVisualView::new(
             view,
             "Calendar".into(),

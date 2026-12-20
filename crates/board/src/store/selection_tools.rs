@@ -32,6 +32,17 @@ pub struct SelectionChange<'a> {
     pub tool: SelectionTool<'a>,
 }
 
+pub struct SelectionReceipt<'a> {
+    pub operation: Uuid,
+    pub actor: Uuid,
+    pub board: BoardId,
+    pub board_revision: i64,
+    pub selected_ids: &'a [Uuid],
+    pub selected_revisions: &'a [i64],
+    pub selection_payload: &'a str,
+    pub affected_ids: &'a [Uuid],
+}
+
 #[derive(Debug)]
 pub enum SelectionToolError {
     Order(ReorderError),
@@ -51,6 +62,47 @@ impl From<postgres::Error> for SelectionToolError {
 }
 
 type Result<T> = std::result::Result<T, SelectionToolError>;
+
+/// Record one selection operation receipt without changing the result of a replay.
+pub fn record_selection_receipt(
+    tx: &mut Transaction<'_>,
+    receipt: &SelectionReceipt<'_>,
+) -> std::result::Result<bool, postgres::Error> {
+    Ok(tx.execute(
+        "INSERT INTO group_reorder_receipts
+         (operation_id,actor_id,board_id,board_revision,selected_ids,selected_revisions,
+          selection_payload,affected_ids,group_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'selection') ON CONFLICT DO NOTHING",
+        &[
+            &receipt.operation,
+            &receipt.actor,
+            &receipt.board.as_uuid(),
+            &receipt.board_revision,
+            &receipt.selected_ids,
+            &receipt.selected_revisions,
+            &receipt.selection_payload,
+            &receipt.affected_ids,
+        ],
+    )? == 1)
+}
+
+/// Move the update records of items whose board ownership just transferred.
+pub fn rehome_transferred_items(
+    tx: &mut Transaction<'_>,
+    source: BoardId,
+    destination: BoardId,
+    items: &[Uuid],
+) -> std::result::Result<(u64, u64), postgres::Error> {
+    let updates = tx.execute(
+        "UPDATE item_updates SET board_id=$1 WHERE board_id=$2 AND item_id=ANY($3)",
+        &[&destination.as_uuid(), &source.as_uuid(), &items],
+    )?;
+    let scheduled = tx.execute(
+        "UPDATE scheduled_updates SET board_id=$1 WHERE board_id=$2 AND item_id=ANY($3)",
+        &[&destination.as_uuid(), &source.as_uuid(), &items],
+    )?;
+    Ok((updates, scheduled))
+}
 
 /// Returns the selected IDs for the receipt and all rows newly transferred.
 pub fn change_selection(
@@ -75,14 +127,14 @@ pub fn change_selection(
         _ => source,
     };
     let mut boards = [source, destination];
-    boards.sort_by_key(|board| board.0);
+    boards.sort_by_key(|board| board.as_uuid());
     let mut revision = 0;
     for (index, board) in boards.into_iter().enumerate() {
-        if index == 1 && source.0 == destination.0 {
+        if index == 1 && source.as_uuid() == destination.as_uuid() {
             break;
         }
         let current = lock_board(tx, board)?;
-        if board.0 == source.0 {
+        if board.as_uuid() == source.as_uuid() {
             revision = current;
         }
     }
@@ -90,7 +142,7 @@ pub fn change_selection(
     let args: &[&(dyn postgres::types::ToSql + Sync)] = &[
         &command.operation,
         &actor,
-        &source.0,
+        &source.as_uuid(),
         &command.board_revision,
         &ids,
         &revisions,
@@ -119,7 +171,7 @@ pub fn change_selection(
          WHERE i.parent_item_id IS NULL OR EXISTS (
              SELECT 1 FROM board_items p WHERE p.id=i.parent_item_id AND p.state=0)
          ORDER BY requested.n FOR UPDATE OF i",
-        &[&source.0, &ids],
+        &[&source.as_uuid(), &ids],
     )?;
     if rows.len() != ids.len() {
         return Err(ReorderError::Missing.into());
@@ -143,7 +195,7 @@ pub fn change_selection(
         .query(
             "SELECT id FROM board_items WHERE board_id=$1 AND parent_item_id=ANY($2)
          ORDER BY position,created_at,id LIMIT 10001 FOR UPDATE",
-            &[&source.0, &roots],
+            &[&source.as_uuid(), &roots],
         )?
         .iter()
         .map(|row| row.get(0))
@@ -179,7 +231,7 @@ pub fn change_selection(
                  ON (g.board_id,g.id)=(i.board_id,i.group_id) AND g.active
                  WHERE i.board_id=$1 AND i.id=$2 AND i.parent_item_id IS NULL AND i.state=0
                  FOR UPDATE OF i",
-                    &[&source.0, &parent],
+                    &[&source.as_uuid(), &parent],
                 )?
                 .ok_or(SelectionToolError::Rejected("selection_parent"))?;
             let group: String = parent.get(0);
@@ -199,21 +251,24 @@ pub fn change_selection(
             ids.clone()
         }
     };
-    let mut receipt = args.to_vec();
-    receipt.push(&affected);
-    let recorded = tx.execute(
-        "INSERT INTO group_reorder_receipts
-         (operation_id,actor_id,board_id,board_revision,selected_ids,selected_revisions,
-          selection_payload,affected_ids,group_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'selection') ON CONFLICT DO NOTHING",
-        &receipt,
-    )?;
-    if recorded != 1 {
+    if !record_selection_receipt(
+        tx,
+        &SelectionReceipt {
+            operation: command.operation,
+            actor,
+            board: source,
+            board_revision: command.board_revision,
+            selected_ids: &ids,
+            selected_revisions: &revisions,
+            selection_payload: &payload,
+            affected_ids: &affected,
+        },
+    )? {
         return Err(ReorderError::Conflict.into());
     }
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=ANY($1)",
-        &[&[source.0, destination.0].as_slice()],
+        &[&[source.as_uuid(), destination.as_uuid()].as_slice()],
     )?;
     Ok((affected, transferred))
 }
@@ -221,7 +276,7 @@ pub fn change_selection(
 fn require_group(tx: &mut Transaction<'_>, board: BoardId, group: &str) -> Result<()> {
     tx.query_opt(
         "SELECT id FROM board_groups WHERE board_id=$1 AND id=$2 AND active FOR SHARE",
-        &[&board.0, &group],
+        &[&board.as_uuid(), &group],
     )?
     .ok_or(SelectionToolError::Rejected("selection_group"))?;
     Ok(())
@@ -250,7 +305,7 @@ fn duplicate(
                           WHERE s.board_id=$1 AND s.group_id=i.group_id),-1)+i.next,
                 i.copy_parent,i.state,$4,i.title,i.group_id
          FROM ordered i",
-        &[&board.0, &ids, &copies, &actor],
+        &[&board.as_uuid(), &ids, &copies, &actor],
     )?;
     tx.execute(
         "INSERT INTO item_cells
@@ -304,12 +359,12 @@ fn transfer(
     items: &[Uuid],
     mappings: &[ColumnMapping],
 ) -> Result<()> {
-    if source.0 == destination.0 {
+    if source.as_uuid() == destination.as_uuid() {
         return Err(ReorderError::Invalid.into());
     }
     if tx.query_one(
         "SELECT EXISTS (SELECT 1 FROM board_columns WHERE board_id=$1 AND kind='formula' AND state=0)",
-        &[&source.0],
+        &[&source.as_uuid()],
     )?.get::<_, bool>(0) {
         return Err(SelectionToolError::Rejected("selection_map_formula"));
     }
@@ -338,12 +393,12 @@ fn transfer(
          parent_item_id=CASE WHEN i.id=ANY($3) THEN NULL ELSE i.parent_item_id END,
          revision=i.revision+1,group_revision=i.revision+1,position_revision=i.revision+1
          FROM move_rows r,tail WHERE i.id=r.id",
-        &[&destination.0, &group, &roots, &items],
+        &[&destination.as_uuid(), &group, &roots, &items],
     )?;
     tx.execute(
         "UPDATE item_field_revisions f SET board_id=$1,revision=i.revision
          FROM board_items i WHERE i.id=f.item_id AND i.id=ANY($2)",
-        &[&destination.0, &items],
+        &[&destination.as_uuid(), &items],
     )?;
     tx.execute(
         "UPDATE item_field_revisions f SET field='cell:'||m.destination::text
@@ -358,7 +413,7 @@ fn transfer(
                  FROM unnest($2::uuid[],$3::uuid[]) m(source,destination)
                  WHERE t.column_id=m.source AND t.item_id=ANY($4)"
             ),
-            &[&destination.0, &source_ids, &target_ids, &items],
+            &[&destination.as_uuid(), &source_ids, &target_ids, &items],
         )?;
     }
     tx.execute(
@@ -366,7 +421,7 @@ fn transfer(
          UPDATE column_files f SET board_id=$1,original_column_id=m.destination,
          column_id=(SELECT destination FROM mappings WHERE source=f.column_id)
          FROM mappings m WHERE f.original_column_id=m.source AND f.item_id=ANY($4)",
-        &[&destination.0, &source_ids, &target_ids, &items],
+        &[&destination.as_uuid(), &source_ids, &target_ids, &items],
     )?;
     for (&before, &after) in source_ids.iter().zip(target_ids) {
         let labels = mapped_labels(tx, before, after)?;
@@ -390,7 +445,7 @@ fn transfer(
                 ARRAY(SELECT ($5::text::jsonb)->>opt FROM unnest(label_ids) WITH ORDINALITY x(opt,n) ORDER BY n)
                 ELSE label_ids END
              WHERE column_id=$3 AND item_id=ANY($4)",
-            &[&destination.0, &after, &before, &items, &labels],
+            &[&destination.as_uuid(), &after, &before, &items, &labels],
         )?;
     }
     Ok(())
@@ -405,7 +460,7 @@ fn map_columns(
     use SelectionToolError::Rejected;
     let definitions = tx.query(
         "SELECT id,kind,state FROM board_columns WHERE board_id=$1 ORDER BY position,id",
-        &[&source.0],
+        &[&source.as_uuid()],
     )?;
     let by_source: HashMap<_, _> = mappings
         .iter()
@@ -417,7 +472,7 @@ fn map_columns(
     let mut destination_columns: HashMap<Uuid, (String, i16)> = tx
         .query(
             "SELECT id,kind,state FROM board_columns WHERE board_id=$1",
-            &[&destination.0],
+            &[&destination.as_uuid()],
         )?
         .iter()
         .map(|row| (row.get(0), (row.get(1), row.get(2))))
@@ -486,7 +541,7 @@ fn map_columns(
                      'extraction_source_column_id',(SELECT destination FROM mappings WHERE source=c.extraction_source_column_id)
                  ))).*
              FROM board_columns c WHERE c.id=$1",
-            &[&before, &after, &destination.0, &all.source_ids, &all.target_ids],
+            &[&before, &after, &destination.as_uuid(), &all.source_ids, &all.target_ids],
         )?;
         tx.execute("DELETE FROM status_labels WHERE column_id=$1", &[&after])?;
         tx.execute(
@@ -638,7 +693,7 @@ fn export_rows(
              OR i.id=ANY($2) OR i.parent_item_id=ANY($2))
          ORDER BY CASE WHEN $3 THEN g.position END, CASE WHEN $3 THEN i.position END,
              i.created_at NULLS FIRST,i.id",
-        &[&board.0, &selected, &whole_board.is_some()],
+        &[&board.as_uuid(), &selected, &whole_board.is_some()],
     )?;
     let ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
     let found: HashSet<_> = ids.iter().copied().collect();
@@ -652,7 +707,7 @@ fn export_rows(
     let columns: Vec<(Uuid, String)> = tx
         .query(
             "SELECT id,title FROM board_columns WHERE board_id=$1 AND (NOT $2 OR state=0) ORDER BY position,id",
-            &[&board.0, &whole_board.is_some()],
+            &[&board.as_uuid(), &whole_board.is_some()],
         )?
         .iter()
         .map(|row| (row.get(0), row.get(1)))
@@ -675,7 +730,7 @@ fn export_rows(
              END, v.people
          FROM item_cells v LEFT JOIN status_labels s ON (s.column_id,s.key)=(v.column_id,v.value)
          WHERE v.board_id=$1 AND v.item_id=ANY($2)",
-        &[&board.0, &ids],
+        &[&board.as_uuid(), &ids],
     )?.into_iter().map(|row| {
         let people: Option<Vec<String>> = row.get(3);
         let value = match people.filter(|people| !people.is_empty()) {
@@ -690,7 +745,7 @@ fn export_rows(
         "SELECT item_id,column_id,id,name FROM column_files
          WHERE board_id=$1 AND item_id=ANY($2) AND column_id IS NOT NULL AND NOT deleted
          ORDER BY created_at,id LIMIT 20001",
-        &[&board.0, &ids],
+        &[&board.as_uuid(), &ids],
     )?;
     if files.len() > 20_000 {
         return Err(SelectionToolError::Rejected(
@@ -710,7 +765,7 @@ fn export_rows(
         "SELECT e.item_id,e.column_id,count(*),string_agg(i.title,'; ' ORDER BY i.title,i.id)
          FROM item_connections e JOIN board_items i ON i.id=e.target_item_id
          WHERE e.board_id=$1 AND e.item_id=ANY($2) GROUP BY e.item_id,e.column_id",
-        &[&board.0, &ids],
+        &[&board.as_uuid(), &ids],
     )? {
         if links.get::<_, i64>(2) > 100 {
             return Err(SelectionToolError::Rejected(

@@ -40,9 +40,9 @@ pub use columns::{
     ExtractionSettings, run_extraction, save_extracted_value,
 };
 pub use files::{
-    FileEntry, FileError, FilePage, RemoveColumnFile, UploadColumnFile, UploadItemFile, read_file,
-    read_files, read_item_file, read_item_files, remove_file, remove_item_file, upload_file,
-    upload_item_file,
+    FileEntry, FileError, FilePage, RemoveColumnFile, UploadColumnFile, UploadItemFile,
+    purge_deleted_files, read_file, read_files, read_item_file, read_item_files, remove_file,
+    remove_item_file, upload_file, upload_item_file,
 };
 pub use status_defaults::{
     StatusDefaultLabel, StatusDefaults, StatusDefaultsError, read_status_defaults,
@@ -80,9 +80,12 @@ pub use selection_move::{SelectionMove, move_selected_items};
 mod selection_tools;
 pub use columns::read_selection_columns;
 pub use selection_tools::{
-    ColumnMapping, SelectionChange, SelectionTool, SelectionToolError, change_selection,
-    export_board_file, export_selection,
+    ColumnMapping, SelectionChange, SelectionReceipt, SelectionTool, SelectionToolError,
+    change_selection, export_board_file, export_selection, record_selection_receipt,
+    rehome_transferred_items,
 };
+mod my_work;
+pub use my_work::mark_my_work_created;
 pub mod integrations;
 
 /// Apply each schema change and record its version in the same transaction.
@@ -927,19 +930,22 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
 /// Create a board snapshot without rewriting IDs, titles or row order.
 pub fn create_board(client: &mut Client, board: &Board) -> Result<(), Error> {
     let mut tx = client.transaction()?;
-    tx.execute("INSERT INTO boards (id) VALUES ($1)", &[&board.id.0])?;
+    tx.execute(
+        "INSERT INTO boards (id) VALUES ($1)",
+        &[&board.id.as_uuid()],
+    )?;
     tx.execute(
         "INSERT INTO board_columns(board_id) VALUES ($1)",
-        &[&board.id.0],
+        &[&board.id.as_uuid()],
     )?;
-    tx.execute("INSERT INTO board_groups (board_id,id,name,position,active) VALUES ($1,'main','Items',0,true)", &[&board.id.0])?;
-    let ids: Vec<_> = board.items.iter().map(|item| item.id.0).collect();
+    tx.execute("INSERT INTO board_groups (board_id,id,name,position,active) VALUES ($1,'main','Items',0,true)", &[&board.id.as_uuid()])?;
+    let ids: Vec<_> = board.items.iter().map(|item| item.id.as_uuid()).collect();
     let titles: Vec<_> = board.items.iter().map(|item| item.title.as_str()).collect();
     tx.execute(
         "INSERT INTO board_items (board_id, id, title, position)
          SELECT $1, id, title, n - 1 FROM unnest($2::uuid[], $3::text[])
          WITH ORDINALITY AS items(id, title, n)",
-        &[&board.id.0, &ids, &titles],
+        &[&board.id.as_uuid(), &ids, &titles],
     )?;
     tx.commit()
 }
@@ -950,16 +956,16 @@ pub fn create_board(client: &mut Client, board: &Board) -> Result<(), Error> {
 pub fn create_empty_board(tx: &mut postgres::Transaction<'_>, id: BoardId) -> Result<bool, Error> {
     if tx.execute(
         "INSERT INTO boards (id) VALUES ($1) ON CONFLICT (id) DO NOTHING",
-        &[&id.0],
+        &[&id.as_uuid()],
     )? == 0
     {
         return Ok(false);
     }
-    let group = format!("g-{}", id.0.simple());
+    let group = format!("g-{}", id.as_uuid().simple());
     tx.execute(
         "INSERT INTO board_groups (board_id,id,name,colour,position,active)
          VALUES ($1,$2,'New group','#00c875',0,true)",
-        &[&id.0, &group],
+        &[&id.as_uuid(), &group],
     )?;
     Ok(true)
 }
@@ -1004,7 +1010,10 @@ pub struct GroupItem {
 // Compatible for appends and group moves, exclusive against a reorder. Always
 // take this before any group/item lock; these writers do not advance the board revision.
 fn lock_structure_writer(tx: &mut postgres::Transaction<'_>, board: BoardId) -> Result<(), Error> {
-    tx.query_opt("SELECT id FROM boards WHERE id=$1 FOR SHARE", &[&board.0])?;
+    tx.query_opt(
+        "SELECT id FROM boards WHERE id=$1 FOR SHARE",
+        &[&board.as_uuid()],
+    )?;
     Ok(())
 }
 
@@ -1041,7 +1050,7 @@ pub fn create_group_item(
     if tx
         .query_opt(
             "SELECT id FROM board_groups WHERE board_id=$1 AND id=$2 AND active FOR UPDATE",
-            &[&board.0, &group],
+            &[&board.as_uuid(), &group],
         )
         .map_err(Database)?
         .is_none()
@@ -1051,12 +1060,12 @@ pub fn create_group_item(
     let title = interactive_title(draft).map_err(|_| InvalidTitle)?;
     let inserted = tx.query_opt("INSERT INTO board_items(id,board_id,group_id,creation_group_id,created_by,title,creation_title,position)
         SELECT $1,$2,$3,$3,$4,$5,$5,COALESCE(max(position)+1,0) FROM board_items WHERE board_id=$2 AND group_id=$3
-        ON CONFLICT (id) DO NOTHING RETURNING group_id,title,revision,parent_item_id", &[&item.0,&board.0,&group,&creator,&title]).map_err(Database)?;
+        ON CONFLICT (id) DO NOTHING RETURNING group_id,title,revision,parent_item_id", &[&item.as_uuid(),&board.as_uuid(),&group,&creator,&title]).map_err(Database)?;
     let created = inserted.is_some();
     let row = match inserted {
         Some(row) => row,
         None => tx.query_opt("SELECT i.group_id,i.title,i.revision,i.parent_item_id,coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) AS update_count FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.id=$1 AND i.board_id=$2 AND creation_group_id=$3 AND created_by=$4 AND creation_title=$5 AND i.parent_item_id IS NULL AND g.active AND i.state=0 FOR SHARE",
-            &[&item.0,&board.0,&group,&creator,&title]).map_err(Database)?.ok_or(Collision)?,
+            &[&item.as_uuid(),&board.as_uuid(),&group,&creator,&title]).map_err(Database)?.ok_or(Collision)?,
     };
     Ok(group_item(row, item, created))
 }
@@ -1078,7 +1087,7 @@ pub fn create_subitem(
              ON (g.board_id,g.id)=(i.board_id,i.group_id) AND g.active
              WHERE i.board_id=$1 AND i.id=$2 AND i.state=0 AND i.parent_item_id IS NULL
              FOR UPDATE OF i FOR SHARE OF g",
-            &[&board.0, &parent.0],
+            &[&board.as_uuid(), &parent.as_uuid()],
         )
         .map_err(Database)?
         .ok_or(InvalidGroup)?;
@@ -1090,7 +1099,7 @@ pub fn create_subitem(
              SELECT $1,$2,$3,$3,$4,$5,$5,COALESCE(max(position)+1,0),$6 FROM board_items
              WHERE board_id=$2 AND group_id=$3 AND parent_item_id=$6
              ON CONFLICT (id) DO NOTHING RETURNING group_id,title,revision,parent_item_id",
-            &[&item.0, &board.0, &group, &creator, &title, &parent.0],
+            &[&item.as_uuid(), &board.as_uuid(), &group, &creator, &title, &parent.as_uuid()],
         )
         .map_err(Database)?;
     let created = inserted.is_some();
@@ -1102,7 +1111,7 @@ pub fn create_subitem(
                  JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id)
                  WHERE i.id=$1 AND i.board_id=$2 AND creation_group_id=$3 AND created_by=$4
                    AND creation_title=$5 AND i.parent_item_id=$6 AND g.active AND i.state=0 FOR SHARE",
-                &[&item.0, &board.0, &group, &creator, &title, &parent.0],
+                &[&item.as_uuid(), &board.as_uuid(), &group, &creator, &title, &parent.as_uuid()],
             )
             .map_err(Database)?
             .ok_or(Collision)?,
@@ -1141,7 +1150,7 @@ pub(crate) fn cascade_children(
         "SELECT id,group_id FROM board_items
          WHERE board_id=$1 AND parent_item_id=ANY($2) AND group_id IS DISTINCT FROM $3
          ORDER BY position,created_at NULLS FIRST,id FOR UPDATE",
-        &[&board.0, &parents, &destination],
+        &[&board.as_uuid(), &parents, &destination],
     )?;
     if children.is_empty() {
         return Ok(Vec::new());
@@ -1150,7 +1159,7 @@ pub(crate) fn cascade_children(
     tx.execute(
         "UPDATE board_items SET group_id=$3,revision=revision+1,group_revision=revision+1
          WHERE board_id=$1 AND id=ANY($2)",
-        &[&board.0, &ids, &destination],
+        &[&board.as_uuid(), &ids, &destination],
     )?;
     Ok(children
         .into_iter()
@@ -1184,11 +1193,11 @@ pub fn move_group_item_with_previous(
 ) -> Result<(GroupItem, String, Vec<MovedChild>), MoveError> {
     use MoveError::*;
     lock_structure_writer(tx, board).map_err(Database)?;
-    let mut row = tx.query_opt("SELECT i.group_id,i.title,i.revision,i.group_revision,i.parent_item_id,coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) AS update_count FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0 FOR UPDATE OF i FOR SHARE OF g", &[&board.0,&item.0]).map_err(Database)?.ok_or(MissingItem)?;
+    let mut row = tx.query_opt("SELECT i.group_id,i.title,i.revision,i.group_revision,i.parent_item_id,coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) AS update_count FROM board_items i JOIN board_groups g ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0 FOR UPDATE OF i FOR SHARE OF g", &[&board.as_uuid(),&item.as_uuid()]).map_err(Database)?.ok_or(MissingItem)?;
     let update_count = u32::try_from(row.get::<_, i32>("update_count")).unwrap_or(0);
     tx.query_opt(
         "SELECT id FROM board_groups WHERE board_id=$1 AND id=$2 AND active FOR SHARE",
-        &[&board.0, &destination],
+        &[&board.as_uuid(), &destination],
     )
     .map_err(Database)?
     .ok_or(InvalidGroup)?;
@@ -1198,8 +1207,9 @@ pub fn move_group_item_with_previous(
     let previous: String = row.get("group_id");
     let mut moved_children = Vec::new();
     if previous != destination {
-        row = tx.query_one("UPDATE board_items SET group_id=$3,revision=revision+1,group_revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING group_id,title,revision,parent_item_id", &[&board.0,&item.0,&destination]).map_err(Database)?;
-        moved_children = cascade_children(tx, board, &[item.0], destination).map_err(Database)?;
+        row = tx.query_one("UPDATE board_items SET group_id=$3,revision=revision+1,group_revision=revision+1 WHERE board_id=$1 AND id=$2 RETURNING group_id,title,revision,parent_item_id", &[&board.as_uuid(),&item.as_uuid(),&destination]).map_err(Database)?;
+        moved_children =
+            cascade_children(tx, board, &[item.as_uuid()], destination).map_err(Database)?;
     }
     let mut saved = group_item(row, item, false);
     saved.item.update_count = update_count;
@@ -1220,7 +1230,7 @@ pub fn load_items(
          WHERE b.id=$1 ORDER BY g.position,g.id,coalesce(p.position,i.position),
              coalesce(p.created_at,i.created_at) NULLS FIRST,(i.parent_item_id IS NOT NULL),
              i.position,i.created_at NULLS FIRST,i.id",
-        &[&id.0],
+        &[&id.as_uuid()],
     )?;
     if rows.is_empty() {
         return Ok(None);
@@ -1229,7 +1239,7 @@ pub fn load_items(
     for row in rows {
         if let Some(uuid) = row.try_get(0)? {
             items.push(StoredItem {
-                id: ItemId(uuid),
+                id: ItemId::new(uuid).expect("stored item IDs are non-nil"),
                 title: row.try_get(1)?,
                 revision: row.try_get(2)?,
                 parent_item_id: row.try_get(3)?,
@@ -1293,7 +1303,7 @@ pub fn load_main_table(
          WHERE b.id=$1 ORDER BY g.position,g.id,coalesce(p.position,i.position),
              coalesce(p.created_at,i.created_at) NULLS FIRST,(i.parent_item_id IS NOT NULL),
              i.position,i.created_at NULLS FIRST,i.id LIMIT $2",
-            &[&board.0, &(GROUPED_ROW_LIMIT + 1)],
+            &[&board.as_uuid(), &(GROUPED_ROW_LIMIT + 1)],
         )
         .map_err(GroupReadError::Database)?;
     if rows.is_empty() {
@@ -1325,7 +1335,7 @@ pub fn load_main_table(
             let parent_item_id: Option<uuid::Uuid> = row.get(10);
             let group = groups.last_mut().unwrap();
             group.items.push(StoredItem {
-                id: ItemId(id),
+                id: ItemId::new(id).expect("stored item IDs are non-nil"),
                 title: row.get(3),
                 revision: row.get(4),
                 parent_item_id,
@@ -1402,7 +1412,7 @@ pub fn load_main_table_structure_with_filters(
             )
             .as_str(),
             &[
-                &board.0,
+                &board.as_uuid(),
                 &search,
                 &filters.status_values,
                 &filters.include_empty_status,
@@ -1451,7 +1461,7 @@ pub fn load_main_table_window_with_filters(
         .query_opt(
             "SELECT b.revision,coalesce(v.revision,1) FROM boards b
              LEFT JOIN main_tables v ON v.board_id=b.id WHERE b.id=$1",
-            &[&board.0],
+            &[&board.as_uuid()],
         )
         .map_err(GroupReadError::Database)?
         .ok_or(GroupReadError::Missing)?;
@@ -1462,8 +1472,9 @@ pub fn load_main_table_window_with_filters(
              WHERE g.board_id=$1 AND g.active AND i.state=0
                AND {MAIN_TABLE_SEARCH_MATCH} AND {MAIN_TABLE_FILTER_MATCH}"
     );
+    let board_uuid = board.as_uuid();
     let mut parameters: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![
-        &board.0,
+        &board_uuid,
         &search,
         &filters.status_values,
         &filters.include_empty_status,
@@ -1501,7 +1512,7 @@ pub fn load_main_table_window_with_filters(
     let items = rows
         .into_iter()
         .map(|row| StoredItem {
-            id: ItemId(row.get(0)),
+            id: ItemId::new(row.get(0)).expect("stored item IDs are non-nil"),
             title: row.get(1),
             revision: row.get(2),
             parent_item_id: row.get(3),
@@ -1533,7 +1544,7 @@ pub fn current_item(
             "SELECT i.title,i.revision,i.parent_item_id,
                     coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) FROM board_items i JOIN board_groups g
              ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0",
-            &[&board.0, &item.0],
+            &[&board.as_uuid(), &item.as_uuid()],
         )
         .and_then(|row| {
             row.map(|r| {
@@ -1550,64 +1561,11 @@ pub fn current_item(
         .map_err(|error| {
             log::error!(
                 "current_title board={} item={} sqlstate={:?}",
-                board.0,
-                item.0,
+                board.as_uuid(),
+                item.as_uuid(),
                 error.code()
             );
             SaveError::Database(error)
         })?
         .ok_or(SaveError::Rejected(RenameError::MissingItem(item)))
-}
-
-pub(crate) fn rename_with_previous(
-    client: &mut impl postgres::GenericClient,
-    board: BoardId,
-    item: ItemId,
-    expected_revision: i64,
-    draft: &str,
-) -> Result<(String, StoredItem), SaveError> {
-    let title = interactive_title(draft).map_err(SaveError::Rejected)?;
-    let fault = |error: Error| {
-        log::error!(
-            "rename_item board={} item={} sqlstate={:?}",
-            board.0,
-            item.0,
-            error.code()
-        );
-        SaveError::Database(error)
-    };
-    let mut tx = client.transaction().map_err(fault)?;
-    lock_structure_writer(&mut tx, board).map_err(fault)?;
-    let row = tx
-        .query_opt(
-            "SELECT i.title,i.revision,i.parent_item_id,
-                    coalesce((SELECT count(*)::int FROM item_updates u WHERE u.board_id=i.board_id AND u.item_id=i.id AND u.parent_id IS NULL AND NOT u.deleted),0) FROM board_items i JOIN board_groups g
-             ON (g.board_id,g.id)=(i.board_id,i.group_id) WHERE i.board_id=$1 AND i.id=$2 AND g.active AND i.state=0
-             FOR UPDATE OF i FOR SHARE OF g",
-            &[&board.0, &item.0],
-        )
-        .map_err(fault)?
-        .ok_or(SaveError::Rejected(RenameError::MissingItem(item)))?;
-    let current: String = row.try_get(0).map_err(fault)?;
-    let revision: i64 = row.try_get(1).map_err(fault)?;
-    if !(1..=revision).contains(&expected_revision) {
-        return Err(SaveError::Conflict { current, revision });
-    }
-    let mut saved = StoredItem {
-        id: item,
-        title: current.clone(),
-        revision,
-        parent_item_id: row.try_get(2).map_err(fault)?,
-        update_count: u32::try_from(row.try_get::<_, i32>(3).map_err(fault)?).unwrap_or(0),
-    };
-    if title != saved.title {
-        let updated = tx.query_one(
-            "UPDATE board_items SET title = $3, revision = revision + 1 WHERE board_id = $1 AND id = $2 RETURNING title, revision",
-            &[&board.0, &item.0, &title],
-        ).map_err(fault)?;
-        saved.title = updated.try_get(0).map_err(fault)?;
-        saved.revision = updated.try_get(1).map_err(fault)?;
-    }
-    tx.commit().map_err(fault)?;
-    Ok((current, saved))
 }

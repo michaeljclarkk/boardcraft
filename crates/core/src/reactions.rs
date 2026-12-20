@@ -1739,3 +1739,65 @@ pub const REACTIONS: &[(&str, &str, &str, &str)] = &[
     ("waving_white_flag", "waving white flag", "🏳️", "Flags"),
     ("wow", "Wow", "😮", "Smileys & People"),
 ];
+
+const LEGACY_REACTION_IDS: [&str; 7] = [
+    "love",
+    "laugh",
+    "wow",
+    "sad",
+    "angry",
+    "celebrate",
+    "thumbsup",
+];
+
+/// Adding a reaction requires an ID from the current catalogue.
+pub fn can_add_reaction(kind: &str) -> bool {
+    REACTIONS.iter().any(|entry| entry.0 == kind)
+}
+
+/// Removing a reaction also accepts IDs retained by older clients.
+pub fn can_remove_reaction(kind: &str) -> bool {
+    can_add_reaction(kind) || LEGACY_REACTION_IDS.contains(&kind)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalogue_stays_in_palette_order() {
+        assert_eq!(REACTIONS.len(), 1737);
+        assert_eq!(
+            &REACTIONS[..3],
+            &[
+                ("like", "Like", "👍", "Smileys & People"),
+                ("clap", "clap", "👏", "Smileys & People"),
+                ("pray", "pray", "🙏", "Smileys & People"),
+            ]
+        );
+        assert_eq!(
+            REACTIONS.last(),
+            Some(&("wow", "Wow", "😮", "Smileys & People"))
+        );
+    }
+
+    #[test]
+    fn adding_uses_the_catalogue_but_removal_also_accepts_legacy_ids() {
+        assert!(can_add_reaction("like"));
+        assert!(can_remove_reaction("like"));
+        for kind in LEGACY_REACTION_IDS {
+            assert!(can_remove_reaction(kind), "{kind} must remain removable");
+        }
+        for kind in ["angry", "wow"] {
+            assert!(
+                can_add_reaction(kind),
+                "{kind} also has a current catalogue entry"
+            );
+        }
+        for kind in ["love", "laugh", "sad", "celebrate", "thumbsup"] {
+            assert!(!can_add_reaction(kind), "{kind} must not be addable");
+        }
+        assert!(!can_add_reaction("not-a-reaction"));
+        assert!(!can_remove_reaction("not-a-reaction"));
+    }
+}

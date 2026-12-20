@@ -154,7 +154,7 @@ pub fn load_main_table_structure_summaries(
         .query(
             &query,
             &[
-                &board.0,
+                &board.as_uuid(),
                 &search,
                 &filters.status_values,
                 &filters.include_empty_status,
@@ -229,13 +229,13 @@ pub fn set_main_table_fold(
     let current = tx
         .query_opt(
             "SELECT revision FROM main_tables WHERE board_id=$1 FOR UPDATE",
-            &[&board.0],
+            &[&board.as_uuid()],
         )?
         .map_or(1i64, |r| r.get(0));
     if current != baseline {
         return Err(ReorderError::Conflict);
     }
-    let targets = tx.query("SELECT id FROM board_groups WHERE board_id=$1 AND active AND NOT deleted AND id=ANY($2) ORDER BY id FOR SHARE", &[&board.0, &ids])?;
+    let targets = tx.query("SELECT id FROM board_groups WHERE board_id=$1 AND active AND NOT deleted AND id=ANY($2) ORDER BY id FOR SHARE", &[&board.as_uuid(), &ids])?;
     if targets.len() != ids.len() {
         return Err(ReorderError::Missing);
     }
@@ -243,23 +243,23 @@ pub fn set_main_table_fold(
         .query_one(
             "INSERT INTO main_tables(board_id,revision) VALUES($1,2)
          ON CONFLICT(board_id) DO UPDATE SET revision=main_tables.revision+1 RETURNING revision",
-            &[&board.0],
+            &[&board.as_uuid()],
         )?
         .get(0);
     if collapsed {
         tx.execute(
             "INSERT INTO main_table_folds(board_id,group_id) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING",
-            &[&board.0, &ids],
+            &[&board.as_uuid(), &ids],
         )?;
     } else {
         tx.execute(
             "DELETE FROM main_table_folds WHERE board_id=$1 AND group_id=ANY($2)",
-            &[&board.0, &ids],
+            &[&board.as_uuid(), &ids],
         )?;
     }
     tx.execute(
         "UPDATE boards SET revision=revision+1 WHERE id=$1",
-        &[&board.0],
+        &[&board.as_uuid()],
     )?;
     Ok(revision)
 }

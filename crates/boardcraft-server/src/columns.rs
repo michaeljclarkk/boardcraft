@@ -1,9 +1,9 @@
 use crate::{ApiResult, access, read_json};
-use boardcraft_board::{BoardId, ItemId, columns, store};
-use boardcraft_client::{
+use boardcraft_api::{
     SaveStatusDefaults, SavedStatusLabel, StatusCell, StatusChoice, StatusEdit, StatusLabelEdit,
     StatusLabelRevisions, StatusLabels, StatusTable,
 };
+use boardcraft_board::{BoardId, ItemId, columns, store};
 use postgres::Client;
 use tiny_http::Method;
 use uuid::Uuid;
@@ -148,11 +148,11 @@ pub(super) fn route(
         .map_err(status)?;
         let saved = cell(row);
         let body = serde_json::to_vec(&saved);
-        changed_cell = Some(boardcraft_client::TypedCell {
+        changed_cell = Some(boardcraft_api::TypedCell {
             column_id: col,
             item_id: saved.item_id,
             revision: saved.revision,
-            value: boardcraft_client::CellValue::Status(saved.value),
+            value: boardcraft_api::CellValue::Status(saved.value),
         });
         body
     } else {
@@ -272,7 +272,7 @@ fn labels_route(
     if wrote {
         hub.publish_board(
             db,
-            boardcraft_client::ChangeKind::BoardChanged,
+            boardcraft_api::ChangeKind::BoardChanged,
             board.as_uuid(),
             Uuid::nil(),
         );

@@ -1,7 +1,7 @@
 //! Protected transport for existing-board spreadsheet imports.
 use crate::{ApiError, ApiResult, access, web_session};
+use boardcraft_api::{ITEM_IMPORT_SIZE_MESSAGE, MAXIMUM_ITEM_IMPORT_BYTES};
 use boardcraft_board::{BoardId, store::item_import as store};
-use boardcraft_client::{ITEM_IMPORT_SIZE_MESSAGE, MAXIMUM_ITEM_IMPORT_BYTES};
 use juniper::{GraphQLEnum, GraphQLInputObject, GraphQLObject};
 use postgres::{Client, Transaction};
 use serde::{Deserialize, Serialize};
