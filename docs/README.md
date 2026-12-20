@@ -8,6 +8,7 @@ Documents answer current product and engineering questions. Git history is the r
 |---|---|
 | What is the product, and how do I run it? | [README](../README.md). |
 | How do I set up, build, run and verify a client? | [Development](development.md). |
+| Which Rust toolchains, dependency patches and forks apply? | [Dependencies and toolchains](dependencies.md). |
 | Where do product behaviour and verification live? | [Workflow register](workflows.md). |
 | What is missing, excluded or unverified? | [Known gaps](gaps.md). |
 | What are the current priorities? | [Roadmap](roadmap.md). |
@@ -30,4 +31,4 @@ Documents answer current product and engineering questions. Git history is the r
 
 ## Ownership
 
-`architecture.md`, `development.md`, `workflows.md`, `web-client-stack.md`, `gpui-components.md` and this file describe shared structure. Update them with the change that alters their subject. Feature work updates the matching workflow row, the shared-control register row and any focused feature note it adds.
+`architecture.md`, `development.md`, `dependencies.md`, `workflows.md`, `web-client-stack.md`, `gpui-components.md` and this file describe shared structure. Update them with the change that alters their subject. Feature work updates the matching workflow row, the shared-control register row and any focused feature note it adds.

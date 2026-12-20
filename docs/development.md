@@ -1,6 +1,6 @@
 # Local development
 
-Run commands from the checkout root. On Windows use x64 MSVC Rust, Visual Studio’s **Desktop development with C++** workload, a Windows SDK and CMake. Install Cargo via [rustup](https://rustup.rs/) and add `rustfmt` and `clippy`. Preparing the workspace uses Git, tar and (on a cache miss) curl. The local database defaults to pgrust; PostgreSQL client binaries remain necessary for the helper and dump/restore.
+Run commands from the checkout root. On Windows use x64 MSVC Rust, Visual Studio’s **Desktop development with C++** workload, a Windows SDK and CMake. Install Cargo via [rustup](https://rustup.rs/); the checked-in toolchain files pin Rust, rustfmt, Clippy and the required targets as described in the [dependency policy](dependencies.md#toolchain-policy). Preparing the workspace uses Git, tar and (on a cache miss) curl. The local database defaults to pgrust; PostgreSQL client binaries remain necessary for the helper and dump/restore.
 
 ## Product identity
 
@@ -55,7 +55,7 @@ cargo run --locked --manifest-path tools/Cargo.toml -- prepare-web
 trunk build
 ```
 
-`crates/web/rust-toolchain.toml` selects the nightly; `Trunk.toml` locks dependencies and publishes assets under `/web/`. Build output is `crates/web/dist`. The server snapshots those assets at startup: rebuild, restart `boardcraft-server`, then reload the browser to test new UI.
+`crates/web/rust-toolchain.toml` selects the browser-only nightly; `Trunk.toml` locks dependencies and publishes assets under `/web/`. Build output is `crates/web/dist`. The server snapshots those assets at startup: rebuild, restart `boardcraft-server`, then reload the browser to test new UI. The [dependency policy](dependencies.md#sources-preparation-and-lockfiles) explains the ignored prepared source directories and their setup commands; on a clean checkout, run `prepare-web` once before direct root Cargo commands.
 
 Start the persistent server in its own terminal:
 

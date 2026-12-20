@@ -1,4 +1,5 @@
-# The locked GPUI wasm_thread dependency requires stdarch_wasm_atomic_wait.
+# Browser-only exception to the root stable toolchain policy: the locked GPUI
+# wasm_thread dependency requires stdarch_wasm_atomic_wait.
 [toolchain]
 channel = "nightly-2026-10-31"
 profile = "minimal"

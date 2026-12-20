@@ -38,7 +38,10 @@ impl AccountArchive {
             .by_name(name)
             .map_err(|_| rejected("The exported file is unavailable."))?;
         let size = entry.size();
-        if !entry.is_file() || entry.name() != name || size > 4 * GIB {
+        if !entry.is_file()
+            || entry.name().map_err(|_| invalid())?.as_ref() != name
+            || size > 4 * GIB
+        {
             return Err(rejected("Choose an exported file up to 4 GiB."));
         }
         send(&mut entry.take(size), size);
@@ -54,7 +57,7 @@ impl AccountArchive {
             .by_name(name)
             .map_err(|_| rejected("The exported file is unavailable."))?;
         let size = entry.size();
-        if !entry.is_file() || entry.name() != name {
+        if !entry.is_file() || entry.name().map_err(|_| invalid())?.as_ref() != name {
             return Err(rejected("Select a file in the export."));
         }
         if size > LIMIT {
@@ -90,14 +93,18 @@ impl AccountArchive {
         let needle = search.to_lowercase();
         for index in 0..archive.len() {
             let entry = archive.by_index_raw(index).map_err(|_| invalid())?;
-            if entry.is_dir() || !entry.name().to_lowercase().contains(&needle) {
+            if entry.is_dir() {
+                continue;
+            }
+            let name = entry.name().map_err(|_| invalid())?.into_owned();
+            if !name.to_lowercase().contains(&needle) {
                 continue;
             }
             if skip > 0 {
                 skip -= 1;
                 continue;
             }
-            rows.push((entry.name().to_owned(), entry.size()));
+            rows.push((name, entry.size()));
             if rows.len() == 101 {
                 break;
             }
@@ -129,14 +136,14 @@ impl AccountArchive {
         let mut buffer = vec![0u8; 256 * 1024];
         for index in 0..count {
             let mut entry = archive.by_index(index).map_err(|_| invalid())?;
-            let name = entry.name();
+            let name = entry.name().map_err(|_| invalid())?.into_owned();
             if name.is_empty()
                 || name.len() > 4096
                 || name.starts_with('/')
                 || name.contains('\\')
                 || name.chars().any(char::is_control)
                 || name.split('/').any(|s| matches!(s, "." | ".."))
-                || !paths.insert(name.to_owned())
+                || !paths.insert(name.clone())
             {
                 return Err(rejected("The account ZIP contains ambiguous entry names."));
             }
@@ -147,7 +154,7 @@ impl AccountArchive {
                 ));
             }
             total += size;
-            let (folder, leaf) = name.split_once('/').unwrap_or(("", name));
+            let (folder, leaf) = name.split_once('/').unwrap_or(("", name.as_str()));
             let folder = folder.to_ascii_lowercase();
             if folder == "assets"
                 && let Some((id, file_name)) =

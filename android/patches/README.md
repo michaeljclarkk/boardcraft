@@ -20,8 +20,12 @@ patched Git tree. The diff is checked out with LF endings on every platform.
 The patch is maintained by boardcraft. It changes no upstream author credit,
 copyright notice, license file or license expression. In particular, the host's
 expression remains `GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0`.
-No license alternative is selected here. All upstream files, including notices
-and the Java `GpuiInputActivity` IME proxy, remain in the prepared checkout.
+Boardcraft elects the Apache License, Version 2.0 alternative for its use of
+the host and for this patch (Owner decision, 2026-12-20); see
+[`docs/dependencies.md`](../../docs/dependencies.md#licences-and-attribution).
+The other upstream license files are not selected by that election. All
+upstream files, including notices and the Java `GpuiInputActivity` IME proxy,
+remain in the prepared checkout.
 The upstream vendored renderer is not patched into the application: the
 workspace uses the locked registry renderer.
 

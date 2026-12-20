@@ -41,12 +41,15 @@ Vendored and dependency code
 - GPUI snapshots (`gpui-pre*`) are Apache-2.0; the vendored `gpui-pre-windows` crate carries
   Copyright 2022-2025 Zed Industries, Inc. (see above). `cosmic-text` is Apache-2.0 OR MIT.
   Boardcraft's tracked patches under tools/patches/ modify these dependencies without
-  changing their licenses.
+  changing their licenses. Their prepared sources, rationale and update rules are documented in
+  docs/dependencies.md#gpui-cosmic-text-and-android-host-overrides.
 - The Android build fetches gpui-mobile (https://github.com/longbridge/gpui-mobile) at commit
   7548ebc4b24f00494af9976af8852c7163ded9ce and applies boardcraft's tracked patch to it.
-  gpui-mobile declares GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0; no license
-  alternative is selected here. Its upstream license texts (LICENSE-APACHE, LICENSE-GPL and
-  LICENSE-AGPL) are at
+  gpui-mobile declares GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0. Boardcraft elects
+  the Apache License, Version 2.0 alternative for its use of gpui-mobile and for its
+  compatibility patch (Owner decision, 2026-12-20). The unselected upstream license files
+  (LICENSE-GPL and LICENSE-AGPL) remain unmodified in the prepared source and are not selected
+  by this election. All upstream license texts are at
   https://github.com/longbridge/gpui-mobile/tree/7548ebc4b24f00494af9976af8852c7163ded9ce.
 - Components from craft-libs (https://github.com/storytold/craft-libs), pinned at commit
   9888a585552d872ec94734daf064f96a0a25c41e, include craft-pdf, craft-audio, craft-media,
@@ -58,7 +61,8 @@ Vendored and dependency code
   and
   https://github.com/storytold/craft-libs/blob/9888a585552d872ec94734daf064f96a0a25c41e/ATTRIBUTION.md),
   licensed MIT OR Apache-2.0. The pinned NOTICE covers all optional craft-libs crates and
-  features, not only those boardcraft enables.
+  features, not only those boardcraft enables. The dependency policy and fork rationale are in
+  docs/dependencies.md#craft-libs.
 
   Third-party material within the enabled craft-libs components:
   - The ALAC implementation in crates/audio/src/alac/ is a modified Rust translation of
@@ -78,9 +82,20 @@ Vendored and dependency code
     (MIT OR Apache-2.0) AND IJG. This software is based in part on the work of the
     Independent JPEG Group. The MIT and IJG/SIMD notices follow below.
 
-Other Rust dependencies are fetched from crates.io or pinned Git sources and keep their own
-licenses; Cargo.lock pins the exact versions. Material bundled by those dependencies which
-has notices beyond the ordinary MIT/Apache-2.0 terms is identified above or in ATTRIBUTION.md.
+Other Rust dependencies are fetched from crates.io or pinned Git sources and retain their own
+copyright and license files. Cargo.lock pins the exact versions. The license review and policy
+are in docs/dependencies.md#licences-and-attribution. Material bundled by those dependencies
+which has notices beyond the ordinary MIT/Apache-2.0 terms is identified above, in
+ATTRIBUTION.md, or below.
+
+MPL-2.0 dependency: option-ext 0.2.0
+------------------------------------
+
+option-ext 0.2.0, authored by Simon Ochsenreither, is an unmodified transitive dependency of
+dirs-sys in the Windows and Android builds. It is licensed under the Mozilla Public License,
+Version 2.0. Its source is available from https://github.com/soc/option-ext and the exact
+crate archive from https://crates.io/api/v1/crates/option-ext/0.2.0/download. The complete,
+unchanged upstream license text is in LICENSE-MPL-2.0.txt beside this file.
 
 Bundled GPUI Kit icons (gpui-kit-assets 0.11.0)
 -----------------------------------------------

@@ -1,0 +1,7 @@
+# Default native toolchain for the root, tools and Android workspaces.
+# crates/web/rust-toolchain.toml selects the pinned nightly used by the browser build.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["x86_64-linux-android", "aarch64-linux-android"]

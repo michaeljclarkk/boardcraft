@@ -17,8 +17,11 @@ resolver = "3"
 version = "0.1.0"
 
 [workspace.dependencies]
-gpui-kit = "=0.11.0"
+# Supported clients use Kit components and bundled icons, not its default X11 feature.
+gpui-kit = { version = "=0.11.0", default-features = false, features = ["component", "assets"] }
 futures = "0.3"
+# HTTPS/json are selected per crate; the server adds rustls without the unused gzip default.
+ureq = { version = "3", default-features = false, features = ["json"] }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4.80"
 web-sys = { version = "0.3.107", features = ["XmlHttpRequest", "XmlHttpRequestEventTarget", "XmlHttpRequestUpload", "ProgressEvent"] }
