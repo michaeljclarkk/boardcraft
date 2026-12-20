@@ -10,7 +10,7 @@ the ignored `.env` file. Keep secrets out of the checkout’s tracked files.
 | `--database` | Overrides `BOARDCRAFT_DATABASE_URL`. If neither is set, the server tries `BOARDCRAFT_TEST_DATABASE_URL`. |
 | `--bind` | Numeric IPv4 and port. Defaults to `127.0.0.1:5085`. |
 | `--web` | Directory containing the built browser app. Pass `crates/web/dist` from the root. |
-| `--credentials-file` | New private file for [first installation](deployment.md) or owner recovery. |
+| `--credentials-file` | New private file for [first installation](deployment.md). |
 | `BOARDCRAFT_API_KEY_PROTECTION` | Protection material for stored API keys. Preserve it separately across restores. |
 
 ## Local PostgreSQL
@@ -31,7 +31,7 @@ rustup and the default target for helper-launched processes.
 
 `postgres exec` sets **both** database variables for its child to the local
 `boardcraft_test` database. Running the server directly may select a different database.
-Before recovery, compare the chosen host, port and database name without printing passwords.
+Before starting the server, compare the chosen host, port and database name without printing passwords.
 
 ## Clients
 

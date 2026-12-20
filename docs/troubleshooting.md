@@ -1,17 +1,9 @@
 # Troubleshooting
 
-## Lost owner password
+## Locked out of an existing workspace
 
-Confirm the [database selection](configuration.md#server) first. For the Windows
-development helper, run this from the checkout root with the active owner’s username.
-
-```powershell
-cargo run --locked --manifest-path tools/Cargo.toml -- postgres exec -- cargo run --locked -p boardcraft-server -- reset-password admin
-```
-
-For a direct installation, use `.\target\debug\boardcraft-server.exe reset-password admin`
-with the server’s database environment. This replaces the owner’s password and revokes
-their existing sessions. Sign in with the new temporary password and change it.
+Contact the person who operates your Boardcraft server privately. Keep passwords and
+database connection details out of support requests.
 
 ## No first-run password
 
