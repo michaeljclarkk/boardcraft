@@ -49,6 +49,10 @@ The Rust server handles access, files and live updates. PostgreSQL stores the wo
 - **Contribute** · [Contributing](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Dependencies](docs/dependencies.md) · [Testing](docs/testing.md)
 - **Follow the project** · [Known issues](docs/troubleshooting.md#known-issues) · [Changelog](CHANGELOG.md) · [Roadmap](docs/roadmap.md) · [Release checklist](docs/testing.md#release-verification-checklist)
 
+## Support Boardcraft
+
+If Boardcraft helps your team, you can [buy me a coffee](https://buymeacoffee.com/michaeljclarkk).
+
 ## Licence
 
 Choose [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE) for Boardcraft.
