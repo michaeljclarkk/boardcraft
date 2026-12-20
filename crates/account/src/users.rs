@@ -141,7 +141,7 @@ pub fn save(
     if !password.is_empty() {
         let (salt, verifier) =
             crate::hash_password(password).map_err(|_| "Could not set password. Retry.")?;
-        db.execute("UPDATE accounts SET password_salt=$2,password_verifier=$3,reset_requested=false WHERE id=$1",&[&key,&&salt[..],&&verifier[..]]).map_err(fail)?;
+        db.execute("UPDATE accounts SET password_salt=$2,password_verifier=$3,must_change_password=false,reset_requested=false WHERE id=$1",&[&key,&&salt[..],&&verifier[..]]).map_err(fail)?;
     }
     if id.is_some() && (!active || !password.is_empty()) {
         db.execute("DELETE FROM account_sessions WHERE account_id=$1", &[&key])

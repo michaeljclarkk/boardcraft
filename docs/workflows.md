@@ -13,12 +13,15 @@ Windows, browser and Android share the screens in `crates/boardcraft-ui`. Live A
 covered sign-in, saved server addresses, LAN and emulator connections, Home, My Work,
 Notifications, App Settings, boards, items, updates, files and system Back.
 
+The PostgreSQL first-install check opened all eight Welcome views in the browser. Kanban and Charts agreed on seven items. Map displayed seven locations. Windows, Chrome and the dedicated Android emulator reached the sign-in form. GPUI Kit tests covered the replacement password step on desktop and mobile. The live Android and Windows checks stopped at sign-in.
+
 See [known gaps](gaps.md) for unsupported services and limits on verification.
 
 ## Product workflows
 
 | Workflow | Shared owner | Verification |
 |---|---|---|
+| Install a fresh server and replace the temporary password | `Host::initialize`, `welcome`, `account`, shared `login` | Server integration tests cover failed credential delivery, retry, password replacement, owner recovery and archived boards. The Welcome board uses the ordinary catalog with 35 typed columns and eight views. |
 | Sign in, choose a Boardcraft server, remember it per device and restore a session | `login`, `session`, `android/src/session*`, `crates/web/src/session.rs` | GPUI Kit login/control tests; server session tests; live sign-in and cold relaunch on Windows, browser and Android. |
 | Browse workspaces and boards; search, filter, sort and save views | `workspace`, `groups`, `global_search`, `views` | Focused shared tests, host/store checks and live interaction on available clients. |
 | Create and edit typed item fields, statuses and labels | `groups/columns*`, `item`, board store | Focused rule/control tests, PostgreSQL tests and live saves with independent readback. |

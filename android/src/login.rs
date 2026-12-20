@@ -137,6 +137,9 @@ impl BoardView {
                                 SessionError::Remote(EditError::SessionRejected) => {
                                     SignInFailure::Rejected
                                 }
+                                SessionError::Remote(EditError::Conflict) => {
+                                    SignInFailure::ChangePassword
+                                }
                                 SessionError::Remote(_) => SignInFailure::Unavailable,
                                 SessionError::Local => SignInFailure::Storage,
                             },
@@ -199,6 +202,7 @@ impl BoardView {
             let client = EditClient::sign_in_at_with_storage(
                 conn.address,
                 Credentials {
+                    new_password: None,
                     identifier: "Review".to_owned(),
                     password: password.to_owned(),
                 },

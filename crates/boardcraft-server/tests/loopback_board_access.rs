@@ -6754,6 +6754,7 @@ fn web_and_native_find_items_beyond_the_loaded_main_table() {
     let native = EditClient::sign_in(
         case.host.port,
         Credentials {
+            new_password: None,
             identifier: "reader".into(),
             password: case.password.clone(),
         },
@@ -8762,6 +8763,7 @@ fn stored_bearer_reopens_only_while_authorized() {
         .unwrap()
         .get(0);
     let credentials = || Credentials {
+        new_password: None,
         identifier: "boardmember".into(),
         password: password.clone(),
     };
@@ -8815,6 +8817,7 @@ fn explicit_logout_isolates_sessions() {
     let member = f.seed_account("boardmember", &password, Role::Member);
     f.set_creator(member);
     let credentials = || Credentials {
+        new_password: None,
         identifier: "boardmember".into(),
         password: password.clone(),
     };
@@ -8850,6 +8853,7 @@ fn connected_member_sign_in_reject_then_correct() {
         EditClient::sign_in(
             f.host.port,
             Credentials {
+                new_password: None,
                 identifier: "boardmember".into(),
                 password,
             },

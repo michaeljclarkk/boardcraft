@@ -1,6 +1,6 @@
 # Local development
 
-Run commands from the checkout root. On Windows use x64 MSVC Rust, Visual Studio’s **Desktop development with C++** workload, a Windows SDK and CMake. Install Cargo via [rustup](https://rustup.rs/); the checked-in toolchain files pin Rust, rustfmt, Clippy and the required targets as described in the [dependency policy](dependencies.md#toolchain-policy). Preparing the workspace uses Git, tar and (on a cache miss) curl. The local database defaults to pgrust; PostgreSQL client binaries remain necessary for the helper and dump/restore.
+Run commands from the checkout root. On Windows use x64 MSVC Rust, Visual Studio’s **Desktop development with C++** workload, a Windows SDK and CMake. Install Cargo via [rustup](https://rustup.rs/); the checked-in toolchain files pin Rust, rustfmt, Clippy and the required targets as described in the [dependency policy](dependencies.md#toolchain-policy). Preparing the workspace uses Git, tar and (on a cache miss) curl. Use native PostgreSQL for local development. The helper needs its server and client binaries.
 
 ## Product identity
 
@@ -28,17 +28,28 @@ Application-owned storage uses Boardcraft names:
 - Android keeps its encrypted session, saved server URL and drafts in the app-private no-backup directory. The application ID gives this storage a permanent sandbox.
 - The local database helper uses `%LOCALAPPDATA%\Boardcraft\postgres-dev`, with `boardcraft_admin` and `boardcraft_test` roles and the `boardcraft_test` database.
 
-Environment variables read by Boardcraft use the `BOARDCRAFT_` prefix. The common local variables are `BOARDCRAFT_DATABASE_URL`, `BOARDCRAFT_TEST_DATABASE_URL`, `BOARDCRAFT_ADMIN_USERNAME`, `BOARDCRAFT_ADMIN_PASSWORD`, `BOARDCRAFT_SERVER`, `BOARDCRAFT_ANDROID_SERVER` and `BOARDCRAFT_ANDROID_SERIAL`. Run `git grep -n 'BOARDCRAFT_' -- crates android tools` for the complete set used by a particular feature.
+Environment variables read by Boardcraft use the `BOARDCRAFT_` prefix. The common local variables are `BOARDCRAFT_DATABASE_URL`, `BOARDCRAFT_TEST_DATABASE_URL`, `BOARDCRAFT_SERVER`, `BOARDCRAFT_ANDROID_SERVER` and `BOARDCRAFT_ANDROID_SERIAL`. Run `git grep -n 'BOARDCRAFT_' -- crates android tools` for the complete set used by a particular feature.
 
-The schema migration metadata table is renamed in place to `boardcraft_migrations` on first start, retaining its applied versions; the jobs metadata table is handled the same way as `boardcraft_jobs_migrations`. Board data is not rewritten. Earlier local clusters that still use the previous database role and database names need that one-time rename before the helper can connect; fresh clusters create the Boardcraft names directly.
+## Local PostgreSQL
 
-## Local pgrust database
+In ignored `.private/dev.json`, point `postgresBin` at the PostgreSQL bin directory. The default engine is `postgres` on loopback port 55437. An optional absolute `postgresRoot` selects a separate data and credential directory. Keep that setting stable. Changing roots or engines does not transfer data. An older cluster with different role names needs an explicit upgrade or dump and restore. Never reinitialize it in place.
 
-The installed runtime is `malisper/pgrust:v0.3`, pinned to digest `sha256:38bdddef1b14dd2aeb989630f9e1a22793bc4704b5321b3c0cdf8c9ec80655f6`. It reports PostgreSQL 18.6 compatibility. The v0.4-beta image rejects the application's nested `FOR SHARE` permission query and is not the selected runtime.
+`postgres start|stop|exec` operate on the selected engine. The helper checks the local cluster and unprivileged login, then supplies both database environment variables to the child. A checkout `.env` may still point at a different database. Check the endpoint before running the server directly or resetting credentials. The earlier WSL experiment requires explicit `databaseEngine` set to `pgrust`, a `pgrustDistro` and the existing container and credentials. See [deferred work](deferred.md).
 
-The local `Boardcraft-Docker` WSL distribution runs container `boardcraft-pgrust` with persistent volume `boardcraft-pgrust-data-v03` and loopback endpoint `127.0.0.1:55438`. Windows server and client remain native. In ignored `.private/dev.json`, retain `postgresBin` for client tools and configure `"databaseEngine": "pgrust"` and `"pgrustDistro": "Boardcraft-Docker"`. pgrust is the helper's default engine; it requires the configured, already-migrated container and never silently initializes a replacement PostgreSQL database. An explicit `"databaseEngine": "postgres"` selects a local PostgreSQL cluster instead.
+## Installation and recovery
 
-`postgres start|stop|exec` operate on the selected engine. `start` keeps a hidden attached WSL process alive, verifies pgrust and the unprivileged application login, and logs startup under `%LOCALAPPDATA%\Boardcraft\postgres-dev\pgrust.log`. `exec` supplies both application and test database environment variables without putting credentials in argv. An ignored `.env` selects the same pgrust endpoint for direct server runs. Do not commit database URLs or credentials.
+Start against an empty dedicated PostgreSQL database with schema creation privileges. First startup creates `admin` with the Owner role, My Workspace and Welcome to Boardcraft. Save the one-time password from the interactive terminal. For unattended setup, pass `--credentials-file PATH` with a **new** filename in an operator-only directory outside the web bundle. Windows inherits the directory ACL. Unix creates a mode 0600 file. Remove it after use. Redirected stdout alone cannot receive a password.
+
+Sign in with the temporary password and choose a different one of at least 15 characters. No session is issued until the change commits. For local recovery, run `boardcraft-server reset-password USERNAME` with the same database configuration and optional file argument. This replaces an active owner's password and revokes existing sessions. Restarting never resets credentials or recreates removed content.
+
+## Database migration policy
+
+- Use lower snake case, plural names for collections, `id` for primary identities, `<entity>_id` for references and `<table>_<purpose>` for indexes. Preserve names used in constraints, queries and historical migrations until consumers can move together.
+- Add a numbered SQL file to the owning crate. Never edit applied migrations or recycle numbers. Board versions live in `boardcraft_migrations`, jobs in `boardcraft_jobs_migrations`. Board version 53 is reserved for earlier account settings. Retain the in-place legacy ledger conversion. Account and server baselines through 5 and 29 use `boardcraft_account_migrations` and `boardcraft_server_migrations`. Apply subsequent versions under the component advisory lock and commit their records with the SQL.
+- Server 0030 records installation state **before** schema creation. Existing schemas start provisioned even when empty. A fresh installation stays pending through component migrations. Its owner, workspace, board and completion flag commit together after credential delivery. Retry interrupted setup with a new file path. Never infer a fresh installation from missing users or boards.
+- Test fresh creation, upgrades from populated older schemas, repeat startup and rollback on errors. Require a recoverable backup before destructive upgrades. Prefer additive changes and retire old storage only after checking readers, writes, triggers, constraints and data. Retain divergent historical timestamps.
+- Stop writers for a coordinated backup. Use `pg_dump -Fc -f boardcraft.dump boardcraft` and restore into an empty, separately owned database with `pg_restore --exit-on-error --single-transaction --no-owner -d boardcraft_restore boardcraft.dump`. Substitute the real database names and configure the connection through PostgreSQL's client settings. Protect dumps like live data. Back up deployment configuration, API key protection material and any external storage separately. Database attachments travel with the dump.
+- Start the matching server against the isolated restore with outbound integrations disabled or isolated. Compare accounts, boards, attachments, saved views and migration records. Verify sign-in and a second restart before switching databases. For rollback, use the matching binary and pre-upgrade backup. Do not run older code against a newer schema.
 
 ## Persistent application development loop
 
@@ -63,7 +74,7 @@ Start the persistent server in its own terminal:
 cargo run --locked -p boardcraft-server -- serve --database $env:BOARDCRAFT_DATABASE_URL --bind 127.0.0.1:5085 --web crates/web/dist
 ```
 
-Like the desktop client, the server loads the ignored `.env` at the checkout root when no process environment overrides it. The local example sets `BOARDCRAFT_ADMIN_USERNAME` and `BOARDCRAFT_ADMIN_PASSWORD`; do not commit real credentials. The helper can also launch the server:
+Like the desktop client, the server loads the ignored `.env` at the checkout root when no process environment overrides it. Keep credentials out of source control. The helper can also launch the server:
 
 ```powershell
 cargo run --locked --manifest-path tools/Cargo.toml -- postgres exec -- cargo run --locked -p boardcraft-server -- serve --bind 127.0.0.1:5085 --web crates/web/dist
@@ -71,7 +82,7 @@ cargo run --locked --manifest-path tools/Cargo.toml -- postgres exec -- cargo ru
 
 If port 5085 is already occupied, identify its listener before rebuilding. Stop only the verified Boardcraft server, then restart it with the same database and freshly built web bundle. A server restart preserves board data but resets browser session bindings. Relaunch Windows from the actual Cargo output directory. Check that the running desktop and listener paths match the builds you just made and that both processes started after their respective builds. Reload the browser and confirm the dedicated Android device is running the newly installed APK before reporting cross-platform results.
 
-Open [http://127.0.0.1:5085/](http://127.0.0.1:5085/). Native Windows uses:
+Open [http://127.0.0.1:5085/](http://127.0.0.1:5085/). The Windows client launches as a graphical application without a console in both debug and release builds. The server retains its console. Launch the client with any of these commands.
 
 ```powershell
 target\debug\boardcraft.exe

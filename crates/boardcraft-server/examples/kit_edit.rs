@@ -29,6 +29,7 @@ fn main() -> io::Result<()> {
             })
             .ok_or_else(|| io::Error::other("expected fixture credential on stdin"))?;
         Credentials {
+            new_password: None,
             identifier: "boardmember".into(),
             password: password.into(),
         }

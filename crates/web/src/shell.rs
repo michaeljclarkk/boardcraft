@@ -350,7 +350,9 @@ impl Shell {
                         Ok(binding)
                     }
                 }
-                Err(error) => Err(if error == EditError::SessionRejected {
+                Err(error) => Err(if error == EditError::Conflict {
+                    SignInFailure::ChangePassword
+                } else if error == EditError::SessionRejected {
                     SignInFailure::Rejected
                 } else {
                     SignInFailure::Unavailable

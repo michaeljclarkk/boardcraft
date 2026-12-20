@@ -327,6 +327,8 @@ impl EditError {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Credentials {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_password: Option<String>,
     pub identifier: String,
     pub password: String,
 }

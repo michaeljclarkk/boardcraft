@@ -518,6 +518,7 @@ impl Connected {
                 #[cfg(not(windows))]
                 Ok((client, _)) => Ok((client, None)),
                 Err(EditError::SessionRejected) => Err(SignInFailure::Rejected),
+                Err(EditError::Conflict) => Err(SignInFailure::ChangePassword),
                 Err(_) => Err(SignInFailure::Unavailable),
             };
             let _ = view.update_in(cx, |view, w, cx| {

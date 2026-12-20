@@ -261,6 +261,7 @@ pub fn large_board() {
     let native = EditClient::sign_in(
         c.host.port,
         Credentials {
+            new_password: None,
             identifier: "reader".into(),
             password: c.password.clone(),
         },

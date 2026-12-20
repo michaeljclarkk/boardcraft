@@ -18,6 +18,7 @@ use std::cell::RefCell;
 enum SignInStep {
     Identifier,
     Password,
+    ChangePassword,
     Forgot,
     Sent,
 }
@@ -45,6 +46,7 @@ impl SignInSubmitted {
 
 #[derive(Clone, Copy, Debug)]
 pub enum SignInFailure {
+    ChangePassword,
     Rejected,
     Unavailable,
     Storage,
@@ -55,6 +57,7 @@ pub enum SignInFailure {
 pub struct SignIn {
     identifier: Entity<InputState>,
     password: Entity<InputState>,
+    replacement: Entity<InputState>,
     server: Option<Entity<InputState>>,
     step: SignInStep,
     pending: bool,
@@ -68,7 +71,8 @@ impl SignIn {
     pub fn new(presentation: UiPresentation, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let identifier = cx.new(|cx| InputState::new(window, cx).placeholder("Username or email"));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-        let events: Vec<Subscription> = [&identifier, &password]
+        let replacement = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let events: Vec<Subscription> = [&identifier, &password, &replacement]
             .into_iter()
             .map(|input| {
                 cx.subscribe_in(input, window, |view, source, event, window, cx| {
@@ -76,6 +80,7 @@ impl SignIn {
                     let active = match view.step {
                         SignInStep::Identifier | SignInStep::Forgot => &view.identifier,
                         SignInStep::Password => &view.password,
+                        SignInStep::ChangePassword => &view.replacement,
                         SignInStep::Sent => return,
                     };
                     if source != active || view.pending {
@@ -95,6 +100,7 @@ impl SignIn {
         let mut view = Self {
             identifier,
             password,
+            replacement,
             server: None,
             step: SignInStep::Identifier,
             pending: false,
@@ -171,6 +177,7 @@ impl SignIn {
             SignInStep::Identifier | SignInStep::Forgot => &self.identifier,
             SignInStep::Sent => return,
             SignInStep::Password => &self.password,
+            SignInStep::ChangePassword => &self.replacement,
         };
         input.update(cx, |input, cx| input.focus(window, cx));
     }
@@ -184,6 +191,8 @@ impl SignIn {
         cx.notify();
     }
     pub fn clear_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.replacement
+            .update(cx, |field, cx| field.set_value("", window, cx));
         self.password
             .update(cx, |password, cx| password.set_value("", window, cx));
     }
@@ -208,6 +217,14 @@ impl SignIn {
         self.pending = false;
         self.step = SignInStep::Password;
         self.message = match failure {
+            SignInFailure::ChangePassword => {
+                self.step = SignInStep::ChangePassword;
+                self.replacement
+                    .update(cx, |field, cx| field.set_value("", window, cx));
+                self.focus_first(window, cx);
+                cx.notify();
+                return;
+            }
             SignInFailure::Rejected => "Incorrect username or password.",
             SignInFailure::Unavailable => "Sign-in unavailable. Try again.",
             SignInFailure::Storage => "Could not store session. Try again.",
@@ -296,6 +313,14 @@ impl SignIn {
                 self.message = SharedString::default();
                 self.focus_first(window, cx);
             }
+        } else if self.step == SignInStep::ChangePassword && {
+            let value = self.replacement.read(cx).value();
+            !(15..=1024).contains(&value.chars().count())
+                || value.encode_utf16().count() > 1024
+                || value == self.password.read(cx).value()
+        } {
+            self.message = "Choose a different password of 15 to 1,024 characters.".into();
+            self.focus_first(window, cx);
         } else if self.password.read(cx).value().is_empty() {
             self.message = "Enter your password".into();
             self.focus_first(window, cx);
@@ -312,6 +337,8 @@ impl SignIn {
                 reset_login: RefCell::new(None),
                 server: RefCell::new(server),
                 credentials: RefCell::new(Some(Credentials {
+                    new_password: (self.step == SignInStep::ChangePassword)
+                        .then(|| self.replacement.read(cx).value().to_string()),
                     identifier: self.identifier.read(cx).value().to_string(),
                     password: self.password.read(cx).value().to_string(),
                 })),
@@ -333,12 +360,18 @@ impl Render for SignIn {
                     view.back(window, cx);
                 }))
         };
-        if self.step == SignInStep::Password {
+        if matches!(self.step, SignInStep::Password | SignInStep::ChangePassword) {
             form =
                 form.child(back().label(format!("{} · Change", self.identifier.read(cx).value())));
         }
         if self.step != SignInStep::Sent {
-            let (input, id, label) = if self.step == SignInStep::Password {
+            let (input, id, label) = if self.step == SignInStep::ChangePassword {
+                (
+                    &self.replacement,
+                    "new-password",
+                    "Choose a new password (at least 15 characters)",
+                )
+            } else if self.step == SignInStep::Password {
                 (&self.password, "password", "Enter your password")
             } else {
                 (
@@ -399,6 +432,7 @@ impl Render for SignIn {
         let label = match self.step {
             SignInStep::Identifier => "Next →",
             SignInStep::Password => "Log in",
+            SignInStep::ChangePassword => "Set password and log in",
             SignInStep::Forgot => "Request password reset",
             SignInStep::Sent => "Back to login",
         };
@@ -425,7 +459,7 @@ impl Render for SignIn {
                     .on_click(cx.listener(|view, _, window, cx| view.forgot(window, cx))),
             ),
             SignInStep::Forgot => Some(back().label("Back to login")),
-            SignInStep::Sent => None,
+            SignInStep::Sent | SignInStep::ChangePassword => None,
         };
         if let Some(link) = link {
             form = form.child(
@@ -762,6 +796,33 @@ mod tests {
                 view.read(cx).message.as_ref(),
                 "Incorrect username or password."
             );
+            view.update(cx, |view, cx| {
+                view.fail(SignInFailure::ChangePassword, window, cx)
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("new-password").focused(), Some(true));
+            window.input("short", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(requests.borrow().len(), 1);
+        cx.update_window(handle, |_, window, cx| {
+            window.input("-but-now-long-enough", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            requests.borrow()[1].new_password.as_deref(),
+            Some("short-but-now-long-enough")
+        );
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.fail(SignInFailure::Unavailable, window, cx)
+            });
+            assert!(view.read(cx).replacement.read(cx).value().is_empty());
+            window.render_frame(cx);
             window.press("escape", cx);
             assert!(view.read(cx).password.read(cx).value().is_empty());
             assert_eq!(

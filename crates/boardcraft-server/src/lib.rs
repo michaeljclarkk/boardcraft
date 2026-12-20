@@ -43,6 +43,7 @@ use std::{
 
 use wire::WireRequest;
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use boardcraft_account::Token;
 use boardcraft_api::{BOARD_ACCESS_HEADER, ChangeKind, Credentials, NameEdit, SavedItem};
 use boardcraft_board::{
@@ -51,6 +52,7 @@ use boardcraft_board::{
     views,
 };
 use postgres::{Client, Config, NoTls};
+use ring::rand::{SecureRandom, SystemRandom};
 use tiny_http::{Header, Method, Response, Server};
 use uuid::Uuid;
 struct ReadMetadata {
@@ -180,6 +182,52 @@ enum Mode {
 }
 
 impl Host {
+    pub fn random_password() -> Result<String, String> {
+        let mut bytes = [0; 24];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| "cannot generate password")?;
+        Ok(URL_SAFE_NO_PAD.encode(bytes))
+    }
+
+    /// Only the persistent application provisions a new installation.
+    pub fn initialize(
+        config: &Config,
+        deliver: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut db = config
+            .connect(NoTls)
+            .map_err(|_| "database connection failed")?;
+        // This dedicated connection holds the lock across component migrations.
+        // Closing it releases the lock on success and on every error path.
+        db.batch_execute("SELECT pg_advisory_lock(hashtext('boardcraft.installation'))")
+            .map_err(|_| "cannot lock installation")?;
+        db.batch_execute(include_str!("../migrations/0030_installation.sql"))
+            .map_err(|_| "cannot record installation state")?;
+        Host::migrate(config)?;
+        let mut tx = db.transaction().map_err(|_| "cannot start installation")?;
+        if tx
+            .query_one(
+                "SELECT provisioned FROM boardcraft_installation FOR UPDATE",
+                &[],
+            )
+            .map_err(|_| "cannot read installation state")?
+            .get::<_, bool>(0)
+        {
+            return Ok(());
+        }
+        let password = Self::random_password()?;
+        let owner = boardcraft_account::create_initial_owner(&mut tx, &password)
+            .map_err(|_| "cannot create initial owner")?;
+        boardcraft_board::welcome::create(&mut tx, owner)?;
+        tx.execute("UPDATE boardcraft_installation SET provisioned=true", &[])
+            .map_err(|_| "cannot record installation")?;
+        deliver(&password)?;
+        tx.commit()
+            .map_err(|_| "installation commit failed; verify credentials before use")?;
+        Ok(())
+    }
+
     pub fn start(config: &Config, board: BoardId) -> Result<Self, &'static str> {
         Self::listen(config, board, Mode::Scoped, None, false)
     }
@@ -223,14 +271,18 @@ impl Host {
     /// explicit listener. Used by the persistent application engine.
     pub fn start_application(
         config: &Config,
-        board: BoardId,
         bind: SocketAddrV4,
         dist: &std::path::Path,
-    ) -> Result<Self, &'static str> {
+        deliver: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<Self, String> {
         let assets = web_assets::Assets::load(dist)?;
+        Self::initialize(config, deliver)?;
+        // Leave the legacy single-board routes unbound. The application uses
+        // authorized navigation, including when the catalog is empty.
+        let scope = BoardId::new(Uuid::new_v4()).unwrap();
         Self::listen_on(
             config,
-            board,
+            scope,
             Mode::Web,
             Some(assets),
             false,
@@ -238,8 +290,8 @@ impl Host {
             false,
             true,
         )
+        .map_err(str::to_owned)
     }
-
     /// Serve a passwordless local viewer as the fixed synthetic Review owner.
     pub fn start_disposable_viewer(
         config: &Config,
@@ -287,7 +339,9 @@ impl Host {
         if require_test_database && config.get_dbname() != Some("boardcraft_test") {
             return Err("expected explicit boardcraft_test database");
         }
-        Self::migrate(config)?;
+        if require_test_database {
+            Self::migrate(config)?;
+        }
         let mut hub = realtime::Hub::new();
         let jobs = if run_jobs {
             let client = config
@@ -549,8 +603,14 @@ fn login(config: &Config, req: &mut dyn WireRequest) -> Result<Token, u16> {
     }
     let credentials: Credentials =
         serde_json::from_slice(&read_body(req, 64 * 1024)?).map_err(|_| 400u16)?;
-    boardcraft_account::sign_in(config, &credentials.identifier, &credentials.password)
-        .map_err(access::account_status)
+    boardcraft_account::sign_in_with_replacement(
+        config,
+        &credentials.identifier,
+        &credentials.password,
+        credentials.new_password.as_deref(),
+    )
+    .map_err(access::account_status)?
+    .ok_or(409)
 }
 
 fn resolve_session(db: &mut Client, token: &Token) -> Result<Vec<u8>, u16> {

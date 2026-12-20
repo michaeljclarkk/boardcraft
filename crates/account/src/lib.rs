@@ -116,16 +116,36 @@ impl Token {
 
 pub fn migrate(config: &Config) -> Result<(), Error> {
     let mut db = config.connect(NoTls).map_err(unavailable("migrate"))?;
-    db.batch_execute(concat!(
-        include_str!("../migrations/0001_account_session.sql"),
-        "\n",
-        include_str!("../migrations/0002_owner.sql"),
-        "\n",
-        include_str!("../migrations/0003_teams.sql"),
-        "\n",
-        include_str!("../migrations/0004_directory.sql")
-    ))
-    .map_err(unavailable("migrate"))
+    let mut tx = db.transaction().map_err(unavailable("migrate"))?;
+    tx.batch_execute(
+        "SELECT pg_advisory_xact_lock(hashtext('boardcraft.account.migrations'));
+        CREATE TABLE IF NOT EXISTS boardcraft_account_migrations(version integer PRIMARY KEY)",
+    )
+    .map_err(unavailable("migrate"))?;
+    if tx
+        .query_opt(
+            "SELECT 1 FROM boardcraft_account_migrations WHERE version=5",
+            &[],
+        )
+        .map_err(unavailable("migrate"))?
+        .is_none()
+    {
+        tx.batch_execute(concat!(
+            include_str!("../migrations/0001_account_session.sql"),
+            "\n",
+            include_str!("../migrations/0002_owner.sql"),
+            "\n",
+            include_str!("../migrations/0003_teams.sql"),
+            "\n",
+            include_str!("../migrations/0004_directory.sql"),
+            "\n",
+            include_str!("../migrations/0005_initial_password.sql")
+        ))
+        .map_err(unavailable("migrate"))?;
+        tx.execute("INSERT INTO boardcraft_account_migrations VALUES (5)", &[])
+            .map_err(unavailable("migrate"))?;
+    }
+    tx.commit().map_err(unavailable("migrate"))
 }
 
 fn identifier(raw: &str) -> Result<&str, Error> {
@@ -152,30 +172,58 @@ pub(crate) fn hash_password(password: &str) -> Result<([u8; 16], [u8; 32]), Erro
     Ok((salt, verifier))
 }
 
-/// Bootstrap once. Administrator edits, including password changes, survive restart.
-pub fn ensure_owner(config: &Config, login: &str, password: &str) -> Result<Uuid, Error> {
-    let mut db = config.connect(NoTls).map_err(unavailable("ensure owner"))?;
-    let mut tx = db.transaction().map_err(unavailable("ensure owner"))?;
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtext('boardcraft.account.development-owner'))",
-        &[],
-    )
-    .map_err(unavailable("ensure owner"))?;
-    if let Some(row)=tx.query_opt("SELECT id FROM accounts WHERE active AND role='owner' AND password_verifier IS NOT NULL ORDER BY lower(username)=lower($1) DESC,id LIMIT 1", &[&login]).map_err(unavailable("ensure owner"))? {
-        return Ok(row.get(0));
-    }
-    let login = identifier(login)?;
-    if password.is_empty() || password.encode_utf16().count() > 1024 {
-        return Err(Error::Rejected);
-    }
+/// Only called inside the server's locked, first-install transaction.
+pub fn create_initial_owner(
+    tx: &mut postgres::Transaction<'_>,
+    password: &str,
+) -> Result<Uuid, Error> {
     let (salt, verifier) = hash_password(password)?;
     let id = Uuid::new_v4();
-    tx.execute("INSERT INTO accounts(id,username,email,role,active,password_salt,password_verifier) VALUES ($1,$2,$3,'owner',true,$4,$5)",&[&id,&login,&format!("{login}@example.invalid"),&&salt[..],&&verifier[..]]).map_err(unavailable("ensure owner"))?;
-    tx.commit().map_err(unavailable("ensure owner"))?;
+    tx.execute(
+        "INSERT INTO accounts(id,username,email,role,active,password_salt,password_verifier,must_change_password)
+        VALUES ($1,'admin','','owner',true,$2,$3,true)",
+        &[&id, &&salt[..], &&verifier[..]],
+    )
+    .map_err(unavailable("create initial owner"))?;
     Ok(id)
 }
 
+/// Local operator recovery never creates or reactivates an account.
+pub fn reset_owner(
+    tx: &mut postgres::Transaction<'_>,
+    login: &str,
+    password: &str,
+) -> Result<(), Error> {
+    let (salt, verifier) = hash_password(password)?;
+    let row = tx
+        .query_opt(
+            "UPDATE accounts SET password_salt=$2,password_verifier=$3,
+        must_change_password=true,reset_requested=false,revision=revision+1 WHERE active AND role='owner'
+        AND lower(username)=lower($1) RETURNING id",
+            &[&identifier(login)?, &&salt[..], &&verifier[..]],
+        )
+        .map_err(unavailable("reset owner"))?
+        .ok_or(Error::Rejected)?;
+    tx.execute(
+        "DELETE FROM account_sessions WHERE account_id=$1",
+        &[&row.get::<_, Uuid>(0)],
+    )
+    .map_err(unavailable("end owner sessions"))?;
+    Ok(())
+}
+
 pub fn sign_in(config: &Config, login: &str, password: &str) -> Result<Token, Error> {
+    sign_in_with_replacement(config, login, password, None)?.ok_or(Error::Rejected)
+}
+
+/// None indicates a verified temporary password. No session exists until
+/// the user chooses a replacement in the same transaction as token issuance.
+pub fn sign_in_with_replacement(
+    config: &Config,
+    login: &str,
+    password: &str,
+    replacement: Option<&str>,
+) -> Result<Option<Token>, Error> {
     let login = identifier(login)?;
     if password.is_empty() || password.encode_utf16().take(1025).count() > 1024 {
         return Err(Error::Rejected);
@@ -185,8 +233,8 @@ pub fn sign_in(config: &Config, login: &str, password: &str) -> Result<Token, Er
     // Hold the account stable through commit. Reject ambiguous cross-column matches.
     let rows = tx
         .query(
-            "SELECT id, active, password_salt, password_verifier FROM accounts
-        WHERE lower(username) = lower($1) OR lower(email) = lower($1) LIMIT 2 FOR SHARE",
+            "SELECT id, active, password_salt, password_verifier, must_change_password FROM accounts
+        WHERE lower(username) = lower($1) OR lower(email) = lower($1) LIMIT 2 FOR UPDATE",
             &[&login],
         )
         .map_err(unavailable("sign-in"))?;
@@ -210,6 +258,18 @@ pub fn sign_in(config: &Config, login: &str, password: &str) -> Result<Token, Er
     )
     .map_err(|_| Error::Rejected)?;
     let (id, _, _) = credentials.ok_or(Error::Rejected)?;
+    if rows[0].get::<_, bool>(4) {
+        let Some(new) = replacement else {
+            return Ok(None);
+        };
+        if new == password || new.chars().count() < 15 || new.encode_utf16().count() > 1024 {
+            return Err(Error::Rejected);
+        }
+        let (salt, verifier) = hash_password(new)?;
+        tx.execute("UPDATE accounts SET password_salt=$2,password_verifier=$3,must_change_password=false,revision=revision+1 WHERE id=$1",&[&id,&&salt[..],&&verifier[..]]).map_err(unavailable("replace temporary password"))?;
+    } else if replacement.is_some() {
+        return Err(Error::Rejected);
+    }
     let token = Token::issue()?;
     tx.execute(
         "INSERT INTO account_sessions (account_id, token_digest) VALUES ($1, $2)",
@@ -217,7 +277,7 @@ pub fn sign_in(config: &Config, login: &str, password: &str) -> Result<Token, Er
     )
     .map_err(unavailable("sign-in"))?;
     tx.commit().map_err(unavailable("sign-in"))?;
-    Ok(token)
+    Ok(Some(token))
 }
 
 pub fn resolve(config: &Config, token: &Token) -> Result<Account, Error> {

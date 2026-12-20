@@ -210,9 +210,9 @@ fn workspace_details_apply_current_visibility_and_favorites_to_native_and_browse
     std::fs::write(dist.path().join("shell_bg.wasm"), b"\0asm\x01\0\0\0").unwrap();
     let host = Host::start_application(
         &schema.config,
-        BoardId::new(template).unwrap(),
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
         dist.path(),
+        |_| panic!("existing installation"),
     )
     .unwrap();
     let sign_in = |name| {
@@ -400,9 +400,9 @@ fn my_work_pages_and_writes_use_the_current_account_and_accepted_revision() {
     std::fs::write(dist.path().join("shell_bg.wasm"), b"\0asm\x01\0\0\0").unwrap();
     let host = Host::start_application(
         &schema.config,
-        BoardId::new(board).unwrap(),
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
         dist.path(),
+        |_| panic!("existing installation"),
     )
     .unwrap();
     let sign_in = |name| {
@@ -643,9 +643,9 @@ fn one_server_accepts_browser_and_native_logins_for_the_same_board() {
 
     let host = Host::start_application(
         &schema.config,
-        board_id,
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
         dist.path(),
+        |_| panic!("existing installation"),
     )
     .unwrap();
     let authority = format!("127.0.0.1:{}", host.port);
@@ -819,9 +819,9 @@ fn one_server_accepts_browser_and_native_logins_for_the_same_board() {
     drop(host);
     let restarted = Host::start_application(
         &schema.config,
-        board_id,
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
         dist.path(),
+        |_| panic!("existing installation"),
     )
     .unwrap();
     assert_eq!(
@@ -1266,10 +1266,6 @@ fn team_directory_rechecks_roles_revisions_membership_and_restart() {
     );
     drop(host);
     Host::migrate(&schema.config).unwrap();
-    assert_eq!(
-        boardcraft_account::ensure_owner(&schema.config, "administrator", "different").unwrap(),
-        admin
-    );
     let restarted = Host::start_with_navigation(&schema.config, board).unwrap();
     let token = boardcraft_account::sign_in(&schema.config, "administrator", "password").unwrap();
     let fresh = EditClient::with_bearer(restarted.port, token.encoded()).unwrap();
@@ -2640,4 +2636,105 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
         "{retried}"
     );
     assert!(graph(session.encoded(), &retry)["errors"].is_array());
+}
+
+#[test]
+fn first_install_retries_atomically_and_requires_a_new_password() {
+    let schema = fixture::Schema::new();
+    let config = &schema.config;
+    let mut db = config.connect(postgres::NoTls).unwrap();
+    assert_eq!(
+        Host::initialize(config, |_| Err("delivery failed".into())).unwrap_err(),
+        "delivery failed"
+    );
+    assert!(db.query("SELECT id FROM accounts UNION ALL SELECT id FROM boards UNION ALL SELECT id FROM workspaces",&[]).unwrap().is_empty());
+    let mut temporary = String::new();
+    Host::initialize(config, |secret| {
+        temporary = secret.to_owned();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(temporary.len(), 32);
+    let owner: Uuid = db
+        .query_one(
+            "SELECT id FROM accounts WHERE username='admin' AND role='owner'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    let board = BoardId::new(
+        db.query_one(
+            "SELECT board_id FROM board_policies WHERE name='Welcome to Boardcraft'",
+            &[],
+        )
+        .unwrap()
+        .get(0),
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    let catalog = boardcraft_board::views::read_catalog(&mut tx, board, owner).unwrap();
+    assert_eq!(catalog.views.len(), 8);
+    for view in catalog.views {
+        assert!(view.issues.is_empty(), "{}: {:?}", view.name, view.issues);
+    }
+    let columns = store::read_columns(&mut tx, board).unwrap();
+    assert_eq!(columns.columns.len(), 35);
+    assert!(columns.hidden_columns.is_empty());
+    assert!(columns.cells.iter().any(|cell|matches!(&cell.value,store::CellValue::Formula(f) if f.number_text.as_deref()==Some("60"))));
+    tx.commit().unwrap();
+    let host = Host::start_web_api(config, board).unwrap();
+    let origin = format!("http://127.0.0.1:{}", host.port);
+    let login = |password: &str, new: Option<&str>| {
+        send(
+            host.port,
+            "POST",
+            "/web/api/session",
+            &[("Origin", &origin), ("Boardcraft-Web", "login")],
+            &json!({"identifier":"admin","password":password,"new_password":new}).to_string(),
+        )
+    };
+    assert_eq!(login(&temporary, None).status, 409);
+    assert_eq!(login(&temporary, Some("short")).status, 401);
+    assert!(
+        db.query("SELECT 1 FROM account_sessions", &[])
+            .unwrap()
+            .is_empty()
+    );
+    let chosen = "a fresh password for the test";
+    assert_eq!(login(&temporary, Some(chosen)).status, 200);
+    assert_eq!(login(&temporary, None).status, 401);
+    let token = boardcraft_account::sign_in(config, "admin", chosen).unwrap();
+    drop(host);
+    let mut tx = db.transaction().unwrap();
+    boardcraft_account::reset_owner(&mut tx, "admin", &temporary).unwrap();
+    tx.commit().unwrap();
+    assert!(boardcraft_account::resolve(config, &token).is_err());
+    assert!(boardcraft_account::sign_in(config, "admin", chosen).is_err());
+    assert!(
+        boardcraft_account::sign_in_with_replacement(config, "admin", &temporary, None)
+            .unwrap()
+            .is_none()
+    );
+    db.batch_execute("UPDATE board_policies SET active=false,name='Archived sample'")
+        .unwrap();
+    Host::initialize(config, |_| panic!("reissued credentials")).unwrap();
+    assert!(
+        db.query(
+            "SELECT 1 FROM board_policies WHERE active OR name <> 'Archived sample'",
+            &[]
+        )
+        .unwrap()
+        .is_empty()
+    );
+}
+
+#[test]
+fn upgrade_without_boards_or_active_owners_never_provisions() {
+    let schema = fixture::Schema::new();
+    Host::migrate(&schema.config).unwrap();
+    let mut db = schema.config.connect(postgres::NoTls).unwrap();
+    fixture::seed_account_on(&mut db, "former-owner", "old password", Role::Owner);
+    db.execute("UPDATE accounts SET active=false", &[]).unwrap();
+    Host::initialize(&schema.config, |_| panic!("created a new owner")).unwrap();
+    assert!(db.query("SELECT id FROM accounts WHERE active UNION ALL SELECT id FROM boards UNION ALL SELECT id FROM workspaces",&[]).unwrap().is_empty());
 }

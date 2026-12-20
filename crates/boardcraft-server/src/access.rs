@@ -8,71 +8,85 @@ pub(super) fn migrate(db: &mut Client) -> Result<(), postgres::Error> {
     tx.batch_execute(
         "SELECT pg_advisory_xact_lock(hashtext('boardcraft.board.access.migrations'))",
     )?;
-    if !tx
-        .query_one("SELECT to_regclass('board_policies') IS NOT NULL", &[])?
-        .get::<_, bool>(0)
-    {
-        tx.batch_execute(include_str!("../migrations/0001_private_board_access.sql"))?;
-        tx.batch_execute(include_str!("../migrations/0002_navigation.sql"))?;
-    }
-    if !tx
-        .query_one("SELECT to_regclass('board_favorites') IS NOT NULL", &[])?
-        .get::<_, bool>(0)
-    {
-        tx.batch_execute(include_str!("../migrations/0003_home.sql"))?;
-    }
-    if !tx
-        .query_one(
-            "SELECT to_regclass('account_theme_preferences') IS NOT NULL",
+    // Existing deployments predate the ledger. Run the idempotent baseline
+    // once, including its backfills, then never replay it on ordinary startup.
+    tx.batch_execute(
+        "CREATE TABLE IF NOT EXISTS boardcraft_server_migrations(version integer PRIMARY KEY)",
+    )?;
+    if tx
+        .query_opt(
+            "SELECT 1 FROM boardcraft_server_migrations WHERE version=29",
             &[],
         )?
-        .get::<_, bool>(0)
+        .is_none()
     {
-        tx.batch_execute(include_str!("../migrations/0004_theme.sql"))?;
+        if !tx
+            .query_one("SELECT to_regclass('board_policies') IS NOT NULL", &[])?
+            .get::<_, bool>(0)
+        {
+            tx.batch_execute(include_str!("../migrations/0001_private_board_access.sql"))?;
+            tx.batch_execute(include_str!("../migrations/0002_navigation.sql"))?;
+        }
+        if !tx
+            .query_one("SELECT to_regclass('board_favorites') IS NOT NULL", &[])?
+            .get::<_, bool>(0)
+        {
+            tx.batch_execute(include_str!("../migrations/0003_home.sql"))?;
+        }
+        if !tx
+            .query_one(
+                "SELECT to_regclass('account_theme_preferences') IS NOT NULL",
+                &[],
+            )?
+            .get::<_, bool>(0)
+        {
+            tx.batch_execute(include_str!("../migrations/0004_theme.sql"))?;
+        }
+        tx.batch_execute(include_str!("../migrations/0005_quick_search.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0006_personal_settings.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0007_my_work.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0008_workspace_details.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0009_global_search.sql"))?;
+        tx.batch_execute(include_str!(
+            "../migrations/0010_notification_deliveries.sql"
+        ))?;
+        tx.batch_execute(include_str!("../migrations/0011_scheduled_updates.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0012_pal_turns.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0013_board_state.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0014_workspace_chats.sql"))?;
+        tx.batch_execute(include_str!(
+            "../migrations/0015_scheduled_update_management.sql"
+        ))?;
+        tx.batch_execute(include_str!(
+            "../migrations/0016_scheduled_update_files.sql"
+        ))?;
+        tx.batch_execute(
+            "DO $$ BEGIN
+             IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='item_updates'::regclass
+                        AND conname='item_updates_board_id_item_id_fkey' AND NOT condeferrable) THEN
+                 ALTER TABLE item_updates ALTER CONSTRAINT item_updates_board_id_item_id_fkey DEFERRABLE;
+             END IF;
+             END $$",
+        )?;
+        tx.batch_execute(include_str!("../migrations/0017_team_boards.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0018_account_access.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0019_v2.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0020_legacy_approval.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0021_workspace_archive.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0022_team_dates.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0023_account_defaults.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0024_monday_people.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0025_notification_channels.sql"))?;
+        tx.batch_execute(include_str!("../migrations/0026_pal_settings.sql"))?;
+        tx.batch_execute(include_str!(
+            "../migrations/0027_account_import_progress.sql"
+        ))?;
+        tx.batch_execute(include_str!("../migrations/0028_account_import_runs.sql"))?;
+        tx.batch_execute(include_str!(
+            "../migrations/0029_account_import_details.sql"
+        ))?;
+        tx.execute("INSERT INTO boardcraft_server_migrations VALUES (29)", &[])?;
     }
-    tx.batch_execute(include_str!("../migrations/0005_quick_search.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0006_personal_settings.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0007_my_work.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0008_workspace_details.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0009_global_search.sql"))?;
-    tx.batch_execute(include_str!(
-        "../migrations/0010_notification_deliveries.sql"
-    ))?;
-    tx.batch_execute(include_str!("../migrations/0011_scheduled_updates.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0012_pal_turns.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0013_board_state.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0014_workspace_chats.sql"))?;
-    tx.batch_execute(include_str!(
-        "../migrations/0015_scheduled_update_management.sql"
-    ))?;
-    tx.batch_execute(include_str!(
-        "../migrations/0016_scheduled_update_files.sql"
-    ))?;
-    tx.batch_execute(
-        "DO $$ BEGIN
-         IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='item_updates'::regclass
-                    AND conname='item_updates_board_id_item_id_fkey' AND NOT condeferrable) THEN
-             ALTER TABLE item_updates ALTER CONSTRAINT item_updates_board_id_item_id_fkey DEFERRABLE;
-         END IF;
-         END $$",
-    )?;
-    tx.batch_execute(include_str!("../migrations/0017_team_boards.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0018_account_access.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0019_v2.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0020_legacy_approval.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0021_workspace_archive.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0022_team_dates.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0023_account_defaults.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0024_monday_people.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0025_notification_channels.sql"))?;
-    tx.batch_execute(include_str!("../migrations/0026_pal_settings.sql"))?;
-    tx.batch_execute(include_str!(
-        "../migrations/0027_account_import_progress.sql"
-    ))?;
-    tx.batch_execute(include_str!("../migrations/0028_account_import_runs.sql"))?;
-    tx.batch_execute(include_str!(
-        "../migrations/0029_account_import_details.sql"
-    ))?;
     tx.commit()
 }
 

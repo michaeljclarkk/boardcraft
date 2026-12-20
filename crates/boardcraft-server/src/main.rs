@@ -4,15 +4,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use boardcraft_board::{Board, BoardId, ItemId, store};
 use boardcraft_server::Host;
-use postgres::{Client, Config, NoTls};
-use uuid::Uuid;
+use postgres::{Config, NoTls};
+use std::io::{IsTerminal, Write};
 
 const DEFAULT_BIND: &str = "127.0.0.1:5085";
 const DEFAULT_WEB: &str = "crates/web/dist";
-const SECOND_GROUP: &str = "g-00000000-0000-0000-0000-000000000002";
-const EMPTY_GROUP: &str = "g-00000000-0000-0000-0000-000000000003";
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -22,7 +19,8 @@ fn main() -> Result<(), String> {
             print_usage();
             Ok(())
         }
-        [command, rest @ ..] if command == "serve" => serve(rest),
+        [command, rest @ ..] if command == "serve" => run(rest, None),
+        [command, login, rest @ ..] if command == "reset-password" => run(rest, Some(login)),
         _ => usage(),
     }
 }
@@ -34,12 +32,12 @@ fn usage() -> Result<(), String> {
 
 fn print_usage() {
     eprintln!(
-        "Boardcraft server {}\nUsage:\n  boardcraft-server serve [--database URL] [--bind IP:PORT] [--web DIR] [--board UUID]",
+        "Boardcraft server {}\nUsage:\n  boardcraft-server serve [--database URL] [--bind IP:PORT] [--web DIR] [--credentials-file PATH]\n  boardcraft-server reset-password USERNAME [--database URL] [--credentials-file PATH]",
         env!("CARGO_PKG_VERSION")
     );
 }
 
-/// The ignored `.env` at the checkout root supplies the development identity.
+/// The ignored `.env` at the checkout root supplies local connection settings.
 /// Process environment wins so an operator can override a value for one run.
 struct DotEnv(HashMap<String, String>);
 
@@ -88,7 +86,7 @@ impl DotEnv {
     }
 }
 
-fn serve(args: &[String]) -> Result<(), String> {
+fn run(args: &[String], reset: Option<&str>) -> Result<(), String> {
     let env = DotEnv::load();
     if let Some(key) = env.setting("BOARDCRAFT_API_KEY_PROTECTION") {
         boardcraft_server::configure_protection(&key)?;
@@ -98,7 +96,7 @@ fn serve(args: &[String]) -> Result<(), String> {
         .parse::<SocketAddrV4>()
         .expect("default listener");
     let mut web = None;
-    let mut board = None;
+    let mut file = None;
     let mut iter = args.iter();
     while let Some(flag) = iter.next() {
         let value = iter
@@ -112,14 +110,7 @@ fn serve(args: &[String]) -> Result<(), String> {
                     .map_err(|_| format!("invalid numeric IPv4 listener: {value}"))?
             }
             "--web" => web = Some(PathBuf::from(value)),
-            "--board" => {
-                board = Some(
-                    Uuid::parse_str(value)
-                        .ok()
-                        .filter(|id| !id.is_nil())
-                        .ok_or_else(|| format!("invalid board UUID: {value}"))?,
-                )
-            }
+            "--credentials-file" => file = Some(PathBuf::from(value)),
             _ => return Err(format!("unknown option: {flag}")),
         }
     }
@@ -130,39 +121,83 @@ fn serve(args: &[String]) -> Result<(), String> {
     let config: Config = database
         .parse()
         .map_err(|_| "invalid database configuration".to_owned())?;
-    let username = env
-        .setting("BOARDCRAFT_ADMIN_USERNAME")
-        .ok_or("set BOARDCRAFT_ADMIN_USERNAME in .env")?;
-    let password = env
-        .setting("BOARDCRAFT_ADMIN_PASSWORD")
-        .ok_or("set BOARDCRAFT_ADMIN_PASSWORD in .env")?;
     let web = web.unwrap_or_else(default_web_directory);
-    if !web.is_dir() {
-        return Err(format!(
-            "web bundle directory not found: {}; build crates/web/dist first",
-            web.display()
-        ));
+    if let Some(path) = &file {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let directory = parent
+            .canonicalize()
+            .map_err(|_| "credentials directory unavailable")?;
+        if web
+            .canonicalize()
+            .is_ok_and(|assets| directory.starts_with(assets))
+        {
+            return Err("credentials must be outside the web directory".into());
+        }
+    }
+    if let Some(login) = reset {
+        let mut db = config
+            .connect(NoTls)
+            .map_err(|_| "database connection failed")?;
+        let mut tx = db
+            .transaction()
+            .map_err(|_| "cannot start password reset")?;
+        let password = Host::random_password()?;
+        boardcraft_account::reset_owner(&mut tx, login, &password)
+            .map_err(|_| "cannot reset active owner")?;
+        deliver(login, &password, file.as_deref())?;
+        tx.commit().map_err(|_| "password reset commit failed")?;
+        return Ok(());
     }
 
-    Host::migrate(&config)?;
-    let owner = boardcraft_account::ensure_owner(&config, &username, &password)
-        .map_err(|_| "cannot ensure the development owner account".to_owned())?;
-    let mut db = config
-        .connect(NoTls)
-        .map_err(|_| "database connection failed".to_owned())?;
-    let board = ensure_review_board(&mut db, owner, board)?;
-    drop(db);
-    let board_id = BoardId::new(board).ok_or("invalid board identity")?;
-    let _host = Host::start_application(&config, board_id, bind, &web)?;
+    let _host = Host::start_application(&config, bind, &web, |password| {
+        deliver("admin", password, file.as_deref())
+    })?;
     println!("Boardcraft server {}", env!("CARGO_PKG_VERSION"));
     println!("  browser  http://{bind}/");
     println!("  native   {bind}");
-    println!("  board    {board}");
-    println!("  owner    {username}");
     println!("Press Ctrl+C to stop.");
     loop {
         std::thread::park();
     }
+}
+
+fn deliver(login: &str, password: &str, path: Option<&Path>) -> Result<(), String> {
+    if let Some(path) = path {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path).map_err(
+            |_| "cannot create credentials file; supply a new path in a private directory",
+        )?;
+        writeln!(file, "{password}")
+            .and_then(|_| file.sync_all())
+            .map_err(|_| "cannot write credentials file")?;
+        println!(
+            "Password for {login} written to {}. Delete it after use.",
+            path.display()
+        );
+    } else {
+        let mut console = std::io::stdout().lock();
+        if !console.is_terminal() {
+            return Err(
+                "use an interactive terminal or --credentials-file PATH in a private directory"
+                    .into(),
+            );
+        }
+        writeln!(console,
+            "Username: {login}\nPassword: {password}\nSave this temporary password. You will change it at sign-in."
+        )
+        .and_then(|_| console.flush())
+        .map_err(|_| "cannot display credentials")?;
+    }
+    Ok(())
 }
 
 fn default_web_directory() -> PathBuf {
@@ -171,92 +206,4 @@ fn default_web_directory() -> PathBuf {
         return relative;
     }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist")
-}
-
-/// Create the Review workspace and board once, then reuse them after
-/// a restart. The board row is the stable identity; the seed only runs when
-/// this command creates the board.
-fn ensure_review_board(
-    db: &mut Client,
-    owner: Uuid,
-    explicit: Option<Uuid>,
-) -> Result<Uuid, String> {
-    db.execute(
-        "SELECT pg_advisory_lock(hashtext('boardcraft.development.review-board'))",
-        &[],
-    )
-    .map_err(|_| "cannot lock the development board".to_owned())?;
-    let result = ensure_review_board_locked(db, owner, explicit);
-    let _ = db.execute(
-        "SELECT pg_advisory_unlock(hashtext('boardcraft.development.review-board'))",
-        &[],
-    );
-    result
-}
-
-fn ensure_review_board_locked(
-    db: &mut Client,
-    owner: Uuid,
-    explicit: Option<Uuid>,
-) -> Result<Uuid, String> {
-    let workspace: Uuid =
-        match boardcraft_board::development::find_active_workspace_named(db, "Review")
-            .map_err(|_| "cannot read the Review workspace".to_owned())?
-        {
-            Some(id) => id,
-            None => {
-                let id = Uuid::new_v4();
-                boardcraft_board::development::create_closed_workspace(db, id, owner, "Review")
-                    .map_err(|_| "cannot create the Review workspace".to_owned())?;
-                id
-            }
-        };
-
-    let existing = match explicit {
-        Some(id) => boardcraft_board::development::board_policy_for(db, id)
-            .map_err(|_| "cannot read the configured board".to_owned())?,
-        None => {
-            boardcraft_board::development::active_board_named_in_workspace(db, workspace, "Review")
-                .map_err(|_| "cannot read the Review board".to_owned())?
-        }
-    };
-    if let Some(board) = existing {
-        return Ok(board);
-    }
-
-    let board = explicit.unwrap_or_else(Uuid::new_v4);
-    let board_id = BoardId::new(board).ok_or("invalid board identity")?;
-    let already_exists = boardcraft_board::development::board_exists(db, board)
-        .map_err(|_| "cannot read the board".to_owned())?;
-    if already_exists {
-        boardcraft_board::development::attach_board_policy(db, board, workspace, "Review", owner)
-            .map_err(|_| "cannot attach the configured board".to_owned())?;
-        return Ok(board);
-    }
-
-    store::create_board(db, &Board::new(board_id))
-        .map_err(|_| "cannot create the Review board".to_owned())?;
-    let mut tx = db
-        .transaction()
-        .map_err(|_| "cannot start the Review board seed".to_owned())?;
-    store::edit_group(&mut tx, board_id, "main", 1, 1, "Work", "#579bfc")
-        .map_err(|_| "cannot seed the first Work group".to_owned())?;
-    store::create_group(&mut tx, board_id, SECOND_GROUP, 2, "Work", "#00c875")
-        .map_err(|_| "cannot seed the second Work group".to_owned())?;
-    store::create_group(&mut tx, board_id, EMPTY_GROUP, 3, "Reserve", "#443322")
-        .map_err(|_| "cannot seed the empty Reserve group".to_owned())?;
-    for (group, id, title) in [
-        ("main", Uuid::from_u128(42), "Review"),
-        (SECOND_GROUP, Uuid::from_u128(17), "Review"),
-        (SECOND_GROUP, Uuid::from_u128(63), "Sketch"),
-    ] {
-        let id = ItemId::new(id).ok_or("invalid board item identity")?;
-        store::create_group_item(&mut tx, board_id, group, id, owner, title)
-            .map_err(|_| "cannot seed the Review items".to_owned())?;
-    }
-    tx.commit()
-        .map_err(|_| "cannot commit the Review board seed".to_owned())?;
-    boardcraft_board::development::attach_board_policy(db, board, workspace, "Review", owner)
-        .map_err(|_| "cannot publish the Review board".to_owned())?;
-    Ok(board)
 }
