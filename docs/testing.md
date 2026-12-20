@@ -19,7 +19,7 @@ cargo test --locked --manifest-path android/Cargo.toml
 Database-backed tests require `BOARDCRAFT_TEST_DATABASE_URL` to name a disposable `boardcraft_test` database. Its login must be able to create a schema. Each run uses a fresh schema and drops it on success. No fallback URL is used. The helper passes that URL:
 
 ```powershell
-cargo run --locked --manifest-path tools/Cargo.toml -- postgres exec -- cargo test --locked --workspace
+cargo bc postgres exec -- cargo test --locked --workspace
 ```
 
 ## Live workflows

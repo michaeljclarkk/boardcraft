@@ -28,14 +28,14 @@ sources are cached, the committed lockfiles are used for offline builds.
 The root and Android manifests patch several crates to paths under ignored `.deps/` directories.
 Those directories are generated, not tracked:
 
-- Run `cargo run --locked --manifest-path tools/Cargo.toml -- prepare-web` before direct root
+- Run `cargo bc prepare-web` before direct root
   Cargo commands on a clean checkout. It downloads the pinned public crate archives into
   `crates/web/.deps/`, applies the tracked patches and verifies checksums and tree hashes.
-- Run `cargo run --locked --manifest-path tools/android/Cargo.toml -- prepare-mobile` before
+- Run `cargo bc-android prepare-mobile` before
   direct Android Cargo commands. It fetches the exact public `gpui-mobile` commit, applies the
   tracked compatibility patch and verifies its recorded patch checksum and Git tree. It also
   prepares the shared GPUI core sources. `build-debug` invokes preparation automatically.
-- `tools dev` invokes `prepare-web` automatically. Never edit a prepared directory; change its
+- `cargo bc dev` invokes `prepare-web` automatically. Never edit a prepared directory; change its
   tracked recipe instead. The preparation tools refuse an unowned or modified directory.
 
 Use `--locked` for builds, checks and tests. The committed lockfiles are `Cargo.lock`,

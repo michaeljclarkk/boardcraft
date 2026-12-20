@@ -23,18 +23,18 @@ Use Git, Rust with `x86_64-linux-android` or `aarch64-linux-android`, JDK 21 (in
 - `AR_x86_64_linux_android`: the adjacent `llvm-ar.exe`.
 
 ```text
-cargo run --locked --manifest-path tools/android/Cargo.toml -- prepare-mobile
-cargo run --locked --manifest-path tools/android/Cargo.toml -- test-prepare-mobile
+cargo bc-android prepare-mobile
+cargo bc-android test-prepare-mobile
 cargo build --locked --manifest-path android/Cargo.toml --target x86_64-linux-android --lib
-cargo run --locked --manifest-path tools/android/Cargo.toml -- build-debug --output-apk <new-absolute-path>
-cargo run --locked --manifest-path tools/android/Cargo.toml -- build-debug --abi arm64 --output-apk <new-absolute-path>
+cargo bc-android build-debug --output-apk <new-absolute-path>
+cargo bc-android build-debug --abi arm64 --output-apk <new-absolute-path>
 ```
 
 `build-debug` defaults to `x86_64`; `--abi arm64` builds `arm64-v8a` for a physical device. Both ABIs link with 16 KB page alignment and `zipalign -P 16` so Android 16 does not put the app into compatibility mode.
 
 The [preparation recipe](patches/README.md) validates the complete pinned source and rejects tampering. Packaging reuses one ignored development signing key at `.private/boardcraft-android-development.p12` (alias `boardcraft`, development password `android`), creating it once if absent. `BOARDCRAFT_ANDROID_SIGNING_KEY` overrides its location; keep the same key across builds and checkouts. Invalid keys fail closed and are never replaced. Packaging verifies the signed APK and never overwrites an output or contacts a device. Each new path exists so a check cannot reuse a stale artifact; after installing and verifying a build, delete the APK it superseded and keep only the newest file per ABI.
 
-There are no PowerShell helper entry points. General configured child commands use `cargo run --locked --manifest-path tools/Cargo.toml -- dev -- <program> <args>`; database children use `cargo run --locked --manifest-path tools/Cargo.toml -- postgres exec -- <program> <args>`.
+There are no PowerShell helper entry points. General configured child commands use `cargo bc dev -- <program> <args>`; database children use `cargo bc postgres exec -- <program> <args>`.
 
 ## Verify
 
@@ -43,11 +43,11 @@ cargo fmt --manifest-path android/Cargo.toml -- --check
 cargo test --locked --manifest-path android/Cargo.toml
 cargo clippy --locked --manifest-path android/Cargo.toml --all-targets -- -D warnings
 cargo clippy --locked --manifest-path android/Cargo.toml --target x86_64-linux-android --lib -- -D warnings
-cargo run --locked --manifest-path tools/android/Cargo.toml -- check-device
+cargo bc-android check-device
 ```
 
 Host tests exercise the production encrypted-record file code without compiling the Android-only shell. They do not prove Android Keystore runtime compatibility. See [development](../docs/development.md) for the dedicated emulator setup, installation, server URL and session behaviour.
 
 UI verification uses GPUI Kit’s Rust test support and Computer Use only. If Computer Use cannot reach the target, record the UI check as unverified. Do not add another UI harness. The no-argument app browses the remembered Boardcraft server URL, or `127.0.0.1:5085` when none is stored. `BOARDCRAFT_ANDROID_SERVER` configures a build-time default. Explicit board/host/port extras select that same shared Workspace; no offline board is rendered.
 
-The shared mobile sign-in has a `Boardcraft server URL` field, prefilled with the shell’s current origin. A valid `http://host:port` is validated by the shared parser and remembered in app-private no-backup storage, so a later no-extra launch uses that server. The server must listen on an address the device can reach (`--bind 0.0.0.0:5085` for a LAN device) and accepts a numeric IPv4 or `localhost` authority on that port. Use `adb -H 127.0.0.1 -P 5039 -s emulator-5556 reverse tcp:5085 tcp:5085` and `install -r` with subsequent APKs signed by the same key. See the [persistent development loop](../docs/development.md#start-the-workspace). No lifecycle or session behavior is proved by packaging or host-only tests.
+The shared mobile sign-in has a `Boardcraft server URL` field, prefilled with the shell’s current origin. A valid `http://host:port` is validated by the shared parser and remembered in app-private no-backup storage, so a later no-extra launch uses that server. The server must listen on an address the device can reach (`--bind 0.0.0.0:5085` for a LAN device) and accepts a numeric IPv4 or `localhost` authority on that port. Use [ADB reverse](../docs/development.md#android) and `install -r` with subsequent APKs signed by the same key. See the [persistent development loop](../docs/development.md#start-the-workspace). No lifecycle or session behavior is proved by packaging or host-only tests.

@@ -601,7 +601,7 @@ pub(super) fn account_details(
 }
 
 fn inbox() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/account-inbox")
+    std::path::PathBuf::from(".local/account-inbox")
 }
 
 fn zip_error(message: &str) -> ApiError {
@@ -770,15 +770,15 @@ pub(super) fn preserve_account_zip(
     use std::{fs, io, path::Path};
     let bad = |message: &str| ApiError::ItemImportRejected(422, message.to_owned());
     check_zip_name(name)?;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local");
-    let source = root.join("account-inbox").join(name);
+    let inbox = inbox();
+    let source = inbox.join(name);
     let meta = fs::symlink_metadata(&source)
         .map_err(|_| bad("The ZIP is missing from the server import folder."))?;
     let max = 128_u64 * 1024 * 1024 * 1024;
     if !meta.is_file() || meta.len() == 0 || meta.len() > max {
         return Err(bad("Choose a nonempty local ZIP up to 128 GiB."));
     }
-    let dir = root.join("account-archives");
+    let dir = inbox.with_file_name("account-archives");
     fs::create_dir_all(&dir).map_err(|_| bad("Could not create the private archive folder."))?;
     let temp = dir.join(format!("{}.upload", Uuid::new_v4()));
     let output =

@@ -6243,9 +6243,7 @@ fn account_zip_inbox_publishes_only_complete_owner_uploads() {
     let member = client("zip-member");
     let id = Uuid::new_v4();
     let name = format!("test-{id}.zip");
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.local/account-inbox")
-        .join(&name);
+    let path = std::path::Path::new(".local/account-inbox").join(&name);
     let chunk = |client: &EditClient, offset, bytes, cancel| {
         client.upload_monday_account_chunk(id, name.clone(), offset, 1_048_598, bytes, cancel)
     };
@@ -6348,8 +6346,7 @@ fn account_zip_inbox_publishes_only_complete_owner_uploads() {
         )])
         .unwrap();
         let digest = id.simple().to_string().to_uppercase().repeat(2);
-        let dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/account-archives");
+        let dir = std::path::PathBuf::from(".local/account-archives");
         std::fs::create_dir_all(&dir).unwrap();
         let archive = dir.join(format!("{digest}.zip"));
         std::fs::write(&archive, bytes).unwrap();

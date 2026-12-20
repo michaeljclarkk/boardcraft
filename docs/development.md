@@ -1,31 +1,49 @@
-# Run Boardcraft on Windows
+# Build and run Boardcraft
 
-Use PowerShell at the checkout root. Install Git, [rustup](https://rustup.rs/) with x64 MSVC,
-Visual Studio’s **Desktop development with C++** workload, Windows SDK, CMake and native
-PostgreSQL with server and client tools. Have `tar` and `curl` on PATH. Add PostgreSQL’s
-`bin` directory to PATH or [set postgresBin](configuration.md#local-postgresql).
+Run commands from the clone root. Install Git, [rustup](https://rustup.rs/), curl, tar
+and a native compiler. Allow HTTPS downloads from crates.io, GitHub and Rust’s distribution
+servers. Rustup selects the [pinned toolchains](dependencies.md#toolchain-policy).
+A clean build needs no sibling checkout, database, local settings or device.
+
+## Server only
+
+On Ubuntu 24.04 or WSL install `build-essential ca-certificates git curl tar` and rustup.
+On Windows use the MSVC prerequisites below. To prepare the patched sources, build the
+locked server and check its command line without opening a database, run
+
+```sh
+cargo bc-server
+cargo run --locked -p boardcraft-server -- --help
+```
+
+For other direct workspace Cargo commands, run `cargo bc prepare-web` once first.
+The [Cargo aliases](../.cargo/config.toml) use the separate locked tools workspace.
+Override parallelism with `CARGO_BUILD_JOBS` if needed.
 
 ## Build the clients and server
 
-Install the [pinned Trunk version](../crates/web/Trunk.toml) once. Prepare the patched
-sources before running root Cargo commands on a clean checkout.
+On Windows install Visual Studio’s **Desktop development with C++** workload, Windows SDK,
+CMake and the x64 MSVC Rust toolchain. In PowerShell, install the
+[pinned Trunk version](../crates/web/Trunk.toml) once, then build Windows, server and browser.
 
 ```powershell
 cargo install trunk --version 0.22.2 --locked
-cargo run --locked --manifest-path tools/Cargo.toml -- prepare-web
-cargo build --locked -p boardcraft-server -p boardcraft-desktop
+cargo bc-build
 Push-Location crates/web
 trunk build
 Pop-Location
 ```
 
-Build from `crates/web` so rustup selects the [browser nightly](dependencies.md#toolchain-policy).
-The output is `crates/web/dist`. Close the Windows app before replacing its executable.
+Build from `crates/web` so rustup selects the browser nightly. The output is
+`crates/web/dist`. Close the Windows app before replacing its executable.
 
 ## Start the workspace
 
+Install native PostgreSQL with server and client tools. Put its `bin` directory on PATH or
+[set postgresBin](configuration.md#local-postgresql). After building, run on Windows
+
 ```powershell
-cargo run --locked --manifest-path tools/Cargo.toml -- postgres exec -- cargo run --locked -p boardcraft-server -- serve --bind 127.0.0.1:5085 --web crates/web/dist
+cargo bc-start
 ```
 
 Keep the terminal open. The helper starts a persistent local development cluster.
@@ -39,19 +57,25 @@ For your own database use [direct startup](deployment.md) instead.
 
 For subsequent runs, reuse the database. To stop, exit the clients and press Ctrl+C
 in the server terminal. When no other process needs the helper cluster, run
-`cargo run --locked --manifest-path tools/Cargo.toml -- postgres stop`.
+`cargo bc postgres stop`.
 
 ## Android
 
-Follow [Prepare and package](../android/README.md#prepare-and-package). Use the dedicated
-Boardcraft emulator with its configured `ANDROID_AVD_HOME` and private ADB server.
-Check `BOARDCRAFT_ANDROID_SERIAL` before installing. The example uses port 5039 and
-serial `emulator-5556`. Replace the APK path with the new signed build.
+Follow [Prepare and package](../android/README.md#prepare-and-package) for JDK, SDK
+and NDK prerequisites. Packaging needs no emulator. For live checks use a dedicated
+x86_64 AVD and private loopback ADB server. Configure the
+[device variables](../tools/android/README.md#prerequisites-and-ownership), including
+`BOARDCRAFT_ANDROID_AVD` (the expected AVD name) and `BOARDCRAFT_ANDROID_SERIAL`.
+Set `$apk` to the signed package path. Continue only if preflight succeeds.
 
 ```powershell
-adb -H 127.0.0.1 -P 5039 -s emulator-5556 install -r <signed-apk>
-adb -H 127.0.0.1 -P 5039 -s emulator-5556 reverse tcp:5085 tcp:5085
-adb -H 127.0.0.1 -P 5039 -s emulator-5556 shell am start -n com.mjc.boardcraft/dev.gpui.mobile.GpuiInputActivity
+cargo bc-android check-device
+if ($LASTEXITCODE) { throw "Check emulator settings" }
+$adb = if ($env:BOARDCRAFT_ADB) { $env:BOARDCRAFT_ADB } else { "adb" }
+$device = @("-H", "127.0.0.1", "-P", $env:ANDROID_ADB_SERVER_PORT, "-s", $env:BOARDCRAFT_ANDROID_SERIAL)
+& $adb @device install -r $apk
+& $adb @device reverse tcp:5085 tcp:5085
+& $adb @device shell am start -n com.mjc.boardcraft/dev.gpui.mobile.GpuiInputActivity
 ```
 
 Choose `http://127.0.0.1:5085` on the sign-in screen. Preserve app data and the development

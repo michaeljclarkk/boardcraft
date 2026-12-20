@@ -1,6 +1,6 @@
 # Browser input compatibility
 
-`cargo run --locked --manifest-path tools/Cargo.toml -- prepare-web` extracts the checksum-verified public `gpui-pre-web`
+`cargo bc prepare-web` extracts the checksum-verified public `gpui-pre-web`
 0.3.14 crate into ignored `.deps/`. See the [GPUI patches](../../../docs/dependencies.md#gpui-cosmic-text-and-android-host-overrides). Native accessibility and ordinary Kit semantics are
 unchanged. There is no browser accessibility adapter, semantic DOM tree, action
 forwarder or hidden copy of the canvas controls.

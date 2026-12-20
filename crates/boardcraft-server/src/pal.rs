@@ -13,11 +13,7 @@ use postgres::Client;
 use serde_json::{Value, json};
 #[cfg(test)]
 use std::thread;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{fs, time::Duration};
 use uuid::Uuid;
 
 pub use boardcraft_board::pal::{PalChat, PalTurn};
@@ -78,14 +74,7 @@ fn setting(key: &str) -> Option<String> {
     {
         return Some(value.trim().to_owned());
     }
-    let mut candidates = vec![PathBuf::from(".env")];
-    if let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2) {
-        candidates.push(root.join(".env"));
-    }
-    for path in candidates {
-        let Ok(text) = fs::read_to_string(path) else {
-            continue;
-        };
+    if let Ok(text) = fs::read_to_string(".env") {
         for line in text.lines() {
             let line = line.trim().trim_start_matches('\u{feff}');
             if line.is_empty() || line.starts_with('#') {

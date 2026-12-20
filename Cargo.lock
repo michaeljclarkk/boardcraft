@@ -889,7 +889,6 @@ dependencies = [
  "tiny_http",
  "ureq",
  "uuid",
- "wait-timeout",
 ]
 
 [[package]]

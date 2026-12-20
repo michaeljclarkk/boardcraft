@@ -30,11 +30,3 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 [dev-dependencies]
 boardcraft-client = { path = "../boardcraft-client" }
 tempfile = "3"
-wait-timeout = "0.2"
-
-[features]
-android-smoke = []
-
-[[test]]
-name = "android_emulator_edit"
-required-features = ["android-smoke"]

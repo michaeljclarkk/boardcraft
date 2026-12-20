@@ -1,0 +1,9 @@
+[build]
+jobs = 4
+
+[alias]
+bc = "run --locked --manifest-path tools/Cargo.toml --"
+bc-android = "run --locked --manifest-path tools/android/Cargo.toml --"
+bc-server = "bc dev -- cargo build --locked -p boardcraft-server"
+bc-build = "bc dev -- cargo build --locked -p boardcraft-server -p boardcraft-desktop"
+bc-start = "bc postgres exec -- cargo run --locked -p boardcraft-server -- serve"

@@ -3,7 +3,15 @@
 ## Server
 
 [Server startup](../crates/boardcraft-server/src/main.rs) reads process variables before
-the ignored `.env` file. Keep secrets out of the checkout’s tracked files.
+the ignored `.env` in the working directory. The [example](../.env.example) contains
+no credentials and leaves the database unset. For direct startup, copy it to `.env`
+and configure your own database. The Windows helper needs no file.
+
+Start the server in a trusted, persistent directory. The default web path is
+`crates/web/dist` under that directory. Account uploads and retained ZIPs use
+`.local/account-inbox` and `.local/account-archives` there. Starting at the checkout
+root preserves existing paths. If relocating, preserve both folders with the database
+and pass `--web` if the bundle lives elsewhere. Keep private files outside the web root.
 
 | Setting | Effect |
 |---|---|
@@ -16,13 +24,8 @@ the ignored `.env` file. Keep secrets out of the checkout’s tracked files.
 ## Local PostgreSQL
 
 The Windows helper uses native PostgreSQL on loopback port 55437. If its binaries
-aren’t on PATH, create `.private/dev.json` with your actual installation directory.
-
-```json
-{
-  "postgresBin": "C:/Program Files/PostgreSQL/17/bin"
-}
-```
+aren’t on PATH, set `postgresBin` in the optional `.private/dev.json` to the absolute
+path of your PostgreSQL `bin` directory. Use forward slashes in JSON paths.
 
 The default cluster and user-protected credentials live under
 `%LOCALAPPDATA%\Boardcraft\postgres-dev`. An absolute `postgresRoot` selects a different

@@ -30,17 +30,17 @@ Cargo uses the locked registry renderer with Boardcraft's [renderer patch](../..
 With Git and the documented Android/Rust tools available, run:
 
 ```powershell
-cargo run --locked --manifest-path tools/android/Cargo.toml -- prepare-mobile
+cargo bc-android prepare-mobile
 cargo tree --locked --manifest-path android/Cargo.toml --target x86_64-linux-android
 cargo build --locked --manifest-path android/Cargo.toml --target x86_64-linux-android --lib
-cargo run --locked --manifest-path tools/android/Cargo.toml -- test-prepare-mobile
+cargo bc-android test-prepare-mobile
 ```
 
 Preparation fetches only the exact public revision into `android/.deps/`,
 applies the tracked diff, and checks the entire resulting tree and worktree.
 It is idempotent, needs network only on first preparation, refuses altered
 prepared sources, and never edits Cargo's shared Git or registry sources.
-`cargo run --locked --manifest-path tools/android/Cargo.toml -- build-debug --output-apk <new-absolute-path>`
+`cargo bc-android build-debug --output-apk <new-absolute-path>`
 performs preparation automatically and packages a signed debug APK without device
 actions. Direct Cargo commands need preparation first because Cargo reads path
 patches before building.

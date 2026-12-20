@@ -14,12 +14,16 @@ use std::{
 struct Settings {
     tool_home: Option<PathBuf>,
     postgres_bin: Option<PathBuf>,
+    #[cfg(windows)]
     postgres_root: Option<PathBuf>,
+    #[cfg(any(windows, test))]
     #[serde(default)]
     database_engine: DatabaseEngine,
+    #[cfg(any(windows, test))]
     pgrust_distro: Option<String>,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum DatabaseEngine {
@@ -35,9 +39,11 @@ pub(crate) struct Dev {
 }
 
 impl Dev {
+    #[cfg(windows)]
     pub fn postgres_root(&self) -> Option<&Path> {
         self.settings.postgres_root.as_deref()
     }
+    #[cfg(any(windows, test))]
     pub fn pgrust_distro(&self) -> Result<Option<&OsStr>> {
         match self.settings.database_engine {
             DatabaseEngine::Postgres => Ok(None),
@@ -132,10 +138,10 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            configured(r#"{"databaseEngine":"pgrust","pgrustDistro":"Boardcraft-Docker"}"#)
+            configured(r#"{"databaseEngine":"pgrust","pgrustDistro":"test-distro"}"#)
                 .pgrust_distro()
                 .unwrap(),
-            Some(OsStr::new("Boardcraft-Docker"))
+            Some(OsStr::new("test-distro"))
         );
         assert!(
             configured(r#"{"databaseEngine":"postgres"}"#)

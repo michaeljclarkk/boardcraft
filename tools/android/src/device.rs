@@ -10,6 +10,7 @@ use std::{
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) struct Device {
+    avd: String,
     serial: String,
     server_port: u16,
 }
@@ -41,7 +42,13 @@ impl Device {
             }),
             "set BOARDCRAFT_ANDROID_SERIAL to the dedicated emulator serial"
         );
+        let avd = get("BOARDCRAFT_ANDROID_AVD");
+        ensure!(
+            !avd.trim().is_empty() && avd.trim() == avd,
+            "set BOARDCRAFT_ANDROID_AVD to the dedicated emulator name"
+        );
         Ok(Self {
+            avd,
             serial,
             server_port,
         })
@@ -82,6 +89,7 @@ impl Device {
             .context("unexpected adb client version")?
             .parse()?;
         validate_observations(
+            &self.avd,
             &self.probe(&["emu", "avd", "name"], version)?,
             &self.probe(&["shell", "getprop", "sys.boot_completed"], version)?,
             &self.probe(&["shell", "getprop", "ro.product.cpu.abi"], version)?,
@@ -105,10 +113,10 @@ fn server_version(port: u16) -> Result<u32> {
     Ok(u32::from_str_radix(std::str::from_utf8(&version)?, 16)?)
 }
 
-fn validate_observations(name: &str, boot: &str, abi: &str) -> Result<()> {
+fn validate_observations(expected: &str, name: &str, boot: &str, abi: &str) -> Result<()> {
     ensure!(
-        name.lines().next().map(str::trim) == Some("Boardcraft_Test_Pixel_16G"),
-        "expected Boardcraft_Test_Pixel_16G AVD"
+        name.lines().next().map(str::trim) == Some(expected),
+        "expected dedicated AVD {expected}"
     );
     ensure!(boot.trim() == "1", "emulator has not booted");
     ensure!(abi.trim() == "x86_64", "expected x86_64 Android");
@@ -129,6 +137,7 @@ mod tests {
             ("ADB_EMU", "0"),
             ("ADB_MDNS", "0"),
             ("BOARDCRAFT_ANDROID_SERIAL", "emulator-5682"),
+            ("BOARDCRAFT_ANDROID_AVD", "test_device"),
         ]);
         for (key, value) in [
             ("ADB_SERVER_SOCKET", "tcp:remote:5039"),
@@ -137,6 +146,8 @@ mod tests {
             ("ADB_USB", "1"),
             ("ADB_EMU", "1"),
             ("ADB_MDNS", "1"),
+            ("BOARDCRAFT_ANDROID_AVD", " "),
+            ("BOARDCRAFT_ANDROID_AVD", ""),
             ("BOARDCRAFT_ANDROID_SERIAL", ""),
             ("BOARDCRAFT_ANDROID_SERIAL", "emulator-"),
             ("BOARDCRAFT_ANDROID_SERIAL", "physical-123"),
@@ -168,6 +179,7 @@ mod tests {
                 socket.write_all(response).unwrap();
             });
             let device = Device {
+                avd: "test_device".into(),
                 serial: "emulator-5682".into(),
                 server_port,
             };
@@ -183,15 +195,20 @@ mod tests {
     #[test]
     fn refuses_wrong_avd_unbooted_and_wrong_device_abi() {
         assert!(
-            validate_observations("Boardcraft_Test_Pixel_16G\r\r\nOK\r\r\n", "1\n", "x86_64\n")
-                .is_ok()
+            validate_observations(
+                "test_device",
+                "test_device\r\r\nOK\r\r\n",
+                "1\n",
+                "x86_64\n"
+            )
+            .is_ok()
         );
         for (name, boot, abi) in [
             ("another_avd\nOK", "1", "x86_64"),
-            ("Boardcraft_Test_Pixel_16G\nOK", "0", "x86_64"),
-            ("Boardcraft_Test_Pixel_16G\nOK", "1", "arm64-v8a"),
+            ("test_device\nOK", "0", "x86_64"),
+            ("test_device\nOK", "1", "arm64-v8a"),
         ] {
-            assert!(validate_observations(name, boot, abi).is_err());
+            assert!(validate_observations("test_device", name, boot, abi).is_err());
         }
     }
 }

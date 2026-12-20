@@ -37,21 +37,14 @@ fn print_usage() {
     );
 }
 
-/// The ignored `.env` at the checkout root supplies local connection settings.
+/// The ignored `.env` in the working directory supplies local connection settings.
 /// Process environment wins so an operator can override a value for one run.
 struct DotEnv(HashMap<String, String>);
 
 impl DotEnv {
     fn load() -> Self {
         let mut values = HashMap::new();
-        let mut candidates = vec![PathBuf::from(".env")];
-        if let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2) {
-            candidates.push(root.join(".env"));
-        }
-        for path in candidates {
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
+        if let Ok(text) = std::fs::read_to_string(".env") {
             for line in text.lines() {
                 let line = line.trim().trim_start_matches('\u{feff}');
                 if line.is_empty() || line.starts_with('#') {
@@ -73,7 +66,6 @@ impl DotEnv {
                     .unwrap_or(value);
                 values.insert(key.to_owned(), value.to_owned());
             }
-            break;
         }
         Self(values)
     }
@@ -121,7 +113,7 @@ fn run(args: &[String], reset: Option<&str>) -> Result<(), String> {
     let config: Config = database
         .parse()
         .map_err(|_| "invalid database configuration".to_owned())?;
-    let web = web.unwrap_or_else(default_web_directory);
+    let web = web.unwrap_or_else(|| PathBuf::from(DEFAULT_WEB));
     if let Some(path) = &file {
         let parent = path
             .parent()
@@ -198,12 +190,4 @@ fn deliver(login: &str, password: &str, path: Option<&Path>) -> Result<(), Strin
         .map_err(|_| "cannot display credentials")?;
     }
     Ok(())
-}
-
-fn default_web_directory() -> PathBuf {
-    let relative = PathBuf::from(DEFAULT_WEB);
-    if relative.is_dir() {
-        return relative;
-    }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist")
 }
