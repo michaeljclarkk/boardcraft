@@ -1,13 +1,6 @@
 use crate::*;
 
 #[cfg(not(target_family = "wasm"))]
-#[derive(Serialize)]
-#[serde(deny_unknown_fields)]
-struct ReadDraft {
-    read: bool,
-}
-
-#[cfg(not(target_family = "wasm"))]
 impl super::EditClient {
     pub fn list_notifications(
         &self,
@@ -21,21 +14,7 @@ impl super::EditClient {
         unread_only: bool,
         before: Option<Uuid>,
     ) -> Result<NotificationInbox, super::EditError> {
-        let mut params = Vec::new();
-        if unread_only {
-            params.push("unread=1".to_string());
-        }
-        if let Some(id) = before {
-            params.push(format!("before={id}"));
-        }
-        let suffix = if params.is_empty() {
-            String::new()
-        } else {
-            format!("?{}", params.join("&"))
-        };
-        let (inbox, _): (NotificationInbox, _) =
-            self.gql_as("GET", &format!("/navigation/notifications{suffix}"), None)?;
-        Ok(inbox)
+        self.send_op_value(ops::notifications::list(unread_only, before)?)
     }
 
     pub fn set_notification_read(
@@ -43,15 +22,7 @@ impl super::EditClient {
         id: Uuid,
         read: bool,
     ) -> Result<InboxNotification, super::EditError> {
-        let (saved, _): (InboxNotification, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/notifications/{id}/read"),
-            Some(
-                serde_json::to_value(ReadDraft { read })
-                    .map_err(|_| super::EditError::InvalidDraft)?,
-            ),
-        )?;
-        Ok(saved)
+        self.send_op_value(ops::notifications::set_read(id, read)?)
     }
 
     pub fn read_notification_batch(
@@ -59,35 +30,18 @@ impl super::EditClient {
         ids: Vec<Uuid>,
         undo: Option<String>,
     ) -> Result<String, super::EditError> {
-        self.gql_as(
-            "POST",
-            "/navigation/notifications/read-batch",
-            Some(serde_json::json!({"ids":ids,"undo":undo})),
-        )
-        .map(|(receipt, _)| receipt)
+        self.send_op_value(ops::notifications::read_batch(ids, undo)?)
     }
 
     pub fn mark_notifications_seen(&self, ids: &[Uuid]) -> Result<bool, super::EditError> {
-        let (seen, _): (bool, _) = self.gql_as(
-            "POST",
-            "/navigation/notifications/seen",
-            Some(serde_json::json!({ "ids": ids })),
-        )?;
-        Ok(seen)
+        self.send_op_value(ops::notifications::seen(ids)?)
     }
 
     pub fn mark_all_notifications_read(&self) -> Result<bool, super::EditError> {
-        let (seen, _): (bool, _) = self.gql_as(
-            "POST",
-            "/navigation/notifications/read-all",
-            Some(serde_json::Value::Null),
-        )?;
-        Ok(seen)
+        self.send_op_value(ops::notifications::mark_all_read()?)
     }
 
     pub fn delete_notification(&self, id: Uuid) -> Result<bool, super::EditError> {
-        let (deleted, _): (bool, _) =
-            self.gql_as("DELETE", &format!("/navigation/notifications/{id}"), None)?;
-        Ok(deleted)
+        self.send_op_value(ops::notifications::delete(id)?)
     }
 }

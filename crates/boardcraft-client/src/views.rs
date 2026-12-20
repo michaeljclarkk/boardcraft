@@ -62,11 +62,7 @@ pub fn form_submission_multipart(
 #[cfg(not(target_family = "wasm"))]
 impl super::EditClient {
     pub fn read_view_catalog(&self, board: Uuid) -> Result<ViewCatalog, crate::EditError> {
-        let (catalog, _): (ViewCatalog, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/boards/{board}/views/catalogue"),
-            None,
-        )?;
+        let (catalog, _): (ViewCatalog, _) = self.send_op(ops::views::read_view_catalog(board)?)?;
         catalog.checked(board)
     }
     pub fn save_board_view(
@@ -74,19 +70,9 @@ impl super::EditClient {
         board: Uuid,
         input: &SaveBoardView,
     ) -> Result<SavedView, crate::EditError> {
-        let (saved, _): (SavedView, _) = self.gql_as(
-            "PUT",
-            &format!("/navigation/boards/{board}/views"),
-            Some(serde_json::to_value(input).map_err(|_| crate::EditError::InvalidDraft)?),
-        )?;
-        if saved.board_id != board
-            || saved.id != input.id
-            || (input.expected_revision != 0 && saved.kind != input.kind)
-            || saved.revision < 1
-        {
-            return Err(crate::EditError::Transport);
-        }
-        Ok(saved)
+        let (saved, _): (SavedView, _) =
+            self.send_op(ops::views::save_board_view(board, input)?)?;
+        ops::views::checked_saved_board_view(saved, board, input)
     }
     pub fn duplicate_board_view(
         &self,
@@ -94,19 +80,9 @@ impl super::EditClient {
         view: Uuid,
         input: &DuplicateView,
     ) -> Result<SavedView, crate::EditError> {
-        let (saved, _): (SavedView, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/boards/{board}/views/{view}/duplicate"),
-            Some(serde_json::to_value(input).map_err(|_| crate::EditError::InvalidDraft)?),
-        )?;
-        if saved.board_id != board
-            || saved.id != input.new_id
-            || saved.id == view
-            || saved.revision < 1
-        {
-            return Err(crate::EditError::Transport);
-        }
-        Ok(saved)
+        let (saved, _): (SavedView, _) =
+            self.send_op(ops::views::duplicate_board_view(board, view, input)?)?;
+        ops::views::checked_duplicate_board_view(saved, board, view, input)
     }
     pub fn delete_board_view(
         &self,
@@ -114,11 +90,8 @@ impl super::EditClient {
         view: Uuid,
         input: &DeleteView,
     ) -> Result<bool, crate::EditError> {
-        let (removed, _): (bool, _) = self.gql_as(
-            "DELETE",
-            &format!("/navigation/boards/{board}/views/{view}"),
-            Some(serde_json::to_value(input).map_err(|_| crate::EditError::InvalidDraft)?),
-        )?;
+        let (removed, _): (bool, _) =
+            self.send_op(ops::views::delete_board_view(board, view, input)?)?;
         Ok(removed)
     }
     pub fn select_board_view(
@@ -126,61 +99,29 @@ impl super::EditClient {
         board: Uuid,
         view: Uuid,
     ) -> Result<ViewCatalog, crate::EditError> {
-        let (catalog, _): (ViewCatalog, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/boards/{board}/views/{view}/select"),
-            None,
-        )?;
-        let catalog = catalog.checked(board)?;
-        if catalog.selected_view_id != view {
-            return Err(crate::EditError::Transport);
-        }
-        Ok(catalog)
+        let (catalog, _): (ViewCatalog, _) =
+            self.send_op(ops::views::select_board_view(board, view)?)?;
+        ops::views::checked_selected_board_view(catalog, board, view)
     }
     pub fn reorder_board_views(
         &self,
         board: Uuid,
         input: &ReorderViews,
     ) -> Result<ViewCatalog, crate::EditError> {
-        let (catalog, _): (ViewCatalog, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/boards/{board}/views/reorder"),
-            Some(serde_json::to_value(input).map_err(|_| crate::EditError::InvalidDraft)?),
-        )?;
-        let catalog = catalog.checked(board)?;
-        if catalog
-            .views
-            .iter()
-            .map(|view| view.id)
-            .ne(input.ids.iter().copied())
-        {
-            return Err(crate::EditError::Transport);
-        }
-        Ok(catalog)
+        let (catalog, _): (ViewCatalog, _) =
+            self.send_op(ops::views::reorder_board_views(board, input)?)?;
+        ops::views::checked_reordered_board_views(catalog, board, input)
     }
     pub fn save_board_form(
         &self,
         board: Uuid,
         input: &SaveVisualView,
     ) -> Result<SavedView, BoardFormError> {
-        let (saved, _): (SavedView, _) = self.gql_with_decoder(
-            "PUT",
-            &format!("/navigation/boards/{board}/visual-views"),
-            Some(serde_json::to_value(input).map_err(|_| crate::EditError::InvalidDraft)?),
+        let (saved, _): (SavedView, _) = self.send_op_with_decoder(
+            ops::views::save_board_form(board, input)?,
             crate::gql::decode_board_form,
         )?;
-        if saved.id != input.id
-            || saved.revision < 1
-            || saved.kind != ViewKind::Form
-            || saved
-                .settings
-                .as_ref()
-                .and_then(|settings| settings.form.as_ref())
-                .is_none()
-        {
-            return Err(crate::EditError::Transport.into());
-        }
-        Ok(saved)
+        ops::views::checked_saved_board_form(saved, input).map_err(BoardFormError::from)
     }
 
     pub fn submit_board_form(
@@ -190,15 +131,11 @@ impl super::EditClient {
         input: &SubmitBoardForm,
         uploads: &[BoardFormUpload],
     ) -> Result<BoardFormResult, BoardFormError> {
-        if input.submission_id.is_nil() || input.expected_revision < 1 {
-            return Err(crate::EditError::InvalidDraft.into());
-        }
-        let path = format!("/navigation/boards/{board}/views/{view}/form-submissions");
+        ops::views::validate_submit_board_form(input)?;
+        let path = ops::views::submit_board_form_path(board, view);
         let result = if uploads.is_empty() {
-            let (result, _): (BoardFormResult, _) = self.gql_with_decoder(
-                "POST",
-                &path,
-                Some(serde_json::to_value(input).map_err(|_| crate::EditError::InvalidDraft)?),
+            let (result, _): (BoardFormResult, _) = self.send_op_with_decoder(
+                ops::views::submit_board_form(board, view, input)?,
                 crate::gql::decode_board_form,
             )?;
             result
@@ -233,21 +170,14 @@ impl super::EditClient {
                 .map_err(|_| crate::EditError::Transport)?;
             serde_json::from_slice(&bytes).map_err(|_| crate::EditError::Transport)?
         };
-        result
-            .checked(board, view, input)
-            .map_err(BoardFormError::from)
+        ops::views::checked_submitted_board_form(result, board, view, input)
     }
     pub fn read_view_facets(
         &self,
         board: Uuid,
         query: &ViewFacetsQuery,
     ) -> Result<ViewFacets, super::EditError> {
-        let (facets, _): (ViewFacets, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/boards/{board}/view-facets"),
-            Some(serde_json::to_value(query).map_err(|_| super::EditError::InvalidDraft)?),
-        )?;
-        Ok(facets)
+        self.send_op_value(ops::views::read_view_facets(board, query)?)
     }
 
     pub fn read_view_principals(
@@ -255,12 +185,7 @@ impl super::EditClient {
         board: Uuid,
         retained: &[String],
     ) -> Result<Vec<ViewPrincipal>, super::EditError> {
-        let (principals, _): (Vec<ViewPrincipal>, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/boards/{board}/view-principals"),
-            Some(serde_json::json!({"retained_ids": retained})),
-        )?;
-        Ok(principals)
+        self.send_op_value(ops::views::read_view_principals(board, retained)?)
     }
 
     pub fn read_map_report(
@@ -269,15 +194,9 @@ impl super::EditClient {
         view: Uuid,
         query: &MapQuery,
     ) -> Result<MapReport, super::EditError> {
-        let (report, _): (MapReport, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/boards/{board}/views/{view}/map"),
-            Some(serde_json::to_value(query).map_err(|_| super::EditError::InvalidDraft)?),
-        )?;
-        if report.board_id != board || report.view_id != view || report.view_revision < 1 {
-            return Err(super::EditError::Transport);
-        }
-        Ok(report)
+        let (report, _): (MapReport, _) =
+            self.send_op(ops::views::read_map_report(board, view, query)?)?;
+        ops::views::checked_map_report(report, board, view)
     }
 
     pub fn save_map_view(
@@ -285,19 +204,8 @@ impl super::EditClient {
         board: Uuid,
         input: &SaveMapView,
     ) -> Result<SavedView, super::EditError> {
-        let (saved, _): (SavedView, _) = self.gql_as(
-            "PUT",
-            &format!("/navigation/boards/{board}/map-views"),
-            Some(serde_json::to_value(input).map_err(|_| super::EditError::InvalidDraft)?),
-        )?;
-        if saved.id != input.id
-            || saved.kind != ViewKind::Map
-            || !saved.shared
-            || saved.revision < 1
-        {
-            return Err(super::EditError::Transport);
-        }
-        Ok(saved)
+        let (saved, _): (SavedView, _) = self.send_op(ops::views::save_map_view(board, input)?)?;
+        ops::views::checked_saved_map_view(saved, input)
     }
 
     pub fn read_chart_report(
@@ -306,23 +214,9 @@ impl super::EditClient {
         view: Uuid,
         query: &VisualQuery,
     ) -> Result<ChartReport, super::EditError> {
-        let (report, _): (ChartReport, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/boards/{board}/views/{view}/charts"),
-            Some(serde_json::to_value(query).map_err(|_| super::EditError::InvalidDraft)?),
-        )?;
-        if report.board_id != board
-            || report.view_id != view
-            || report.view_revision < 1
-            || report.board_revision < 1
-            || report.saved_view.id != view
-            || report.saved_view.revision != report.view_revision
-            || report.saved_view.kind != ViewKind::Charts
-            || report.saved_view.settings.is_none()
-        {
-            return Err(super::EditError::Transport);
-        }
-        Ok(report)
+        let (report, _): (ChartReport, _) =
+            self.send_op(ops::views::read_chart_report(board, view, query)?)?;
+        ops::views::checked_chart_report(report, board, view)
     }
 
     pub fn read_visual_report(
@@ -331,26 +225,9 @@ impl super::EditClient {
         view: Uuid,
         query: &VisualQuery,
     ) -> Result<VisualReport, super::EditError> {
-        let (report, _): (VisualReport, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/boards/{board}/views/{view}/visual"),
-            Some(serde_json::to_value(query).map_err(|_| super::EditError::InvalidDraft)?),
-        )?;
-        if report.board_id != board
-            || report.view_id != view
-            || report.view_revision < 1
-            || report.board_revision < 1
-            || report.saved_view.id != view
-            || report.saved_view.revision != report.view_revision
-            || !matches!(
-                report.saved_view.kind,
-                ViewKind::Kanban | ViewKind::Calendar | ViewKind::Timeline | ViewKind::Gantt
-            )
-            || report.saved_view.settings.is_none()
-        {
-            return Err(super::EditError::Transport);
-        }
-        Ok(report)
+        let (report, _): (VisualReport, _) =
+            self.send_op(ops::views::read_visual_report(board, view, query)?)?;
+        ops::views::checked_visual_report(report, board, view)
     }
 
     pub fn save_visual_view(
@@ -358,15 +235,9 @@ impl super::EditClient {
         board: Uuid,
         input: &SaveVisualView,
     ) -> Result<SavedView, super::EditError> {
-        let (saved, _): (SavedView, _) = self.gql_as(
-            "PUT",
-            &format!("/navigation/boards/{board}/visual-views"),
-            Some(serde_json::to_value(input).map_err(|_| super::EditError::InvalidDraft)?),
-        )?;
-        if saved.id != input.id || saved.kind != input.kind || !saved.shared || saved.revision < 1 {
-            return Err(super::EditError::Transport);
-        }
-        Ok(saved)
+        let (saved, _): (SavedView, _) =
+            self.send_op(ops::views::save_visual_view(board, input)?)?;
+        ops::views::checked_saved_visual_view(saved, input)
     }
 
     pub fn create_kanban_item(
@@ -375,15 +246,9 @@ impl super::EditClient {
         view: Uuid,
         input: &CreateKanbanItem,
     ) -> Result<super::SavedItem, super::EditError> {
-        let (saved, _): (super::SavedItem, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/boards/{board}/views/{view}/kanban/items"),
-            Some(serde_json::to_value(input).map_err(|_| super::EditError::InvalidDraft)?),
-        )?;
-        if saved.id != input.id || saved.revision < 1 {
-            return Err(super::EditError::Transport);
-        }
-        Ok(saved)
+        let (saved, _): (super::SavedItem, _) =
+            self.send_op(ops::views::create_kanban_item(board, view, input)?)?;
+        ops::views::checked_created_kanban_item(saved, input)
     }
 }
 

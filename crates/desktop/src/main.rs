@@ -3,9 +3,13 @@ use gpui_kit::{AssetSource, Result, SharedString, application, assets, init};
 use std::path::PathBuf;
 use uuid::Uuid;
 
+#[cfg(windows)]
+mod clipboard;
 mod connected;
+mod draft_paths;
 #[cfg(windows)]
 mod file_picker;
+mod file_saver;
 
 assets::icon_assets!(
     MainTableIcons,

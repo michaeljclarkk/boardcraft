@@ -7,8 +7,7 @@ impl crate::EditClient {
         query: &str,
         offset: usize,
     ) -> Result<QuickSearchPage, crate::EditError> {
-        let (page, _) = self.gql_as("GET", &quick_search_path(query, offset), None)?;
-        Ok(page)
+        self.send_op_value(ops::quick_search::search(query, offset)?)
     }
 
     pub fn record_quick_search_visit(
@@ -17,15 +16,8 @@ impl crate::EditClient {
         id: Uuid,
         query: &str,
     ) -> Result<(), crate::EditError> {
-        let (accepted, _): (bool, _) = self.gql_as(
-            "PUT",
-            "/navigation/quick-search/visit",
-            Some(serde_json::json!({ "kind": kind, "id": id, "query": query })),
-        )?;
-        if accepted {
-            Ok(())
-        } else {
-            Err(crate::EditError::HostFault)
-        }
+        let (accepted, _): (bool, _) =
+            self.send_op(ops::quick_search::record_visit(kind, id, query)?)?;
+        ops::quick_search::checked_visit(accepted)
     }
 }

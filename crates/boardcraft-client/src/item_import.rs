@@ -9,10 +9,8 @@ impl crate::EditClient {
         search: String,
         offset: i32,
     ) -> Result<AccountImportDetails, ItemImportError> {
-        self.gql_with_decoder(
-            "POST",
-            "/navigation/monday-account/details",
-            Some(serde_json::json!({"runId":run_id,"team":team,"search":search,"offset":offset})),
+        self.send_op_with_decoder(
+            ops::item_import::monday_account_details(run_id, team, search, offset)?,
             crate::gql::decode_item_import,
         )
         .map(|(v, _)| v)
@@ -22,10 +20,8 @@ impl crate::EditClient {
         run_id: String,
         path: String,
     ) -> Result<String, ItemImportError> {
-        self.gql_with_decoder(
-            "POST",
-            "/navigation/monday-account/file",
-            Some(serde_json::json!({"runId":run_id,"path":path})),
+        self.send_op_with_decoder(
+            ops::item_import::monday_account_file(run_id, path)?,
             crate::gql::decode_item_import,
         )
         .map(|(v, _)| v)
@@ -98,10 +94,8 @@ impl crate::EditClient {
         result
     }
     pub fn monday_account_catalog(&self) -> Result<AccountImportCatalog, ItemImportError> {
-        self.gql_with_decoder(
-            "GET",
-            "/navigation/monday-account/catalog",
-            None,
+        self.send_op_with_decoder(
+            ops::item_import::monday_account_catalog()?,
             crate::gql::decode_item_import,
         )
         .map(|(v, _)| v)
@@ -115,11 +109,10 @@ impl crate::EditClient {
         bytes: Vec<u8>,
         cancel: bool,
     ) -> Result<String, ItemImportError> {
-        let body = account_chunk_body(upload_id, file_name, offset, total, bytes, cancel)?;
-        self.gql_with_decoder(
-            "POST",
-            "/navigation/monday-account/chunk",
-            Some(body),
+        self.send_op_with_decoder(
+            ops::item_import::upload_monday_account_chunk(
+                upload_id, file_name, offset, total, bytes, cancel,
+            )?,
             crate::gql::decode_item_import,
         )
         .map(|(v, _)| v)
@@ -129,10 +122,8 @@ impl crate::EditClient {
         cancel: bool,
         paused: Option<bool>,
     ) -> Result<String, ItemImportError> {
-        self.gql_with_decoder(
-            "POST",
-            "/navigation/monday-account/progress",
-            Some(serde_json::json!({"cancel": cancel, "paused": paused})),
+        self.send_op_with_decoder(
+            ops::item_import::monday_account_progress(cancel, paused)?,
             crate::gql::decode_item_import,
         )
         .map(|(progress, _)| progress)
@@ -144,12 +135,8 @@ impl crate::EditClient {
         subdomain: &str,
         skip_existing: bool,
     ) -> Result<String, ItemImportError> {
-        self.gql_with_decoder(
-            "POST",
-            "/navigation/monday-account",
-            Some(serde_json::json!({
-                "fileName": file_name, "subdomain": subdomain, "skipExisting": skip_existing
-            })),
+        self.send_op_with_decoder(
+            ops::item_import::import_monday_account(file_name, subdomain, skip_existing)?,
             crate::gql::decode_item_import,
         )
         .map(|(message, _)| message)
@@ -202,7 +189,7 @@ impl crate::EditClient {
             .limit(MAXIMUM_ITEM_IMPORT_RESPONSE as u64)
             .read_json()
             .map_err(|_| EditError::Transport)?;
-        record.checked(id)
+        ops::item_import::checked(record, id)
     }
 
     pub fn read_item_import(
@@ -221,23 +208,19 @@ impl crate::EditClient {
         header_row: u32,
         sheet: Option<String>,
     ) -> Result<ItemImportRecord, ItemImportError> {
-        let (record, _): (ItemImportRecord, _) = self.gql_with_decoder(
-            "GET",
-            &crate::gql::item_import_path(board, id, header_row, sheet.as_deref()),
-            None,
+        let (record, _): (ItemImportRecord, _) = self.send_op_with_decoder(
+            ops::item_import::read_item_import(board, id, header_row, sheet.as_deref())?,
             crate::gql::decode_item_import,
         )?;
-        record.checked(id)
+        ops::item_import::checked(record, id)
     }
 
     pub fn recent_item_imports(
         &self,
         board: Uuid,
     ) -> Result<Vec<ItemImportRecord>, ItemImportError> {
-        let (records, _) = self.gql_with_decoder(
-            "GET",
-            &format!("/navigation/item-imports/{board}"),
-            None,
+        let (records, _) = self.send_op_with_decoder(
+            ops::item_import::recent_item_imports(board)?,
             crate::gql::decode_item_import,
         )?;
         Ok(records)
@@ -261,14 +244,17 @@ impl crate::EditClient {
         config: &ItemImportConfig,
         new_board_name: Option<&str>,
     ) -> Result<ItemImportRecord, ItemImportError> {
-        let value = serde_json::to_value(config).map_err(|_| EditError::InvalidDraft)?;
-        let (record, _): (ItemImportRecord, _) = self.gql_with_decoder(
-            "POST",
-            &crate::gql::item_import_validation_path(board, id, expected_revision, new_board_name),
-            Some(value),
+        let (record, _): (ItemImportRecord, _) = self.send_op_with_decoder(
+            ops::item_import::validate_item_import(
+                board,
+                id,
+                expected_revision,
+                config,
+                new_board_name,
+            )?,
             crate::gql::decode_item_import,
         )?;
-        record.checked(id)
+        ops::item_import::checked(record, id)
     }
 
     pub fn apply_item_import(
@@ -277,12 +263,10 @@ impl crate::EditClient {
         id: Uuid,
         expected_revision: i64,
     ) -> Result<ItemImportRecord, ItemImportError> {
-        let (record, _): (ItemImportRecord, _) = self.gql_with_decoder(
-            "POST",
-            &format!("/navigation/item-imports/{board}/{id}/apply?revision={expected_revision}"),
-            None,
+        let (record, _): (ItemImportRecord, _) = self.send_op_with_decoder(
+            ops::item_import::apply_item_import(board, id, expected_revision)?,
             crate::gql::decode_item_import,
         )?;
-        record.checked(id)
+        ops::item_import::checked(record, id)
     }
 }

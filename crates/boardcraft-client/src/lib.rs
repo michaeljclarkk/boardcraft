@@ -7,8 +7,6 @@ pub use boardcraft_api::*;
 use serde::de::DeserializeOwned;
 #[cfg(not(target_family = "wasm"))]
 use serde::{Deserialize, Serialize};
-#[cfg(not(target_family = "wasm"))]
-use serde_json::json;
 use std::net::Ipv4Addr;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
@@ -50,6 +48,7 @@ mod main_table;
 mod my_work;
 #[cfg(not(target_family = "wasm"))]
 mod notifications;
+pub mod ops;
 #[cfg(not(target_family = "wasm"))]
 mod quick_search;
 #[cfg(not(target_family = "wasm"))]
@@ -195,10 +194,34 @@ pub struct EditClient {
 #[cfg(not(target_family = "wasm"))]
 impl EditClient {
     pub fn submit_table(&self, board: Uuid, command: TableCommand) -> Result<(), EditError> {
-        let path = format!("/navigation/boards/{board}{}", command.path());
-        let (saved, _): (serde_json::Value, _) =
-            self.gql_as(command.method(), &path, Some(command.body()))?;
+        let spec = ops::table::command(board, &command)?;
+        let (saved, _): (serde_json::Value, _) = self.send_op(spec)?;
         command.acknowledge(board, &saved)
+    }
+
+    /// Send one shared request spec through this native transport.
+    pub(crate) fn send_op<T: DeserializeOwned>(
+        &self,
+        spec: ops::RequestSpec,
+    ) -> Result<(T, gql::Meta), EditError> {
+        self.gql_as(spec.method, &spec.path, spec.body)
+    }
+
+    /// Send one shared request spec and decode it with an operation decoder.
+    pub(crate) fn send_op_with_decoder<T, E: From<EditError>>(
+        &self,
+        spec: ops::RequestSpec,
+        decode_result: impl FnOnce(&gql::Call, &serde_json::Value) -> Result<(T, gql::Meta), E>,
+    ) -> Result<(T, gql::Meta), E> {
+        self.gql_with_decoder(spec.method, &spec.path, spec.body, decode_result)
+    }
+
+    /// Send one shared request spec and discard its response metadata.
+    pub(crate) fn send_op_value<T: DeserializeOwned>(
+        &self,
+        spec: ops::RequestSpec,
+    ) -> Result<T, EditError> {
+        self.send_op(spec).map(|(value, _)| value)
     }
     pub fn new(port: u16) -> Self {
         Self::at(ServerAddress::loopback(port))
@@ -402,24 +425,16 @@ impl EditClient {
     }
 
     pub fn list_boards(&self) -> Result<Vec<BoardSummary>, EditError> {
-        let (boards, _): (Vec<BoardSummary>, _) = self.gql_as("GET", "/navigation/boards", None)?;
+        let (boards, _): (Vec<BoardSummary>, _) = self.send_op(ops::workspace::list_boards()?)?;
         Ok(boards)
     }
 
     pub fn workspace_details(&self, workspace: Uuid) -> Result<WorkspaceDetails, EditError> {
-        let (details, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/workspaces/{workspace}/details"),
-            None,
-        )?;
-        Ok(details)
+        self.send_op_value(ops::workspace::workspace_details(workspace)?)
     }
 
     pub fn create_board(&self, input: &CreateBoard) -> Result<BoardSummary, EditError> {
-        let path = format!("/navigation/workspaces/{}/boards", input.workspace_id);
-        let body = serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?;
-        let (board, _) = self.gql_as("POST", &path, Some(body))?;
-        Ok(board)
+        self.send_op_value(ops::workspace::create_board(input)?)
     }
 
     /// The mobile application's Home read: person, unread count, favorites, recents, workspaces.
@@ -430,12 +445,7 @@ impl EditClient {
     /// The same read with the platform's appearance so a `system` theme choice
     /// resolves the way the device is set on the first frame.
     pub fn home_with_appearance(&self, appearance: &str) -> Result<HomeData, EditError> {
-        let (home, _): (HomeData, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/home?appearance={appearance}"),
-            None,
-        )?;
-        Ok(home)
+        self.send_op_value(ops::account::home(appearance)?)
     }
 
     /// One surface's stored appearance preference and its resolved palette.
@@ -443,12 +453,7 @@ impl EditClient {
     /// `appearance` is the platform's `light`/`dark` reading so a `system`
     /// preference resolves the way the device is set, not a server default.
     pub fn theme(&self, surface: &str, appearance: &str) -> Result<ThemeState, EditError> {
-        let (state, _): (ThemeState, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/theme?surface={surface}&appearance={appearance}"),
-            None,
-        )?;
-        Ok(state)
+        self.send_op_value(ops::account::theme(surface, appearance)?)
     }
 
     /// Store one surface's preference and return the palette it resolves to.
@@ -458,41 +463,25 @@ impl EditClient {
         preference: &str,
         appearance: &str,
     ) -> Result<ThemeState, EditError> {
-        let (state, _): (ThemeState, _) = self.gql_as(
-            "PUT",
-            "/navigation/theme",
-            Some(serde_json::json!({
-                "surface": surface,
-                "preference": preference,
-                "appearance": appearance,
-            })),
-        )?;
-        Ok(state)
+        self.send_op_value(ops::account::set_theme_preference(
+            surface, preference, appearance,
+        )?)
     }
 
     pub fn pal_settings(&self, edit: PalEdit) -> Result<PalSettings, EditError> {
-        let body = serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?;
-        self.gql_as("POST", "/navigation/pal-settings", Some(body))
-            .map(|(settings, _)| settings)
+        self.send_op_value(ops::account::pal_settings(&edit)?)
     }
 
     pub fn personal_settings(
         &self,
         edit: Option<PersonalEdit>,
     ) -> Result<PersonalSettings, EditError> {
-        let body = edit
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(|_| EditError::InvalidDraft)?;
-        let method = if body.is_some() { "PUT" } else { "GET" };
-        self.gql_as(method, "/navigation/personal-settings", body)
-            .map(|(settings, _)| settings)
+        self.send_op_value(ops::account::personal_settings(edit.as_ref())?)
     }
 
     /// The reader's own profile.
     pub fn personal_profile(&self) -> Result<PersonalProfile, EditError> {
-        let (profile, _): (PersonalProfile, _) = self.gql_as("GET", "/navigation/profile", None)?;
-        Ok(profile)
+        self.send_op_value(ops::account::personal_profile()?)
     }
 
     /// Save the reader's title at the accepted profile revision.
@@ -500,19 +489,12 @@ impl EditClient {
         &self,
         edit: &SaveProfileTitle,
     ) -> Result<PersonalProfile, EditError> {
-        let (profile, _) = self.gql_as(
-            "PUT",
-            "/navigation/profile/title",
-            Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
-        )?;
-        Ok(profile)
+        self.send_op_value(ops::account::save_profile_title(edit)?)
     }
 
     /// The reader's saved notification preferences.
     pub fn notification_settings(&self) -> Result<NotificationSettings, EditError> {
-        let (settings, _): (NotificationSettings, _) =
-            self.gql_as("GET", "/navigation/notification-settings", None)?;
-        Ok(settings)
+        self.send_op_value(ops::account::notification_settings()?)
     }
 
     /// Save notification preferences at the accepted revision. A stale revision
@@ -521,38 +503,18 @@ impl EditClient {
         &self,
         edit: &SaveNotificationSettings,
     ) -> Result<NotificationSettings, EditError> {
-        let (settings, _): (NotificationSettings, _) = self.gql_as(
-            "PUT",
-            "/navigation/notification-settings",
-            Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
-        )?;
-        Ok(settings)
+        self.send_op_value(ops::account::save_notification_settings(edit)?)
     }
 
     pub fn set_board_favorite(&self, board: Uuid, favorite: bool) -> Result<(), EditError> {
-        let (accepted, _): (bool, _) = self.gql_as(
-            "PUT",
-            &format!("/navigation/boards/{board}/favorite"),
-            Some(serde_json::json!({ "favorite": favorite })),
-        )?;
-        if accepted {
-            Ok(())
-        } else {
-            Err(EditError::HostFault)
-        }
+        let (accepted, _): (bool, _) =
+            self.send_op(ops::workspace::set_board_favorite(board, favorite)?)?;
+        ops::workspace::checked_accepted(accepted)
     }
 
     pub fn record_board_visit(&self, board: Uuid) -> Result<(), EditError> {
-        let (accepted, _): (bool, _) = self.gql_as(
-            "PUT",
-            &format!("/navigation/boards/{board}/visit"),
-            Some(serde_json::json!({})),
-        )?;
-        if accepted {
-            Ok(())
-        } else {
-            Err(EditError::HostFault)
-        }
+        let (accepted, _): (bool, _) = self.send_op(ops::workspace::record_board_visit(board)?)?;
+        ops::workspace::checked_accepted(accepted)
     }
 
     pub fn read(&self, board: Uuid) -> Result<Vec<SavedItem>, EditError> {
@@ -560,8 +522,7 @@ impl EditClient {
     }
 
     pub fn read_selected_board(&self, board: Uuid) -> Result<Vec<SavedItem>, EditError> {
-        let (rows, _): (Vec<SavedItem>, _) =
-            self.gql_as("GET", &format!("/navigation/boards/{board}"), None)?;
+        let (rows, _): (Vec<SavedItem>, _) = self.send_op(ops::table::snapshot(board)?)?;
         Ok(rows)
     }
 
@@ -575,12 +536,7 @@ impl EditClient {
     }
 
     pub fn rename(&self, board: Uuid, item: Uuid, edit: &NameEdit) -> Result<SavedItem, EditError> {
-        let (saved, _): (SavedItem, _) = self.gql_as(
-            "PUT",
-            &format!("/boards/{board}/items/{item}/name"),
-            Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
-        )?;
-        Ok(saved)
+        self.send_op_value(ops::table::rename_item(board, item, edit)?)
     }
 }
 

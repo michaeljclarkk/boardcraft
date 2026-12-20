@@ -3,15 +3,9 @@ use crate::*;
 #[cfg(not(target_family = "wasm"))]
 impl EditClient {
     pub fn read_status_labels(&self, board: Uuid, column: Uuid) -> Result<StatusLabels, EditError> {
-        let (labels, _): (StatusLabels, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/status/{board}/{column}/labels"),
-            None,
-        )?;
-        if labels.column_id != column {
-            return Err(EditError::Transport);
-        }
-        Ok(labels)
+        let (labels, _): (StatusLabels, _) =
+            self.send_op(ops::status::read_status_labels(board, column)?)?;
+        ops::status::checked_status_labels(labels, column)
     }
 
     /// Submit a partial patch once. Read configuration after an uncertain reply.
@@ -22,44 +16,31 @@ impl EditClient {
         key: &str,
         edit: &StatusLabelEdit,
     ) -> Result<SavedStatusLabel, EditError> {
-        // Product-generated keys contain only path-safe ASCII.
-        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            return Err(EditError::InvalidDraft);
-        }
-        let (saved, _) = self.gql_with_decoder(
-            "PUT",
-            &format!("/navigation/status/{board}/{column}/labels/{key}"),
-            Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
+        let (saved, _) = self.send_op_with_decoder(
+            ops::status::save_status_label(board, column, key, edit)?,
             crate::gql::decode_status_label_save,
         )?;
         saved.checked_choice(key, edit)
     }
 
     pub fn read_status(&self, board: Uuid) -> Result<StatusTable, EditError> {
-        let (table, _): (StatusTable, _) =
-            self.gql_as("GET", &format!("/navigation/status/{board}"), None)?;
-        if table.cells.iter().any(|cell| cell.revision < 1) {
-            return Err(EditError::Transport);
-        }
-        Ok(table)
+        let (table, _): (StatusTable, _) = self.send_op(ops::status::read_status(board)?)?;
+        ops::status::checked_status(table)
     }
 
     pub fn read_status_defaults(&self) -> Result<StatusDefaults, EditError> {
         let (defaults, _): (StatusDefaults, _) =
-            self.gql_as("GET", "/navigation/status-defaults", None)?;
-        checked_status_defaults(defaults)
+            self.send_op(ops::status::read_status_defaults()?)?;
+        ops::status::checked_status_defaults(defaults)
     }
 
     pub fn save_status_defaults(
         &self,
         input: SaveStatusDefaults,
     ) -> Result<StatusDefaults, EditError> {
-        let (saved, _): (StatusDefaults, _) = self.gql_as(
-            "PUT",
-            "/navigation/status-defaults",
-            Some(serde_json::to_value(&input).map_err(|_| EditError::InvalidDraft)?),
-        )?;
-        input.checked(&checked_status_defaults(saved)?)
+        let (saved, _): (StatusDefaults, _) =
+            self.send_op(ops::status::save_status_defaults(&input)?)?;
+        ops::status::checked_saved_status_defaults(&input, saved)
     }
 
     /// Submit once. An uncertain response needs an authorized read, never a replay.
@@ -92,14 +73,8 @@ impl EditClient {
         item: Uuid,
         edit: &StatusEdit,
     ) -> Result<StatusCell, EditError> {
-        let (saved, _): (StatusCell, _) = self.gql_as(
-            "PUT",
-            &format!("/navigation/status/{board}/{column}/{item}"),
-            Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
-        )?;
-        if saved.item_id != item || saved.revision < 1 || saved.revision < edit.revision {
-            return Err(EditError::Transport);
-        }
-        Ok(saved)
+        let (saved, _): (StatusCell, _) =
+            self.send_op(ops::status::set_status(board, column, item, edit)?)?;
+        ops::status::checked_status_cell(saved, item, edit)
     }
 }

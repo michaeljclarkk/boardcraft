@@ -4,18 +4,9 @@ use crate::*;
 impl super::EditClient {
     /// The board's saved integrations, newest first (Owner only).
     pub fn integrations(&self, board: Uuid) -> Result<Vec<BoardIntegration>, super::EditError> {
-        let (entries, _): (Vec<BoardIntegration>, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/boards/{board}/integrations"),
-            None,
-        )?;
-        if entries
-            .iter()
-            .any(|entry| entry.id.is_nil() || entry.board_id != board)
-        {
-            return Err(super::EditError::HostFault);
-        }
-        Ok(entries)
+        let (entries, _): (Vec<BoardIntegration>, _) =
+            self.send_op(ops::workspace::list_integrations(board)?)?;
+        ops::workspace::checked_integrations(entries, board)
     }
 
     /// Create or update one integration at the accepted revision.
@@ -24,15 +15,8 @@ impl super::EditClient {
         board: Uuid,
         input: &SaveBoardIntegration,
     ) -> Result<BoardIntegration, super::EditError> {
-        let body = serde_json::to_value(input).map_err(|_| super::EditError::InvalidDraft)?;
-        let (entry, _): (BoardIntegration, _) = self.gql_as(
-            "PUT",
-            &format!("/navigation/boards/{board}/integrations"),
-            Some(body),
-        )?;
-        if entry.id.is_nil() || entry.board_id != board {
-            return Err(super::EditError::HostFault);
-        }
-        Ok(entry)
+        let (entry, _): (BoardIntegration, _) =
+            self.send_op(ops::workspace::save_integration(board, input)?)?;
+        ops::workspace::checked_integration(entry, board)
     }
 }

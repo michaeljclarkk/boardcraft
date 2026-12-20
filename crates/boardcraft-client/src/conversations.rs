@@ -33,12 +33,8 @@ impl std::io::Read for PostUpload<'_> {
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
     pub fn post_seen(&self, request: PostSeenRequest) -> Result<PostSeenPage, crate::EditError> {
-        self.gql_as(
-            "POST",
-            "/navigation/conversations/seen",
-            Some(serde_json::json!(request)),
-        )
-        .map(|(page, _)| page)
+        self.send_op(ops::conversations::post_seen(&request)?)
+            .map(|(page, _)| page)
     }
     pub fn workspace_chats(
         &self,
@@ -46,8 +42,7 @@ impl crate::EditClient {
         take: i32,
         search: String,
     ) -> Result<WorkspaceChatPage, crate::EditError> {
-        let variables = serde_json::json!({"skip": skip, "take": take, "search": search});
-        self.gql_as("POST", "/navigation/chats/list", Some(variables))
+        self.send_op(ops::conversations::workspace_chats(skip, take, search)?)
             .map(|(page, _)| page)
     }
 
@@ -57,9 +52,7 @@ impl crate::EditClient {
         before: Option<i32>,
         take: i32,
     ) -> Result<WorkspaceChatDetail, crate::EditError> {
-        let variables =
-            serde_json::json!({"workspaceId": workspace, "beforeSequence": before, "take": take});
-        self.gql_as("POST", "/navigation/chats/read", Some(variables))
+        self.send_op(ops::conversations::workspace_chat(workspace, before, take)?)
             .map(|(page, _)| page)
     }
 
@@ -69,9 +62,10 @@ impl crate::EditClient {
         client_id: Uuid,
         text: String,
     ) -> Result<WorkspaceChatMessage, crate::EditError> {
-        let variables = serde_json::json!({"workspaceId": workspace, "clientMessageId": client_id, "text": text});
-        self.gql_as("POST", "/navigation/chats/send", Some(variables))
-            .map(|(page, _)| page)
+        self.send_op(ops::conversations::send_workspace_chat_message(
+            workspace, client_id, text,
+        )?)
+        .map(|(page, _)| page)
     }
 
     pub fn delete_workspace_chat_message(
@@ -79,9 +73,10 @@ impl crate::EditClient {
         workspace: Uuid,
         message: Uuid,
     ) -> Result<WorkspaceChatMessage, crate::EditError> {
-        let variables = serde_json::json!({"workspaceId": workspace, "messageId": message});
-        self.gql_as("POST", "/navigation/chats/delete", Some(variables))
-            .map(|(page, _)| page)
+        self.send_op(ops::conversations::delete_workspace_chat_message(
+            workspace, message,
+        )?)
+        .map(|(page, _)| page)
     }
 
     pub fn read_linked_update(
@@ -90,23 +85,12 @@ impl crate::EditClient {
         item: Uuid,
         post: Uuid,
     ) -> Result<LinkedUpdate, crate::EditError> {
-        if board.is_nil() || item.is_nil() || post.is_nil() {
-            return Err(crate::EditError::InvalidDraft);
-        }
-        let (linked, _): (LinkedUpdate, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/conversations/{board}/{item}/linked?post_id={post}"),
-            None,
-        )?;
+        let (linked, _): (LinkedUpdate, _) =
+            self.send_op(ops::conversations::read_linked_update(board, item, post)?)?;
         linked.checked(board, item, post)
     }
     pub fn item_update_email(&self, board: Uuid, item: Uuid) -> Result<String, crate::EditError> {
-        let (address, _): (String, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/conversations/{board}/{item}/email"),
-            None,
-        )?;
-        Ok(address)
+        self.send_op_value(ops::conversations::item_update_email(board, item)?)
     }
     pub fn read_conversation(
         &self,
@@ -114,11 +98,8 @@ impl crate::EditClient {
         item: Uuid,
         offset: u32,
     ) -> Result<ConversationPage, crate::EditError> {
-        let (page, _): (ConversationPage, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/conversations/{board}/{item}?offset={offset}"),
-            None,
-        )?;
+        let (page, _): (ConversationPage, _) =
+            self.send_op(ops::conversations::read_conversation(board, item, offset)?)?;
         page.checked(board, item, offset)
     }
     pub fn read_conversation_replies(
@@ -128,15 +109,8 @@ impl crate::EditClient {
         root: Uuid,
         offset: u32,
     ) -> Result<ConversationReplies, crate::EditError> {
-        if board.is_nil() || item.is_nil() || root.is_nil() {
-            return Err(crate::EditError::InvalidDraft);
-        }
-        let (replies, _): (ConversationReplies, _) = self.gql_as(
-            "GET",
-            &format!(
-                "/navigation/conversations/{board}/{item}/replies?root_id={root}&offset={offset}"
-            ),
-            None,
+        let (replies, _): (ConversationReplies, _) = self.send_op(
+            ops::conversations::read_conversation_replies(board, item, root, offset)?,
         )?;
         replies.checked(board, item, root, offset)
     }
@@ -168,15 +142,8 @@ impl crate::EditClient {
         input: crate::SchedulePostInput,
         progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     ) -> Result<crate::ScheduledPost, crate::EditError> {
-        if board.is_nil() || item.is_nil() {
-            return Err(crate::EditError::InvalidDraft);
-        }
-        input.validate()?;
-        let post: crate::ScheduledPost = self.upload_post(
-            &format!("/navigation/conversations/{board}/{item}/scheduled"),
-            &input,
-            progress,
-        )?;
+        let path = ops::scheduled::schedule_post_path(board, item, &input)?;
+        let post: crate::ScheduledPost = self.upload_post(&path, &input, progress)?;
         post.checked(item, input.id)
     }
 
@@ -187,12 +154,8 @@ impl crate::EditClient {
         input: &SavePost,
         progress: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     ) -> Result<ConversationPage, crate::EditError> {
-        input.validate()?;
-        let page: ConversationPage = self.upload_post(
-            &format!("/navigation/conversations/{board}/{item}"),
-            input,
-            progress,
-        )?;
+        let path = ops::conversations::save_post_upload_path(board, item, input)?;
+        let page: ConversationPage = self.upload_post(&path, input, progress)?;
         page.checked(board, item, 0)
     }
     pub fn save_post(
@@ -201,12 +164,8 @@ impl crate::EditClient {
         item: Uuid,
         input: &SavePost,
     ) -> Result<ConversationPage, crate::EditError> {
-        input.validate()?;
-        let (page, _): (ConversationPage, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/conversations/{board}/{item}"),
-            Some(serde_json::to_value(input).map_err(|_| crate::EditError::InvalidDraft)?),
-        )?;
+        let (page, _): (ConversationPage, _) =
+            self.send_op(ops::conversations::save_post(board, item, input)?)?;
         page.checked(board, item, 0)
     }
     pub fn change_post(
@@ -215,11 +174,8 @@ impl crate::EditClient {
         item: Uuid,
         input: &ChangePost,
     ) -> Result<ConversationPage, crate::EditError> {
-        let (page, _): (ConversationPage, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/conversations/{board}/{item}/change"),
-            Some(serde_json::to_value(input).map_err(|_| crate::EditError::InvalidDraft)?),
-        )?;
+        let (page, _): (ConversationPage, _) =
+            self.send_op(ops::conversations::change_post(board, item, input)?)?;
         page.checked(board, item, 0)
     }
 }

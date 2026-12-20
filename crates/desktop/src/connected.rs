@@ -560,7 +560,8 @@ impl Connected {
     }
     fn mount(&mut self, client: EditClient, w: &mut Window, cx: &mut Context<Self>) {
         let mut transport =
-            NativeSessionTransport::new(client.clone(), cx.background_executor().clone());
+            NativeSessionTransport::new(client.clone(), cx.background_executor().clone())
+                .with_file_saver(crate::file_saver::save);
         cx.set_app_identity("com.mjc.boardcraft.desktop", boardcraft_ui::PRODUCT_NAME);
         let app = cx.to_async();
         let executor = cx.foreground_executor().clone();
@@ -582,22 +583,33 @@ impl Connected {
                 })
                 .detach();
         });
-        if let Some(root) = std::env::var_os("LOCALAPPDATA") {
-            transport = transport.draft_directory(
-                std::path::PathBuf::from(root)
-                    .join(boardcraft_ui::DATA_DIRECTORY)
-                    .join(format!(
-                        "origin-{}-{}",
-                        self.address.host(),
-                        self.address.port()
-                    )),
-            );
+        #[cfg(windows)]
+        {
+            let account_client = client.clone();
+            transport = transport.with_account_entry_saver(move |cx, run_id, path, name| {
+                crate::file_saver::save_account_entry(
+                    account_client.clone(),
+                    cx,
+                    run_id,
+                    path,
+                    name,
+                )
+            });
+        }
+        transport = transport.with_legacy_draft_path({
+            let port = client.port();
+            move |suffix| crate::draft_paths::legacy_status_label_draft(port, suffix)
+        });
+        if let Some(directory) =
+            crate::draft_paths::origin_draft_directory(self.address.host(), self.address.port())
+        {
+            transport = transport.draft_directory(directory);
         }
         let transport = Rc::new(transport);
         let appearance = Rc::new(Cell::new(platform_appearance(w)));
         let session = Session::new(transport.clone())
             .with_file_picker(pick_files)
-            .with_file_saver(boardcraft_ui::session::native_file_saver)
+            .with_file_saver(crate::file_saver::save)
             .with_audio_out(Rc::new(boardcraft_ui::media::SystemAudio))
             .with_local_clock(local_clock)
             .with_date_field_order(date_field_order)
@@ -613,11 +625,11 @@ impl Connected {
             let clipboard_executor = executor.clone();
             session
                 .with_rich_clipboard_reader(move || {
-                    boardcraft_ui::session::native_rich_clipboard(&clipboard_executor)
+                    crate::clipboard::read_rich_clipboard(&clipboard_executor)
                 })
-                .with_rich_clipboard_writer(boardcraft_ui::session::native_write_rich_clipboard)
+                .with_rich_clipboard_writer(crate::clipboard::write_rich_clipboard)
                 .with_text_clipboard_writer(|text| {
-                    boardcraft_ui::session::native_write_rich_clipboard(
+                    crate::clipboard::write_rich_clipboard(
                         &boardcraft_ui::session::ClipboardPaste {
                             text: text.into(),
                             ..Default::default()

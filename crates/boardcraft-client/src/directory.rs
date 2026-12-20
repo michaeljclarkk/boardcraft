@@ -6,26 +6,16 @@ impl super::EditClient {
         &self,
         request: crate::teams::DirectoryRequest,
     ) -> Result<crate::teams::DirectoryPage, super::EditError> {
-        let body = serde_json::to_value(request).map_err(|_| super::EditError::InvalidDraft)?;
-        self.gql_as("POST", "/navigation/directory", Some(body))
-            .map(|(page, _)| page)
+        self.send_op_value(ops::directory::directory(&request)?)
     }
 
     /// Tag suggestions are scoped and authorized by the host, with at most 50 results.
     pub fn list_tags(&self, board: Uuid, query: &str) -> Result<Vec<String>, super::EditError> {
-        let path = format!("/navigation/tags/{board}?q={}", encode_query(query));
-        let (tags, _): (Vec<String>, _) = self.gql_as("GET", &path, None)?;
-        Ok(tags)
+        self.send_op_value(ops::directory::list_tags(board, query)?)
     }
 
     /// Blank lists the whole directory; the host applies the same substring rule.
     pub fn list_users(&self, query: &str) -> Result<Vec<DirectoryUser>, super::EditError> {
-        let path = if query.is_empty() {
-            "/navigation/users".to_owned()
-        } else {
-            format!("/navigation/users?q={}", encode_query(query))
-        };
-        let (users, _): (Vec<DirectoryUser>, _) = self.gql_as("GET", &path, None)?;
-        Ok(users)
+        self.send_op_value(ops::directory::list_users(query)?)
     }
 }

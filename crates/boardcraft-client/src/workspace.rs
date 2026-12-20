@@ -4,14 +4,12 @@ use crate::*;
 impl super::EditClient {
     /// Every visible board with its organization fields, in host order.
     pub fn list_board_records(&self) -> Result<Vec<BoardRecord>, super::EditError> {
-        let (catalog, _): (BoardCatalog, _) = self.gql_as("GET", "/navigation/boards", None)?;
+        let (catalog, _): (BoardCatalog, _) = self.send_op(ops::workspace::list_boards()?)?;
         Ok(catalog.boards)
     }
 
     pub fn board_record(&self, board: Uuid) -> Result<BoardRecord, super::EditError> {
-        let (record, _): (BoardRecord, _) =
-            self.gql_as("GET", &format!("/navigation/boards/{board}/record"), None)?;
-        Ok(record)
+        self.send_op_value(ops::workspace::board_record(board)?)
     }
 
     pub fn rename_board(
@@ -19,7 +17,7 @@ impl super::EditClient {
         board: Uuid,
         input: &RenameBoard,
     ) -> Result<BoardRecord, super::EditError> {
-        self.board_action("PUT", board, "name", input)
+        self.send_op_value(ops::workspace::rename_board(board, input)?)
     }
 
     pub fn change_board_state(
@@ -27,7 +25,7 @@ impl super::EditClient {
         board: Uuid,
         input: &ChangeBoardState,
     ) -> Result<BoardRecord, super::EditError> {
-        self.board_action("PUT", board, "state", input)
+        self.send_op_value(ops::workspace::change_board_state(board, input)?)
     }
 
     pub fn set_board_folder(
@@ -35,7 +33,7 @@ impl super::EditClient {
         board: Uuid,
         input: &SetBoardFolder,
     ) -> Result<BoardRecord, super::EditError> {
-        self.board_action("PUT", board, "folder", input)
+        self.send_op_value(ops::workspace::set_board_folder(board, input)?)
     }
 
     pub fn move_board(
@@ -43,7 +41,7 @@ impl super::EditClient {
         board: Uuid,
         input: &MoveBoard,
     ) -> Result<BoardRecord, super::EditError> {
-        self.board_action("PUT", board, "workspace", input)
+        self.send_op_value(ops::workspace::move_board(board, input)?)
     }
 
     pub fn set_board_template(
@@ -51,7 +49,7 @@ impl super::EditClient {
         board: Uuid,
         input: &SetBoardTemplate,
     ) -> Result<BoardRecord, super::EditError> {
-        self.board_action("PUT", board, "template", input)
+        self.send_op_value(ops::workspace::set_board_template(board, input)?)
     }
 
     pub fn set_board_access(
@@ -59,7 +57,7 @@ impl super::EditClient {
         board: Uuid,
         input: &SetBoardAccess,
     ) -> Result<BoardRecord, super::EditError> {
-        self.board_action("PUT", board, "type", input)
+        self.send_op_value(ops::workspace::set_board_access(board, input)?)
     }
 
     pub fn copy_board_structure(
@@ -67,29 +65,11 @@ impl super::EditClient {
         board: Uuid,
         input: &CopyBoardStructure,
     ) -> Result<BoardRecord, super::EditError> {
-        self.board_action("POST", board, "duplicate", input)
+        self.send_op_value(ops::workspace::copy_board_structure(board, input)?)
     }
 
     /// Archived and deleted boards in one visible workspace, ready to restore.
     pub fn archived_boards(&self, workspace: Uuid) -> Result<Vec<BoardRecord>, super::EditError> {
-        let (records, _): (Vec<BoardRecord>, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/workspaces/{workspace}/archived-boards"),
-            None,
-        )?;
-        Ok(records)
-    }
-
-    fn board_action<T: Serialize>(
-        &self,
-        method: &str,
-        board: Uuid,
-        action: &str,
-        input: &T,
-    ) -> Result<BoardRecord, super::EditError> {
-        let path = format!("/navigation/boards/{board}/{action}");
-        let body = serde_json::to_value(input).map_err(|_| super::EditError::InvalidDraft)?;
-        let (record, _): (BoardRecord, _) = self.gql_as(method, &path, Some(body))?;
-        Ok(record)
+        self.send_op_value(ops::workspace::archived_boards(workspace)?)
     }
 }

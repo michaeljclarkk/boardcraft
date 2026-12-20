@@ -874,6 +874,7 @@ dependencies = [
  "boardcraft-client",
  "boardcraft-ui",
  "gpui-kit",
+ "image",
  "uuid",
 ]
 

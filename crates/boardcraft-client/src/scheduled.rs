@@ -8,14 +8,8 @@ impl crate::EditClient {
         item: Uuid,
         offset: u32,
     ) -> Result<ScheduledPostPage, crate::EditError> {
-        if board.is_nil() || item.is_nil() {
-            return Err(crate::EditError::InvalidDraft);
-        }
-        let (page, _): (ScheduledPostPage, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/conversations/{board}/{item}/scheduled?offset={offset}"),
-            None,
-        )?;
+        let (page, _): (ScheduledPostPage, _) =
+            self.send_op(ops::scheduled::read_scheduled_updates(board, item, offset)?)?;
         page.checked(item)
     }
 
@@ -26,14 +20,8 @@ impl crate::EditClient {
         id: Uuid,
         revision: u32,
     ) -> Result<ScheduledPost, crate::EditError> {
-        if board.is_nil() || item.is_nil() || id.is_nil() {
-            return Err(crate::EditError::InvalidDraft);
-        }
-        let (post, _): (ScheduledPost, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/conversations/{board}/{item}/scheduled/cancel"),
-            Some(serde_json::json!({"id": id, "revision": revision})),
-        )?;
+        let (post, _): (ScheduledPost, _) =
+            self.send_op(ops::scheduled::cancel(board, item, id, revision)?)?;
         post.checked(item, id)
     }
 
@@ -45,16 +33,13 @@ impl crate::EditClient {
         revision: u32,
         scheduled_at: String,
     ) -> Result<ScheduledPost, crate::EditError> {
-        if board.is_nil() || item.is_nil() || id.is_nil() {
-            return Err(crate::EditError::InvalidDraft);
-        }
-        let (post, _): (ScheduledPost, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/conversations/{board}/{item}/scheduled/retry"),
-            Some(serde_json::json!({
-                "id": id, "revision": revision, "scheduled_at": scheduled_at
-            })),
-        )?;
+        let (post, _): (ScheduledPost, _) = self.send_op(ops::scheduled::retry(
+            board,
+            item,
+            id,
+            revision,
+            scheduled_at,
+        )?)?;
         post.checked(item, id)
     }
 
@@ -65,14 +50,8 @@ impl crate::EditClient {
         id: Uuid,
         revision: u32,
     ) -> Result<ScheduledPost, crate::EditError> {
-        if board.is_nil() || item.is_nil() || id.is_nil() {
-            return Err(crate::EditError::InvalidDraft);
-        }
-        let (post, _): (ScheduledPost, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/conversations/{board}/{item}/scheduled/publish"),
-            Some(serde_json::json!({"id": id, "revision": revision})),
-        )?;
+        let (post, _): (ScheduledPost, _) =
+            self.send_op(ops::scheduled::publish(board, item, id, revision)?)?;
         post.checked(item, id)
     }
 
@@ -85,16 +64,14 @@ impl crate::EditClient {
         html: String,
         format: String,
     ) -> Result<ScheduledPost, crate::EditError> {
-        if board.is_nil() || item.is_nil() || id.is_nil() {
-            return Err(crate::EditError::InvalidDraft);
-        }
-        let (post, _): (ScheduledPost, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/conversations/{board}/{item}/scheduled/edit"),
-            Some(serde_json::json!({
-                "id": id, "expected_revision": expected_revision, "html": html, "format": format
-            })),
-        )?;
+        let (post, _): (ScheduledPost, _) = self.send_op(ops::scheduled::edit(
+            board,
+            item,
+            id,
+            expected_revision,
+            html,
+            format,
+        )?)?;
         post.checked(item, id)
     }
 
@@ -104,15 +81,8 @@ impl crate::EditClient {
         item: Uuid,
         input: SchedulePostInput,
     ) -> Result<ScheduledPost, crate::EditError> {
-        if board.is_nil() || item.is_nil() {
-            return Err(crate::EditError::InvalidDraft);
-        }
-        input.validate()?;
-        let (post, _): (ScheduledPost, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/conversations/{board}/{item}/scheduled"),
-            Some(serde_json::to_value(&input).map_err(|_| crate::EditError::InvalidDraft)?),
-        )?;
+        let (post, _): (ScheduledPost, _) =
+            self.send_op(ops::scheduled::schedule_post(board, item, &input)?)?;
         post.checked(item, input.id)
     }
 }

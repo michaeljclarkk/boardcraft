@@ -920,11 +920,9 @@ impl BoardTransport for BrowserSessionTransport {
     fn item_update_email(&self, b: Uuid, i: Uuid) -> BoardFuture<String> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "POST",
-                &format!("/navigation/conversations/{b}/{i}/email"),
-                None,
+                boardcraft_client::ops::conversations::item_update_email(b, i)?,
                 &s.executor,
             )
             .await
@@ -939,11 +937,11 @@ impl BoardTransport for BrowserSessionTransport {
     ) -> BoardFuture<boardcraft_client::CapturedActivityPage> {
         let s = self.clone();
         Box::pin(async move {
-            let page: boardcraft_client::CapturedActivityPage = session::navigation_request(
+            let page: boardcraft_client::CapturedActivityPage = session::request_op_value(
                 &s.binding,
-                "GET",
-                &boardcraft_client::captured_activity_path(board, item, offset, &search),
-                None,
+                boardcraft_client::ops::activity::captured_item_activity(
+                    board, item, offset, &search,
+                )?,
                 &s.executor,
             )
             .await?;
@@ -953,11 +951,9 @@ impl BoardTransport for BrowserSessionTransport {
     fn read_conversation(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<ConversationPage> {
         let s = self.clone();
         Box::pin(async move {
-            let page: ConversationPage = session::navigation_request(
+            let page: ConversationPage = session::request_op_value(
                 &s.binding,
-                "GET",
-                &format!("/navigation/conversations/{b}/{i}?offset={o}"),
-                None,
+                boardcraft_client::ops::conversations::read_conversation(b, i, o)?,
                 &s.executor,
             )
             .await?;
@@ -973,13 +969,11 @@ impl BoardTransport for BrowserSessionTransport {
     ) -> BoardFuture<ConversationReplies> {
         let s = self.clone();
         Box::pin(async move {
-            let replies: ConversationReplies = session::navigation_request(
+            let replies: ConversationReplies = session::request_op_value(
                 &s.binding,
-                "GET",
-                &format!(
-                    "/navigation/conversations/{b}/{i}/replies?root_id={root}&offset={offset}"
-                ),
-                None,
+                boardcraft_client::ops::conversations::read_conversation_replies(
+                    b, i, root, offset,
+                )?,
                 &s.executor,
             )
             .await?;
@@ -989,11 +983,9 @@ impl BoardTransport for BrowserSessionTransport {
     fn read_scheduled_updates(&self, b: Uuid, i: Uuid, o: u32) -> BoardFuture<ScheduledPostPage> {
         let s = self.clone();
         Box::pin(async move {
-            let page: ScheduledPostPage = session::navigation_request(
+            let page: ScheduledPostPage = session::request_op_value(
                 &s.binding,
-                "GET",
-                &format!("/navigation/conversations/{b}/{i}/scheduled?offset={o}"),
-                None,
+                boardcraft_client::ops::scheduled::read_scheduled_updates(b, i, o)?,
                 &s.executor,
             )
             .await?;
@@ -1009,13 +1001,9 @@ impl BoardTransport for BrowserSessionTransport {
     ) -> BoardFuture<ScheduledPost> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&serde_json::json!({"id": id, "revision": r}))
-                .map_err(|_| EditError::InvalidDraft)?;
-            let post: ScheduledPost = session::navigation_request(
+            let post: ScheduledPost = session::request_op_value(
                 &s.binding,
-                "POST",
-                &format!("/navigation/conversations/{b}/{i}/scheduled/cancel"),
-                Some(body),
+                boardcraft_client::ops::scheduled::cancel(b, i, id, r)?,
                 &s.executor,
             )
             .await?;
@@ -1032,15 +1020,9 @@ impl BoardTransport for BrowserSessionTransport {
     ) -> BoardFuture<ScheduledPost> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&serde_json::json!({
-                "id": id, "revision": r, "scheduled_at": scheduled_at
-            }))
-            .map_err(|_| EditError::InvalidDraft)?;
-            let post: ScheduledPost = session::navigation_request(
+            let post: ScheduledPost = session::request_op_value(
                 &s.binding,
-                "POST",
-                &format!("/navigation/conversations/{b}/{i}/scheduled/retry"),
-                Some(body),
+                boardcraft_client::ops::scheduled::retry(b, i, id, r, scheduled_at)?,
                 &s.executor,
             )
             .await?;
@@ -1056,13 +1038,9 @@ impl BoardTransport for BrowserSessionTransport {
     ) -> BoardFuture<ScheduledPost> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&serde_json::json!({"id": id, "revision": r}))
-                .map_err(|_| EditError::InvalidDraft)?;
-            let post: ScheduledPost = session::navigation_request(
+            let post: ScheduledPost = session::request_op_value(
                 &s.binding,
-                "POST",
-                &format!("/navigation/conversations/{b}/{i}/scheduled/publish"),
-                Some(body),
+                boardcraft_client::ops::scheduled::publish(b, i, id, r)?,
                 &s.executor,
             )
             .await?;
@@ -1080,15 +1058,9 @@ impl BoardTransport for BrowserSessionTransport {
     ) -> BoardFuture<ScheduledPost> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&serde_json::json!({
-                "id": id, "expected_revision": expected_revision, "html": html, "format": format
-            }))
-            .map_err(|_| EditError::InvalidDraft)?;
-            let post: ScheduledPost = session::navigation_request(
+            let post: ScheduledPost = session::request_op_value(
                 &s.binding,
-                "POST",
-                &format!("/navigation/conversations/{b}/{i}/scheduled/edit"),
-                Some(body),
+                boardcraft_client::ops::scheduled::edit(b, i, id, expected_revision, html, format)?,
                 &s.executor,
             )
             .await?;
@@ -1104,17 +1076,8 @@ impl BoardTransport for BrowserSessionTransport {
     ) -> BoardFuture<ScheduledPost> {
         let s = self.clone();
         Box::pin(async move {
-            if b.is_nil() || i.is_nil() {
-                return Err(EditError::InvalidDraft);
-            }
-            input.validate()?;
-            let post: ScheduledPost = s
-                .upload_post(
-                    &format!("/navigation/conversations/{b}/{i}/scheduled"),
-                    &input,
-                    progress,
-                )
-                .await?;
+            let path = boardcraft_client::ops::scheduled::schedule_post_path(b, i, &input)?;
+            let post: ScheduledPost = s.upload_post(&path, &input, progress).await?;
             post.checked(i, input.id)
         })
     }
@@ -1126,13 +1089,9 @@ impl BoardTransport for BrowserSessionTransport {
     ) -> BoardFuture<ScheduledPost> {
         let s = self.clone();
         Box::pin(async move {
-            input.validate()?;
-            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
-            let post: ScheduledPost = session::navigation_request(
+            let post: ScheduledPost = session::request_op_value(
                 &s.binding,
-                "POST",
-                &format!("/navigation/conversations/{b}/{i}/scheduled"),
-                Some(body),
+                boardcraft_client::ops::scheduled::schedule_post(b, i, &input)?,
                 &s.executor,
             )
             .await?;
@@ -1145,12 +1104,9 @@ impl BoardTransport for BrowserSessionTransport {
     ) -> BoardFuture<boardcraft_client::PostSeenPage> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "POST",
-                "/navigation/conversations/seen",
-                Some(body),
+                boardcraft_client::ops::conversations::post_seen(&input)?,
                 &s.executor,
             )
             .await
@@ -1159,11 +1115,9 @@ impl BoardTransport for BrowserSessionTransport {
     fn read_linked_update(&self, b: Uuid, i: Uuid, p: Uuid) -> BoardFuture<LinkedUpdate> {
         let s = self.clone();
         Box::pin(async move {
-            let linked: LinkedUpdate = session::navigation_request(
+            let linked: LinkedUpdate = session::request_op_value(
                 &s.binding,
-                "GET",
-                &format!("/navigation/conversations/{b}/{i}/linked?post_id={p}"),
-                None,
+                boardcraft_client::ops::conversations::read_linked_update(b, i, p)?,
                 &s.executor,
             )
             .await?;
@@ -1179,22 +1133,17 @@ impl BoardTransport for BrowserSessionTransport {
     ) -> BoardFuture<ConversationPage> {
         let s = self.clone();
         Box::pin(async move {
-            p.validate()?;
-            let page: ConversationPage = s
-                .upload_post(&format!("/navigation/conversations/{b}/{i}"), &p, progress)
-                .await?;
+            let path = boardcraft_client::ops::conversations::save_post_upload_path(b, i, &p)?;
+            let page: ConversationPage = s.upload_post(&path, &p, progress).await?;
             page.checked(b, i, 0)
         })
     }
     fn save_post(&self, b: Uuid, i: Uuid, p: SavePost) -> BoardFuture<ConversationPage> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&p).map_err(|_| EditError::InvalidDraft)?;
-            let page: ConversationPage = session::navigation_request(
+            let page: ConversationPage = session::request_op_value(
                 &s.binding,
-                "POST",
-                &format!("/navigation/conversations/{b}/{i}"),
-                Some(body),
+                boardcraft_client::ops::conversations::save_post(b, i, &p)?,
                 &s.executor,
             )
             .await?;
@@ -1204,12 +1153,9 @@ impl BoardTransport for BrowserSessionTransport {
     fn change_post(&self, b: Uuid, i: Uuid, p: ChangePost) -> BoardFuture<ConversationPage> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&p).map_err(|_| EditError::InvalidDraft)?;
-            let page: ConversationPage = session::navigation_request(
+            let page: ConversationPage = session::request_op_value(
                 &s.binding,
-                "POST",
-                &format!("/navigation/conversations/{b}/{i}/change"),
-                Some(body),
+                boardcraft_client::ops::conversations::change_post(b, i, &p)?,
                 &s.executor,
             )
             .await?;
@@ -1338,14 +1284,10 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<BoardIntegration>> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
-                &s.binding,
-                "GET",
-                &format!("/navigation/boards/{board}/integrations"),
-                None,
-                &s.executor,
-            )
-            .await
+            let spec = boardcraft_client::ops::workspace::list_integrations(board)?;
+            let entries: Vec<BoardIntegration> =
+                session::request_op_value(&s.binding, spec, &s.executor).await?;
+            boardcraft_client::ops::workspace::checked_integrations(entries, board)
         })
     }
     fn save_integration(
@@ -1355,15 +1297,10 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardIntegration> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
-            session::navigation_request(
-                &s.binding,
-                "PUT",
-                &format!("/navigation/boards/{board}/integrations"),
-                Some(body),
-                &s.executor,
-            )
-            .await
+            let spec = boardcraft_client::ops::workspace::save_integration(board, &input)?;
+            let entry: BoardIntegration =
+                session::request_op_value(&s.binding, spec, &s.executor).await?;
+            boardcraft_client::ops::workspace::checked_integration(entry, board)
         })
     }
     fn workspace_chats(
@@ -1374,12 +1311,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<WorkspaceChatPage> {
         let s = self.clone();
         Box::pin(async move {
-            let variables = serde_json::json!({"skip": skip, "take": take, "search": search});
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "POST",
-                "/navigation/chats/list",
-                Some(variables.to_string()),
+                boardcraft_client::ops::conversations::workspace_chats(skip, take, search)?,
                 &s.executor,
             )
             .await
@@ -1393,12 +1327,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<WorkspaceChatDetail> {
         let s = self.clone();
         Box::pin(async move {
-            let variables = serde_json::json!({"workspaceId": workspace, "beforeSequence": before, "take": take});
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "POST",
-                "/navigation/chats/read",
-                Some(variables.to_string()),
+                boardcraft_client::ops::conversations::workspace_chat(workspace, before, take)?,
                 &s.executor,
             )
             .await
@@ -1412,12 +1343,11 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<WorkspaceChatMessage> {
         let s = self.clone();
         Box::pin(async move {
-            let variables = serde_json::json!({"workspaceId": workspace, "clientMessageId": client_id, "text": text});
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "POST",
-                "/navigation/chats/send",
-                Some(variables.to_string()),
+                boardcraft_client::ops::conversations::send_workspace_chat_message(
+                    workspace, client_id, text,
+                )?,
                 &s.executor,
             )
             .await
@@ -1430,12 +1360,11 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<WorkspaceChatMessage> {
         let s = self.clone();
         Box::pin(async move {
-            let variables = serde_json::json!({"workspaceId": workspace, "messageId": message});
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "POST",
-                "/navigation/chats/delete",
-                Some(variables.to_string()),
+                boardcraft_client::ops::conversations::delete_workspace_chat_message(
+                    workspace, message,
+                )?,
                 &s.executor,
             )
             .await
@@ -1447,11 +1376,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<WorkspaceDetails> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "GET",
-                &format!("/navigation/workspaces/{workspace}/details"),
-                None,
+                boardcraft_client::ops::workspace::workspace_details(workspace)?,
                 &s.executor,
             )
             .await
@@ -1463,9 +1390,12 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardSummary> {
         let s = self.clone();
         Box::pin(async move {
-            let path = format!("/navigation/workspaces/{}/boards", input.workspace_id);
-            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
-            session::navigation_request(&s.binding, "POST", &path, Some(body), &s.executor).await
+            session::request_op_value(
+                &s.binding,
+                boardcraft_client::ops::workspace::create_board(&input)?,
+                &s.executor,
+            )
+            .await
         })
     }
     fn global_search(
@@ -1474,11 +1404,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<GlobalSearchPage> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "POST",
-                "/navigation/search",
-                Some(serde_json::json!(input).to_string()),
+                boardcraft_client::ops::global_search::search(&input)?,
                 &s.executor,
             )
             .await
@@ -1490,11 +1418,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<u8>> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "POST",
-                "/navigation/search/export",
-                Some(serde_json::json!(input).to_string()),
+                boardcraft_client::ops::global_search::export(&input)?,
                 &s.executor,
             )
             .await
@@ -1503,11 +1429,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     fn search_home(&self) -> boardcraft_ui::workspace::WorkspaceFuture<SearchHome> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "GET",
-                "/navigation/search/home",
-                None,
+                boardcraft_client::ops::global_search::home()?,
                 &s.executor,
             )
             .await
@@ -1521,11 +1445,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<SavedGlobalSearch> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "PUT",
-                "/navigation/search/saved",
-                Some(serde_json::json!({ "id": id, "name": name, "input": input }).to_string()),
+                boardcraft_client::ops::global_search::save(id, &name, &input)?,
                 &s.executor,
             )
             .await
@@ -1534,16 +1456,13 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     fn delete_global_search(&self, id: Uuid) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request::<bool>(
+            let accepted: bool = session::request_op_value(
                 &s.binding,
-                "DELETE",
-                &format!("/navigation/search/saved/{id}"),
-                None,
+                boardcraft_client::ops::global_search::delete_saved(id)?,
                 &s.executor,
             )
-            .await?
-            .then_some(())
-            .ok_or(EditError::HostFault)
+            .await?;
+            boardcraft_client::ops::global_search::checked_change(accepted)
         })
     }
     fn remember_global_search(
@@ -1552,31 +1471,25 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request::<bool>(
+            let accepted: bool = session::request_op_value(
                 &s.binding,
-                "PUT",
-                "/navigation/search/recent",
-                Some(serde_json::json!(input).to_string()),
+                boardcraft_client::ops::global_search::remember_recent(&input)?,
                 &s.executor,
             )
-            .await?
-            .then_some(())
-            .ok_or(EditError::HostFault)
+            .await?;
+            boardcraft_client::ops::global_search::checked_change(accepted)
         })
     }
     fn clear_recent_searches(&self) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request::<bool>(
+            let accepted: bool = session::request_op_value(
                 &s.binding,
-                "DELETE",
-                "/navigation/search/recent",
-                None,
+                boardcraft_client::ops::global_search::clear_recent()?,
                 &s.executor,
             )
-            .await?
-            .then_some(())
-            .ok_or(EditError::HostFault)
+            .await?;
+            boardcraft_client::ops::global_search::checked_change(accepted)
         })
     }
     fn set_quick_search_for_toolbar(
@@ -1585,16 +1498,13 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request::<bool>(
+            let accepted: bool = session::request_op_value(
                 &s.binding,
-                "PUT",
-                "/navigation/search/preference",
-                Some(serde_json::json!(value).to_string()),
+                boardcraft_client::ops::global_search::set_toolbar_preference(value)?,
                 &s.executor,
             )
-            .await?
-            .then_some(())
-            .ok_or(EditError::HostFault)
+            .await?;
+            boardcraft_client::ops::global_search::checked_change(accepted)
         })
     }
     fn search_suggestions(
@@ -1603,11 +1513,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<String>> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "GET",
-                &search_choices_path("suggestions", &query, 0),
-                None,
+                boardcraft_client::ops::global_search::suggestions(&query)?,
                 &s.executor,
             )
             .await
@@ -1620,11 +1528,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<SearchScopeChoicePage> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "GET",
-                &search_choices_path("workspaces", &query, offset),
-                None,
+                boardcraft_client::ops::global_search::workspace_choices(&query, offset)?,
                 &s.executor,
             )
             .await
@@ -1638,11 +1544,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<QuickSearchPage> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "GET",
-                &quick_search_path(&query, offset),
-                None,
+                boardcraft_client::ops::quick_search::search(&query, offset)?,
                 &s.executor,
             )
             .await
@@ -1656,19 +1560,13 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
         let s = self.clone();
         Box::pin(async move {
-            let accepted = session::navigation_request::<bool>(
+            let accepted: bool = session::request_op_value(
                 &s.binding,
-                "PUT",
-                "/navigation/quick-search/visit",
-                Some(serde_json::json!({ "kind": kind, "id": id, "query": query }).to_string()),
+                boardcraft_client::ops::quick_search::record_visit(kind, id, &query)?,
                 &s.executor,
             )
             .await?;
-            if accepted {
-                Ok(())
-            } else {
-                Err(EditError::HostFault)
-            }
+            boardcraft_client::ops::quick_search::checked_visit(accepted)
         })
     }
     fn home(
@@ -1678,11 +1576,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
         let s = self.clone();
         let appearance = appearance.to_owned();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "GET",
-                &format!("/navigation/home?appearance={appearance}"),
-                None,
+                boardcraft_client::ops::account::home(&appearance)?,
                 &s.executor,
             )
             .await
@@ -1699,10 +1595,8 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
         appearance: &str,
     ) -> boardcraft_ui::workspace::WorkspaceFuture<ThemeState> {
         let s = self.clone();
-        let path = format!("/navigation/theme?surface={surface}&appearance={appearance}");
-        Box::pin(async move {
-            session::navigation_request(&s.binding, "GET", &path, None, &s.executor).await
-        })
+        let spec = boardcraft_client::ops::account::theme(surface, appearance);
+        Box::pin(async move { session::request_op_value(&s.binding, spec?, &s.executor).await })
     }
     fn set_theme_preference(
         &self,
@@ -1711,22 +1605,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
         appearance: &str,
     ) -> boardcraft_ui::workspace::WorkspaceFuture<ThemeState> {
         let s = self.clone();
-        let body = serde_json::json!({
-            "surface": surface,
-            "preference": preference,
-            "appearance": appearance,
-        })
-        .to_string();
-        Box::pin(async move {
-            session::navigation_request(
-                &s.binding,
-                "PUT",
-                "/navigation/theme",
-                Some(body),
-                &s.executor,
-            )
-            .await
-        })
+        let spec =
+            boardcraft_client::ops::account::set_theme_preference(surface, preference, appearance);
+        Box::pin(async move { session::request_op_value(&s.binding, spec?, &s.executor).await })
     }
     fn browser_notification_permission(&self) -> &'static str {
         notification_api().map_or("unavailable", |(_, state)| state)
@@ -1771,12 +1652,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<boardcraft_client::PalSettings> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&edit).map_err(|_| EditError::InvalidDraft)?;
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "POST",
-                "/navigation/pal-settings",
-                Some(body),
+                boardcraft_client::ops::account::pal_settings(&edit)?,
                 &s.executor,
             )
             .await
@@ -1788,17 +1666,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<boardcraft_client::PersonalSettings> {
         let s = self.clone();
         Box::pin(async move {
-            let body = edit
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()
-                .map_err(|_| EditError::InvalidDraft)?;
-            let method = if body.is_some() { "PUT" } else { "GET" };
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                method,
-                "/navigation/personal-settings",
-                body,
+                boardcraft_client::ops::account::personal_settings(edit.as_ref())?,
                 &s.executor,
             )
             .await
@@ -1807,8 +1677,12 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     fn personal_profile(&self) -> boardcraft_ui::workspace::WorkspaceFuture<PersonalProfile> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(&s.binding, "GET", "/navigation/profile", None, &s.executor)
-                .await
+            session::request_op_value(
+                &s.binding,
+                boardcraft_client::ops::account::personal_profile()?,
+                &s.executor,
+            )
+            .await
         })
     }
     fn save_profile_title(
@@ -1817,12 +1691,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<PersonalProfile> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "PUT",
-                "/navigation/profile/title",
-                Some(body),
+                boardcraft_client::ops::account::save_profile_title(&input)?,
                 &s.executor,
             )
             .await
@@ -1833,11 +1704,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<NotificationSettings> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "GET",
-                "/navigation/notification-settings",
-                None,
+                boardcraft_client::ops::account::notification_settings()?,
                 &s.executor,
             )
             .await
@@ -1848,13 +1717,10 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
         edit: SaveNotificationSettings,
     ) -> boardcraft_ui::workspace::WorkspaceFuture<NotificationSettings> {
         let s = self.clone();
-        let body = serde_json::to_string(&edit).unwrap_or_else(|_| "null".into());
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "PUT",
-                "/navigation/notification-settings",
-                Some(body),
+                boardcraft_client::ops::account::save_notification_settings(&edit)?,
                 &s.executor,
             )
             .await
@@ -1863,12 +1729,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     fn my_work(&self, input: MyWorkInput) -> boardcraft_ui::workspace::WorkspaceFuture<MyWorkData> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "GET",
-                "/navigation/my-work",
-                Some(body),
+                boardcraft_client::ops::my_work::read(&input)?,
                 &s.executor,
             )
             .await
@@ -1880,12 +1743,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<MyWorkPreferences> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "PUT",
-                "/navigation/my-work/preferences",
-                Some(body),
+                boardcraft_client::ops::my_work::save_preferences(&input)?,
                 &s.executor,
             )
             .await
@@ -1897,11 +1757,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<MyWorkGroup>> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "GET",
-                &format!("/navigation/my-work/boards/{board}/groups"),
-                None,
+                boardcraft_client::ops::my_work::create_groups(board)?,
                 &s.executor,
             )
             .await
@@ -1913,12 +1771,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<CreatedMyWorkItem> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "POST",
-                "/navigation/my-work/items",
-                Some(body),
+                boardcraft_client::ops::my_work::create_item(&input)?,
                 &s.executor,
             )
             .await
@@ -1931,25 +1786,21 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request::<bool>(
+            let accepted: bool = session::request_op_value(
                 &s.binding,
-                "PUT",
-                &format!("/navigation/boards/{board}/favorite"),
-                Some(serde_json::json!({"favorite": favorite}).to_string()),
+                boardcraft_client::ops::workspace::set_board_favorite(board, favorite)?,
                 &s.executor,
             )
-            .await
-            .map(drop)
+            .await?;
+            boardcraft_client::ops::workspace::checked_accepted(accepted)
         })
     }
     fn board_record(&self, board: Uuid) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "GET",
-                &format!("/navigation/boards/{board}/record"),
-                None,
+                boardcraft_client::ops::workspace::board_record(board)?,
                 &s.executor,
             )
             .await
@@ -1960,42 +1811,90 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
         board: Uuid,
         input: RenameBoard,
     ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
-        board_request(self.clone(), board, "name", input)
+        let s = self.clone();
+        Box::pin(async move {
+            session::request_op_value(
+                &s.binding,
+                boardcraft_client::ops::workspace::rename_board(board, &input)?,
+                &s.executor,
+            )
+            .await
+        })
     }
     fn change_board_state(
         &self,
         board: Uuid,
         input: ChangeBoardState,
     ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
-        board_request(self.clone(), board, "state", input)
+        let s = self.clone();
+        Box::pin(async move {
+            session::request_op_value(
+                &s.binding,
+                boardcraft_client::ops::workspace::change_board_state(board, &input)?,
+                &s.executor,
+            )
+            .await
+        })
     }
     fn set_board_folder(
         &self,
         board: Uuid,
         input: SetBoardFolder,
     ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
-        board_request(self.clone(), board, "folder", input)
+        let s = self.clone();
+        Box::pin(async move {
+            session::request_op_value(
+                &s.binding,
+                boardcraft_client::ops::workspace::set_board_folder(board, &input)?,
+                &s.executor,
+            )
+            .await
+        })
     }
     fn move_board(
         &self,
         board: Uuid,
         input: MoveBoard,
     ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
-        board_request(self.clone(), board, "workspace", input)
+        let s = self.clone();
+        Box::pin(async move {
+            session::request_op_value(
+                &s.binding,
+                boardcraft_client::ops::workspace::move_board(board, &input)?,
+                &s.executor,
+            )
+            .await
+        })
     }
     fn set_board_template(
         &self,
         board: Uuid,
         input: SetBoardTemplate,
     ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
-        board_request(self.clone(), board, "template", input)
+        let s = self.clone();
+        Box::pin(async move {
+            session::request_op_value(
+                &s.binding,
+                boardcraft_client::ops::workspace::set_board_template(board, &input)?,
+                &s.executor,
+            )
+            .await
+        })
     }
     fn set_board_access(
         &self,
         board: Uuid,
         input: SetBoardAccess,
     ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
-        board_request(self.clone(), board, "type", input)
+        let s = self.clone();
+        Box::pin(async move {
+            session::request_op_value(
+                &s.binding,
+                boardcraft_client::ops::workspace::set_board_access(board, &input)?,
+                &s.executor,
+            )
+            .await
+        })
     }
     fn copy_board_structure(
         &self,
@@ -2004,12 +1903,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "POST",
-                &format!("/navigation/boards/{board}/duplicate"),
-                Some(body),
+                boardcraft_client::ops::workspace::copy_board_structure(board, &input)?,
                 &s.executor,
             )
             .await
@@ -2021,11 +1917,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<BoardRecord>> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "GET",
-                &format!("/navigation/workspaces/{workspace}/archived-boards"),
-                None,
+                boardcraft_client::ops::workspace::archived_boards(workspace)?,
                 &s.executor,
             )
             .await
@@ -2034,25 +1928,21 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     fn record_board_visit(&self, board: Uuid) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request::<bool>(
+            let accepted: bool = session::request_op_value(
                 &s.binding,
-                "PUT",
-                &format!("/navigation/boards/{board}/visit"),
-                Some("{}".into()),
+                boardcraft_client::ops::workspace::record_board_visit(board)?,
                 &s.executor,
             )
-            .await
-            .map(drop)
+            .await?;
+            boardcraft_client::ops::workspace::checked_accepted(accepted)
         })
     }
     fn notifications(&self) -> boardcraft_ui::workspace::WorkspaceFuture<NotificationInbox> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "GET",
-                "/navigation/notifications",
-                None,
+                boardcraft_client::ops::notifications::list(false, None)?,
                 &s.executor,
             )
             .await
@@ -2064,11 +1954,12 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<NotificationInbox> {
         let s = self.clone();
         Box::pin(async move {
-            let path = before.map_or_else(
-                || "/navigation/notifications".to_string(),
-                |id| format!("/navigation/notifications?before={id}"),
-            );
-            session::navigation_request(&s.binding, "GET", &path, None, &s.executor).await
+            session::request_op_value(
+                &s.binding,
+                boardcraft_client::ops::notifications::list(false, before)?,
+                &s.executor,
+            )
+            .await
         })
     }
     fn read_notification_batch(
@@ -2078,11 +1969,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<String> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "POST",
-                "/navigation/notifications/read-batch",
-                Some(serde_json::json!({"ids":ids,"undo":undo}).to_string()),
+                boardcraft_client::ops::notifications::read_batch(ids, undo)?,
                 &s.executor,
             )
             .await
@@ -2139,30 +2028,24 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             match action {
                 NotificationAction::Read { id, .. } | NotificationAction::Open { id, .. } => {
                     let read = !matches!(action, NotificationAction::Read { read: false, .. });
-                    session::navigation_request::<serde_json::Value>(
+                    session::request_op_value::<serde_json::Value>(
                         &s.binding,
-                        "POST",
-                        &format!("/navigation/notifications/{id}/read"),
-                        Some(serde_json::json!({"read":read}).to_string()),
+                        boardcraft_client::ops::notifications::set_read(id, read)?,
                         &s.executor,
                     )
                     .await
                     .map(drop)
                 }
-                NotificationAction::Delete(id) => session::navigation_request::<serde_json::Value>(
+                NotificationAction::Delete(id) => session::request_op_value::<serde_json::Value>(
                     &s.binding,
-                    "DELETE",
-                    &format!("/navigation/notifications/{id}"),
-                    None,
+                    boardcraft_client::ops::notifications::delete(id)?,
                     &s.executor,
                 )
                 .await
                 .map(drop),
-                NotificationAction::ReadAll => session::navigation_request::<serde_json::Value>(
+                NotificationAction::ReadAll => session::request_op_value::<serde_json::Value>(
                     &s.binding,
-                    "POST",
-                    "/navigation/notifications/read-all",
-                    Some("null".into()),
+                    boardcraft_client::ops::notifications::mark_all_read()?,
                     &s.executor,
                 )
                 .await
@@ -2173,15 +2056,13 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     fn mark_seen(&self, ids: Vec<Uuid>) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request::<bool>(
+            let _: bool = session::request_op_value(
                 &s.binding,
-                "POST",
-                "/navigation/notifications/seen",
-                Some(serde_json::json!({"ids":ids}).to_string()),
+                boardcraft_client::ops::notifications::seen(&ids)?,
                 &s.executor,
             )
-            .await
-            .map(drop)
+            .await?;
+            Ok(())
         })
     }
     fn undo_board_log(
@@ -2191,11 +2072,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<()> {
         let s = self.clone();
         Box::pin(async move {
-            let _: bool = session::navigation_request(
+            let _: bool = session::request_op_value(
                 &s.binding,
-                "POST",
-                &format!("/navigation/board-log/{board}/{id}/undo"),
-                None,
+                boardcraft_client::ops::activity::undo_board_log(board, id)?,
                 &s.executor,
             )
             .await?;
@@ -2209,11 +2088,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<boardcraft_client::BoardLogPage> {
         let s = self.clone();
         Box::pin(async move {
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "GET",
-                &query.path(board, false),
-                None,
+                boardcraft_client::ops::activity::board_log(board, &query)?,
                 &s.executor,
             )
             .await
@@ -2228,11 +2105,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
         let s = self.clone();
         let app = cx.to_async();
         Box::pin(async move {
-            let bytes: Vec<u8> = session::navigation_request(
+            let bytes: Vec<u8> = session::request_op_value(
                 &s.binding,
-                "GET",
-                &query.path(board, true),
-                None,
+                boardcraft_client::ops::activity::export_board_log(board, &query)?,
                 &s.executor,
             )
             .await?;
@@ -2252,20 +2127,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<Vec<DirectoryUser>> {
         let s = self.clone();
         Box::pin(async move {
-            let query = query
-                .bytes()
-                .map(|byte| match byte {
-                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                        (byte as char).to_string()
-                    }
-                    _ => format!("%{byte:02X}"),
-                })
-                .collect::<String>();
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "GET",
-                &format!("/navigation/users?q={query}"),
-                None,
+                boardcraft_client::ops::directory::list_users(&query)?,
                 &s.executor,
             )
             .await
@@ -2277,12 +2141,9 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
     ) -> boardcraft_ui::workspace::WorkspaceFuture<boardcraft_client::teams::DirectoryPage> {
         let s = self.clone();
         Box::pin(async move {
-            let body = serde_json::to_string(&request).map_err(|_| EditError::InvalidDraft)?;
-            session::navigation_request(
+            session::request_op_value(
                 &s.binding,
-                "POST",
-                "/navigation/directory",
-                Some(body),
+                boardcraft_client::ops::directory::directory(&request)?,
                 &s.executor,
             )
             .await
@@ -2300,25 +2161,4 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
             .unwrap_or_default();
         format!("{origin}{MY_WORK_WEB_PATH}")
     }
-}
-
-/// One owner board-organization write; every action posts the same typed draft
-/// the native client sends, so browser and Windows share the route contract.
-fn board_request<T: serde::Serialize + 'static>(
-    session: BrowserSessionTransport,
-    board: Uuid,
-    action: &'static str,
-    input: T,
-) -> boardcraft_ui::workspace::WorkspaceFuture<BoardRecord> {
-    Box::pin(async move {
-        let body = serde_json::to_string(&input).map_err(|_| EditError::InvalidDraft)?;
-        session::navigation_request(
-            &session.binding,
-            "PUT",
-            &format!("/navigation/boards/{board}/{action}"),
-            Some(body),
-            &session.executor,
-        )
-        .await
-    })
 }

@@ -22,11 +22,8 @@ impl EditClient {
         board: Uuid,
         query: &TableViewQuery,
     ) -> Result<MainTableRead, EditError> {
-        let (structure, meta): (TableStructure, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/boards/{board}/main-table/structure"),
-            Some(serde_json::to_value(query).map_err(|_| EditError::InvalidDraft)?),
-        )?;
+        let (structure, meta): (TableStructure, _) =
+            self.send_op(ops::table::read_table_structure(board, query)?)?;
         structure.checked(board, query, meta)
     }
     pub fn read_table_window(
@@ -36,11 +33,8 @@ impl EditClient {
         offset: usize,
         limit: usize,
     ) -> Result<TableWindow, EditError> {
-        let (window, _): (TableWindow, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/boards/{board}/main-table/window/{offset}/{limit}"),
-            Some(serde_json::to_value(query).map_err(|_| EditError::InvalidDraft)?),
-        )?;
+        let (window, _): (TableWindow, _) =
+            self.send_op(ops::table::read_table_window(board, query, offset, limit)?)?;
         window.checked_view(offset, limit)
     }
     pub fn read_projected_table_view_item(
@@ -49,10 +43,8 @@ impl EditClient {
         query: &TableViewQuery,
         item: Uuid,
     ) -> Result<TableWindow, EditError> {
-        let (window, _): (TableWindow, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/boards/{board}/main-table/window/0/1?item={item}"),
-            Some(serde_json::to_value(query).map_err(|_| EditError::InvalidDraft)?),
+        let (window, _): (TableWindow, _) = self.send_op(
+            ops::table::read_projected_table_view_item(board, query, item)?,
         )?;
         let window = window.checked_projected_item(item)?;
         let offset = window.offset;
@@ -64,14 +56,8 @@ impl EditClient {
         query: &TableViewQuery,
         group: &str,
     ) -> Result<GroupSelection, EditError> {
-        let (selection, _): (GroupSelection, _) = self.gql_as(
-            "POST",
-            &format!(
-                "/navigation/boards/{board}/main-table/group-selection?group={}",
-                crate::encode_query(group)
-            ),
-            Some(serde_json::to_value(query).map_err(|_| EditError::InvalidDraft)?),
-        )?;
+        let (selection, _): (GroupSelection, _) =
+            self.send_op(ops::table::read_table_group_selection(board, query, group)?)?;
         selection.checked_view(group)
     }
     pub fn read_table_range_selection(
@@ -81,7 +67,9 @@ impl EditClient {
         anchor: Uuid,
         target: Uuid,
     ) -> Result<RangeSelection, EditError> {
-        let (selection,_): (RangeSelection,_) = self.gql_as("POST",&format!("/navigation/boards/{board}/main-table/range-selection?anchor={anchor}&target={target}"),Some(serde_json::to_value(query).map_err(|_|EditError::InvalidDraft)?))?;
+        let (selection, _): (RangeSelection, _) = self.send_op(
+            ops::table::read_table_range_selection(board, query, anchor, target)?,
+        )?;
         selection.checked_view(anchor, target)
     }
     /// Append roots in request order using the shared batch operation. Submit once;
@@ -136,11 +124,7 @@ impl EditClient {
             title: title.into(),
             parent,
         };
-        let (saved, _): (Created, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/boards/{board}/main-table/items"),
-            Some(command.body()),
-        )?;
+        let (saved, _): (Created, _) = self.send_op(ops::table::command(board, &command)?)?;
         if saved.group_id.is_empty()
             || saved.item.id != id
             || saved.item.revision < 1
@@ -157,11 +141,8 @@ impl EditClient {
         item: Uuid,
         edit: &NameEdit,
     ) -> Result<SavedItem, EditError> {
-        let (saved, _): (SavedItem, _) = self.gql_as(
-            "PUT",
-            &format!("/navigation/boards/{board}/main-table/items/{item}/name"),
-            Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
-        )?;
+        let (saved, _): (SavedItem, _) =
+            self.send_op(ops::table::rename_item(board, item, edit)?)?;
         if saved.id != item || saved.revision < edit.revision || saved.revision < 1 {
             return Err(EditError::Transport);
         }
@@ -183,18 +164,9 @@ impl EditClient {
     }
 
     pub fn read_main_table(&self, board: Uuid) -> Result<MainTableRead, EditError> {
-        let (groups, meta): (Vec<MainTableGroup>, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/boards/{board}/main-table"),
-            None,
-        )?;
-        MainTableRead::from_response(
-            groups,
-            meta.board_revision()?,
-            meta.view_revision()?,
-            meta.editable,
-            meta.manageable,
-        )
+        let (groups, meta): (Vec<MainTableGroup>, _) =
+            self.send_op(ops::table::snapshot(board)?)?;
+        ops::table::checked_snapshot(groups, meta)
     }
 
     pub fn read_main_table_structure(&self, board: Uuid) -> Result<MainTableRead, EditError> {
@@ -215,22 +187,9 @@ impl EditClient {
         search: &str,
         filters: &ViewFilters,
     ) -> Result<MainTableRead, EditError> {
-        let (groups, meta): (Vec<MainTableGroup>, _) = self.gql_as(
-            "GET",
-            &format!(
-                "/navigation/boards/{board}/main-table/structure?{}",
-                filters.main_table_query(search),
-            ),
-            None,
-        )?;
-        Ok(MainTableRead::from_structure_response(
-            groups,
-            meta.board_revision()?,
-            meta.view_revision()?,
-            meta.editable,
-            meta.manageable,
-        )?
-        .with_search_revision(meta.search_revision))
+        let (groups, meta): (Vec<MainTableGroup>, _) =
+            self.send_op(ops::table::table_structure(board, search, filters)?)?;
+        ops::table::checked_structure_snapshot(groups, meta)
     }
 
     pub fn read_main_table_window(
@@ -266,14 +225,9 @@ impl EditClient {
         search: &str,
         filters: &ViewFilters,
     ) -> Result<TableWindow, EditError> {
-        let (window, _): (TableWindow, _) = self.gql_as(
-            "GET",
-            &format!(
-                "/navigation/boards/{board}/main-table/window/{offset}/{limit}?{}",
-                filters.main_table_query(search),
-            ),
-            None,
-        )?;
+        let (window, _): (TableWindow, _) = self.send_op(ops::table::table_window(
+            board, offset, limit, search, filters,
+        )?)?;
         window.checked(offset, limit)
     }
 
@@ -284,14 +238,9 @@ impl EditClient {
         search: &str,
         filters: &ViewFilters,
     ) -> Result<TableWindow, EditError> {
-        let (window, _): (TableWindow, _) = self.gql_as(
-            "GET",
-            &format!(
-                "/navigation/boards/{board}/main-table/window/0/1?{}&item={item}",
-                filters.main_table_query(search),
-            ),
-            None,
-        )?;
+        let (window, _): (TableWindow, _) = self.send_op(ops::table::projected_table_item(
+            board, item, search, filters,
+        )?)?;
         window.checked_projected_item(item)
     }
 
@@ -301,15 +250,8 @@ impl EditClient {
         group: &str,
         search: &str,
     ) -> Result<GroupSelection, EditError> {
-        let (selection, _): (GroupSelection, _) = self.gql_as(
-            "GET",
-            &format!(
-                "/navigation/boards/{board}/main-table/group-selection?group={}&search={}",
-                crate::encode_query(group),
-                crate::encode_query(search),
-            ),
-            None,
-        )?;
+        let (selection, _): (GroupSelection, _) =
+            self.send_op(ops::table::group_selection(board, group, search)?)?;
         selection.checked(group, search)
     }
 
@@ -320,14 +262,8 @@ impl EditClient {
         target: Uuid,
         search: &str,
     ) -> Result<RangeSelection, EditError> {
-        let (selection, _): (RangeSelection, _) = self.gql_as(
-            "GET",
-            &format!(
-                "/navigation/boards/{board}/main-table/range-selection?anchor={anchor}&target={target}&search={}",
-                crate::encode_query(search),
-            ),
-            None,
-        )?;
+        let (selection, _): (RangeSelection, _) =
+            self.send_op(ops::table::range_selection(board, anchor, target, search)?)?;
         selection.checked(anchor, target, search)
     }
 

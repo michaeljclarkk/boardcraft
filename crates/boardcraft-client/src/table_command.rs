@@ -7,7 +7,8 @@ impl crate::EditClient {
         board: Uuid,
         ids: &[Uuid],
     ) -> Result<Vec<u8>, SelectionExportError> {
-        self.export_sheet(board, ids, "export", SELECTION_EXPORT_CONTENT_TYPE)
+        let (path, content_type) = ops::exports::sheet(board, None);
+        self.export_sheet(&path, ids, content_type)
     }
 
     pub fn export_board_file(
@@ -15,34 +16,25 @@ impl crate::EditClient {
         board: Uuid,
         excel: bool,
     ) -> Result<Vec<u8>, SelectionExportError> {
-        if excel {
-            self.export_sheet(
-                board,
-                &[],
-                "export.xlsx",
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            )
-        } else {
-            self.export_sheet(board, &[], "export.csv", SELECTION_EXPORT_CONTENT_TYPE)
-        }
+        let (path, content_type) = ops::exports::sheet(board, Some(excel));
+        self.export_sheet(&path, &[], content_type)
     }
 
     fn export_sheet(
         &self,
-        board: Uuid,
+        path: &str,
         ids: &[Uuid],
-        endpoint: &str,
         content_type: &str,
     ) -> Result<Vec<u8>, SelectionExportError> {
         let request = self
             .http
-            .post(format!("{}/api/boards/{board}/{endpoint}", self.origin()))
+            .post(format!("{}{path}", self.origin()))
             .config()
             .http_status_as_error(false)
             .build();
         let mut response = self
             .authorize(request)
-            .send_json(json!({"itemIds": ids}))
+            .send_json(ops::exports::sheet_body(ids))
             .map_err(crate::request_error)?;
         if response.status().as_u16() != 200 {
             let body = response
@@ -77,6 +69,7 @@ impl crate::EditClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn selection_mapping_survives_graphql_and_checks_the_destination_receipt() {

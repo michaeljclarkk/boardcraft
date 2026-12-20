@@ -227,7 +227,16 @@ impl BoardView {
                 .with_file_saver(|_, download| file_saver::save(download));
         transport = transport.with_notification_permission(notification_alert::request_permission);
         if let Some(directory) = draft_directory(client.address()) {
+            let legacy_directory = directory.parent().map(std::path::Path::to_path_buf);
             transport = transport.draft_directory(directory);
+            // Android's older releases kept status-label drafts beside the
+            // per-connection directory. The shared UI still selects only the
+            // local-server `status-labels:` keys that used the legacy filename.
+            if let Some(legacy_directory) = legacy_directory {
+                transport = transport.with_legacy_draft_path(move |suffix| {
+                    Some(legacy_directory.join(format!("status-labels-{port}-{suffix}.json")))
+                });
+            }
         }
         let transport = Rc::new(transport);
         let workspace = cx.new(|cx| {

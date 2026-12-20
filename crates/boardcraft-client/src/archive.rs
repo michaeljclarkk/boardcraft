@@ -58,7 +58,7 @@ impl EditClient {
         board: Uuid,
         request: RecoveryRequest,
     ) -> Result<ArchiveRead, EditError> {
-        let (read, _): (ArchiveRead, _) = self.gql_as("GET", &request.path(board), None)?;
+        let (read, _): (ArchiveRead, _) = self.send_op(ops::archive::recovery(board, &request)?)?;
         read.checked_for(&request)
     }
 

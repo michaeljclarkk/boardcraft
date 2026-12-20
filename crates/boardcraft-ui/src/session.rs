@@ -39,15 +39,14 @@ use std::{
 };
 use uuid::Uuid;
 
+/// Draft keys and the file names they map to are product policy; shells only
+/// provide the per-origin directory and filesystem I/O.
+pub mod draft;
 #[cfg(not(target_family = "wasm"))]
 mod native;
-#[cfg(windows)]
-pub use native::read_rich_clipboard as native_rich_clipboard;
-#[cfg(windows)]
-pub use native::write_rich_clipboard as native_write_rich_clipboard;
 #[cfg(not(target_family = "wasm"))]
 pub use native::{
-    NativeSessionTransport, native_file_picker, native_file_saver, native_selected_files,
+    NativeSessionTransport, native_file_picker, native_selected_files, selected_path_file,
 };
 
 pub type BoardFuture<T> = AutomationFuture<T>;
@@ -262,6 +261,10 @@ pub trait BoardTransport: AutomationTransport {
             ))
         })
     }
+    /// Windows export flow that streams the server-side account file into a
+    /// shell-chosen destination. The desktop shell owns the save dialog and
+    /// destination write behind `NativeSessionTransport::with_account_entry_saver`;
+    /// other targets save the downloaded bytes through the shared file saver.
     #[cfg(windows)]
     fn save_account_entry(
         &self,

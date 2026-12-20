@@ -1,18 +1,18 @@
 //! Same-origin transport; the host alone holds the account bearer.
 use boardcraft_client::{
     ArchiveRead, AutomationCatalog, AutomationHistory, AutomationRule, ButtonOutcome, CellEdit,
-    ChartReport, ColumnSaveError, ColumnState, ColumnTable, CreateColumn, CreateKanbanItem,
-    EditError, FileEntry, FilePage, GroupSelection, MAXIMUM_STORED_FILE_BYTES, MainTableGroup,
-    MainTableRead, MapQuery, MapReport, NameEdit, RangeSelection, RecoveryRequest,
-    RemoveColumnFile, ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SaveMapView,
-    SaveVisualView, SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable,
-    TableCommand, TableWindow, TypedCell, UploadColumnFile, UploadItemFile, ViewFacets,
-    ViewFacetsQuery, ViewFilters, ViewPrincipal, VisualQuery, VisualReport,
+    ChartReport, ColumnSaveError, ColumnTable, CreateColumn, CreateKanbanItem, EditError,
+    FileEntry, FilePage, GroupSelection, MAXIMUM_STORED_FILE_BYTES, MainTableGroup, MainTableRead,
+    MapQuery, MapReport, NameEdit, RangeSelection, RecoveryRequest, RemoveColumnFile,
+    ReorderColumns, SaveAutomationRule, SaveDropdownOptions, SaveMapView, SaveVisualView,
+    SavedItem, SavedView, SetColumnState, StatusCell, StatusEdit, StatusTable, TableCommand,
+    TableWindow, TypedCell, UploadColumnFile, UploadItemFile, ViewFacets, ViewFacetsQuery,
+    ViewFilters, ViewPrincipal, VisualQuery, VisualReport,
 };
 use boardcraft_client::{
     ChangeDecoder, ChangeEvent, ChangeTimeSession, ConnectionBoardPage, ConnectionCell,
     ConnectionItemPage, ConnectionPreview, MirrorBoardChoice, SaveBoardConnections,
-    TimeSessionOutcome, TrackedHistory, checked_mirror_choices,
+    TimeSessionOutcome, TrackedHistory,
 };
 use boardcraft_client::{
     DeleteView, DuplicateView, ReorderViews, SaveBoardView, TableStructure, TableViewQuery,
@@ -41,17 +41,16 @@ pub(super) async fn monday_account_details(
     offset: i32,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<boardcraft_client::AccountImportDetails, ItemImportError> {
-    item_import_request(
+    let spec =
+        boardcraft_client::ops::item_import::monday_account_details(run_id, team, search, offset)?;
+    request_op_with_decoder(
         binding,
-        "POST",
-        "/navigation/monday-account/details",
-        Some(
-            serde_json::json!({"runId":run_id,"team":team,"search":search,"offset":offset})
-                .to_string(),
-        ),
+        spec,
         executor,
+        boardcraft_client::gql::decode_item_import,
     )
     .await
+    .map(|(value, _)| value)
 }
 pub(super) async fn monday_account_file(
     binding: &str,
@@ -59,27 +58,29 @@ pub(super) async fn monday_account_file(
     path: String,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<String, ItemImportError> {
-    item_import_request(
+    let spec = boardcraft_client::ops::item_import::monday_account_file(run_id, path)?;
+    request_op_with_decoder(
         binding,
-        "POST",
-        "/navigation/monday-account/file",
-        Some(serde_json::json!({"runId":run_id,"path":path}).to_string()),
+        spec,
         executor,
+        boardcraft_client::gql::decode_item_import,
     )
     .await
+    .map(|(value, _)| value)
 }
 pub(super) async fn monday_account_catalog(
     binding: &str,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<boardcraft_client::AccountImportCatalog, ItemImportError> {
-    item_import_request(
+    let spec = boardcraft_client::ops::item_import::monday_account_catalog()?;
+    request_op_with_decoder(
         binding,
-        "GET",
-        "/navigation/monday-account/catalog",
-        None,
+        spec,
         executor,
+        boardcraft_client::gql::decode_item_import,
     )
     .await
+    .map(|(value, _)| value)
 }
 pub(super) async fn upload_monday_account_chunk(
     binding: &str,
@@ -91,16 +92,17 @@ pub(super) async fn upload_monday_account_chunk(
     cancel: bool,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<String, ItemImportError> {
-    let body =
-        boardcraft_client::account_chunk_body(upload_id, file_name, offset, total, bytes, cancel)?;
-    item_import_request(
+    let spec = boardcraft_client::ops::item_import::upload_monday_account_chunk(
+        upload_id, file_name, offset, total, bytes, cancel,
+    )?;
+    request_op_with_decoder(
         binding,
-        "POST",
-        "/navigation/monday-account/chunk",
-        Some(body.to_string()),
+        spec,
         executor,
+        boardcraft_client::gql::decode_item_import,
     )
     .await
+    .map(|(value, _)| value)
 }
 
 pub(super) async fn monday_account_progress(
@@ -109,14 +111,15 @@ pub(super) async fn monday_account_progress(
     paused: Option<bool>,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<String, ItemImportError> {
-    item_import_request(
+    let spec = boardcraft_client::ops::item_import::monday_account_progress(cancel, paused)?;
+    request_op_with_decoder(
         binding,
-        "POST",
-        "/navigation/monday-account/progress",
-        Some(serde_json::json!({"cancel": cancel, "paused": paused}).to_string()),
+        spec,
         executor,
+        boardcraft_client::gql::decode_item_import,
     )
     .await
+    .map(|(value, _)| value)
 }
 
 pub(super) async fn import_monday_account(
@@ -126,19 +129,19 @@ pub(super) async fn import_monday_account(
     skip_existing: bool,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<String, ItemImportError> {
-    item_import_request(
+    let spec = boardcraft_client::ops::item_import::import_monday_account(
+        file_name,
+        subdomain,
+        skip_existing,
+    )?;
+    request_op_with_decoder(
         binding,
-        "POST",
-        "/navigation/monday-account",
-        Some(
-            serde_json::json!({
-                "fileName": file_name, "subdomain": subdomain, "skipExisting": skip_existing
-            })
-            .to_string(),
-        ),
+        spec,
         executor,
+        boardcraft_client::gql::decode_item_import,
     )
     .await
+    .map(|(value, _)| value)
 }
 
 pub(super) async fn upload_item_import(
@@ -162,7 +165,7 @@ pub(super) async fn upload_item_import(
     .await?;
     let record: ItemImportRecord =
         serde_json::from_slice(&reply).map_err(|_| EditError::Transport)?;
-    record.checked(id)
+    boardcraft_client::ops::item_import::checked(record, id)
 }
 
 pub(super) async fn read_item_import(
@@ -173,15 +176,15 @@ pub(super) async fn read_item_import(
     sheet: Option<&str>,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ItemImportRecord, ItemImportError> {
-    let record: ItemImportRecord = item_import_request(
+    let spec = boardcraft_client::ops::item_import::read_item_import(board, id, header_row, sheet)?;
+    let (record, _) = request_op_with_decoder(
         binding,
-        "GET",
-        &boardcraft_client::gql::item_import_path(board, id, header_row, sheet),
-        None,
+        spec,
         executor,
+        boardcraft_client::gql::decode_item_import,
     )
     .await?;
-    record.checked(id)
+    boardcraft_client::ops::item_import::checked(record, id)
 }
 
 pub(super) async fn recent_item_imports(
@@ -189,14 +192,15 @@ pub(super) async fn recent_item_imports(
     board: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<Vec<ItemImportRecord>, ItemImportError> {
-    item_import_request(
+    let spec = boardcraft_client::ops::item_import::recent_item_imports(board)?;
+    request_op_with_decoder(
         binding,
-        "GET",
-        &format!("/navigation/item-imports/{board}"),
-        None,
+        spec,
         executor,
+        boardcraft_client::gql::decode_item_import,
     )
     .await
+    .map(|(value, _)| value)
 }
 
 pub(super) async fn validate_item_import(
@@ -208,15 +212,21 @@ pub(super) async fn validate_item_import(
     new_board_name: Option<&str>,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ItemImportRecord, ItemImportError> {
-    let record: ItemImportRecord = item_import_request(
+    let spec = boardcraft_client::ops::item_import::validate_item_import(
+        board,
+        id,
+        revision,
+        config,
+        new_board_name,
+    )?;
+    let (record, _) = request_op_with_decoder(
         binding,
-        "POST",
-        &boardcraft_client::gql::item_import_validation_path(board, id, revision, new_board_name),
-        body(config)?,
+        spec,
         executor,
+        boardcraft_client::gql::decode_item_import,
     )
     .await?;
-    record.checked(id)
+    boardcraft_client::ops::item_import::checked(record, id)
 }
 
 pub(super) async fn apply_item_import(
@@ -226,49 +236,27 @@ pub(super) async fn apply_item_import(
     revision: i64,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ItemImportRecord, ItemImportError> {
-    let record: ItemImportRecord = item_import_request(
+    let spec = boardcraft_client::ops::item_import::apply_item_import(board, id, revision)?;
+    let (record, _) = request_op_with_decoder(
         binding,
-        "POST",
-        &format!("/navigation/item-imports/{board}/{id}/apply?revision={revision}"),
-        None,
-        executor,
-    )
-    .await?;
-    record.checked(id)
-}
-
-async fn item_import_request<T: DeserializeOwned>(
-    binding: &str,
-    method: &str,
-    path: &str,
-    input: Option<String>,
-    executor: &gpui_kit::BackgroundExecutor,
-) -> Result<T, ItemImportError> {
-    request_with_decoder(
-        binding,
-        method,
-        path,
-        input,
+        spec,
         executor,
         boardcraft_client::gql::decode_item_import,
     )
-    .await
-    .map(|(value, _)| value)
+    .await?;
+    boardcraft_client::ops::item_import::checked(record, id)
 }
 
 pub(super) async fn extraction_availability(
     binding: &str,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ExtractionAvailability, EditError> {
-    let (availability, _) = request(
+    request_op_value(
         binding,
-        "GET",
-        "/navigation/columns/extraction-availability",
-        None,
+        boardcraft_client::ops::columns::extraction_availability()?,
         executor,
     )
-    .await?;
-    Ok(availability)
+    .await
 }
 
 pub(super) async fn run_column_extraction(
@@ -279,16 +267,15 @@ pub(super) async fn run_column_extraction(
     input: &ExtractionRequest,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ExtractionResult, ExtractionError> {
-    let (result, _) = request_with_decoder(
+    let spec = boardcraft_client::ops::columns::run_column_extraction(board, item, column, input)?;
+    let (result, _) = request_op_with_decoder(
         binding,
-        "POST",
-        &format!("/navigation/columns/{board}/{column}/{item}/run-extraction"),
-        body(input)?,
+        spec,
         executor,
         boardcraft_client::gql::decode_extraction::<ExtractionResult>,
     )
     .await?;
-    result.checked(input)
+    boardcraft_client::ops::columns::checked_extraction(result, input)
 }
 
 pub(super) async fn save_extracted_value(
@@ -299,16 +286,15 @@ pub(super) async fn save_extracted_value(
     input: &SaveExtractedValue,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<TypedCell, ExtractionError> {
-    let (cell, _) = request_with_decoder(
+    let spec = boardcraft_client::ops::columns::save_extracted_value(board, item, column, input)?;
+    let (cell, _) = request_op_with_decoder(
         binding,
-        "PUT",
-        &format!("/navigation/columns/{board}/{column}/{item}/extracted-value"),
-        body(input)?,
+        spec,
         executor,
         boardcraft_client::gql::decode_extraction::<TypedCell>,
     )
     .await?;
-    input.checked_cell(item, column, cell)
+    boardcraft_client::ops::columns::checked_extracted_cell(input, item, column, cell)
 }
 
 pub(super) async fn time_tracking_history(
@@ -319,15 +305,9 @@ pub(super) async fn time_tracking_history(
     offset: u32,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<TrackedHistory, EditError> {
-    let (history, _): (TrackedHistory, _) = request(
-        binding,
-        "GET",
-        &format!("/navigation/columns/{board}/{column}/{item}/time-sessions?offset={offset}"),
-        None,
-        executor,
-    )
-    .await?;
-    history.checked()
+    let spec = boardcraft_client::ops::columns::time_tracking_history(board, item, column, offset)?;
+    let (history, _): (TrackedHistory, _) = request_op(binding, spec, executor).await?;
+    boardcraft_client::ops::columns::checked_time_tracking_history(history)
 }
 
 pub(super) async fn change_time_session(
@@ -338,16 +318,15 @@ pub(super) async fn change_time_session(
     input: &ChangeTimeSession,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<TimeSessionOutcome, EditError> {
-    let (outcome, _) = request_with_decoder(
+    let spec = boardcraft_client::ops::columns::change_time_session(board, item, column, input)?;
+    let (outcome, _) = request_op_with_decoder(
         binding,
-        "POST",
-        &format!("/navigation/columns/{board}/{column}/{item}/time-sessions"),
-        body(input)?,
+        spec,
         executor,
         boardcraft_client::gql::decode_time_session,
     )
     .await?;
-    outcome.checked(item, column)
+    boardcraft_client::ops::columns::checked_time_session(outcome, item, column)
 }
 
 pub(super) async fn mirror_choices(
@@ -356,15 +335,9 @@ pub(super) async fn mirror_choices(
     connection_column: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<Vec<MirrorBoardChoice>, EditError> {
-    let (choices, _) = request(
-        binding,
-        "GET",
-        &format!("/navigation/columns/{board}/{connection_column}/mirror-choices"),
-        None,
-        executor,
-    )
-    .await?;
-    checked_mirror_choices(choices)
+    let spec = boardcraft_client::ops::columns::mirror_choices(board, connection_column)?;
+    let (choices, _) = request_op(binding, spec, executor).await?;
+    boardcraft_client::checked_mirror_choices(choices)
 }
 
 pub(super) async fn connection_preview(
@@ -373,14 +346,8 @@ pub(super) async fn connection_preview(
     item: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ConnectionPreview, EditError> {
-    let (preview, _): (ConnectionPreview, _) = request(
-        binding,
-        "GET",
-        &format!("/navigation/connections/{board}/preview/{item}"),
-        None,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::connections::preview(board, item)?;
+    let (preview, _): (ConnectionPreview, _) = request_op(binding, spec, executor).await?;
     preview.checked(board, item)
 }
 
@@ -391,17 +358,8 @@ pub(super) async fn connection_boards(
     offset: u32,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ConnectionBoardPage, EditError> {
-    let (page, _): (ConnectionBoardPage, _) = request(
-        binding,
-        "GET",
-        &format!(
-            "/navigation/connections/{board}/boards?search={}&offset={offset}",
-            boardcraft_client::encode_query(search)
-        ),
-        None,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::connections::boards(board, search, offset)?;
+    let (page, _): (ConnectionBoardPage, _) = request_op(binding, spec, executor).await?;
     page.checked()
 }
 pub(super) async fn connection_items(
@@ -413,7 +371,9 @@ pub(super) async fn connection_items(
     offset: u32,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ConnectionItemPage, EditError> {
-    let (page, _): (ConnectionItemPage, _) = request(binding, "GET", &format!("/navigation/connections/{board}/{column}/items?target_board={target_board}&search={}&offset={offset}", boardcraft_client::encode_query(search)), None, executor).await?;
+    let spec =
+        boardcraft_client::ops::connections::items(board, column, target_board, search, offset)?;
+    let (page, _): (ConnectionItemPage, _) = request_op(binding, spec, executor).await?;
     page.checked(target_board, offset)
 }
 pub(super) async fn connection_cell(
@@ -423,14 +383,8 @@ pub(super) async fn connection_cell(
     item: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ConnectionCell, EditError> {
-    let (cell, _): (ConnectionCell, _) = request(
-        binding,
-        "GET",
-        &format!("/navigation/connections/{board}/{column}/{item}"),
-        None,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::connections::cell(board, column, item)?;
+    let (cell, _): (ConnectionCell, _) = request_op(binding, spec, executor).await?;
     cell.checked()
 }
 pub(super) async fn save_connections(
@@ -441,19 +395,9 @@ pub(super) async fn save_connections(
     input: &SaveBoardConnections,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ConnectionCell, EditError> {
-    let (cell, _): (ConnectionCell, _) = request(
-        binding,
-        "PUT",
-        &format!("/navigation/connections/{board}/{column}/{item}"),
-        Some(serde_json::to_string(input).map_err(|_| EditError::InvalidDraft)?),
-        executor,
-    )
-    .await?;
-    let cell = cell.checked()?;
-    if cell.item_revision < input.item_revision || cell.column_revision != input.column_revision {
-        return Err(EditError::Transport);
-    }
-    Ok(cell)
+    let spec = boardcraft_client::ops::connections::save(board, column, item, input)?;
+    let (cell, _): (ConnectionCell, _) = request_op(binding, spec, executor).await?;
+    boardcraft_client::ops::connections::checked_saved_cell(cell, input)
 }
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -475,6 +419,17 @@ struct Metadata {
     revision: Option<i64>,
     view_revision: Option<i64>,
     search_revision: Option<Uuid>,
+}
+impl Metadata {
+    fn meta(&self) -> boardcraft_client::gql::Meta {
+        boardcraft_client::gql::Meta {
+            editable: self.editable,
+            manageable: self.manageable,
+            board_revision: self.revision,
+            view_revision: self.view_revision,
+            search_revision: self.search_revision,
+        }
+    }
 }
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -728,6 +683,48 @@ async fn request_with_decoder<T: DeserializeOwned, E: From<EditError>>(
     }
 }
 
+/// Send one shared operation request through the browser fetch adapter.
+async fn request_op<T: DeserializeOwned>(
+    binding: &str,
+    spec: boardcraft_client::ops::RequestSpec,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<(T, Metadata), EditError> {
+    let body = spec.body_text()?;
+    request(binding, spec.method, &spec.path, body, executor).await
+}
+
+/// Send one shared operation request and decode it with an operation decoder.
+async fn request_op_with_decoder<T: DeserializeOwned, E: From<EditError>>(
+    binding: &str,
+    spec: boardcraft_client::ops::RequestSpec,
+    executor: &gpui_kit::BackgroundExecutor,
+    decode_result: impl FnOnce(
+        &boardcraft_client::gql::Call,
+        &serde_json::Value,
+    ) -> Result<(T, boardcraft_client::gql::Meta), E>,
+) -> Result<(T, Metadata), E> {
+    let body = spec.body_text().map_err(E::from)?;
+    request_with_decoder(
+        binding,
+        spec.method,
+        &spec.path,
+        body,
+        executor,
+        decode_result,
+    )
+    .await
+}
+
+pub(super) async fn request_op_value<T: DeserializeOwned>(
+    binding: &str,
+    spec: boardcraft_client::ops::RequestSpec,
+    executor: &gpui_kit::BackgroundExecutor,
+) -> Result<T, EditError> {
+    request_op(binding, spec, executor)
+        .await
+        .map(|(value, _)| value)
+}
+
 async fn read_validation_error(response: &Response) -> EditError {
     response_bytes(response, 128)
         .await
@@ -766,20 +763,6 @@ async fn response_bytes(response: &Response, limit: usize) -> Result<Vec<u8>, Ed
         body.extend(chunk.to_vec());
     }
     Ok(body)
-}
-
-/// Same-origin navigation I/O for shared screens beyond the board table.
-#[cfg(target_family = "wasm")]
-pub(super) async fn navigation_request<T: DeserializeOwned>(
-    binding: &str,
-    method: &str,
-    path: &str,
-    body: Option<String>,
-    executor: &gpui_kit::BackgroundExecutor,
-) -> Result<T, EditError> {
-    request(binding, method, path, body, executor)
-        .await
-        .map(|(value, _)| value)
 }
 
 fn body(value: &impl Serialize) -> Result<Option<String>, EditError> {
@@ -913,20 +896,13 @@ pub(super) async fn export_sheet(
     board_excel: Option<bool>,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<Vec<u8>, SelectionExportError> {
-    let (endpoint, content_type) = match board_excel {
-        None => ("export", SELECTION_EXPORT_CONTENT_TYPE),
-        Some(false) => ("export.csv", SELECTION_EXPORT_CONTENT_TYPE),
-        Some(true) => (
-            "export.xlsx",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        ),
-    };
-    let body = serde_json::to_vec(&serde_json::json!({"itemIds": ids}))
+    let (path, content_type) = boardcraft_client::ops::exports::sheet(board, board_excel);
+    let body = serde_json::to_vec(&boardcraft_client::ops::exports::sheet_body(ids))
         .map_err(|_| EditError::Transport)?;
     binary_request_with_decoder(
         binding,
         "POST",
-        &format!("/api/boards/{board}/{endpoint}"),
+        &path,
         Some(("application/json", &body)),
         (content_type, MAXIMUM_SELECTION_EXPORT_BYTES),
         executor,
@@ -942,14 +918,8 @@ pub(super) async fn read_item_files(
     offset: u32,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<FilePage, EditError> {
-    let (page, _): (FilePage, _) = request(
-        binding,
-        "GET",
-        &format!("/navigation/item-files/{board}/{item}?offset={offset}"),
-        None,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::files::read_item_files(board, item, offset)?;
+    let (page, _): (FilePage, _) = request_op(binding, spec, executor).await?;
     page.checked_item(board, item, offset)
 }
 pub(super) async fn read_item_file(
@@ -962,7 +932,7 @@ pub(super) async fn read_item_file(
     binary_request(
         binding,
         "GET",
-        &format!("/navigation/item-files/{board}/{item}/{file}"),
+        &boardcraft_client::ops::files::item_file_path(board, item, file),
         None,
         MAXIMUM_STORED_FILE_BYTES as usize,
         executor,
@@ -987,11 +957,7 @@ pub(super) async fn upload_item_file(
     )
     .await?;
     let file: FileEntry = serde_json::from_slice(&bytes).map_err(|_| EditError::Transport)?;
-    let file = file.checked()?;
-    if file.id != input.id || file.size != input.content.len() as u64 || file.post_id.is_some() {
-        return Err(EditError::Transport);
-    }
-    Ok(file)
+    boardcraft_client::ops::files::checked_uploaded_item_file(file, input)
 }
 pub(super) async fn remove_item_file(
     binding: &str,
@@ -1001,19 +967,9 @@ pub(super) async fn remove_item_file(
     revision: i64,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<(), EditError> {
-    let (accepted, _): (bool, _) = request(
-        binding,
-        "DELETE",
-        &format!("/navigation/item-files/{board}/{item}/{file}"),
-        body(&serde_json::json!({"item_revision":revision}))?,
-        executor,
-    )
-    .await?;
-    if accepted {
-        Ok(())
-    } else {
-        Err(EditError::Transport)
-    }
+    let spec = boardcraft_client::ops::files::remove_item_file(board, item, file, revision)?;
+    let (accepted, _): (bool, _) = request_op(binding, spec, executor).await?;
+    boardcraft_client::ops::files::checked_removed(accepted)
 }
 pub(super) async fn save_board_form(
     binding: &str,
@@ -1021,27 +977,16 @@ pub(super) async fn save_board_form(
     input: &SaveVisualView,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<SavedView, boardcraft_client::BoardFormError> {
-    let (saved, _): (SavedView, _) = request_with_decoder(
+    let spec = boardcraft_client::ops::views::save_board_form(board, input)?;
+    let (saved, _): (SavedView, _) = request_op_with_decoder(
         binding,
-        "PUT",
-        &format!("/navigation/boards/{board}/visual-views"),
-        body(input)?,
+        spec,
         executor,
         boardcraft_client::gql::decode_board_form,
     )
     .await?;
-    if saved.id != input.id
-        || saved.revision < 1
-        || saved.kind != boardcraft_client::ViewKind::Form
-        || saved
-            .settings
-            .as_ref()
-            .and_then(|settings| settings.form.as_ref())
-            .is_none()
-    {
-        return Err(EditError::Transport.into());
-    }
-    Ok(saved)
+    boardcraft_client::ops::views::checked_saved_board_form(saved, input)
+        .map_err(boardcraft_client::BoardFormError::from)
 }
 pub(super) async fn submit_board_form(
     binding: &str,
@@ -1052,16 +997,12 @@ pub(super) async fn submit_board_form(
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<boardcraft_client::BoardFormResult, boardcraft_client::BoardFormError> {
     use boardcraft_client::{BoardFormError, BoardFormResult, form_submission_multipart};
-    if input.submission_id.is_nil() || input.expected_revision < 1 {
-        return Err(EditError::InvalidDraft.into());
-    }
-    let path = format!("/navigation/boards/{board}/views/{view}/form-submissions");
+    boardcraft_client::ops::views::validate_submit_board_form(input)?;
+    let path = boardcraft_client::ops::views::submit_board_form_path(board, view);
     let result = if uploads.is_empty() {
-        let (result, _): (BoardFormResult, _) = request_with_decoder(
+        let (result, _): (BoardFormResult, _) = request_op_with_decoder(
             binding,
-            "POST",
-            &path,
-            body(input)?,
+            boardcraft_client::ops::views::submit_board_form(board, view, input)?,
             executor,
             boardcraft_client::gql::decode_board_form,
         )
@@ -1081,9 +1022,7 @@ pub(super) async fn submit_board_form(
         .await?;
         serde_json::from_slice(&reply).map_err(|_| EditError::Transport)?
     };
-    result
-        .checked(board, view, input)
-        .map_err(BoardFormError::from)
+    boardcraft_client::ops::views::checked_submitted_board_form(result, board, view, input)
 }
 pub(super) async fn read_files(
     binding: &str,
@@ -1093,14 +1032,8 @@ pub(super) async fn read_files(
     offset: u32,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<FilePage, EditError> {
-    let (page, _) = request::<FilePage>(
-        binding,
-        "GET",
-        &format!("/navigation/files/{board}/{column}/{item}?offset={offset}"),
-        None,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::files::read_files(board, column, item, offset)?;
+    let (page, _) = request_op::<FilePage>(binding, spec, executor).await?;
     page.checked(board, column, item, offset)
 }
 pub(super) async fn upload_file(
@@ -1122,11 +1055,7 @@ pub(super) async fn upload_file(
     )
     .await?;
     let file: FileEntry = serde_json::from_slice(&bytes).map_err(|_| EditError::Transport)?;
-    let file = file.checked()?;
-    if file.id != input.id || file.size != input.content.len() as u64 {
-        return Err(EditError::Transport);
-    }
-    Ok(file)
+    boardcraft_client::ops::files::checked_uploaded_file(file, input)
 }
 pub(super) async fn remove_file(
     binding: &str,
@@ -1137,19 +1066,9 @@ pub(super) async fn remove_file(
     input: &RemoveColumnFile,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<(), EditError> {
-    let (accepted, _) = request::<bool>(
-        binding,
-        "DELETE",
-        &format!("/navigation/files/{board}/{column}/{item}/{file}"),
-        body(input)?,
-        executor,
-    )
-    .await?;
-    if accepted {
-        Ok(())
-    } else {
-        Err(EditError::Transport)
-    }
+    let spec = boardcraft_client::ops::files::remove_file(board, column, item, file, input)?;
+    let (accepted, _) = request_op::<bool>(binding, spec, executor).await?;
+    boardcraft_client::ops::files::checked_removed(accepted)
 }
 pub(super) async fn read_file(
     binding: &str,
@@ -1162,7 +1081,7 @@ pub(super) async fn read_file(
     binary_request(
         binding,
         "GET",
-        &format!("/navigation/files/{board}/{column}/{item}/{file}"),
+        &boardcraft_client::ops::files::file_path(board, column, item, file),
         None,
         MAXIMUM_STORED_FILE_BYTES as usize,
         executor,
@@ -1175,32 +1094,17 @@ pub(super) async fn read_status(
     board: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<StatusTable, EditError> {
-    let (table, _) = request::<StatusTable>(
-        binding,
-        "GET",
-        &format!("/navigation/status/{board}"),
-        None,
-        executor,
-    )
-    .await?;
-    if table.cells.iter().any(|cell| cell.revision < 1) {
-        return Err(EditError::Transport);
-    }
-    Ok(table)
+    let spec = boardcraft_client::ops::status::read_status(board)?;
+    let (table, _) = request_op::<StatusTable>(binding, spec, executor).await?;
+    boardcraft_client::ops::status::checked_status(table)
 }
 pub(super) async fn read_columns(
     binding: &str,
     board: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ColumnTable, EditError> {
-    let (table, _) = request::<ColumnTable>(
-        binding,
-        "GET",
-        &format!("/navigation/columns/{board}"),
-        None,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::columns::read_columns(board)?;
+    let (table, _) = request_op::<ColumnTable>(binding, spec, executor).await?;
     table.checked()
 }
 
@@ -1210,15 +1114,8 @@ pub(super) async fn column_structure(
     include_retained: bool,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ColumnTable, EditError> {
-    let suffix = if include_retained { "/selection" } else { "" };
-    let (table, _) = request::<ColumnTable>(
-        binding,
-        "GET",
-        &format!("/navigation/columns/{board}/structure{suffix}"),
-        None,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::columns::column_structure(board, include_retained)?;
+    let (table, _) = request_op::<ColumnTable>(binding, spec, executor).await?;
     table.checked_structure()
 }
 
@@ -1228,20 +1125,16 @@ pub(super) async fn create_column(
     input: &CreateColumn,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ColumnTable, ColumnSaveError> {
-    let (table, _) = request_with_decoder(
+    let spec = boardcraft_client::ops::columns::create_column(board, input)?;
+    let (table, _) = request_op_with_decoder(
         binding,
-        "POST",
-        &format!("/navigation/columns/{board}"),
-        body(input)?,
+        spec,
         executor,
         boardcraft_client::gql::decode_column_save::<ColumnTable>,
     )
     .await?;
-    let table = table.checked()?;
-    if !table.columns.iter().any(|column| column.id == input.id) {
-        return Err(EditError::Transport.into());
-    }
-    Ok(table)
+    boardcraft_client::ops::columns::checked_created_column(table, input)
+        .map_err(boardcraft_client::ColumnSaveError::from)
 }
 pub(super) async fn reorder_columns(
     binding: &str,
@@ -1249,24 +1142,9 @@ pub(super) async fn reorder_columns(
     input: &ReorderColumns,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ColumnTable, EditError> {
-    let (table, _) = request::<ColumnTable>(
-        binding,
-        "POST",
-        &format!("/navigation/columns/{board}/order"),
-        body(input)?,
-        executor,
-    )
-    .await?;
-    let table = table.checked()?;
-    let expected = table
-        .columns
-        .iter()
-        .map(|column| column.id)
-        .collect::<Vec<_>>();
-    if expected != input.column_ids {
-        return Err(EditError::Transport);
-    }
-    Ok(table)
+    let spec = boardcraft_client::ops::columns::reorder_columns(board, input)?;
+    let (table, _) = request_op::<ColumnTable>(binding, spec, executor).await?;
+    boardcraft_client::ops::columns::checked_reordered_columns(table, input)
 }
 pub(super) async fn set_column_state(
     binding: &str,
@@ -1275,26 +1153,9 @@ pub(super) async fn set_column_state(
     input: &SetColumnState,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ColumnTable, EditError> {
-    let (table, _) = request::<ColumnTable>(
-        binding,
-        "POST",
-        &format!("/navigation/columns/{board}/{column}/state"),
-        body(input)?,
-        executor,
-    )
-    .await?;
-    let table = table.checked()?;
-    let present = table.columns.iter().any(|entry| entry.id == column);
-    let hidden = table.hidden_columns.iter().any(|entry| entry.id == column);
-    let valid = match input.state {
-        ColumnState::Active => present && !hidden,
-        ColumnState::Hidden => !present && hidden,
-        ColumnState::Deleted => !present && !hidden,
-    };
-    if !valid {
-        return Err(EditError::Transport);
-    }
-    Ok(table)
+    let spec = boardcraft_client::ops::columns::set_column_state(board, column, input)?;
+    let (table, _) = request_op::<ColumnTable>(binding, spec, executor).await?;
+    boardcraft_client::ops::columns::checked_column_state(table, column, input)
 }
 pub(super) async fn save_dropdown_options(
     binding: &str,
@@ -1303,34 +1164,17 @@ pub(super) async fn save_dropdown_options(
     input: &SaveDropdownOptions,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ColumnTable, EditError> {
-    let (table, _) = request::<ColumnTable>(
-        binding,
-        "PUT",
-        &format!("/navigation/columns/{board}/{column}/options"),
-        body(input)?,
-        executor,
-    )
-    .await?;
-    let table = table.checked()?;
-    if !table.columns.iter().any(|entry| entry.id == column) {
-        return Err(EditError::Transport);
-    }
-    Ok(table)
+    let spec = boardcraft_client::ops::columns::save_dropdown_options(board, column, input)?;
+    let (table, _) = request_op::<ColumnTable>(binding, spec, executor).await?;
+    boardcraft_client::ops::columns::checked_dropdown_options(table, column)
 }
 pub(super) async fn list_users(
     binding: &str,
     query: &str,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<Vec<boardcraft_client::DirectoryUser>, EditError> {
-    let path = if query.is_empty() {
-        "/navigation/users".to_owned()
-    } else {
-        format!("/navigation/users?q={query}")
-    };
-    let (users, _) =
-        request::<Vec<boardcraft_client::DirectoryUser>>(binding, "GET", &path, None, executor)
-            .await?;
-    Ok(users)
+    let spec = boardcraft_client::ops::directory::list_users(query)?;
+    request_op_value(binding, spec, executor).await
 }
 pub(super) async fn list_tags(
     binding: &str,
@@ -1338,12 +1182,8 @@ pub(super) async fn list_tags(
     query: &str,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<Vec<String>, EditError> {
-    let path = format!(
-        "/navigation/tags/{board}?q={}",
-        boardcraft_client::encode_query(query)
-    );
-    let (tags, _) = request::<Vec<String>>(binding, "GET", &path, None, executor).await?;
-    Ok(tags)
+    let spec = boardcraft_client::ops::directory::list_tags(board, query)?;
+    request_op_value(binding, spec, executor).await
 }
 pub(super) async fn run_button(
     binding: &str,
@@ -1353,14 +1193,8 @@ pub(super) async fn run_button(
     click_id: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ButtonOutcome, EditError> {
-    let (outcome, _) = request::<ButtonOutcome>(
-        binding,
-        "POST",
-        &format!("/navigation/columns/{board}/{column}/{item}/run"),
-        body(&serde_json::json!({"click_id": click_id}))?,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::columns::run_button(board, column, item, click_id)?;
+    let (outcome, _) = request_op::<ButtonOutcome>(binding, spec, executor).await?;
     Ok(outcome)
 }
 pub(super) async fn save_cell(
@@ -1371,24 +1205,9 @@ pub(super) async fn save_cell(
     edit: &CellEdit,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<TypedCell, EditError> {
-    let (cell, _) = request::<TypedCell>(
-        binding,
-        "PUT",
-        &format!("/navigation/columns/{board}/{column}/{item}"),
-        body(edit)?,
-        executor,
-    )
-    .await?;
-    let cell = cell.checked()?;
-    if cell.column_id != column
-        || cell.item_id != item
-        || cell.revision < 1
-        || cell.revision < edit.revision
-        || cell.value.kind() != edit.value.kind()
-    {
-        return Err(EditError::Transport);
-    }
-    Ok(cell)
+    let spec = boardcraft_client::ops::columns::save_cell(board, column, item, edit)?;
+    let (cell, _) = request_op::<TypedCell>(binding, spec, executor).await?;
+    boardcraft_client::ops::columns::checked_saved_cell(cell, column, item, edit)
 }
 
 pub(super) async fn read_status_labels(
@@ -1397,18 +1216,10 @@ pub(super) async fn read_status_labels(
     column: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<boardcraft_client::StatusLabels, EditError> {
-    let (labels, _) = request::<boardcraft_client::StatusLabels>(
-        binding,
-        "GET",
-        &format!("/navigation/status/{board}/{column}/labels"),
-        None,
-        executor,
-    )
-    .await?;
-    if labels.column_id != column {
-        return Err(EditError::Transport);
-    }
-    Ok(labels)
+    let spec = boardcraft_client::ops::status::read_status_labels(board, column)?;
+    let (labels, _) =
+        request_op::<boardcraft_client::StatusLabels>(binding, spec, executor).await?;
+    boardcraft_client::ops::status::checked_status_labels(labels, column)
 }
 
 pub(super) async fn save_status_label(
@@ -1419,14 +1230,10 @@ pub(super) async fn save_status_label(
     edit: &boardcraft_client::StatusLabelEdit,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<boardcraft_client::SavedStatusLabel, EditError> {
-    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return Err(EditError::InvalidDraft);
-    }
-    let (saved, _) = request_with_decoder(
+    let spec = boardcraft_client::ops::status::save_status_label(board, column, key, edit)?;
+    let (saved, _) = request_op_with_decoder(
         binding,
-        "PUT",
-        &format!("/navigation/status/{board}/{column}/labels/{key}"),
-        body(edit)?,
+        spec,
         executor,
         boardcraft_client::gql::decode_status_label_save,
     )
@@ -1438,18 +1245,10 @@ pub(super) async fn read_status_defaults(
     binding: &str,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<boardcraft_client::StatusDefaults, EditError> {
-    let (defaults, _) = request::<boardcraft_client::StatusDefaults>(
-        binding,
-        "GET",
-        "/navigation/status-defaults",
-        None,
-        executor,
-    )
-    .await?;
-    if defaults.revision < 1 {
-        return Err(EditError::Transport);
-    }
-    Ok(defaults)
+    let spec = boardcraft_client::ops::status::read_status_defaults()?;
+    let (defaults, _) =
+        request_op::<boardcraft_client::StatusDefaults>(binding, spec, executor).await?;
+    boardcraft_client::ops::status::checked_status_defaults(defaults)
 }
 
 pub(super) async fn save_status_defaults(
@@ -1457,15 +1256,10 @@ pub(super) async fn save_status_defaults(
     input: &boardcraft_client::SaveStatusDefaults,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<boardcraft_client::StatusDefaults, EditError> {
-    let (defaults, _) = request::<boardcraft_client::StatusDefaults>(
-        binding,
-        "PUT",
-        "/navigation/status-defaults",
-        body(input)?,
-        executor,
-    )
-    .await?;
-    input.clone().checked(&defaults)
+    let spec = boardcraft_client::ops::status::save_status_defaults(input)?;
+    let (saved, _) =
+        request_op::<boardcraft_client::StatusDefaults>(binding, spec, executor).await?;
+    boardcraft_client::ops::status::checked_saved_status_defaults(input, saved)
 }
 
 pub(super) async fn read_view_catalog(
@@ -1473,14 +1267,8 @@ pub(super) async fn read_view_catalog(
     board: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ViewCatalog, EditError> {
-    let (catalog, _): (ViewCatalog, _) = request(
-        binding,
-        "GET",
-        &format!("/navigation/boards/{board}/views/catalogue"),
-        None,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::views::read_view_catalog(board)?;
+    let (catalog, _): (ViewCatalog, _) = request_op(binding, spec, executor).await?;
     catalog.checked(board)
 }
 pub(super) async fn save_board_view(
@@ -1489,22 +1277,9 @@ pub(super) async fn save_board_view(
     input: &SaveBoardView,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<SavedView, EditError> {
-    let (saved, _): (SavedView, _) = request(
-        binding,
-        "PUT",
-        &format!("/navigation/boards/{board}/views"),
-        body(input)?,
-        executor,
-    )
-    .await?;
-    if saved.board_id != board
-        || saved.id != input.id
-        || (input.expected_revision != 0 && saved.kind != input.kind)
-        || saved.revision < 1
-    {
-        return Err(EditError::Transport);
-    }
-    Ok(saved)
+    let spec = boardcraft_client::ops::views::save_board_view(board, input)?;
+    let (saved, _): (SavedView, _) = request_op(binding, spec, executor).await?;
+    boardcraft_client::ops::views::checked_saved_board_view(saved, board, input)
 }
 pub(super) async fn duplicate_board_view(
     binding: &str,
@@ -1513,19 +1288,9 @@ pub(super) async fn duplicate_board_view(
     input: &DuplicateView,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<SavedView, EditError> {
-    let (saved, _): (SavedView, _) = request(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/views/{view}/duplicate"),
-        body(input)?,
-        executor,
-    )
-    .await?;
-    if saved.board_id != board || saved.id != input.new_id || saved.id == view || saved.revision < 1
-    {
-        return Err(EditError::Transport);
-    }
-    Ok(saved)
+    let spec = boardcraft_client::ops::views::duplicate_board_view(board, view, input)?;
+    let (saved, _): (SavedView, _) = request_op(binding, spec, executor).await?;
+    boardcraft_client::ops::views::checked_duplicate_board_view(saved, board, view, input)
 }
 pub(super) async fn delete_board_view(
     binding: &str,
@@ -1534,14 +1299,8 @@ pub(super) async fn delete_board_view(
     input: &DeleteView,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<bool, EditError> {
-    let (removed, _): (bool, _) = request(
-        binding,
-        "DELETE",
-        &format!("/navigation/boards/{board}/views/{view}"),
-        body(input)?,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::views::delete_board_view(board, view, input)?;
+    let (removed, _): (bool, _) = request_op(binding, spec, executor).await?;
     Ok(removed)
 }
 pub(super) async fn select_board_view(
@@ -1550,19 +1309,9 @@ pub(super) async fn select_board_view(
     view: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ViewCatalog, EditError> {
-    let (catalog, _): (ViewCatalog, _) = request(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/views/{view}/select"),
-        None,
-        executor,
-    )
-    .await?;
-    let catalog = catalog.checked(board)?;
-    if catalog.selected_view_id != view {
-        return Err(EditError::Transport);
-    }
-    Ok(catalog)
+    let spec = boardcraft_client::ops::views::select_board_view(board, view)?;
+    let (catalog, _): (ViewCatalog, _) = request_op(binding, spec, executor).await?;
+    boardcraft_client::ops::views::checked_selected_board_view(catalog, board, view)
 }
 pub(super) async fn reorder_board_views(
     binding: &str,
@@ -1570,24 +1319,9 @@ pub(super) async fn reorder_board_views(
     input: &ReorderViews,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ViewCatalog, EditError> {
-    let (catalog, _): (ViewCatalog, _) = request(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/views/reorder"),
-        body(input)?,
-        executor,
-    )
-    .await?;
-    let catalog = catalog.checked(board)?;
-    if catalog
-        .views
-        .iter()
-        .map(|view| view.id)
-        .ne(input.ids.iter().copied())
-    {
-        return Err(EditError::Transport);
-    }
-    Ok(catalog)
+    let spec = boardcraft_client::ops::views::reorder_board_views(board, input)?;
+    let (catalog, _): (ViewCatalog, _) = request_op(binding, spec, executor).await?;
+    boardcraft_client::ops::views::checked_reordered_board_views(catalog, board, input)
 }
 pub(super) async fn read_table_structure(
     binding: &str,
@@ -1595,25 +1329,9 @@ pub(super) async fn read_table_structure(
     query: &TableViewQuery,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<MainTableRead, EditError> {
-    let (structure, meta): (TableStructure, _) = request(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/main-table/structure"),
-        body(query)?,
-        executor,
-    )
-    .await?;
-    structure.checked(
-        board,
-        query,
-        boardcraft_client::gql::Meta {
-            editable: meta.editable,
-            manageable: meta.manageable,
-            board_revision: meta.revision,
-            view_revision: meta.view_revision,
-            search_revision: meta.search_revision,
-        },
-    )
+    let spec = boardcraft_client::ops::table::read_table_structure(board, query)?;
+    let (structure, meta): (TableStructure, _) = request_op(binding, spec, executor).await?;
+    structure.checked(board, query, meta.meta())
 }
 pub(super) async fn read_table_window(
     binding: &str,
@@ -1623,14 +1341,8 @@ pub(super) async fn read_table_window(
     limit: usize,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<TableWindow, EditError> {
-    let (window, _): (TableWindow, _) = request(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/main-table/window/{offset}/{limit}"),
-        body(query)?,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::table::read_table_window(board, query, offset, limit)?;
+    let (window, _): (TableWindow, _) = request_op(binding, spec, executor).await?;
     window.checked_view(offset, limit)
 }
 pub(super) async fn read_projected_table_view_item(
@@ -1640,14 +1352,8 @@ pub(super) async fn read_projected_table_view_item(
     item: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<TableWindow, EditError> {
-    let (window, _): (TableWindow, _) = request(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/main-table/window/0/1?item={item}"),
-        body(query)?,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::table::read_projected_table_view_item(board, query, item)?;
+    let (window, _): (TableWindow, _) = request_op(binding, spec, executor).await?;
     let window = window.checked_projected_item(item)?;
     let offset = window.offset;
     window.checked_view(offset, 1)
@@ -1659,17 +1365,8 @@ pub(super) async fn read_table_group_selection(
     group: &str,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<GroupSelection, EditError> {
-    let (selection, _): (GroupSelection, _) = request(
-        binding,
-        "POST",
-        &format!(
-            "/navigation/boards/{board}/main-table/group-selection?group={}",
-            boardcraft_client::encode_query(group)
-        ),
-        body(query)?,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::table::read_table_group_selection(board, query, group)?;
+    let (selection, _): (GroupSelection, _) = request_op(binding, spec, executor).await?;
     selection.checked_view(group)
 }
 pub(super) async fn read_table_range_selection(
@@ -1680,16 +1377,9 @@ pub(super) async fn read_table_range_selection(
     target: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<RangeSelection, EditError> {
-    let (selection, _): (RangeSelection, _) = request(
-        binding,
-        "POST",
-        &format!(
-            "/navigation/boards/{board}/main-table/range-selection?anchor={anchor}&target={target}"
-        ),
-        body(query)?,
-        executor,
-    )
-    .await?;
+    let spec =
+        boardcraft_client::ops::table::read_table_range_selection(board, query, anchor, target)?;
+    let (selection, _): (RangeSelection, _) = request_op(binding, spec, executor).await?;
     selection.checked_view(anchor, target)
 }
 pub(super) async fn map_report(
@@ -1699,18 +1389,9 @@ pub(super) async fn map_report(
     query: &MapQuery,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<MapReport, EditError> {
-    let (report, _) = request::<MapReport>(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/views/{view}/map"),
-        body(query)?,
-        executor,
-    )
-    .await?;
-    if report.board_id != board || report.view_id != view || report.view_revision < 1 {
-        return Err(EditError::Transport);
-    }
-    Ok(report)
+    let spec = boardcraft_client::ops::views::read_map_report(board, view, query)?;
+    let (report, _) = request_op::<MapReport>(binding, spec, executor).await?;
+    boardcraft_client::ops::views::checked_map_report(report, board, view)
 }
 pub(super) async fn read_visual_report(
     binding: &str,
@@ -1719,32 +1400,9 @@ pub(super) async fn read_visual_report(
     query: &VisualQuery,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<VisualReport, EditError> {
-    let (report, _) = request::<VisualReport>(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/views/{view}/visual"),
-        body(query)?,
-        executor,
-    )
-    .await?;
-    if report.board_id != board
-        || report.view_id != view
-        || report.view_revision < 1
-        || report.board_revision < 1
-        || report.saved_view.id != view
-        || report.saved_view.revision != report.view_revision
-        || !matches!(
-            report.saved_view.kind,
-            boardcraft_client::ViewKind::Kanban
-                | boardcraft_client::ViewKind::Calendar
-                | boardcraft_client::ViewKind::Timeline
-                | boardcraft_client::ViewKind::Gantt
-        )
-        || report.saved_view.settings.is_none()
-    {
-        return Err(EditError::Transport);
-    }
-    Ok(report)
+    let spec = boardcraft_client::ops::views::read_visual_report(board, view, query)?;
+    let (report, _) = request_op::<VisualReport>(binding, spec, executor).await?;
+    boardcraft_client::ops::views::checked_visual_report(report, board, view)
 }
 pub(super) async fn read_chart_report(
     binding: &str,
@@ -1753,26 +1411,9 @@ pub(super) async fn read_chart_report(
     query: &VisualQuery,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ChartReport, EditError> {
-    let (report, _) = request::<ChartReport>(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/views/{view}/charts"),
-        body(query)?,
-        executor,
-    )
-    .await?;
-    if report.board_id != board
-        || report.view_id != view
-        || report.view_revision < 1
-        || report.board_revision < 1
-        || report.saved_view.id != view
-        || report.saved_view.revision != report.view_revision
-        || report.saved_view.kind != boardcraft_client::ViewKind::Charts
-        || report.saved_view.settings.is_none()
-    {
-        return Err(EditError::Transport);
-    }
-    Ok(report)
+    let spec = boardcraft_client::ops::views::read_chart_report(board, view, query)?;
+    let (report, _) = request_op::<ChartReport>(binding, spec, executor).await?;
+    boardcraft_client::ops::views::checked_chart_report(report, board, view)
 }
 pub(super) async fn read_view_facets(
     binding: &str,
@@ -1780,15 +1421,8 @@ pub(super) async fn read_view_facets(
     query: &ViewFacetsQuery,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ViewFacets, EditError> {
-    request(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/view-facets"),
-        body(query)?,
-        executor,
-    )
-    .await
-    .map(|(facets, _)| facets)
+    let spec = boardcraft_client::ops::views::read_view_facets(board, query)?;
+    request_op_value(binding, spec, executor).await
 }
 pub(super) async fn read_view_principals(
     binding: &str,
@@ -1796,15 +1430,8 @@ pub(super) async fn read_view_principals(
     retained: &[String],
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<Vec<ViewPrincipal>, EditError> {
-    request(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/view-principals"),
-        body(&serde_json::json!({"retained_ids":retained}))?,
-        executor,
-    )
-    .await
-    .map(|(principals, _)| principals)
+    let spec = boardcraft_client::ops::views::read_view_principals(board, retained)?;
+    request_op_value(binding, spec, executor).await
 }
 
 pub(super) async fn save_map_view(
@@ -1813,22 +1440,9 @@ pub(super) async fn save_map_view(
     input: &SaveMapView,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<SavedView, EditError> {
-    let (saved, _) = request::<SavedView>(
-        binding,
-        "PUT",
-        &format!("/navigation/boards/{board}/map-views"),
-        body(input)?,
-        executor,
-    )
-    .await?;
-    if saved.id != input.id
-        || saved.kind != boardcraft_client::ViewKind::Map
-        || !saved.shared
-        || saved.revision < 1
-    {
-        return Err(EditError::Transport);
-    }
-    Ok(saved)
+    let spec = boardcraft_client::ops::views::save_map_view(board, input)?;
+    let (saved, _) = request_op::<SavedView>(binding, spec, executor).await?;
+    boardcraft_client::ops::views::checked_saved_map_view(saved, input)
 }
 
 pub(super) async fn save_visual_view(
@@ -1837,18 +1451,9 @@ pub(super) async fn save_visual_view(
     input: &SaveVisualView,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<SavedView, EditError> {
-    let (saved, _) = request::<SavedView>(
-        binding,
-        "PUT",
-        &format!("/navigation/boards/{board}/visual-views"),
-        body(input)?,
-        executor,
-    )
-    .await?;
-    if saved.id != input.id || saved.kind != input.kind || !saved.shared || saved.revision < 1 {
-        return Err(EditError::Transport);
-    }
-    Ok(saved)
+    let spec = boardcraft_client::ops::views::save_visual_view(board, input)?;
+    let (saved, _) = request_op::<SavedView>(binding, spec, executor).await?;
+    boardcraft_client::ops::views::checked_saved_visual_view(saved, input)
 }
 
 pub(super) async fn create_kanban_item(
@@ -1858,18 +1463,9 @@ pub(super) async fn create_kanban_item(
     input: &CreateKanbanItem,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<SavedItem, EditError> {
-    let (saved, _) = request::<SavedItem>(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/views/{view}/kanban/items"),
-        body(input)?,
-        executor,
-    )
-    .await?;
-    if saved.id != input.id || saved.revision < 1 {
-        return Err(EditError::Transport);
-    }
-    Ok(saved)
+    let spec = boardcraft_client::ops::views::create_kanban_item(board, view, input)?;
+    let (saved, _) = request_op::<SavedItem>(binding, spec, executor).await?;
+    boardcraft_client::ops::views::checked_created_kanban_item(saved, input)
 }
 
 pub(super) async fn set_status(
@@ -1880,18 +1476,9 @@ pub(super) async fn set_status(
     edit: &StatusEdit,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<StatusCell, EditError> {
-    let (saved, _) = request::<StatusCell>(
-        binding,
-        "PUT",
-        &format!("/navigation/status/{board}/{column}/{item}"),
-        body(edit)?,
-        executor,
-    )
-    .await?;
-    if saved.item_id != item || saved.revision < 1 || saved.revision < edit.revision {
-        return Err(EditError::Transport);
-    }
-    Ok(saved)
+    let spec = boardcraft_client::ops::status::set_status(board, column, item, edit)?;
+    let (saved, _) = request_op::<StatusCell>(binding, spec, executor).await?;
+    boardcraft_client::ops::status::checked_status_cell(saved, item, edit)
 }
 
 #[cfg(target_family = "wasm")]
@@ -1941,7 +1528,8 @@ pub(super) async fn list(
     binding: &str,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<Vec<BoardRecord>, EditError> {
-    request::<BoardCatalog>(binding, "GET", "/navigation/boards", None, executor)
+    let spec = boardcraft_client::ops::workspace::list_boards()?;
+    request_op::<BoardCatalog>(binding, spec, executor)
         .await
         .map(|(catalog, _)| catalog.boards)
 }
@@ -1951,42 +1539,18 @@ pub(super) async fn name_for_retry(
     item: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<SavedItem, EditError> {
-    let (row, meta) = request::<SavedItem>(
-        binding,
-        "GET",
-        &format!("/navigation/boards/{board}/items/{item}/name"),
-        None,
-        executor,
-    )
-    .await?;
-    if !meta.editable {
-        return Err(EditError::PermissionDenied);
-    }
-    if row.id != item || row.revision < 1 {
-        return Err(EditError::Transport);
-    }
-    Ok(row)
+    let spec = boardcraft_client::ops::table::name_for_retry(board, item)?;
+    let (row, meta) = request_op::<SavedItem>(binding, spec, executor).await?;
+    boardcraft_client::ops::table::checked_name_for_retry(row, meta.editable, item)
 }
 pub(super) async fn table(
     binding: &str,
     board: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<MainTableRead, EditError> {
-    let (groups, meta) = request::<Vec<MainTableGroup>>(
-        binding,
-        "GET",
-        &format!("/navigation/boards/{board}"),
-        None,
-        executor,
-    )
-    .await?;
-    MainTableRead::from_response(
-        groups,
-        meta.revision.ok_or(EditError::Transport)?,
-        meta.view_revision.ok_or(EditError::Transport)?,
-        meta.editable,
-        meta.manageable,
-    )
+    let spec = boardcraft_client::ops::table::snapshot(board)?;
+    let (groups, meta) = request_op::<Vec<MainTableGroup>>(binding, spec, executor).await?;
+    boardcraft_client::ops::table::checked_snapshot(groups, meta.meta())
 }
 
 pub(super) async fn table_structure(
@@ -1996,25 +1560,9 @@ pub(super) async fn table_structure(
     filters: &ViewFilters,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<MainTableRead, EditError> {
-    let (groups, meta) = request::<Vec<MainTableGroup>>(
-        binding,
-        "GET",
-        &format!(
-            "/navigation/boards/{board}/main-table/structure?{}",
-            filters.main_table_query(search),
-        ),
-        None,
-        executor,
-    )
-    .await?;
-    Ok(MainTableRead::from_structure_response(
-        groups,
-        meta.revision.ok_or(EditError::Transport)?,
-        meta.view_revision.ok_or(EditError::Transport)?,
-        meta.editable,
-        meta.manageable,
-    )?
-    .with_search_revision(meta.search_revision))
+    let spec = boardcraft_client::ops::table::table_structure(board, search, filters)?;
+    let (groups, meta) = request_op::<Vec<MainTableGroup>>(binding, spec, executor).await?;
+    boardcraft_client::ops::table::checked_structure_snapshot(groups, meta.meta())
 }
 
 pub(super) async fn table_window(
@@ -2026,17 +1574,8 @@ pub(super) async fn table_window(
     filters: &ViewFilters,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<TableWindow, EditError> {
-    let (window, _) = request::<TableWindow>(
-        binding,
-        "GET",
-        &format!(
-            "/navigation/boards/{board}/main-table/window/{offset}/{limit}?{}",
-            filters.main_table_query(search),
-        ),
-        None,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::table::table_window(board, offset, limit, search, filters)?;
+    let (window, _) = request_op::<TableWindow>(binding, spec, executor).await?;
     window.checked(offset, limit)
 }
 
@@ -2048,17 +1587,8 @@ pub(super) async fn projected_table_item(
     filters: &ViewFilters,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<TableWindow, EditError> {
-    let (window, _) = request::<TableWindow>(
-        binding,
-        "GET",
-        &format!(
-            "/navigation/boards/{board}/main-table/window/0/1?{}&item={item}",
-            filters.main_table_query(search),
-        ),
-        None,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::table::projected_table_item(board, item, search, filters)?;
+    let (window, _) = request_op::<TableWindow>(binding, spec, executor).await?;
     window.checked_projected_item(item)
 }
 
@@ -2069,18 +1599,8 @@ pub(super) async fn group_selection(
     search: &str,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<GroupSelection, EditError> {
-    let (selection, _) = request::<GroupSelection>(
-        binding,
-        "GET",
-        &format!(
-            "/navigation/boards/{board}/main-table/group-selection?group={}&search={}",
-            boardcraft_client::encode_query(group),
-            boardcraft_client::encode_query(search),
-        ),
-        None,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::table::group_selection(board, group, search)?;
+    let (selection, _) = request_op::<GroupSelection>(binding, spec, executor).await?;
     selection.checked(group, search)
 }
 
@@ -2092,17 +1612,8 @@ pub(super) async fn range_selection(
     search: &str,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<RangeSelection, EditError> {
-    let (selection, _) = request::<RangeSelection>(
-        binding,
-        "GET",
-        &format!(
-            "/navigation/boards/{board}/main-table/range-selection?anchor={anchor}&target={target}&search={}",
-            boardcraft_client::encode_query(search),
-        ),
-        None,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::table::range_selection(board, anchor, target, search)?;
+    let (selection, _) = request_op::<RangeSelection>(binding, spec, executor).await?;
     selection.checked(anchor, target, search)
 }
 
@@ -2112,14 +1623,8 @@ pub(super) async fn command(
     command: &TableCommand,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<(), EditError> {
-    let (saved, _) = request::<serde_json::Value>(
-        binding,
-        command.method(),
-        &format!("/navigation/boards/{board}{}", command.path()),
-        body(&command.body())?,
-        executor,
-    )
-    .await?;
+    let spec = boardcraft_client::ops::table::command(board, command)?;
+    let (saved, _) = request_op::<serde_json::Value>(binding, spec, executor).await?;
     command.acknowledge(board, &saved)
 }
 pub(super) async fn recovery(
@@ -2128,8 +1633,8 @@ pub(super) async fn recovery(
     recovery: RecoveryRequest,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<ArchiveRead, EditError> {
-    let (read, _) =
-        request::<ArchiveRead>(binding, "GET", &recovery.path(board), None, executor).await?;
+    let spec = boardcraft_client::ops::archive::recovery(board, &recovery)?;
+    let (read, _) = request_op::<ArchiveRead>(binding, spec, executor).await?;
     read.checked_for(&recovery)
 }
 pub(super) async fn rename(
@@ -2139,15 +1644,8 @@ pub(super) async fn rename(
     edit: &NameEdit,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<SavedItem, EditError> {
-    request(
-        binding,
-        "PUT",
-        &format!("/navigation/boards/{board}/items/{item}/name"),
-        body(edit)?,
-        executor,
-    )
-    .await
-    .map(|(row, _)| row)
+    let spec = boardcraft_client::ops::table::rename_item(board, item, edit)?;
+    request_op_value(binding, spec, executor).await
 }
 
 pub(super) async fn automation_catalog(
@@ -2155,15 +1653,8 @@ pub(super) async fn automation_catalog(
     board: Uuid,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<AutomationCatalog, EditError> {
-    request(
-        binding,
-        "GET",
-        &format!("/navigation/boards/{board}/automation/catalog"),
-        None,
-        executor,
-    )
-    .await
-    .map(|(catalog, _)| catalog)
+    let spec = boardcraft_client::ops::automation::catalog(board)?;
+    request_op_value(binding, spec, executor).await
 }
 
 pub(super) async fn automation_rules(
@@ -2173,15 +1664,8 @@ pub(super) async fn automation_rules(
     offset: i64,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<Vec<AutomationRule>, EditError> {
-    request(
-        binding,
-        "GET",
-        &format!("/navigation/boards/{board}/automation/rules?archived={archived}&offset={offset}"),
-        None,
-        executor,
-    )
-    .await
-    .map(|(rules, _)| rules)
+    let spec = boardcraft_client::ops::automation::rules(board, archived, offset)?;
+    request_op_value(binding, spec, executor).await
 }
 
 pub(super) async fn save_automation_rule(
@@ -2190,15 +1674,8 @@ pub(super) async fn save_automation_rule(
     input: &SaveAutomationRule,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<AutomationRule, EditError> {
-    request(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/automation/rules"),
-        body(input)?,
-        executor,
-    )
-    .await
-    .map(|(rule, _)| rule)
+    let spec = boardcraft_client::ops::automation::save(board, input)?;
+    request_op_value(binding, spec, executor).await
 }
 
 pub(super) async fn resolve_automation_rule(
@@ -2207,18 +1684,8 @@ pub(super) async fn resolve_automation_rule(
     input: &boardcraft_client::ResolveAutomationRule,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<AutomationRule, EditError> {
-    request(
-        binding,
-        "POST",
-        &format!(
-            "/navigation/boards/{board}/automation/rules/{}/resolve",
-            input.id
-        ),
-        body(input)?,
-        executor,
-    )
-    .await
-    .map(|(rule, _)| rule)
+    let spec = boardcraft_client::ops::automation::resolve(board, input)?;
+    request_op_value(binding, spec, executor).await
 }
 
 pub(super) async fn set_automation_enabled(
@@ -2229,23 +1696,9 @@ pub(super) async fn set_automation_enabled(
     enabled: bool,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<AutomationRule, EditError> {
-    #[derive(Serialize)]
-    struct Edit {
-        expected_revision: i64,
-        enabled: bool,
-    }
-    request(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/automation/rules/{id}/enabled"),
-        body(&Edit {
-            expected_revision,
-            enabled,
-        })?,
-        executor,
-    )
-    .await
-    .map(|(rule, _)| rule)
+    let spec =
+        boardcraft_client::ops::automation::set_enabled(board, id, expected_revision, enabled)?;
+    request_op_value(binding, spec, executor).await
 }
 
 pub(super) async fn set_automation_archived(
@@ -2256,23 +1709,9 @@ pub(super) async fn set_automation_archived(
     archived: bool,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<AutomationRule, EditError> {
-    #[derive(Serialize)]
-    struct Edit {
-        expected_revision: i64,
-        archived: bool,
-    }
-    request(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/automation/rules/{id}/archived"),
-        body(&Edit {
-            expected_revision,
-            archived,
-        })?,
-        executor,
-    )
-    .await
-    .map(|(rule, _)| rule)
+    let spec =
+        boardcraft_client::ops::automation::set_archived(board, id, expected_revision, archived)?;
+    request_op_value(binding, spec, executor).await
 }
 
 pub(super) async fn automation_history(
@@ -2282,18 +1721,6 @@ pub(super) async fn automation_history(
     offset: i64,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<AutomationHistory, EditError> {
-    #[derive(Serialize)]
-    struct Query<'a> {
-        rule_id: Option<&'a str>,
-        offset: i64,
-    }
-    request(
-        binding,
-        "POST",
-        &format!("/navigation/boards/{board}/automation/history"),
-        body(&Query { rule_id, offset })?,
-        executor,
-    )
-    .await
-    .map(|(history, _)| history)
+    let spec = boardcraft_client::ops::automation::history(board, rule_id, offset)?;
+    request_op_value(binding, spec, executor).await
 }

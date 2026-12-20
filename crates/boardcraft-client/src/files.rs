@@ -17,14 +17,7 @@ impl crate::EditClient {
             .header("Content-Type", "application/octet-stream")
             .send(input.content.as_slice()),
         )?;
-        let entry = entry.checked()?;
-        if entry.id != input.id
-            || entry.size != input.content.len() as u64
-            || entry.post_id.is_some()
-        {
-            return Err(EditError::Transport);
-        }
-        Ok(entry)
+        ops::files::checked_uploaded_item_file(entry, input)
     }
     pub fn read_item_files(
         &self,
@@ -32,11 +25,8 @@ impl crate::EditClient {
         item: Uuid,
         offset: u32,
     ) -> Result<FilePage, EditError> {
-        let (page, _): (FilePage, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/item-files/{board}/{item}?offset={offset}"),
-            None,
-        )?;
+        let (page, _): (FilePage, _) =
+            self.send_op(ops::files::read_item_files(board, item, offset)?)?;
         page.checked_item(board, item, offset)
     }
     pub fn remove_item_file(
@@ -46,16 +36,13 @@ impl crate::EditClient {
         file: Uuid,
         item_revision: i64,
     ) -> Result<(), EditError> {
-        let (accepted, _): (bool, _) = self.gql_as(
-            "DELETE",
-            &format!("/navigation/item-files/{board}/{item}/{file}"),
-            Some(serde_json::json!({"item_revision":item_revision})),
-        )?;
-        if accepted {
-            Ok(())
-        } else {
-            Err(EditError::Transport)
-        }
+        let (accepted, _): (bool, _) = self.send_op(ops::files::remove_item_file(
+            board,
+            item,
+            file,
+            item_revision,
+        )?)?;
+        ops::files::checked_removed(accepted)
     }
     pub fn read_item_file(
         &self,
@@ -63,7 +50,7 @@ impl crate::EditClient {
         item: Uuid,
         file: Uuid,
     ) -> Result<Vec<u8>, EditError> {
-        self.read_file_path(&format!("/navigation/item-files/{board}/{item}/{file}"))
+        self.read_file_path(&ops::files::item_file_path(board, item, file))
     }
     pub fn read_files(
         &self,
@@ -72,11 +59,8 @@ impl crate::EditClient {
         item: Uuid,
         offset: u32,
     ) -> Result<FilePage, EditError> {
-        let (page, _): (FilePage, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/files/{board}/{column}/{item}?offset={offset}"),
-            None,
-        )?;
+        let (page, _): (FilePage, _) =
+            self.send_op(ops::files::read_files(board, column, item, offset)?)?;
         page.checked(board, column, item, offset)
     }
     pub fn upload_file(
@@ -96,11 +80,7 @@ impl crate::EditClient {
             .header("Content-Type", "application/octet-stream")
             .send(input.content.as_slice()),
         )?;
-        let entry = entry.checked()?;
-        if entry.id != input.id || entry.size != input.content.len() as u64 {
-            return Err(EditError::Transport);
-        }
-        Ok(entry)
+        ops::files::checked_uploaded_file(entry, input)
     }
     pub fn remove_file(
         &self,
@@ -110,16 +90,9 @@ impl crate::EditClient {
         file: Uuid,
         input: &RemoveColumnFile,
     ) -> Result<(), EditError> {
-        let (accepted, _): (bool, _) = self.gql_as(
-            "DELETE",
-            &format!("/navigation/files/{board}/{column}/{item}/{file}"),
-            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
-        )?;
-        if accepted {
-            Ok(())
-        } else {
-            Err(EditError::Transport)
-        }
+        let (accepted, _): (bool, _) =
+            self.send_op(ops::files::remove_file(board, column, item, file, input)?)?;
+        ops::files::checked_removed(accepted)
     }
     pub fn read_file(
         &self,
@@ -128,7 +101,7 @@ impl crate::EditClient {
         item: Uuid,
         file: Uuid,
     ) -> Result<Vec<u8>, EditError> {
-        self.read_file_path(&format!("/navigation/files/{board}/{column}/{item}/{file}"))
+        self.read_file_path(&ops::files::file_path(board, column, item, file))
     }
     fn read_file_path(&self, path: &str) -> Result<Vec<u8>, EditError> {
         let mut response = self

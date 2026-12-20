@@ -6,24 +6,17 @@ impl crate::EditClient {
         &self,
         input: &GlobalSearchInput,
     ) -> Result<GlobalSearchPage, crate::EditError> {
-        self.gql_as("POST", "/navigation/search", Some(serde_json::json!(input)))
-            .map(|(data, _)| data)
+        self.send_op_value(ops::global_search::search(input)?)
     }
 
     pub fn export_global_search(
         &self,
         input: &GlobalSearchInput,
     ) -> Result<Vec<u8>, crate::EditError> {
-        self.gql_as(
-            "POST",
-            "/navigation/search/export",
-            Some(serde_json::json!(input)),
-        )
-        .map(|(data, _)| data)
+        self.send_op_value(ops::global_search::export(input)?)
     }
     pub fn search_home(&self) -> Result<SearchHome, crate::EditError> {
-        self.gql_as("GET", "/navigation/search/home", None)
-            .map(|(data, _)| data)
+        self.send_op_value(ops::global_search::home()?)
     }
 
     pub fn save_global_search(
@@ -32,44 +25,30 @@ impl crate::EditClient {
         name: &str,
         input: &GlobalSearchInput,
     ) -> Result<SavedGlobalSearch, crate::EditError> {
-        self.gql_as(
-            "PUT",
-            "/navigation/search/saved",
-            Some(serde_json::json!({ "id": id, "name": name, "input": input })),
-        )
-        .map(|(data, _)| data)
+        self.send_op_value(ops::global_search::save(id, name, input)?)
     }
 
     pub fn delete_global_search(&self, id: Uuid) -> Result<(), crate::EditError> {
-        self.search_change("DELETE", &format!("/navigation/search/saved/{id}"), None)
+        self.search_change(ops::global_search::delete_saved(id)?)
     }
 
     pub fn remember_global_search(
         &self,
         input: &GlobalSearchInput,
     ) -> Result<(), crate::EditError> {
-        self.search_change(
-            "PUT",
-            "/navigation/search/recent",
-            Some(serde_json::json!(input)),
-        )
+        self.search_change(ops::global_search::remember_recent(input)?)
     }
 
     pub fn clear_recent_searches(&self) -> Result<(), crate::EditError> {
-        self.search_change("DELETE", "/navigation/search/recent", None)
+        self.search_change(ops::global_search::clear_recent()?)
     }
 
     pub fn set_quick_search_for_toolbar(&self, value: bool) -> Result<(), crate::EditError> {
-        self.search_change(
-            "PUT",
-            "/navigation/search/preference",
-            Some(serde_json::json!(value)),
-        )
+        self.search_change(ops::global_search::set_toolbar_preference(value)?)
     }
 
     pub fn search_suggestions(&self, query: &str) -> Result<Vec<String>, crate::EditError> {
-        self.gql_as("GET", &search_choices_path("suggestions", query, 0), None)
-            .map(|(data, _)| data)
+        self.send_op_value(ops::global_search::suggestions(query)?)
     }
 
     pub fn search_workspace_choices(
@@ -77,21 +56,11 @@ impl crate::EditClient {
         query: &str,
         offset: usize,
     ) -> Result<SearchScopeChoicePage, crate::EditError> {
-        self.gql_as(
-            "GET",
-            &search_choices_path("workspaces", query, offset),
-            None,
-        )
-        .map(|(data, _)| data)
+        self.send_op_value(ops::global_search::workspace_choices(query, offset)?)
     }
 
-    fn search_change(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<serde_json::Value>,
-    ) -> Result<(), crate::EditError> {
-        let (accepted, _): (bool, _) = self.gql_as(method, path, body)?;
-        accepted.then_some(()).ok_or(crate::EditError::HostFault)
+    fn search_change(&self, spec: ops::RequestSpec) -> Result<(), crate::EditError> {
+        let (accepted, _): (bool, _) = self.send_op(spec)?;
+        ops::global_search::checked_change(accepted)
     }
 }

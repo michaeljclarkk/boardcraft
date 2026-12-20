@@ -3,9 +3,7 @@ use crate::*;
 #[cfg(not(target_family = "wasm"))]
 impl crate::EditClient {
     pub fn extraction_availability(&self) -> Result<ExtractionAvailability, EditError> {
-        let (availability, _) =
-            self.gql_as("GET", "/navigation/columns/extraction-availability", None)?;
-        Ok(availability)
+        self.send_op_value(ops::columns::extraction_availability()?)
     }
 
     pub fn run_column_extraction(
@@ -15,13 +13,11 @@ impl crate::EditClient {
         column: Uuid,
         input: &ExtractionRequest,
     ) -> Result<ExtractionResult, ExtractionError> {
-        let (result, _) = self.gql_with_decoder(
-            "POST",
-            &format!("/navigation/columns/{board}/{column}/{item}/run-extraction"),
-            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
+        let (result, _) = self.send_op_with_decoder(
+            ops::columns::run_column_extraction(board, item, column, input)?,
             crate::gql::decode_extraction::<ExtractionResult>,
         )?;
-        result.checked(input)
+        ops::columns::checked_extraction(result, input)
     }
 
     pub fn save_extracted_value(
@@ -31,13 +27,11 @@ impl crate::EditClient {
         column: Uuid,
         input: &SaveExtractedValue,
     ) -> Result<TypedCell, ExtractionError> {
-        let (cell, _) = self.gql_with_decoder(
-            "PUT",
-            &format!("/navigation/columns/{board}/{column}/{item}/extracted-value"),
-            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
+        let (cell, _) = self.send_op_with_decoder(
+            ops::columns::save_extracted_value(board, item, column, input)?,
             crate::gql::decode_extraction::<TypedCell>,
         )?;
-        input.checked_cell(item, column, cell)
+        ops::columns::checked_extracted_cell(input, item, column, cell)
     }
 
     pub fn time_tracking_history(
@@ -47,12 +41,10 @@ impl crate::EditClient {
         column: Uuid,
         offset: u32,
     ) -> Result<TrackedHistory, EditError> {
-        let (history, _): (TrackedHistory, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/columns/{board}/{column}/{item}/time-sessions?offset={offset}"),
-            None,
+        let (history, _): (TrackedHistory, _) = self.send_op(
+            ops::columns::time_tracking_history(board, item, column, offset)?,
         )?;
-        history.checked()
+        ops::columns::checked_time_tracking_history(history)
     }
 
     pub fn change_time_session(
@@ -62,13 +54,11 @@ impl crate::EditClient {
         column: Uuid,
         input: &ChangeTimeSession,
     ) -> Result<TimeSessionOutcome, EditError> {
-        let (outcome, _) = self.gql_with_decoder(
-            "POST",
-            &format!("/navigation/columns/{board}/{column}/{item}/time-sessions"),
-            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
+        let (outcome, _) = self.send_op_with_decoder(
+            ops::columns::change_time_session(board, item, column, input)?,
             crate::gql::decode_time_session,
         )?;
-        outcome.checked(item, column)
+        ops::columns::checked_time_session(outcome, item, column)
     }
 
     pub fn mirror_choices(
@@ -76,30 +66,21 @@ impl crate::EditClient {
         board: Uuid,
         connection_column: Uuid,
     ) -> Result<Vec<MirrorBoardChoice>, EditError> {
-        let (choices, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/columns/{board}/{connection_column}/mirror-choices"),
-            None,
-        )?;
+        let (choices, _) = self.send_op(ops::columns::mirror_choices(board, connection_column)?)?;
         checked_mirror_choices(choices)
     }
     pub fn read_columns(&self, board: Uuid) -> Result<ColumnTable, EditError> {
-        let (table, _): (ColumnTable, _) =
-            self.gql_as("GET", &format!("/navigation/columns/{board}"), None)?;
+        let (table, _): (ColumnTable, _) = self.send_op(ops::columns::read_columns(board)?)?;
         table.checked()
     }
     pub fn read_column_structure(&self, board: Uuid) -> Result<ColumnTable, EditError> {
-        self.column_structure(board, "")
+        let (table, _): (ColumnTable, _) =
+            self.send_op(ops::columns::column_structure(board, false)?)?;
+        table.checked_structure()
     }
     pub fn read_selection_columns(&self, board: Uuid) -> Result<ColumnTable, EditError> {
-        self.column_structure(board, "/selection")
-    }
-    fn column_structure(&self, board: Uuid, suffix: &str) -> Result<ColumnTable, EditError> {
-        let (table, _): (ColumnTable, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/columns/{board}/structure{suffix}"),
-            None,
-        )?;
+        let (table, _): (ColumnTable, _) =
+            self.send_op(ops::columns::column_structure(board, true)?)?;
         table.checked_structure()
     }
     /// Submit once. The returned snapshot includes the accepted column identity.
@@ -115,17 +96,11 @@ impl crate::EditClient {
         board: Uuid,
         input: &CreateColumn,
     ) -> Result<ColumnTable, ColumnSaveError> {
-        let (table, _) = self.gql_with_decoder(
-            "POST",
-            &format!("/navigation/columns/{board}"),
-            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
+        let (table, _) = self.send_op_with_decoder(
+            ops::columns::create_column(board, input)?,
             crate::gql::decode_column_save::<ColumnTable>,
         )?;
-        let table = table.checked()?;
-        if !table.columns.iter().any(|column| column.id == input.id) {
-            return Err(EditError::Transport.into());
-        }
-        Ok(table)
+        ops::columns::checked_created_column(table, input).map_err(ColumnSaveError::from)
     }
     /// Replace a Dropdown column's options at the accepted revisions.
     pub fn save_dropdown_options(
@@ -134,16 +109,9 @@ impl crate::EditClient {
         column: Uuid,
         input: &SaveDropdownOptions,
     ) -> Result<ColumnTable, EditError> {
-        let (table, _): (ColumnTable, _) = self.gql_as(
-            "PUT",
-            &format!("/navigation/columns/{board}/{column}/options"),
-            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
-        )?;
-        let table = table.checked()?;
-        if !table.columns.iter().any(|entry| entry.id == column) {
-            return Err(EditError::Transport);
-        }
-        Ok(table)
+        let (table, _): (ColumnTable, _) =
+            self.send_op(ops::columns::save_dropdown_options(board, column, input)?)?;
+        ops::columns::checked_dropdown_options(table, column)
     }
     /// Run a button column's automations for one item with a stable click identity.
     pub fn run_button(
@@ -153,11 +121,8 @@ impl crate::EditClient {
         item: Uuid,
         click_id: Uuid,
     ) -> Result<ButtonOutcome, EditError> {
-        let (outcome, _): (ButtonOutcome, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/columns/{board}/{column}/{item}/run"),
-            Some(serde_json::json!({"click_id": click_id})),
-        )?;
+        let (outcome, _): (ButtonOutcome, _) =
+            self.send_op(ops::columns::run_button(board, column, item, click_id)?)?;
         Ok(outcome)
     }
     /// Reorder the whole visible column list at the accepted board revision.
@@ -166,21 +131,9 @@ impl crate::EditClient {
         board: Uuid,
         input: &ReorderColumns,
     ) -> Result<ColumnTable, EditError> {
-        let (table, _): (ColumnTable, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/columns/{board}/order"),
-            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
-        )?;
-        let table = table.checked()?;
-        let expected = &table
-            .columns
-            .iter()
-            .map(|column| column.id)
-            .collect::<Vec<_>>();
-        if expected.as_slice() != input.column_ids.as_slice() {
-            return Err(EditError::Transport);
-        }
-        Ok(table)
+        let (table, _): (ColumnTable, _) =
+            self.send_op(ops::columns::reorder_columns(board, input)?)?;
+        ops::columns::checked_reordered_columns(table, input)
     }
     /// Hide or restore one column; its values stay in place for recovery.
     pub fn set_column_state(
@@ -189,23 +142,9 @@ impl crate::EditClient {
         column: Uuid,
         input: &SetColumnState,
     ) -> Result<ColumnTable, EditError> {
-        let (table, _): (ColumnTable, _) = self.gql_as(
-            "POST",
-            &format!("/navigation/columns/{board}/{column}/state"),
-            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
-        )?;
-        let table = table.checked()?;
-        let present = table.columns.iter().any(|entry| entry.id == column);
-        let hidden = table.hidden_columns.iter().any(|entry| entry.id == column);
-        let valid = match input.state {
-            ColumnState::Active => present && !hidden,
-            ColumnState::Hidden => !present && hidden,
-            ColumnState::Deleted => !present && !hidden,
-        };
-        if !valid {
-            return Err(EditError::Transport);
-        }
-        Ok(table)
+        let (table, _): (ColumnTable, _) =
+            self.send_op(ops::columns::set_column_state(board, column, input)?)?;
+        ops::columns::checked_column_state(table, column, input)
     }
     /// The accepted value includes automatic effects; uncertain replies require a read.
     pub fn save_cell(
@@ -215,21 +154,9 @@ impl crate::EditClient {
         item: Uuid,
         edit: &CellEdit,
     ) -> Result<TypedCell, EditError> {
-        let (cell, _): (TypedCell, _) = self.gql_as(
-            "PUT",
-            &format!("/navigation/columns/{board}/{column}/{item}"),
-            Some(serde_json::to_value(edit).map_err(|_| EditError::InvalidDraft)?),
-        )?;
-        let cell = cell.checked()?;
-        if cell.column_id != column
-            || cell.item_id != item
-            || cell.revision < 1
-            || cell.revision < edit.revision
-            || cell.value.kind() != edit.value.kind()
-        {
-            return Err(EditError::Transport);
-        }
-        Ok(cell)
+        let (cell, _): (TypedCell, _) =
+            self.send_op(ops::columns::save_cell(board, column, item, edit)?)?;
+        ops::columns::checked_saved_cell(cell, column, item, edit)
     }
 }
 

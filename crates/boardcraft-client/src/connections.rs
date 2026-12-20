@@ -7,11 +7,8 @@ impl crate::EditClient {
         board: Uuid,
         item: Uuid,
     ) -> Result<ConnectionPreview, EditError> {
-        let (preview, _): (ConnectionPreview, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/connections/{board}/preview/{item}"),
-            None,
-        )?;
+        let (preview, _): (ConnectionPreview, _) =
+            self.send_op(ops::connections::preview(board, item)?)?;
         preview.checked(board, item)
     }
     pub fn connection_boards(
@@ -20,14 +17,8 @@ impl crate::EditClient {
         search: &str,
         offset: u32,
     ) -> Result<ConnectionBoardPage, EditError> {
-        let (page, _): (ConnectionBoardPage, _) = self.gql_as(
-            "GET",
-            &format!(
-                "/navigation/connections/{board}/boards?search={}&offset={offset}",
-                crate::encode_query(search)
-            ),
-            None,
-        )?;
+        let (page, _): (ConnectionBoardPage, _) =
+            self.send_op(ops::connections::boards(board, search, offset)?)?;
         page.checked()
     }
     pub fn connection_items(
@@ -38,14 +29,13 @@ impl crate::EditClient {
         search: &str,
         offset: u32,
     ) -> Result<ConnectionItemPage, EditError> {
-        let (page, _): (ConnectionItemPage, _) = self.gql_as(
-            "GET",
-            &format!(
-                "/navigation/connections/{board}/{column}/items?target_board={target_board}&search={}&offset={offset}",
-                crate::encode_query(search)
-            ),
-            None,
-        )?;
+        let (page, _): (ConnectionItemPage, _) = self.send_op(ops::connections::items(
+            board,
+            column,
+            target_board,
+            search,
+            offset,
+        )?)?;
         page.checked(target_board, offset)
     }
     pub fn connection_cell(
@@ -54,11 +44,8 @@ impl crate::EditClient {
         column: Uuid,
         item: Uuid,
     ) -> Result<ConnectionCell, EditError> {
-        let (cell, _): (ConnectionCell, _) = self.gql_as(
-            "GET",
-            &format!("/navigation/connections/{board}/{column}/{item}"),
-            None,
-        )?;
+        let (cell, _): (ConnectionCell, _) =
+            self.send_op(ops::connections::cell(board, column, item)?)?;
         cell.checked()
     }
     pub fn save_connections(
@@ -68,16 +55,8 @@ impl crate::EditClient {
         item: Uuid,
         input: &SaveBoardConnections,
     ) -> Result<ConnectionCell, EditError> {
-        let (cell, _): (ConnectionCell, _) = self.gql_as(
-            "PUT",
-            &format!("/navigation/connections/{board}/{column}/{item}"),
-            Some(serde_json::to_value(input).map_err(|_| EditError::InvalidDraft)?),
-        )?;
-        let cell = cell.checked()?;
-        if cell.item_revision < input.item_revision || cell.column_revision != input.column_revision
-        {
-            return Err(EditError::Transport);
-        }
-        Ok(cell)
+        let (cell, _): (ConnectionCell, _) =
+            self.send_op(ops::connections::save(board, column, item, input)?)?;
+        ops::connections::checked_saved_cell(cell, input)
     }
 }

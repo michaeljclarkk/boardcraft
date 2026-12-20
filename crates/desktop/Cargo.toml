@@ -14,3 +14,4 @@ gpui-kit.workspace = true
 boardcraft-ui = { path = "../boardcraft-ui" }
 boardcraft-client = { path = "../boardcraft-client" }
 uuid = { version = "1", features = ["v4"] }
+image = { version = "0.25", default-features = false }
