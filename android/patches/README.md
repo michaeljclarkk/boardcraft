@@ -16,18 +16,14 @@ patched Git tree. The diff is checked out with LF endings on every platform.
   paste, composition updates and user keyboard hiding keep their own paths.
 - Report physical Space with GPUI's `space` key name and retain its literal
   text value for input fields.
+- Preserve native touch timestamps so batched events retain their original timing.
+- Route Android Back to `browserback` first and fall back to Escape if the app leaves it unhandled.
+- Track both fingers during a pinch. When a control handles the gesture, cancel the current drag
+  and suppress further panning until both contacts lift. Otherwise, keep delivering raw touches.
 
-The patch is maintained by boardcraft. It changes no upstream author credit,
-copyright notice, license file or license expression. In particular, the host's
-expression remains `GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0`.
-Boardcraft elects the Apache License, Version 2.0 alternative for its use of
-the host and for this patch (Owner decision, 2026-12-20); see
-[`docs/dependencies.md`](../../docs/dependencies.md#licences-and-attribution).
-The other upstream license files are not selected by that election. All
-upstream files, including notices and the Java `GpuiInputActivity` IME proxy,
-remain in the prepared checkout.
-The upstream vendored renderer is not patched into the application: the
-workspace uses the locked registry renderer.
+Boardcraft uses the host and its compatibility patch under [Apache-2.0](../../LICENSE-APACHE).
+The upstream licence declaration, notices, licence files and Java input bridge remain intact.
+Cargo uses the locked registry renderer with Boardcraft's [renderer patch](../../tools/patches/gpui-pre-wgpu.patch).
 
 ## Reproduce from a public checkout
 
@@ -47,8 +43,7 @@ prepared sources, and never edits Cargo's shared Git or registry sources.
 `cargo run --locked --manifest-path tools/android/Cargo.toml -- build-debug --output-apk <new-absolute-path>`
 performs preparation automatically and packages a signed debug APK without device
 actions. Direct Cargo commands need preparation first because Cargo reads path
-patches before building. UI checks use only GPUI Kit tests and Computer Use, not
-the retired script or Rust UI drivers.
+patches before building.
 
 The Android lockfile records a path-patched host; the original Git revision
 remains pinned in `android/Cargo.toml` and in the preparation provenance. No

@@ -1,8 +1,7 @@
 # Dependencies, forks and Rust toolchains
 
-This is Boardcraft's dependency and Rust toolchain policy. The Owner chose these rules on
-2026-12-20. Apply them to the root workspace, the separate Android workspace, both tool
-workspaces and any prepared dependency source.
+Boardcraft pins Rust toolchains and dependency versions so contributors can reproduce builds
+across Windows, the browser and Android.
 
 ## Toolchain policy
 
@@ -59,17 +58,9 @@ PDF/rasterizer overrides; the browser and Windows backend overrides are root-onl
 | `hayro`, `hayro-interpret`, `hayro-syntax`, `hayro-jbig2`, `hayro-cmap`, `hayro-postscript` | root, Android | Overrides to the pinned `storytold/craft-libs` commit below. `craft-pdf` requires the patched rasterizer and interpreter; the fork adds PDF rendering behavior such as the coverage budget hooks that are not in the crates.io releases. `hayro-postscript` also has the recorded parser hardening. |
 | `vello_cpu`, `vello_common` 0.0.8 | root, Android | Overrides to the same `craft-libs` commit. The hayro fork calls the coverage-budget hooks implemented in this Vello fork; the registry 0.0.8 releases do not provide them. A newer registry `vello_common` 0.0.9 is also present through `glifo`, so these are intentionally separate versions until the fork and its consumer can move together. |
 
-The patched GPUI and cosmic-text crates are prepared from their checksummed crates.io archives.
-`gpui-pre-windows` is the only tracked vendored Rust source tree. The generated Android host
-patch lives in `android/patches/`; `gpui-mobile.json` records its public repository, revision,
-patch SHA-256 and patched Git tree.
-
-The Android `[patch."https://github.com/longbridge/gpui-mobile"]` entry points to that prepared
-checkout. Its compatibility diff keeps the core/renderer pins aligned with GPUI Kit's 0.3.14
-baseline, passes the Android surface configuration to the updated renderer constructor, routes
-committed Enter/Done through the focused input action, and maps physical Space to GPUI's `space`
-key while retaining literal text input. Details and reproduction commands are in
-[the patch notes](../android/patches/README.md).
+Android also uses a patched [gpui-mobile host](../android/patches/README.md) for renderer
+compatibility, keyboard input, Back navigation and touch gestures. The [source manifest](../android/patches/gpui-mobile.json)
+pins the upstream commit, patch checksum and resulting Git tree.
 
 ## craft-libs
 
@@ -87,73 +78,36 @@ Its recorded sources and local patch notes are under the pinned checkout's `vend
 files. Removing any of these overrides would silently replace the tested PDF backend with the
 unpatched crates.io release.
 
-## Current cleanup and audit
+## Dependency features
 
-The 2026-12-20 audit covered the normal runtime closures for the server and Windows client, the
-browser client, Android, and both tool workspaces. After the targeted cleanup:
+- The root workspace enables GPUI Kit's `component` and `assets` features. Its clients do not need X11.
+- The shared `ureq` configuration enables JSON. The server also enables `rustls` for model discovery.
+- Board imports and exports use ZIP 9, the same major version as `calamine` and `craft-zip`.
 
-| Closure | Packages | Repeated package names | Extra copies |
-|---|---:|---:|---:|
-| Windows server + desktop | 661 | 58 | 72 |
-| Browser (WASM) | 552 | 30 | 39 |
-| Android | 594 | 32 | 39 |
-| Root tools | 41 | 0 | 0 |
-| Android tools | 50 | 0 | 0 |
-
-No unused direct dependency was found. The compiler's `unused_crate_dependencies` lint was run on
-the workspace library or binary targets and the static import review found the same result.
-The targeted manifest changes were:
-
-- Make the root `gpui-kit` workspace dependency explicit: default features off with only
-  `component` and `assets`. This removes the unused X11 feature from the native and browser
-  feature sets without removing any application feature. The shared UI now uses the workspace
-  version instead of repeating its version and features.
-- Make `ureq` a workspace dependency with default features off and `json`; the server adds only
-  `rustls`, which provider model discovery needs. Its unused default `gzip` feature is no longer
-  enabled.
-- Move the board ZIP writer/reader from major version 2 to 9, matching the ZIP 9 already used by
-  calamine and craft-zip. The Monday account importer now handles ZIP 9's fallible entry-name
-  accessor before validating names.
-- Register the two Android Rust targets in the root toolchain file so checking Android under the
-  pinned stable toolchain does not depend on another installed toolchain.
-
-The root `Cargo.lock` went from 993 to 979 package entries. The ZIP consolidation removed
-`zip` 2.6.1 and its six unique transitive packages; removing the X11 feature removed seven
-Unix-X11 packages and `gethostname`. No package was added and no other version changed.
-
-The remaining repeated versions are mainly transitive constraints from independent upstream
-crates (for example `base64`, `rand`, `syn`, `windows`, `png`, `resvg`, and the two Vello
-versions noted above). Collapsing them would require changing or overriding those upstream
-dependencies without a demonstrated product benefit, so the targeted policy leaves them pinned
-by the lockfiles.
+When reviewing duplicate versions, check which upstream crates require them. For example,
+the PDF renderer and `glifo` rely on different versions of `vello_common`. Forcing a single
+version would bypass the PDF renderer's coverage hooks.
 
 ## Licences and attribution
 
-The audit found a declared SPDX licence for every resolved package. Boardcraft's policy allows
-the permissive licences in these graphs (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC,
+Boardcraft accepts permissive licences (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC,
 Zlib, BSL-1.0, 0BSD, Unicode-3.0, Unlicense, CC0-1.0, CDLA-Permissive-2.0 and the IJG terms)
-and unmodified MPL-2.0. New strong copyleft or source-available dependencies require an Owner
-decision; they are not accepted by this policy.
+and unmodified MPL-2.0. New dependencies under strong copyleft or source-available terms require explicit project approval.
 
 - The only MPL-2.0 package in the supported runtime graphs is the unmodified `option-ext` 0.2.0
   crate (transitively through `dirs-sys` on Windows and Android). Its source and licence links
   are recorded in [NOTICE](../NOTICE), and its unmodified upstream licence text is
   [LICENSE-MPL-2.0.txt](../LICENSE-MPL-2.0.txt). Do not patch or vendor this crate without
   revisiting the notice.
-- Where a licence expression offers a choice, use the permissive alternative. In particular,
-  Boardcraft elects **Apache-2.0** for `gpui-mobile` (offered under GPL-3.0-or-later OR
-  AGPL-3.0-or-later OR Apache-2.0), both for the upstream host and Boardcraft's compatibility
-  patch. The upstream Cargo expression and its other licence files stay unchanged; the election
-  is recorded in [NOTICE](../NOTICE) and the Android patch notes. Confirm this election with
-  counsel before distributing the Android application.
+- When a dependency offers multiple licences, use the permissive alternative. Boardcraft uses
+  `gpui-mobile` and its compatibility patch under Apache-2.0. See the [Android patch notes](../android/patches/README.md)
+  and [NOTICE](../NOTICE). Before distributing the Android app, confirm the licence choice with counsel.
 - Existing special notices remain required: the bundled fonts and icons, the craft-libs
   attribution and its embedded PDF/image data, the `jpeg-encoder` IJG notice, and the Windows
   shader notices. `NOTICE` and `ATTRIBUTION.md` are the canonical places for those terms.
 
-This review does not claim that a complete binary-release notice bundle already exists. The
-release preparation in section 10 must collect the per-package copyright and licence texts for
-all shipped crates, paying particular attention to `ring` (Apache-2.0 and ISC with BoringSSL
+The binary distribution still needs a complete notice bundle. Before release, collect the
+copyright notices and licence texts for the exact versions shipped. Check `ring` (Apache-2.0 and ISC with BoringSSL
 notices), `rustls-webpki` and `untrusted` (ISC), `encoding_rs` (WHATWG BSD-3-Clause data),
 `brotli` (BSD-3-Clause and MIT), the Unicode/ICU data (Unicode-3.0) and `webpki-roots`
-(CDLA-Permissive-2.0). The package sources and `Cargo.lock` provide the exact versions and
-licence files for that release step.
+(CDLA-Permissive-2.0). Use the relevant lockfile to identify versions and the package sources to locate licence files.

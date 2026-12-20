@@ -1,6 +1,6 @@
 # Deployment shape
 
-Documented target for shared and delivery use. Not implemented yet: do not add a Dockerfile, Compose file or CI packaging until the owner asks.
+This proposal describes a shared deployment. The repository does not yet include container images, a Compose file or automated packaging.
 
 ## Two containers
 

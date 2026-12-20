@@ -1,6 +1,6 @@
 # Known gaps
 
-Updated 2026-12-19. This is the current list of behaviour that is missing, deliberately excluded or not verified. A gap leaves this list only when the running application demonstrates the fix.
+See [workflow verification](workflows.md) for test coverage and outstanding platform checks.
 
 ## Missing services and excluded scope
 
@@ -17,7 +17,14 @@ Updated 2026-12-19. This is the current list of behaviour that is missing, delib
 - Native pickers and OS dialogs can differ from the shared controls. A shared UI test does not demonstrate a native picker or touch gesture.
 - Optional capabilities that depend on the OS, codec, font or external service remain unverified where no live check exercised them. Examples include rare codec and document variants, native signature pickers, rotated chart labels and desktop window-management details.
 - The browser is served only by `boardcraft-server`; a test double, static preview server or alternate view layer is not a supported product path.
-- At the 2026-12-19 identity checkpoint, the complete board database test target had eight stale-expectation failures (migration-count and wide-row JSON assertions) and the shared client library had one label-decoding expectation failure. These are outside the identity change and remain to be addressed under quality housekeeping.
+
+## Test failures to recheck
+
+Earlier runs reported eight board database failures involving migration counts and wide-row
+JSON, plus a client label-decoding failure. Other cases to recheck include the recurring
+board-import job fixture (missing `accounts`), loopback status saves rejected with
+`LegacySettings`, and shared UI tests. Focused test runs did not establish whether all of
+these failures still reproduce.
 
 ## Deferred infrastructure
 

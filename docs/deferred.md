@@ -1,6 +1,6 @@
 # Deferred work
 
-Owner decisions parked until an entry condition is met. These are not scheduled and must not be started without the Owner.
+These changes have no scheduled release. Each depends on the conditions listed below.
 
 ## Move shared deployment to pgrust
 
@@ -27,4 +27,4 @@ Owner decisions parked until an entry condition is met. These are not scheduled 
 4. Verify backup/restore and a failed-save recovery on the new engine.
 5. Keep PostgreSQL as the rollback target until the engine has run clean for an agreed period.
 
-The local setup adds no pgrust Cargo dependency or application packaging pipeline. Do not start shared deployment without Owner direction.
+The local setup adds no pgrust Cargo dependency or application packaging pipeline.

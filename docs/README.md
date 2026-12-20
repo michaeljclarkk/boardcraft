@@ -17,7 +17,6 @@ Documents answer current product and engineering questions. Git history is the r
 | How is the server intended to be deployed? | [Deployment shape](deployment.md). |
 | What do I do when GPUI Kit lacks an interaction? | [Shared GPUI components](gpui-components.md). |
 | What is parked until later? | [Deferred work](deferred.md). |
-| How must a contributor work? | [AGENTS.md](../AGENTS.md). |
 
 ## Rules
 
@@ -26,8 +25,8 @@ Documents answer current product and engineering questions. Git history is the r
 3. **Put evidence beside the claim.** Link the test or observation that proves it. An unexecuted check is unknown, not verified.
 4. **Update in place.** Replace obsolete guidance rather than keeping parallel current and historical versions.
 5. **Name only what we own.** Do not include private material, credentials, captures or machine-specific paths in committed documents. Name third-party products only when describing an integration or attribution.
-6. **Keep documents short.** A table row with a link is better than a restated paragraph.
-7. **Private material stays private.** Captures, transcripts, absolute paths and credentials never enter `docs/`.
+6. **Write for maintainers.** Explain current behaviour and the reasons for technical constraints. Keep approval records, conversations and internal checklists out of public documentation.
+7. **Keep documents short.** Link to the source of a fact instead of repeating it.
 
 ## Ownership
 

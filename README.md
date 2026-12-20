@@ -22,7 +22,11 @@ Every client uses the same application version. The current version is `0.1.0`.
 
 ## Development requirements
 
-Install Rust with [rustup](https://rustup.rs/); the pinned toolchain files install Cargo, rustfmt, Clippy and the required targets. The [dependency policy](docs/dependencies.md) explains the stable and browser-nightly pins. Windows desktop builds also need Visual Studio’s **Desktop development with C++** workload, the Windows SDK and CMake. Android builds need the Android SDK, NDK and a dedicated emulator or device; see the [development guide](docs/development.md). Use a development account without production credentials.
+Install [rustup](https://rustup.rs/). The repository pins stable Rust for native builds and a separate nightly for the browser. See [Rust toolchains and dependencies](docs/dependencies.md) for details.
+
+- Windows desktop builds require Visual Studio's **Desktop development with C++** workload, the Windows SDK and CMake.
+- Android builds require the Android SDK and NDK. Use a dedicated emulator or device for testing.
+- Use a development account without production credentials.
 
 ## Run Boardcraft on Windows
 
@@ -42,10 +46,10 @@ Open Boardcraft at [http://127.0.0.1:5085/](http://127.0.0.1:5085/) and sign in 
 ## Project guide
 
 - [Development setup and client commands](docs/development.md)
-- [Dependency, fork and Rust toolchain policy](docs/dependencies.md)
+- [Dependencies, forks and Rust toolchains](docs/dependencies.md)
 - [Architecture](docs/architecture.md) and [deployment plan](docs/deployment.md)
 - [Roadmap](docs/roadmap.md) and [known gaps](docs/gaps.md)
-- [Contribution rules](AGENTS.md) and [documentation guide](docs/README.md)
+- [Documentation guide](docs/README.md)
 
 ## License and credits
 

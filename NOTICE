@@ -44,12 +44,11 @@ Vendored and dependency code
   changing their licenses. Their prepared sources, rationale and update rules are documented in
   docs/dependencies.md#gpui-cosmic-text-and-android-host-overrides.
 - The Android build fetches gpui-mobile (https://github.com/longbridge/gpui-mobile) at commit
-  7548ebc4b24f00494af9976af8852c7163ded9ce and applies boardcraft's tracked patch to it.
-  gpui-mobile declares GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0. Boardcraft elects
-  the Apache License, Version 2.0 alternative for its use of gpui-mobile and for its
-  compatibility patch (Owner decision, 2026-12-20). The unselected upstream license files
-  (LICENSE-GPL and LICENSE-AGPL) remain unmodified in the prepared source and are not selected
-  by this election. All upstream license texts are at
+  7548ebc4b24f00494af9976af8852c7163ded9ce. Boardcraft modified the host for GPUI Kit
+  compatibility, keyboard input, Back navigation and touch gestures.
+  gpui-mobile declares GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0. Boardcraft uses
+  the host and its compatibility patch under the Apache License, Version 2.0 (LICENSE-APACHE).
+  The upstream license texts are at
   https://github.com/longbridge/gpui-mobile/tree/7548ebc4b24f00494af9976af8852c7163ded9ce.
 - Components from craft-libs (https://github.com/storytold/craft-libs), pinned at commit
   9888a585552d872ec94734daf064f96a0a25c41e, include craft-pdf, craft-audio, craft-media,
@@ -83,8 +82,8 @@ Vendored and dependency code
     Independent JPEG Group. The MIT and IJG/SIMD notices follow below.
 
 Other Rust dependencies are fetched from crates.io or pinned Git sources and retain their own
-copyright and license files. Cargo.lock pins the exact versions. The license review and policy
-are in docs/dependencies.md#licences-and-attribution. Material bundled by those dependencies
+copyright and license files. Cargo.lock pins the exact versions. See
+docs/dependencies.md#licences-and-attribution. Material bundled by those dependencies
 which has notices beyond the ordinary MIT/Apache-2.0 terms is identified above, in
 ATTRIBUTION.md, or below.
 
