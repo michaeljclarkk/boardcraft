@@ -20,12 +20,11 @@ See [workflow verification](workflows.md) for test coverage and outstanding plat
 
 ## Test failures to recheck
 
-Earlier runs reported eight board database failures involving migration counts and wide-row
-JSON, plus a client label-decoding failure. Other cases to recheck include the recurring
+All 14 focused board migration and upgrade tests passed on PostgreSQL 17.12 after correcting stale version and row comparisons. Earlier runs also reported a client label-decoding failure. Other cases to recheck include the recurring
 board-import job fixture (missing `accounts`), loopback status saves rejected with
 `LegacySettings`, and shared UI tests. Focused test runs did not establish whether all of
 these failures still reproduce.
 
 ## Deferred infrastructure
 
-The local pgrust database is the selected development engine. Using pgrust for a shared deployment remains deferred until its licence and production-readiness criteria are satisfied; PostgreSQL remains the rollback target. See [deferred.md](deferred.md).
+Native PostgreSQL is the development default. The [pgrust experiment](deferred.md) remains deferred.

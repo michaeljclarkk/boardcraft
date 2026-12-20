@@ -924,6 +924,13 @@ pub fn migrate(client: &mut Client) -> Result<(), Error> {
         tx.batch_execute(include_str!("../migrations/0091_activity_identity.sql"))?;
         tx.execute("INSERT INTO boardcraft_migrations VALUES (91)", &[])?;
     }
+    if tx
+        .query_opt("SELECT 1 FROM boardcraft_migrations WHERE version=92", &[])?
+        .is_none()
+    {
+        tx.batch_execute(include_str!("../migrations/0092_automation_history.sql"))?;
+        tx.execute("INSERT INTO boardcraft_migrations VALUES (92)", &[])?;
+    }
     tx.commit()
 }
 

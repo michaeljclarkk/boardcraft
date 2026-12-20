@@ -13,6 +13,20 @@ fn test_config() -> Config {
     config
 }
 
+// Compare against the whole supported chain. Version 53 moved to account
+// storage and is intentionally absent from newly upgraded board schemas.
+fn assert_current_migrations(db: &mut postgres::Client) {
+    let versions: Vec<i32> = db
+        .query(
+            "SELECT version FROM boardcraft_migrations WHERE version <> 53 ORDER BY version",
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(versions, (1..=92).filter(|&n| n != 53).collect::<Vec<_>>());
+}
 #[test]
 fn conversations_preserve_retries_direct_replies_revision_conflicts_and_ownership() {
     use store::conversations::{
@@ -3178,7 +3192,7 @@ fn hour_upgrade_preserves_minute_text_and_atomic_history() {
     }
     db.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value) VALUES($1,$2,1,$3,'Review','name','Before','Sketch')", &[&board.as_uuid(),&sketch.as_uuid(),&actor]).unwrap();
     let old_rows = |db: &mut Client| -> String {
-        db.query_one("SELECT jsonb_agg(to_jsonb(c)||jsonb_build_object('xmin',c.xmin::text,'number_text',c.number_value::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1 AND column_id<>$2", &[&board.as_uuid(),&hour]).unwrap().get(0)
+        db.query_one("SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(c))||jsonb_build_object('xmin',c.xmin::text,'number_text',c.number_value::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1 AND column_id<>$2", &[&board.as_uuid(),&hour]).unwrap().get(0)
     };
     let original_rows = old_rows(&mut db);
     let original_history: Uuid = db
@@ -3188,12 +3202,7 @@ fn hour_upgrade_preserves_minute_text_and_atomic_history() {
     store::migrate(&mut db).unwrap();
     store::migrate(&mut db).unwrap();
     assert_eq!(old_rows(&mut db), original_rows);
-    assert_eq!(
-        db.query_one("SELECT max(version) FROM boardcraft_migrations", &[])
-            .unwrap()
-            .get::<_, i32>(0),
-        36
-    );
+    assert_current_migrations(&mut db);
     let definition = CreateColumn {
         id: hour,
         board_revision: 1,
@@ -3485,7 +3494,7 @@ fn phone_upgrade_keeps_raw_number_country_and_atomic_history() {
     }
     db.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value) VALUES($1,$2,1,$3,'Review','name','Before','Sketch')", &[&board.as_uuid(),&sketch.as_uuid(),&actor]).unwrap();
     let other_rows = |db: &mut Client| -> String {
-        db.query_one("SELECT jsonb_agg(to_jsonb(c)||jsonb_build_object('xmin',c.xmin::text,'number_text',c.number_value::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1 AND column_id<>$2", &[&board.as_uuid(),&phone]).unwrap().get(0)
+        db.query_one("SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(c))||jsonb_build_object('xmin',c.xmin::text,'number_text',c.number_value::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1 AND column_id<>$2", &[&board.as_uuid(),&phone]).unwrap().get(0)
     };
     let original_rows = other_rows(&mut db);
     let original_history: Uuid = db
@@ -3495,12 +3504,7 @@ fn phone_upgrade_keeps_raw_number_country_and_atomic_history() {
     store::migrate(&mut db).unwrap();
     store::migrate(&mut db).unwrap();
     assert_eq!(other_rows(&mut db), original_rows);
-    assert_eq!(
-        db.query_one("SELECT max(version) FROM boardcraft_migrations", &[])
-            .unwrap()
-            .get::<_, i32>(0),
-        36
-    );
+    assert_current_migrations(&mut db);
     let definition = CreateColumn {
         id: phone,
         board_revision: 1,
@@ -3851,7 +3855,7 @@ fn email_upgrade_preserves_nullable_labels_nfc_and_atomic_history() {
     }
     db.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value) VALUES($1,$2,1,$3,'Review','name','Before','Sketch')", &[&board.as_uuid(),&sketch.as_uuid(),&actor]).unwrap();
     let other_rows = |db: &mut Client| -> String {
-        db.query_one("SELECT jsonb_agg(to_jsonb(c)||jsonb_build_object('xmin',c.xmin::text,'number_text',c.number_value::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1 AND column_id<>$2", &[&board.as_uuid(),&email]).unwrap().get(0)
+        db.query_one("SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(c))||jsonb_build_object('xmin',c.xmin::text,'number_text',c.number_value::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1 AND column_id<>$2", &[&board.as_uuid(),&email]).unwrap().get(0)
     };
     let original_rows = other_rows(&mut db);
     let original_history: Uuid = db
@@ -3861,12 +3865,7 @@ fn email_upgrade_preserves_nullable_labels_nfc_and_atomic_history() {
     store::migrate(&mut db).unwrap();
     store::migrate(&mut db).unwrap();
     assert_eq!(other_rows(&mut db), original_rows);
-    assert_eq!(
-        db.query_one("SELECT max(version) FROM boardcraft_migrations", &[])
-            .unwrap()
-            .get::<_, i32>(0),
-        36
-    );
+    assert_current_migrations(&mut db);
     let definition = CreateColumn {
         id: email,
         board_revision: 1,
@@ -4247,7 +4246,7 @@ fn link_upgrade_retains_exact_pairs_nullable_history_and_atomic_recovery() {
     // Compare the pre-existing physical payload and row versions independently
     // of the new nullable columns that the migration necessarily adds.
     let other_rows = |db: &mut Client| -> String {
-        db.query_one("SELECT jsonb_agg((to_jsonb(c)-'link_url'-'link_text')||jsonb_build_object('row_version',c.xmin::text,'exact_number',c.number_value::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1 AND column_id<>$2", &[&board.as_uuid(),&link]).unwrap().get(0)
+        db.query_one("SELECT jsonb_agg((jsonb_strip_nulls(to_jsonb(c))-'link_url'-'link_text')||jsonb_build_object('row_version',c.xmin::text,'exact_number',c.number_value::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1 AND column_id<>$2", &[&board.as_uuid(),&link]).unwrap().get(0)
     };
     let original_rows = other_rows(&mut db);
     let original_history: Uuid = db
@@ -4257,12 +4256,7 @@ fn link_upgrade_retains_exact_pairs_nullable_history_and_atomic_recovery() {
     store::migrate(&mut db).unwrap();
     store::migrate(&mut db).unwrap();
     assert_eq!(other_rows(&mut db), original_rows);
-    assert_eq!(
-        db.query_one("SELECT max(version) FROM boardcraft_migrations", &[])
-            .unwrap()
-            .get::<_, i32>(0),
-        36
-    );
+    assert_current_migrations(&mut db);
     let definition = CreateColumn {
         id: link,
         board_revision: 1,
@@ -4695,7 +4689,7 @@ fn color_picker_upgrade_exact_case_and_failed_transactions_preserve_cells() {
     }
     db.execute("INSERT INTO item_activity(board_id,item_id,revision,actor_id,actor_name,field,before_value,after_value) VALUES($1,$2,1,$3,'Review','name','Before','Sketch')", &[&board.as_uuid(),&sketch.as_uuid(),&actor]).unwrap();
     let other_rows = |db: &mut Client| -> String {
-        db.query_one("SELECT jsonb_agg((to_jsonb(c)-'link_url'-'link_text')||jsonb_build_object('row_version',c.xmin::text,'exact_number',c.number_value::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1 AND column_id<>$2", &[&board.as_uuid(),&color]).unwrap().get(0)
+        db.query_one("SELECT jsonb_agg((jsonb_strip_nulls(to_jsonb(c))-'link_url'-'link_text')||jsonb_build_object('row_version',c.xmin::text,'exact_number',c.number_value::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1 AND column_id<>$2", &[&board.as_uuid(),&color]).unwrap().get(0)
     };
     let original_rows = other_rows(&mut db);
     let original_history: Uuid = db
@@ -4704,12 +4698,7 @@ fn color_picker_upgrade_exact_case_and_failed_transactions_preserve_cells() {
         .get(0);
     store::migrate(&mut db).unwrap();
     store::migrate(&mut db).unwrap();
-    assert_eq!(
-        db.query_one("SELECT max(version) FROM boardcraft_migrations", &[])
-            .unwrap()
-            .get::<_, i32>(0),
-        36
-    );
+    assert_current_migrations(&mut db);
     assert_eq!(other_rows(&mut db), original_rows);
     let definition = CreateColumn {
         id: color,
@@ -7921,18 +7910,13 @@ fn country_upgrade_preserves_pairs_and_atomic_history() {
         .get(0);
     db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,value,revision) VALUES($1,$2,$3,'status','done',1)", &[&board.as_uuid(),&status,&sketch.as_uuid()]).unwrap();
     let before_rows = |db: &mut Client| -> String {
-        db.query_one("SELECT jsonb_agg(to_jsonb(c)||jsonb_build_object('xmin',c.xmin::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1", &[&board.as_uuid()]).unwrap().get(0)
+        db.query_one("SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(c))||jsonb_build_object('xmin',c.xmin::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1", &[&board.as_uuid()]).unwrap().get(0)
     };
     let original_rows = before_rows(&mut db);
     store::migrate(&mut db).unwrap();
     store::migrate(&mut db).unwrap();
     assert_eq!(before_rows(&mut db), original_rows);
-    assert_eq!(
-        db.query_one("SELECT max(version) FROM boardcraft_migrations", &[])
-            .unwrap()
-            .get::<_, i32>(0),
-        36
-    );
+    assert_current_migrations(&mut db);
     let definition = CreateColumn {
         id: country,
         board_revision: 1,
@@ -9634,17 +9618,12 @@ fn week_requires_monday_and_preserves_date_history_atomically() {
     .unwrap();
     db.execute("INSERT INTO item_cells(board_id,column_id,item_id,kind,date_value,time_value,revision) VALUES($1,$2,$3,'date',DATE '2026-11-22',TIME '13:15:07',1)",&[&board.as_uuid(),&date,&sketch.as_uuid()]).unwrap();
     let before_rows = |db: &mut Client| -> String {
-        db.query_one("SELECT jsonb_agg(to_jsonb(c)||jsonb_build_object('xmin',c.xmin::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1", &[&board.as_uuid()]).unwrap().get(0)
+        db.query_one("SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(c))||jsonb_build_object('xmin',c.xmin::text) ORDER BY column_id,item_id)::text FROM item_cells c WHERE board_id=$1", &[&board.as_uuid()]).unwrap().get(0)
     };
     let original_rows = before_rows(&mut db);
     store::migrate(&mut db).unwrap();
     assert_eq!(before_rows(&mut db), original_rows);
-    assert_eq!(
-        db.query_one("SELECT max(version) FROM boardcraft_migrations", &[])
-            .unwrap()
-            .get::<_, i32>(0),
-        36
-    );
+    assert_current_migrations(&mut db);
     let definition = CreateColumn {
         id: week,
         board_revision: 1,
