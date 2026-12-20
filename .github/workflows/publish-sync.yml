@@ -1,0 +1,49 @@
+name: Sync published release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    # A skipped required check counts as success. Give prereleases a different name.
+    name: ${{ github.event.release.prerelease && 'Ignore prerelease' || 'Verify published Boardcraft release' }}
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Require a versioned, tested release tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/git/ref/heads/release" --jq .object.sha)" = "$GITHUB_SHA"
+          file() {
+            gh api -H 'Accept: application/vnd.github.raw+json' "$repo/contents/$1?ref=$GITHUB_SHA"
+          }
+          version=$(file Cargo.toml | sed -n '/^\[workspace.package\]$/,/^$/s/^version = "\(.*\)"$/\1/p')
+          test "$TAG" = "v$version"
+          file CHANGELOG.md | grep -F "## [$version] - "
+          result=$(gh api "$repo/actions/workflows/checks.yml/runs?branch=release&event=push&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].conclusion')
+          test "$result" = success
+
+  sync:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Fast-forward main to the published commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" \
+            -f sha="$GITHUB_SHA" -F force=false

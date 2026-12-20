@@ -2,8 +2,10 @@
 name = "boardcraft-board"
 version.workspace = true
 edition = "2024"
-publish = false
-license = "MIT OR Apache-2.0"
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
 
 [dependencies]
 boardcraft-core = { path = "../core" }

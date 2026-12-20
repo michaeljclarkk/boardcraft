@@ -43,6 +43,9 @@ Vendored and dependency code
   Boardcraft's tracked patches under tools/patches/ modify these dependencies without
   changing their licenses. Their prepared sources, rationale and update rules are documented in
   docs/dependencies.md#gpui-cosmic-text-and-android-host-overrides.
+- The Android APK includes FileProvider and helpers from AndroidX Core 1.17.0
+  (https://developer.android.com/jetpack/androidx/releases/core), processed with R8.
+  The archive's Apache-2.0 licence is bundled at assets/notices/androidx-core-1.17.0-LICENSE.txt.
 - The Android build fetches gpui-mobile (https://github.com/longbridge/gpui-mobile) at commit
   7548ebc4b24f00494af9976af8852c7163ded9ce. Boardcraft modified the host for GPUI Kit
   compatibility, keyboard input, Back navigation and touch gestures.

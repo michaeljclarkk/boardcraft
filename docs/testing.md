@@ -18,7 +18,7 @@ a local `#[expect(..., reason = "...")]` and explain the constraint.
 
 `cargo bc prepare-web` and `cargo bc-android prepare-mobile` prepare the patched
 dependencies on a fresh checkout. [GitHub Actions](../.github/workflows/checks.yml)
-runs the following checks on Windows for pull requests and pushes to `main`.
+runs the following checks on Windows for pull requests and pushes to `develop`, `release` and `main`.
 
 ```powershell
 cargo fmt --all --check
@@ -90,6 +90,34 @@ These other reports need reproduction before treating them as current defects.
 - **Recurring imports** — run the job fixture against a fresh schema. Confirm it creates the required `accounts` records before scheduling.
 - **Status saves** — reproduce `LegacySettings` on loopback, check the settings fixture and verify a valid save advances the revision once.
 - **Release builds** — repeat cross-client edits on the same board and verify both x86_64 and arm64 APKs. A packaged APK alone leaves runtime behaviour unverified.
+
+## Release branches and versions
+
+1. Merge regular PRs into `develop`. To stage everything, merge `develop` into
+   `release`. For a smaller release, cherry-pick selected commits onto a branch
+   based on `release` and open a PR against `release`. Bring release fixes back
+   to `develop`. Preserve the history of published commits.
+2. Use the root [workspace version](../Cargo.toml) for all clients and the server.
+   Compatibility covers client/server APIs, imports and stored data. Before 1.0,
+   bump the minor for features or breaking changes and the patch for compatible
+   fixes. From 1.0, bump the major for breaking changes. Document migrations.
+   Tool packages have independent versions.
+3. Match the separate Android workspace, manifest version name and lockfiles.
+   Increase Android versionCode for each published build. Update both Windows
+   `*-version.rc` files (numeric and string fields), then run `rc.exe /r <file>.rc`
+   in each assets directory from a Windows SDK developer prompt. Commit both
+   generated resources. CI compares the linked versions and Android metadata
+   with the workspace.
+4. Move shipped entries from Unreleased into a dated section such as
+   `## [0.1.0] - YYYY-MM-DD`. Keep deferred changes on develop. Complete the
+   checklist below on the exact release tip and wait for its Rust checks to pass.
+5. After owner approval, tag that commit with an annotated `vMAJOR.MINOR.PATCH`
+   tag, push the tag and publish a stable GitHub Release for it. Keep the branch
+   at that commit until [sync](../.github/workflows/publish-sync.yml) finishes.
+   The workflow checks the tag, version, changelog and successful release push
+   run before fast-forwarding protected `main`. Drafts and prereleases do not sync.
+   Verify that main and the tag resolve to the same SHA. Investigate failures
+   before retrying. Never force-push or move a published tag.
 
 ## Release verification checklist
 

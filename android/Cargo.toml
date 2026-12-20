@@ -4,13 +4,19 @@ exclude = [".deps/gpui-mobile"]
 
 [workspace.package]
 version = "0.1.0"
+repository = "https://github.com/michaeljclarkk/boardcraft"
+description = "A shared workspace for teams to plan work, assign tasks and follow progress."
+license = "MIT OR Apache-2.0"
+publish = false
 
 [package]
 name = "boardcraft-android"
 version.workspace = true
 edition = "2024"
-publish = false
-license = "MIT OR Apache-2.0"
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
 
 [lib]
 crate-type = ["cdylib"]
@@ -100,5 +106,7 @@ debug-assertions = false
 overflow-checks = false
 
 [profile.release]
+debug = false
+debug-assertions = false
 lto = "thin"
 codegen-units = 1

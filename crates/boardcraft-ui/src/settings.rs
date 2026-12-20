@@ -706,7 +706,7 @@ impl SettingsContent {
                             .px_2()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Boardcraft developer tools"),
+                            .child("Account tools"),
                     )
                 })
                 .when(
@@ -2260,7 +2260,7 @@ fn settings_card(content: &SettingsContent, _cx: &mut App) -> impl IntoElement {
         (
             "mobile-app-beta",
             "Join Beta program",
-            "Private build",
+            "Unavailable",
             IconName::Sparkles,
         ),
     ] {
@@ -2509,7 +2509,7 @@ fn support_card(p: Palette, run: Option<SettingsEventFn>) -> impl IntoElement {
                 .text_size(px(14.))
                 .text_color(p.secondary)
                 .child(
-                    "This is a private development build of Boardcraft. Public links for support, ratings, tutorials and policies are unavailable.",
+                    "For help with Boardcraft, contact your workspace administrator.",
                 ),
         )
 }
