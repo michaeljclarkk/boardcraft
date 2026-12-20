@@ -10,7 +10,6 @@ use crate::{
         columns::{exact_number, number_can_round, valid_date},
         create_column, create_group_item, current_cell, current_item,
         group_lifecycle::check_active_group_limit,
-        save_cell,
     },
 };
 use postgres::Transaction;
@@ -459,6 +458,14 @@ fn engine_error(error: automation::EngineError) -> ItemImportError {
     }
 }
 
+fn cell_error(error: history::CellSaveError) -> ItemImportError {
+    match error {
+        history::CellSaveError::Cell(error) => column_error(error),
+        history::CellSaveError::AutomationRejected(message) => rejected(message),
+        history::CellSaveError::Database(error) => ItemImportError::Database(error),
+    }
+}
+
 fn item_error(error: SaveError) -> ItemImportError {
     match error {
         SaveError::Database(error) => ItemImportError::Database(error),
@@ -702,41 +709,17 @@ pub(super) fn apply(
         };
         for (column, value) in row.values {
             let revision = current_item(tx, board, item).map_err(item_error)?.revision;
-            let (accepted, previous) =
-                save_cell(tx, board, column, item, revision, value).map_err(column_error)?;
-            let before = event_values(&previous);
-            let after = event_values(&accepted.value);
             // ItemCreated evaluates the complete initial snapshot and enqueues
             // its populated columns. Existing items use normal field events.
-            if existing.is_some() && before != after {
-                automation::apply(
-                    tx,
-                    board,
-                    item,
-                    automation::Event::column_values_changed(
-                        actor,
-                        &column.to_string(),
-                        before,
-                        after,
-                        Some(format!("cell:{column}:{}", accepted.revision)),
-                    ),
-                )
-                .map_err(engine_error)?;
-            }
-            let durable = current_cell(tx, board, column, item).map_err(column_error)?;
-            history::record_cell_change(
-                tx,
-                board,
-                column,
-                item,
-                durable.revision,
-                accepted.was_created(),
-                &previous,
-                &durable.value,
-                actor,
-                actor_name,
+            let mode = if existing.is_some() {
+                history::CellSaveMode::Apply
+            } else {
+                history::CellSaveMode::Create { history: true }
+            };
+            history::save_cell(
+                tx, board, column, item, revision, value, actor, actor_name, mode,
             )
-            .map_err(column_error)?;
+            .map_err(cell_error)?;
         }
         if existing.is_none() {
             automation::apply(tx, board, item, automation::Event::item_created(actor))

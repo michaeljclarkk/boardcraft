@@ -1476,73 +1476,18 @@ fn handle(
         }
         Action::Move(item, draft) => {
             let draft = draft?;
-            let (mut saved, previous, moved_children) = store::move_group_item_with_previous(
+            let actor_name = history_actor_name(&mut tx, account.id)?;
+            let outcome = history::move_item(
                 &mut tx,
                 board,
                 item,
                 &draft.group_id,
                 draft.expected_revision,
+                account.id,
+                &actor_name,
             )
-            .map_err(|err| match err {
-                store::MoveError::InvalidGroup => 422u16,
-                store::MoveError::MissingItem => 404,
-                store::MoveError::Conflict => 409,
-                store::MoveError::Database(err) => {
-                    log::error!(
-                        "move_group_item board={requested} item={} sqlstate={:?}",
-                        item.as_uuid(),
-                        err.code()
-                    );
-                    500
-                }
-            })?;
-            if previous != draft.group_id {
-                let actor_name = history_actor_name(&mut tx, account.id)?;
-                let mut moved_ids = vec![item.as_uuid()];
-                let mut moved_previous = vec![previous.clone()];
-                for child in &moved_children {
-                    moved_ids.push(child.id);
-                    moved_previous.push(child.previous_group.clone());
-                }
-                history::record_group_moves(
-                    &mut tx,
-                    board,
-                    account.id,
-                    &actor_name,
-                    &draft.group_id,
-                    &moved_ids,
-                    &moved_previous,
-                )
-                .map_err(|err| {
-                    order_error(
-                        store::ReorderError::Database(err),
-                        requested,
-                        "record_group_moves",
-                    )
-                })?;
-                automation::apply(
-                    &mut tx,
-                    board,
-                    item,
-                    automation::Event::column_changed(
-                        account.id,
-                        "Group",
-                        Some(previous),
-                        Some(draft.group_id.clone()),
-                        None,
-                    ),
-                )
-                .map_err(engine_error)?;
-                saved.item = store::current_item(&mut tx, board, item).map_err(name_status)?;
-                saved.group_id = tx
-                    .query_one(
-                        "SELECT group_id FROM board_items WHERE board_id=$1 AND id=$2",
-                        &[&requested, &item.as_uuid()],
-                    )
-                    .map_err(|_| 500u16)?
-                    .get(0);
-            }
-            group_item_body(saved)
+            .map_err(move_status)?;
+            group_item_body(outcome.item)
         }
         Action::Read if matches!((operation, shape), (SelectedRead, ReadShape::Grouped)) => {
             let (version, body) = grouped_body(&mut tx, board)?;
@@ -1674,6 +1619,24 @@ fn rename_status(error: history::RenameError) -> u16 {
         history::RenameError::Database(error) => {
             log::error!("rename automation or storage sqlstate={:?}", error.code());
             500
+        }
+    }
+}
+
+fn move_status(error: history::MoveError) -> u16 {
+    match error {
+        history::MoveError::Store(store::MoveError::InvalidGroup) => 422,
+        history::MoveError::Store(store::MoveError::MissingItem) => 404,
+        history::MoveError::Store(store::MoveError::Conflict) => 409,
+        history::MoveError::Store(store::MoveError::Database(error))
+        | history::MoveError::Database(error) => {
+            log::error!("move_group_item sqlstate={:?}", error.code());
+            500
+        }
+        history::MoveError::Item(error) => name_status(error),
+        history::MoveError::AutomationRejected(message) => {
+            log::warn!("automation rejected: {message}");
+            422
         }
     }
 }

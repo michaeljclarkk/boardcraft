@@ -310,17 +310,20 @@ pub(super) fn route(
             .map_err(|_| ApiError::Status(503))
         }
         Action::SaveExtraction(column, item, input) => {
-            let saved = store::save_extracted_value(
+            let actor_name = crate::history_actor_name(&mut tx, account.id)?;
+            let outcome = history::save_extracted_cell(
                 &mut tx,
                 board,
-                item,
                 column,
+                item,
                 input.expected_revision,
                 input.expected_column_revision,
                 &input.text,
+                account.id,
+                &actor_name,
             )
-            .map_err(extraction_error)?;
-            let cell = finish_cell_save(&mut tx, board, column, item, account.id, saved)?;
+            .map_err(extraction_save_error)?;
+            let cell = cell_with_actor(outcome.cell, account.id, &AuditPresentation::default());
             serde_json::to_vec(&cell).map_err(|_| ApiError::Status(503))
         }
         Action::Create(input) => {
@@ -469,9 +472,20 @@ pub(super) fn route(
                 _ => to_value(input.value)?,
             };
             let value = authorize_value(&mut tx, board, column, item, account.role, value)?;
-            let saved = store::save_cell(&mut tx, board, column, item, input.revision, value)
-                .map_err(error)?;
-            let cell = finish_cell_save(&mut tx, board, column, item, account.id, saved)?;
+            let actor_name = crate::history_actor_name(&mut tx, account.id)?;
+            let outcome = history::save_cell(
+                &mut tx,
+                board,
+                column,
+                item,
+                input.revision,
+                value,
+                account.id,
+                &actor_name,
+                history::CellSaveMode::Apply,
+            )
+            .map_err(cell_save_error)?;
+            let cell = cell_with_actor(outcome.cell, account.id, &AuditPresentation::default());
             let body = serde_json::to_vec(&cell).map_err(|_| ApiError::Status(503));
             changed_cell = Some(cell);
             body
@@ -508,60 +522,33 @@ pub(super) fn route(
     Ok((body, None))
 }
 
-pub(super) fn finish_cell_save(
-    tx: &mut postgres::Transaction<'_>,
-    board: BoardId,
-    column: Uuid,
-    item: ItemId,
-    actor: Uuid,
-    (accepted, previous): (store::TypedCell, store::CellValue),
-) -> Result<TypedCell, ApiError> {
-    let actor_name = crate::history_actor_name(tx, actor)?;
-    let before_values = values(&previous);
-    let after_values = values(&accepted.value);
-    if before_values != after_values {
-        automation::apply(
-            tx,
-            board,
-            item,
-            automation::Event::column_values_changed(
-                actor,
-                &column.to_string(),
-                before_values,
-                after_values,
-                Some(format!("cell:{column}:{}", accepted.revision)),
-            ),
-        )
-        .map_err(|error| match error {
-            automation::EngineError::Rejected(message) => {
-                log::warn!("automation rejected: {message}");
-                422u16
-            }
-            automation::EngineError::Database(error) => {
-                log::error!("cell automation sqlstate={:?}", error.code());
-                503u16
-            }
-        })?;
+fn cell_save_error(outcome: history::CellSaveError) -> ApiError {
+    match outcome {
+        history::CellSaveError::Cell(failure) => error(failure),
+        history::CellSaveError::AutomationRejected(message) => {
+            log::warn!("automation rejected: {message}");
+            ApiError::Status(422)
+        }
+        history::CellSaveError::Database(failure) => {
+            log::error!("cell automation sqlstate={:?}", failure.code());
+            ApiError::Status(503)
+        }
     }
-    let durable = store::current_cell(tx, board, column, item).map_err(error)?;
-    history::record_cell_change(
-        tx,
-        board,
-        column,
-        item,
-        durable.revision,
-        accepted.was_created(),
-        &previous,
-        &durable.value,
-        actor,
-        &actor_name,
-    )
-    .map_err(error)?;
-    Ok(cell_with_actor(
-        durable.with_accepted_scale(&accepted),
-        actor,
-        &AuditPresentation::default(),
-    ))
+}
+
+fn extraction_save_error(outcome: history::ExtractionSaveError) -> ApiError {
+    match outcome {
+        history::ExtractionSaveError::Extraction(failure) => extraction_error(failure),
+        history::ExtractionSaveError::Cell(failure) => error(failure),
+        history::ExtractionSaveError::AutomationRejected(message) => {
+            log::warn!("automation rejected: {message}");
+            ApiError::Status(422)
+        }
+        history::ExtractionSaveError::Database(failure) => {
+            log::error!("extraction cell automation sqlstate={:?}", failure.code());
+            ApiError::Status(503)
+        }
+    }
 }
 
 fn extraction_error(failure: store::ExtractionError) -> ApiError {
@@ -1188,112 +1175,6 @@ fn cell_with_actor(cell: store::TypedCell, actor: Uuid, audit: &AuditPresentatio
         item_id: cell.item_id,
         revision: cell.revision,
         value: from_value(cell.value, actor, audit),
-    }
-}
-fn values(value: &store::CellValue) -> Vec<String> {
-    match value {
-        store::CellValue::ConnectBoards(value) | store::CellValue::Dependency(value) => value
-            .links
-            .iter()
-            .map(|link| link.item_id.to_string())
-            .collect(),
-        store::CellValue::Files(count) => {
-            if *count > 0 {
-                vec!["files".into()]
-            } else {
-                Vec::new()
-            }
-        }
-        store::CellValue::Text(value)
-        | store::CellValue::ExtractInfo(value)
-        | store::CellValue::Status(value)
-        | store::CellValue::Number(value)
-        | store::CellValue::Rating(value)
-        | store::CellValue::Hour(value)
-        | store::CellValue::ColorPicker(value) => value.iter().cloned().collect(),
-        store::CellValue::WorldClock(value) => value.iter().cloned().collect(),
-        store::CellValue::LongText(value) => value
-            .iter()
-            .filter(|value| !value.is_empty())
-            .cloned()
-            .collect(),
-        store::CellValue::Checkbox(value) => value.iter().map(bool::to_string).collect(),
-        store::CellValue::Date(value) => value
-            .iter()
-            .flat_map(|value| std::iter::once(value.date.clone()).chain(value.time.clone()))
-            .collect(),
-        store::CellValue::Link(value) => value
-            .iter()
-            .flat_map(|value| {
-                [
-                    value.url().to_owned(),
-                    value.label().unwrap_or("").to_owned(),
-                ]
-            })
-            .collect(),
-        store::CellValue::Email(value) => value
-            .iter()
-            .flat_map(|value| {
-                std::iter::once(value.address().to_owned()).chain(value.label().map(str::to_owned))
-            })
-            .collect(),
-        store::CellValue::Phone(value) => value
-            .iter()
-            .flat_map(|value| {
-                std::iter::once(value.number().to_owned()).chain(value.country().map(str::to_owned))
-            })
-            .collect(),
-        store::CellValue::Country(value) => value
-            .iter()
-            .flat_map(|value| {
-                std::iter::once(value.code().to_owned())
-                    .chain(std::iter::once(value.name().to_owned()))
-            })
-            .collect(),
-        store::CellValue::Week(value) => value.iter().cloned().collect(),
-        store::CellValue::Location(value) => value
-            .iter()
-            .flat_map(|value| {
-                [
-                    value.address().to_owned(),
-                    value.latitude().to_owned(),
-                    value.longitude().to_owned(),
-                ]
-            })
-            .collect(),
-        store::CellValue::Timeline(value) => value
-            .iter()
-            .flat_map(|value| [value.start().to_owned(), value.end().to_owned()])
-            .collect(),
-        store::CellValue::Doc(value) => value
-            .iter()
-            .flat_map(|value| [value.title().to_owned(), value.html().to_owned()])
-            .collect(),
-        store::CellValue::Vote(value) => value
-            .iter()
-            .flat_map(|value| value.voters().iter().cloned())
-            .collect(),
-        store::CellValue::ItemId(value) => vec![value.clone()],
-        store::CellValue::CreationLog(_)
-        | store::CellValue::LastUpdated(_)
-        | store::CellValue::ProgressTracking(_)
-        | store::CellValue::Formula(_)
-        | store::CellValue::Mirror(_)
-        | store::CellValue::TimeTracking(_) => Vec::new(),
-        store::CellValue::AutoNumber(value) => vec![value.clone()],
-        store::CellValue::Button(value) => vec![value.clone()],
-        store::CellValue::People(value) => value
-            .iter()
-            .flat_map(|value| value.people().iter().cloned())
-            .collect(),
-        store::CellValue::Dropdown(value) => value
-            .iter()
-            .flat_map(|value| value.label_ids().iter().cloned())
-            .collect(),
-        store::CellValue::Tags(value) => value
-            .iter()
-            .flat_map(|value| value.tags().iter().cloned())
-            .collect(),
     }
 }
 fn to_kind(kind: ColumnKind) -> store::ColumnKind {

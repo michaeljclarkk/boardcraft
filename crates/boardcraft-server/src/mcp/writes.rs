@@ -44,6 +44,22 @@ fn rename_failure(error: history::RenameError) -> String {
         }
     }
 }
+fn cell_save_failure(error: history::CellSaveError) -> String {
+    match error {
+        history::CellSaveError::Cell(error) => status(column_cells::error(error).wire().0),
+        history::CellSaveError::AutomationRejected(_) => INVALID.into(),
+        history::CellSaveError::Database(_) => FAILED.into(),
+    }
+}
+fn move_failure(error: history::MoveError) -> String {
+    match error {
+        history::MoveError::Store(_) => CONFLICT.into(),
+        history::MoveError::Item(error) => status(crate::name_status(error)),
+        history::MoveError::AutomationRejected(_) | history::MoveError::Database(_) => {
+            FAILED.into()
+        }
+    }
+}
 fn id(input: &Value, key: &str) -> Result<Uuid> {
     input[key]
         .as_str()
@@ -410,40 +426,8 @@ fn item(db: &mut Client, actor: &Actor, hub: &Hub, input: ItemInput) -> Result<V
             if row.get::<_, Option<Uuid>>(1).is_some() && row.get::<_, &str>(2) != input.group_id {
                 return Err(INVALID.into());
             }
-            let (_, previous, children) =
-                store::move_group_item_with_previous(&mut tx, b, id, &input.group_id, rev)
-                    .map_err(|_| CONFLICT)?;
-            if previous != input.group_id {
-                let mut ids = vec![input.id];
-                let mut old = vec![previous.clone()];
-                for child in children {
-                    ids.push(child.id);
-                    old.push(child.previous_group);
-                }
-                history::record_group_moves(
-                    &mut tx,
-                    b,
-                    a.id,
-                    &actor_name,
-                    &input.group_id,
-                    &ids,
-                    &old,
-                )
-                .map_err(failed)?;
-                automation::apply(
-                    &mut tx,
-                    b,
-                    id,
-                    automation::Event::column_changed(
-                        a.id,
-                        "Group",
-                        Some(previous),
-                        Some(input.group_id.clone()),
-                        None,
-                    ),
-                )
-                .map_err(failed)?;
-            }
+            history::move_item(&mut tx, b, id, &input.group_id, rev, a.id, &actor_name)
+                .map_err(move_failure)?;
         }
         if changed("name") {
             history::rename_item(
@@ -504,12 +488,23 @@ fn item(db: &mut Client, actor: &Actor, hub: &Hub, input: ItemInput) -> Result<V
                 .map_err(|e| status(e.wire().0))?;
             let snapshot =
                 store::current_item(&mut tx, b, id).map_err(|e| status(crate::name_status(e)))?;
-            let saved = store::save_cell(&mut tx, b, col, id, snapshot.revision, native)
-                .map_err(|e| status(column_cells::error(e).wire().0))?;
-            if !create {
-                column_cells::finish_cell_save(&mut tx, b, col, id, a.id, saved)
-                    .map_err(|e| status(e.wire().0))?;
-            }
+            let mode = if create {
+                history::CellSaveMode::Create { history: false }
+            } else {
+                history::CellSaveMode::Apply
+            };
+            history::save_cell(
+                &mut tx,
+                b,
+                col,
+                id,
+                snapshot.revision,
+                native,
+                a.id,
+                &actor_name,
+                mode,
+            )
+            .map_err(cell_save_failure)?;
         }
         if create {
             automation::apply(&mut tx, b, id, automation::Event::item_created(a.id))

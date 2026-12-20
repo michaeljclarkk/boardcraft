@@ -110,20 +110,20 @@ pub(super) fn read(
         return Err(status_error(403u16.into()));
     }
     if let Some(id) = retry {
-        let r = tx
-            .query_opt(
-                "SELECT state FROM notification_deliveries WHERE id=$1 FOR UPDATE",
-                &[&id],
-            )
+        match boardcraft_board::notifications::retry_failed_delivery(&mut tx, id)
             .map_err(|_| internal())?
-            .ok_or_else(|| status_error(404u16.into()))?;
-        if r.get::<_, String>(0) != "failed" {
-            return Err(FieldError::new(
-                "Only failed delivery work can be retried. Accepted pending or delivered work is preserved.",
-                graphql_value!({"code":"VALIDATION","http":422}),
-            ));
+        {
+            boardcraft_board::notifications::RetryOutcome::Missing => {
+                return Err(status_error(404u16.into()));
+            }
+            boardcraft_board::notifications::RetryOutcome::NotFailed => {
+                return Err(FieldError::new(
+                    "Only failed delivery work can be retried. Accepted pending or delivered work is preserved.",
+                    graphql_value!({"code":"VALIDATION","http":422}),
+                ));
+            }
+            boardcraft_board::notifications::RetryOutcome::Retried => {}
         }
-        tx.execute("UPDATE notification_deliveries SET state='pending',error=NULL,next_attempt_at=now(),automatic_attempts=0,manual_retries=manual_retries+1,revision=revision+1 WHERE id=$1",&[&id]).map_err(|_|internal())?;
     }
     let rows=tx.query(r#"SELECT d.id,d.idempotency_key,d.automation_id::text,COALESCE(a.name,''),COALESCE(a.revision,0)::int,d.item_id,d.actor_id::text,d.recipient_id::text,d.kind,d.title,d.message,d.state,d.email_status,d.attempts,d.automatic_attempts,d.manual_retries,d.error,
         to_char(d.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),to_char(d.next_attempt_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),to_char(d.delivered_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
@@ -475,20 +475,21 @@ pub(super) fn set_read(
     {
         return Err(invalid());
     }
-    let accepted:String=tx.query_one(r#"SELECT to_char(coalesce($1::text::timestamptz,now()) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#,&[&stamp]).map_err(|_|invalid())?.get(0);
     // A concurrent read or stale undo affects only that receipt. Never
     // acknowledge a later arrival that wasn't captured by the caller.
-    let changed=tx.query("UPDATE inbox_notifications SET read_at=CASE WHEN $3::boolean THEN NULL ELSE $4::text::timestamptz END
-        WHERE recipient_id=$1 AND id=ANY($2) AND deleted_at IS NULL
-        AND read_at IS NOT DISTINCT FROM CASE WHEN $3 THEN $4::text::timestamptz ELSE NULL END RETURNING id",
-        &[&actor,&ids,&stamp.is_some(),&accepted]).map_err(|_|internal())?;
+    let change =
+        boardcraft_board::notifications::set_read_at(&mut tx, actor, &ids, stamp.as_deref())
+            .map_err(|error| match error {
+                boardcraft_board::notifications::NotificationError::Invalid => invalid(),
+                _ => internal(),
+            })?;
     tx.commit().map_err(|_| internal())?;
-    if !changed.is_empty() {
+    if !change.ids.is_empty() {
         c.hub.notifications_changed(actor, None);
     }
     Ok(NotificationReadBatch {
-        ids: changed.iter().map(|r| r.get(0)).collect(),
-        read_at: DateTime(accepted),
+        ids: change.ids,
+        read_at: DateTime(change.read_at),
     })
 }
 

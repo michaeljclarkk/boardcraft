@@ -59,6 +59,7 @@ pub(crate) fn write(
     if entries.is_empty() {
         return Ok(());
     }
+    let actor_name = crate::history_actor_name(tx, a.id).map_err(failed)?;
     let table = column_cells::read_table(tx, b, a.id, a.role == Role::Owner, Some(id))
         .map_err(host_error)?;
     let mut changed = HashSet::new();
@@ -76,7 +77,6 @@ pub(crate) fn write(
                 return Err(invalid("Supply the item name once."));
             }
             let title = field(&value, "text")?;
-            let actor = crate::history_actor_name(tx, a.id).map_err(failed)?;
             let automation_mode = if creating {
                 boardcraft_board::history::RenameAutomation::Skip
             } else {
@@ -89,7 +89,7 @@ pub(crate) fn write(
                 rev,
                 &title,
                 a.id,
-                &actor,
+                &actor_name,
                 automation_mode,
             )
             .map_err(rename_failure)?;
@@ -109,13 +109,34 @@ pub(crate) fn write(
             column_cells::to_value(input).map_err(host_error)?,
         )
         .map_err(host_error)?;
-        let saved = store::save_cell(tx, b, col.id, id, rev, value)
-            .map_err(|e| host_error(column_cells::error(e)))?;
-        if !creating {
-            column_cells::finish_cell_save(tx, b, col.id, id, a.id, saved).map_err(host_error)?;
-        }
+        let mode = if creating {
+            boardcraft_board::history::CellSaveMode::Create { history: false }
+        } else {
+            boardcraft_board::history::CellSaveMode::Apply
+        };
+        boardcraft_board::history::save_cell(
+            tx,
+            b,
+            col.id,
+            id,
+            rev,
+            value,
+            a.id,
+            &actor_name,
+            mode,
+        )
+        .map_err(cell_save_failure)?;
     }
     Ok(())
+}
+fn cell_save_failure(error: boardcraft_board::history::CellSaveError) -> FieldError {
+    match error {
+        boardcraft_board::history::CellSaveError::Cell(error) => {
+            host_error(column_cells::error(error))
+        }
+        boardcraft_board::history::CellSaveError::AutomationRejected(_) => failed(422),
+        boardcraft_board::history::CellSaveError::Database(_) => failed(503),
+    }
 }
 fn bad() -> FieldError {
     invalid("The value does not match the column type.")

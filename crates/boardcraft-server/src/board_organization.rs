@@ -1,7 +1,8 @@
 //! Owner-only board organization: rename, lifecycle state, folder/workspace
 //! movement, template/type changes, duplication and workspace recovery.
 use boardcraft_account::Role;
-use boardcraft_board::{BoardId, store};
+use boardcraft_board::organization::{self, BoardMetadata, DuplicateContent, OrganizationError};
+use boardcraft_board::store::ReorderError;
 use postgres::{Client, Transaction};
 use serde::{Deserialize, Serialize};
 use tiny_http::Method;
@@ -9,7 +10,6 @@ use uuid::Uuid;
 
 use crate::{ApiResult, access, read_json, wire::WireRequest};
 
-const NAME_LIMIT: usize = 160;
 const BOARD_LIST_LIMIT: i64 = 500;
 
 #[derive(Clone, Debug, Serialize)]
@@ -26,6 +26,24 @@ pub(super) struct BoardRecord {
     pub is_template: bool,
     pub favorite: bool,
     pub subscriber_ids: Vec<Uuid>,
+}
+
+impl From<BoardMetadata> for BoardRecord {
+    fn from(record: BoardMetadata) -> Self {
+        Self {
+            id: record.id,
+            workspace_id: record.workspace_id,
+            name: record.name,
+            position: record.position,
+            revision: record.revision,
+            state: record.state,
+            access_type: record.kind,
+            folder: record.folder,
+            is_template: record.is_template,
+            favorite: record.favorite,
+            subscriber_ids: record.subscriber_ids,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -161,221 +179,140 @@ pub(super) fn route(
     let actor = actor?;
     let mut tx = db.transaction().map_err(unavailable)?;
     let account = actor.resolve(&mut tx)?;
-    let mut structure = None;
     let body = match action {
         Action::Record(board) => {
-            let record = load(&mut tx, &account, board, false, false)?.ok_or(404u16)?;
+            let record = load(&mut tx, &account, board)?.ok_or(404u16)?;
             serde_json::to_vec(&record).map_err(|_| 500u16)?
         }
         Action::Rename(board, draft) => {
             owner(&account)?;
-            let record = load(&mut tx, &account, board, true, true)?.ok_or(404u16)?;
-            structure = Some(crate::activity::Structure::capture(&mut tx, board)?);
-            if draft
-                .workspace_id
-                .is_some_and(|id| id != record.workspace_id)
-            {
-                return Err(422);
-            }
-            conflict(record.revision, draft.revision)?;
-            let name = board_name(&draft.name)?;
-            tx.execute(
-                "UPDATE board_policies SET name=$2,position=COALESCE($3,position),modified_at=now() WHERE board_id=$1",
-                &[&board, &name, &draft.position],
+            let record = organization::rename_board(
+                &mut tx,
+                board,
+                account.id,
+                draft.revision,
+                draft.workspace_id,
+                &draft.name,
+                draft.position,
             )
-            .map_err(unavailable)?;
-            bump(&mut tx, board)?;
-            let record = load(&mut tx, &account, board, true, false)?.ok_or(404u16)?;
-            serde_json::to_vec(&record).map_err(|_| 500u16)?
+            .map_err(organization_error)?;
+            serde_json::to_vec(&BoardRecord::from(record)).map_err(|_| 500u16)?
         }
         Action::State(board, draft) => {
             owner(&account)?;
-            let record = load(&mut tx, &account, board, true, true)?.ok_or(404u16)?;
-            structure = Some(crate::activity::Structure::capture(&mut tx, board)?);
-            conflict(record.revision, draft.revision)?;
-            let state = resource_state(&draft.state)?;
-            tx.execute(
-                "UPDATE board_policies SET state=$2,active=$2='active',modified_at=now()
-                 WHERE board_id=$1",
-                &[&board, &state],
+            let record = organization::set_board_state(
+                &mut tx,
+                board,
+                account.id,
+                draft.revision,
+                &draft.state,
             )
-            .map_err(unavailable)?;
-            bump(&mut tx, board)?;
-            let record = load(&mut tx, &account, board, true, false)?.ok_or(404u16)?;
-            serde_json::to_vec(&record).map_err(|_| 500u16)?
+            .map_err(organization_error)?;
+            serde_json::to_vec(&BoardRecord::from(record)).map_err(|_| 500u16)?
         }
         Action::Folder(board, draft) => {
             owner(&account)?;
-            let record = load(&mut tx, &account, board, true, true)?.ok_or(404u16)?;
-            structure = Some(crate::activity::Structure::capture(&mut tx, board)?);
-            conflict(record.revision, draft.revision)?;
-            let folder = draft.folder.as_deref().map(folder_name).transpose()?;
-            tx.execute(
-                "UPDATE board_policies SET folder=$2,modified_at=now() WHERE board_id=$1",
-                &[&board, &folder],
+            let record = organization::set_board_folder(
+                &mut tx,
+                board,
+                account.id,
+                draft.revision,
+                draft.folder.as_deref(),
             )
-            .map_err(unavailable)?;
-            bump(&mut tx, board)?;
-            let record = load(&mut tx, &account, board, true, false)?.ok_or(404u16)?;
-            serde_json::to_vec(&record).map_err(|_| 500u16)?
+            .map_err(organization_error)?;
+            serde_json::to_vec(&BoardRecord::from(record)).map_err(|_| 500u16)?
         }
         Action::Workspace(board, draft) => {
             owner(&account)?;
-            let record = load(&mut tx, &account, board, true, true)?.ok_or(404u16)?;
-            structure = Some(crate::activity::Structure::capture(&mut tx, board)?);
-            conflict(record.revision, draft.revision)?;
-            if draft.workspace_id.is_nil() {
-                return Err(422);
-            }
-            let sql = format!(
-                "SELECT 1 FROM workspaces w WHERE w.id=$2 AND {} FOR SHARE",
-                access::workspace_visible("FOR SHARE")
-            );
-            tx.query_opt(&sql, &[&account.id, &draft.workspace_id])
-                .map_err(unavailable)?
-                .ok_or(404u16)?;
-            tx.execute(
-                "UPDATE board_policies
-                 SET workspace_id=$2,folder=NULL,modified_at=now() WHERE board_id=$1",
-                &[&board, &draft.workspace_id],
+            let record = organization::move_board_to_workspace(
+                &mut tx,
+                board,
+                account.id,
+                draft.revision,
+                draft.workspace_id,
+                |tx| {
+                    let sql = format!(
+                        "SELECT 1 FROM workspaces w WHERE w.id=$2 AND {} FOR SHARE",
+                        access::workspace_visible("FOR SHARE")
+                    );
+                    tx.query_opt(&sql, &[&account.id, &draft.workspace_id])
+                        .map_err(OrganizationError::Database)?
+                        .ok_or(OrganizationError::Missing)?;
+                    Ok(())
+                },
             )
-            .map_err(unavailable)?;
-            bump(&mut tx, board)?;
-            let record = load(&mut tx, &account, board, true, false)?.ok_or(404u16)?;
-            serde_json::to_vec(&record).map_err(|_| 500u16)?
+            .map_err(organization_error)?;
+            serde_json::to_vec(&BoardRecord::from(record)).map_err(|_| 500u16)?
         }
         Action::Template(board, draft) => {
             owner(&account)?;
-            let record = load(&mut tx, &account, board, true, true)?.ok_or(404u16)?;
-            structure = Some(crate::activity::Structure::capture(&mut tx, board)?);
-            conflict(record.revision, draft.revision)?;
-            tx.execute(
-                "UPDATE board_policies SET is_template=$2,modified_at=now() WHERE board_id=$1",
-                &[&board, &draft.template],
+            let record = organization::set_board_template(
+                &mut tx,
+                board,
+                account.id,
+                draft.revision,
+                draft.template,
             )
-            .map_err(unavailable)?;
-            bump(&mut tx, board)?;
-            let record = load(&mut tx, &account, board, true, false)?.ok_or(404u16)?;
-            serde_json::to_vec(&record).map_err(|_| 500u16)?
+            .map_err(organization_error)?;
+            serde_json::to_vec(&BoardRecord::from(record)).map_err(|_| 500u16)?
         }
         Action::Access(board, draft) => {
             owner(&account)?;
-            let record = load(&mut tx, &account, board, true, true)?.ok_or(404u16)?;
-            structure = Some(crate::activity::Structure::capture(&mut tx, board)?);
-            conflict(record.revision, draft.revision)?;
-            let kind = match draft.access_type.as_str() {
-                "main" => "main",
-                "private" => "private",
-                "shareable" => "shareable",
-                _ => return Err(422),
-            };
-            let mut ids = draft.subscriber_ids;
-            ids.sort_unstable();
-            ids.dedup();
-            if ids.len() > 2000 || ids.iter().any(Uuid::is_nil) {
-                return Err(422);
-            }
-            if kind == "main" {
-                ids.clear();
-            }
-            if !ids.is_empty() {
-                let roles: Vec<String> = tx
-                    .query(
-                        "SELECT role::text FROM accounts WHERE id=ANY($1) AND active",
-                        &[&ids],
-                    )
-                    .map_err(unavailable)?
-                    .into_iter()
-                    .map(|row| row.get(0))
-                    .collect();
-                if roles.len() != ids.len()
-                    || (kind != "shareable"
-                        && roles.iter().any(|role| role.eq_ignore_ascii_case("guest")))
-                {
-                    return Err(422);
-                }
-            }
-            tx.execute(
-                "UPDATE board_policies SET kind=$2,modified_at=now() WHERE board_id=$1",
-                &[&board, &kind],
+            let record = organization::set_board_access(
+                &mut tx,
+                board,
+                account.id,
+                draft.revision,
+                &draft.access_type,
+                &draft.subscriber_ids,
+                |tx, kind, ids| {
+                    if ids.is_empty() {
+                        return Ok(());
+                    }
+                    let ids = ids.to_vec();
+                    let roles: Vec<String> = tx
+                        .query(
+                            "SELECT role::text FROM accounts WHERE id=ANY($1) AND active",
+                            &[&ids],
+                        )
+                        .map_err(OrganizationError::Database)?
+                        .into_iter()
+                        .map(|row| row.get(0))
+                        .collect();
+                    if roles.len() != ids.len()
+                        || (kind != "shareable"
+                            && roles.iter().any(|role| role.eq_ignore_ascii_case("guest")))
+                    {
+                        return Err(OrganizationError::Invalid);
+                    }
+                    Ok(())
+                },
             )
-            .map_err(unavailable)?;
-            tx.execute("DELETE FROM board_subscribers WHERE board_id=$1", &[&board])
-                .map_err(unavailable)?;
-            if !ids.is_empty() {
-                tx.execute(
-                    "INSERT INTO board_subscribers(board_id,account_id)
-                     SELECT $1,unnest($2::uuid[])",
-                    &[&board, &ids],
-                )
-                .map_err(unavailable)?;
-            }
-            bump(&mut tx, board)?;
-            let record = load(&mut tx, &account, board, true, false)?.ok_or(404u16)?;
-            serde_json::to_vec(&record).map_err(|_| 500u16)?
+            .map_err(organization_error)?;
+            serde_json::to_vec(&BoardRecord::from(record)).map_err(|_| 500u16)?
         }
         Action::Duplicate(board, draft) => {
             owner(&account)?;
-            let source = load(&mut tx, &account, board, true, true)?.ok_or(404u16)?;
-            if source.state != "active" {
-                return Err(422);
-            }
-            conflict(source.revision, draft.revision)?;
-            let copy = BoardId::new(draft.id).ok_or(422u16)?;
-            let name = board_name(&draft.name)?;
-            if tx
-                .query_opt(
-                    "SELECT 1 FROM board_policies WHERE board_id=$1",
-                    &[&copy.as_uuid()],
-                )
-                .map_err(unavailable)?
-                .is_some()
-            {
-                return Err(409);
-            }
-            let include_items = match draft.content.as_str() {
-                "structure" => false,
-                "items" => true,
-                _ => return Err(422),
+            let content = match draft.content.as_str() {
+                "structure" => DuplicateContent::Structure,
+                "items" => DuplicateContent::Items,
+                // The board operation rejects this after the same source,
+                // revision, copy-identity, name and existence checks as before.
+                _ => DuplicateContent::Invalid,
             };
-            let source_board = BoardId::new(board).ok_or(404u16)?;
-            store::duplicate_board_structure(
+            let record = organization::duplicate_board(
                 &mut tx,
-                source_board,
-                copy,
-                include_items,
+                board,
                 account.id,
+                draft.revision,
+                draft.id,
+                &draft.name,
+                content,
+                draft.template,
             )
-            .map_err(order_error)?;
-            tx.execute(
-                "INSERT INTO board_policies
-                 (board_id,workspace_id,name,position,kind,creator_id,active,state,
-                  folder,is_template,created_at,modified_at)
-                 VALUES($1,$2,$3,0,$4,$5,true,'active',$6,$7,now(),now())",
-                &[
-                    &copy.as_uuid(),
-                    &source.workspace_id,
-                    &name,
-                    &source.access_type,
-                    &account.id,
-                    &source.folder,
-                    &draft.template,
-                ],
-            )
-            .map_err(unavailable)?;
-            crate::access::founding_owner(&mut tx, copy.as_uuid(), account.id)
-                .map_err(unavailable)?;
-            if source.access_type != "main" {
-                tx.execute(
-                    "INSERT INTO board_subscribers(board_id,account_id)
-                     SELECT $1,account_id FROM board_subscribers WHERE board_id=$2
-                     ON CONFLICT DO NOTHING",
-                    &[&copy.as_uuid(), &board],
-                )
-                .map_err(unavailable)?;
-            }
-            let record = load(&mut tx, &account, copy.as_uuid(), true, false)?.ok_or(500u16)?;
-            serde_json::to_vec(&record).map_err(|_| 500u16)?
+            .map_err(organization_error)?;
+            crate::access::founding_owner(&mut tx, draft.id, account.id).map_err(unavailable)?;
+            serde_json::to_vec(&BoardRecord::from(record)).map_err(|_| 500u16)?
         }
         Action::Archived(workspace) => {
             owner(&account)?;
@@ -402,9 +339,6 @@ pub(super) fn route(
             serde_json::to_vec(&records).map_err(|_| 500u16)?
         }
     };
-    if let Some(before) = structure {
-        before.record(&mut tx, account.id)?;
-    }
     tx.commit().map_err(unavailable)?;
     Ok((body, None))
 }
@@ -421,18 +355,14 @@ enum Action {
     Archived(Uuid),
 }
 
+/// Read one visible board record for the acting account. The visibility
+/// predicates are the server's access policy; the board crate owns the
+/// organization mutations and their policy-free record read.
 fn load(
     tx: &mut Transaction<'_>,
     account: &boardcraft_account::Account,
     board: Uuid,
-    owner: bool,
-    lock: bool,
 ) -> Result<Option<BoardRecord>, u16> {
-    let visible = if owner {
-        "TRUE".to_owned()
-    } else {
-        access::board_visible("")
-    };
     let sql = format!(
         "SELECT b.board_id,b.workspace_id,b.name,b.position,r.revision,b.state,
                 b.kind,b.folder,b.is_template,(f.account_id IS NOT NULL),
@@ -442,10 +372,9 @@ fn load(
          JOIN boards r ON r.id=b.board_id
          JOIN workspaces w ON w.id=b.workspace_id
          LEFT JOIN board_favorites f ON f.board_id=b.board_id AND f.account_id=$1
-         WHERE b.board_id=$2 AND {} AND {} {}",
-        visible,
+         WHERE b.board_id=$2 AND {} AND {}",
+        access::board_visible(""),
         access::workspace_visible(""),
-        if lock { "FOR UPDATE OF b,r" } else { "" }
     );
     Ok(tx
         .query_opt(&sql, &[&account.id, &board])
@@ -477,62 +406,29 @@ fn owner(account: &boardcraft_account::Account) -> Result<(), u16> {
     }
 }
 
-fn conflict(current: i64, expected: i64) -> Result<(), u16> {
-    if current == expected {
-        Ok(())
-    } else {
-        Err(409)
-    }
-}
-
-fn bump(tx: &mut Transaction<'_>, board: Uuid) -> Result<(), u16> {
-    tx.execute(
-        "UPDATE boards SET revision=revision+1 WHERE id=$1",
-        &[&board],
-    )
-    .map_err(unavailable)?;
-    Ok(())
-}
-
-fn board_name(raw: &str) -> Result<String, u16> {
-    let name = raw.trim();
-    if name.is_empty() || name.contains('\0') || name.encode_utf16().count() > NAME_LIMIT {
-        return Err(422);
-    }
-    Ok(name.to_owned())
-}
-
-fn folder_name(raw: &str) -> Result<String, u16> {
-    let name = raw.trim();
-    if name.is_empty() {
-        return Err(422);
-    }
-    if name.contains('\0') || name.encode_utf16().count() > NAME_LIMIT {
-        return Err(422);
-    }
-    Ok(name.to_owned())
-}
-
-fn resource_state(raw: &str) -> Result<&'static str, u16> {
-    match raw {
-        "active" => Ok("active"),
-        "archived" => Ok("archived"),
-        "deleted" => Ok("deleted"),
-        _ => Err(422),
-    }
-}
-
 fn uuid(raw: &str) -> Result<Uuid, u16> {
     Uuid::parse_str(raw).map_err(|_| 404u16)
 }
 
-fn order_error(error: store::ReorderError) -> u16 {
+fn organization_error(error: OrganizationError) -> u16 {
     match error {
-        store::ReorderError::Conflict => 409,
-        store::ReorderError::Invalid => 422,
-        store::ReorderError::Missing => 404,
-        store::ReorderError::TooLarge => 413,
-        store::ReorderError::Database(error) => {
+        OrganizationError::Missing => 404,
+        OrganizationError::Conflict => 409,
+        OrganizationError::Invalid => 422,
+        OrganizationError::Inconsistent => 500,
+        OrganizationError::HistoryUnavailable => 503,
+        OrganizationError::Structure(error) => order_error(error),
+        OrganizationError::Database(error) => unavailable(error),
+    }
+}
+
+fn order_error(error: ReorderError) -> u16 {
+    match error {
+        ReorderError::Conflict => 409,
+        ReorderError::Invalid => 422,
+        ReorderError::Missing => 404,
+        ReorderError::TooLarge => 413,
+        ReorderError::Database(error) => {
             log::error!("board organization sqlstate={:?}", error.code());
             500
         }

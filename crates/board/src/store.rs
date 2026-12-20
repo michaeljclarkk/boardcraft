@@ -1119,6 +1119,7 @@ pub fn create_subitem(
     Ok(group_item(row, item, created))
 }
 
+#[derive(Debug)]
 pub enum MoveError {
     MissingItem,
     InvalidGroup,

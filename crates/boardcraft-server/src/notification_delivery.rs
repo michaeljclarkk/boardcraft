@@ -40,12 +40,7 @@ fn deliver(
     let inbound = crate::conversations::mail::Addresses::configured()
         .ok()
         .flatten();
-    db.execute(
-        "WITH interrupted AS (UPDATE notification_deliveries SET email_status='unconfirmed'
-         WHERE email_status='submitting' AND delivered_at < now() - interval '10 minutes' RETURNING id)
-         UPDATE inbox_notifications SET email_status='unconfirmed' WHERE delivery_id IN (SELECT id FROM interrupted)",
-        &[],
-    )?;
+    notifications::reset_interrupted_email_statuses(db)?;
     let mut delivered = 0;
     for _ in 0..MAXIMUM_BATCH {
         let mut tx = db.transaction()?;
@@ -87,10 +82,7 @@ fn deliver(
                     } else {
                         "unconfirmed"
                     };
-                    db.execute("WITH sent AS (UPDATE notification_deliveries SET email_status=$2
-                        WHERE id=$1 AND email_status='submitting' RETURNING id)
-                        UPDATE inbox_notifications SET email_status=$2 WHERE delivery_id IN (SELECT id FROM sent)",
-                        &[&delivery.id,&status])?;
+                    notifications::record_relay_email_status(db, delivery.id, status)?;
                 }
                 delivered += 1;
             }
@@ -196,25 +188,8 @@ fn deliver_one(
         DeliveryState::Suppressed
     };
     if state == DeliveryState::Delivered && in_app {
-        *inserted = tx.execute(
-            "INSERT INTO inbox_notifications(
-                 id,board_id,item_id,automation_id,recipient_id,kind,title,message,
-                 delivery_id,email_status,push_eligible)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$1,$9,$10)
-             ON CONFLICT (id) DO NOTHING",
-            &[
-                &delivery.id,
-                &delivery.board_id,
-                &delivery.item_id,
-                &delivery.automation_id,
-                &delivery.recipient_id,
-                &delivery.kind,
-                &delivery.title,
-                &delivery.message,
-                &email_status,
-                &push,
-            ],
-        )? == 1;
+        *inserted =
+            notifications::materialize_inbox_notification(tx, delivery, email_status, push)?;
     }
     finish(tx, delivery, state, email_status)
 }

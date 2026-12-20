@@ -2,7 +2,10 @@ use boardcraft_account::Role;
 use boardcraft_api::{
     BoardSummary, CreateBoard, WorkspaceAsset, WorkspaceCollaborator, WorkspaceDetails,
 };
-use boardcraft_board::{BoardId, store};
+use boardcraft_board::{
+    BoardId,
+    organization::{self, OrganizationError},
+};
 use postgres::{Client, IsolationLevel, Transaction};
 use tiny_http::Method;
 use uuid::Uuid;
@@ -78,13 +81,9 @@ fn create_board(
     if account.role != Role::Owner {
         return Err(403);
     }
-    let id = BoardId::new(input.id).ok_or(422u16)?;
-    let name = input.name.trim();
-    if input.workspace_id != workspace
-        || name.is_empty()
-        || name.contains('\0')
-        || name.encode_utf16().count() > 160
-    {
+    BoardId::new(input.id).ok_or(422u16)?;
+    let name = organization::validate_board_name(&input.name).map_err(organization_error)?;
+    if input.workspace_id != workspace {
         return Err(422);
     }
     // Hold the workspace and its grant through commit, including on retry.
@@ -95,31 +94,17 @@ fn create_board(
     tx.query_opt(&visible_workspace, &[&account.id, &workspace])
         .map_err(unavailable)?
         .ok_or(404u16)?;
-    let name = if store::create_empty_board(&mut tx, id).map_err(unavailable)? {
-        tx.execute(
-            "INSERT INTO board_policies
-             (board_id,workspace_id,name,position,kind,creator_id,active,created_at,modified_at)
-             VALUES ($1,$2,$3,$5,'main',$4,true,now(),now())",
-            &[&input.id, &workspace, &name, &account.id, &position],
-        )
-        .map_err(unavailable)?;
+    let created =
+        organization::create_board(&mut tx, input.id, workspace, &name, position, account.id)
+            .map_err(organization_error)?;
+    if created.created {
         access::founding_owner(&mut tx, input.id, account.id).map_err(unavailable)?;
-        name.to_owned()
-    } else {
-        tx.query_opt(
-            "SELECT name FROM board_policies
-             WHERE board_id=$1 AND workspace_id=$2 AND creator_id=$3 AND kind='main' AND active",
-            &[&input.id, &workspace, &account.id],
-        )
-        .map_err(unavailable)?
-        .ok_or(409u16)?
-        .get(0)
-    };
+    }
     tx.commit().map_err(unavailable)?;
     Ok(BoardSummary {
-        id: input.id,
-        workspace_id: workspace,
-        name,
+        id: created.id,
+        workspace_id: created.workspace_id,
+        name: created.name,
     })
 }
 
@@ -194,4 +179,16 @@ fn read_details(
 fn unavailable(_: postgres::Error) -> u16 {
     log::error!("workspace details unavailable");
     503
+}
+
+fn organization_error(error: OrganizationError) -> u16 {
+    match error {
+        OrganizationError::Missing => 404,
+        OrganizationError::Conflict => 409,
+        OrganizationError::Invalid => 422,
+        OrganizationError::Inconsistent => 500,
+        OrganizationError::HistoryUnavailable => 503,
+        OrganizationError::Structure(_) => 500,
+        OrganizationError::Database(error) => unavailable(error),
+    }
 }

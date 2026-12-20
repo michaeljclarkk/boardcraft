@@ -535,15 +535,19 @@ fn create(
             .map_err(unavailable)?
             .ok_or(422u16)?
             .get(0);
-        store::save_cell(
+        let actor_name = crate::history_actor_name(tx, account.id).map_err(|_| 503u16)?;
+        boardcraft_board::history::save_cell(
             tx,
             board,
             column,
             item,
             saved.item.revision,
             store::CellValue::People(Some(store::PeopleValue::new(vec![account.id.to_string()]))),
+            account.id,
+            &actor_name,
+            boardcraft_board::history::CellSaveMode::Create { history: false },
         )
-        .map_err(|error| crate::column_cells::error(error).wire().0)?;
+        .map_err(cell_save_failure)?;
         store::mark_my_work_created(tx, item).map_err(unavailable)?;
         automation::apply(tx, board, item, automation::Event::item_created(account.id))
             .map_err(crate::engine_error)?;
@@ -591,6 +595,19 @@ fn create(
         },
         recipients,
     ))
+}
+
+fn cell_save_failure(error: boardcraft_board::history::CellSaveError) -> u16 {
+    match error {
+        boardcraft_board::history::CellSaveError::Cell(error) => {
+            crate::column_cells::error(error).wire().0
+        }
+        boardcraft_board::history::CellSaveError::AutomationRejected(message) => {
+            log::warn!("automation rejected: {message}");
+            422
+        }
+        boardcraft_board::history::CellSaveError::Database(error) => unavailable(error),
+    }
 }
 
 fn unavailable(error: postgres::Error) -> u16 {

@@ -80,73 +80,20 @@ pub(super) fn route(
     access::authorize(&mut tx, &account, board, op)?;
     let mut changed_cell = None;
     let body = if let Some((col, item, draft)) = write {
-        let actor_name: String = tx
-            .query_one("SELECT username FROM accounts WHERE id=$1", &[&account.id])
-            .map_err(|_| 503u16)?
-            .get(0);
-        let (mut row, previous, source) = if let Some(operation_id) = draft.operation_id {
-            columns::set_status_with_operation(
-                &mut tx,
-                board,
-                col,
-                item,
-                draft.revision,
-                draft.value,
-                account.id,
-                operation_id,
-            )
-            .map_err(status)?
-        } else {
-            let (row, previous) = columns::set_status_with_previous(
-                &mut tx,
-                board,
-                col,
-                item,
-                draft.revision,
-                draft.value,
-            )
-            .map_err(status)?;
-            let source = format!("status:{}", row.revision);
-            (row, previous, source)
-        };
-        if previous != row.value {
-            boardcraft_board::automation::apply(
-                &mut tx,
-                board,
-                item,
-                boardcraft_board::automation::Event::column_changed(
-                    account.id,
-                    &col.to_string(),
-                    previous.clone(),
-                    row.value.clone(),
-                    Some(source),
-                ),
-            )
-            .map_err(|error| match error {
-                boardcraft_board::automation::EngineError::Rejected(message) => {
-                    log::warn!("automation rejected: {message}");
-                    422u16
-                }
-                boardcraft_board::automation::EngineError::Database(error) => {
-                    log::error!("automation execution sqlstate={:?}", error.code());
-                    500u16
-                }
-            })?;
-            row = columns::read_status_cell(&mut tx, board, col, item).map_err(status)?;
-        }
-        boardcraft_board::history::record_status_change(
+        let actor_name = crate::history_actor_name(&mut tx, account.id)?;
+        let outcome = boardcraft_board::history::save_status_cell(
             &mut tx,
             board,
             col,
             item,
-            row.revision,
-            previous.as_deref(),
-            row.value.as_deref(),
+            draft.revision,
+            draft.value,
             account.id,
             &actor_name,
+            draft.operation_id,
         )
-        .map_err(status)?;
-        let saved = cell(row);
+        .map_err(save_status_error)?;
+        let saved = cell(outcome.cell);
         let body = serde_json::to_vec(&saved);
         changed_cell = Some(boardcraft_api::TypedCell {
             column_id: col,
@@ -286,6 +233,20 @@ fn cell(c: columns::Cell) -> StatusCell {
         value: c.value,
     }
 }
+fn save_status_error(e: boardcraft_board::history::StatusSaveError) -> u16 {
+    match e {
+        boardcraft_board::history::StatusSaveError::Status(e) => status(e),
+        boardcraft_board::history::StatusSaveError::AutomationRejected(message) => {
+            log::warn!("automation rejected: {message}");
+            422
+        }
+        boardcraft_board::history::StatusSaveError::Database(error) => {
+            log::error!("automation execution sqlstate={:?}", error.code());
+            500
+        }
+    }
+}
+
 pub(super) fn status(e: columns::Error) -> u16 {
     match e {
         columns::Error::Missing => 404,

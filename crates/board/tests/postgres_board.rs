@@ -8708,6 +8708,305 @@ fn rename_command_leaves_rollback_to_the_caller() {
 }
 
 #[test]
+fn cell_command_settles_automation_with_original_to_final_activity() {
+    use automation::{
+        Action, ActionKind, ConditionMode, Definition, Outcome, SaveInput, Trigger, TriggerKind,
+    };
+
+    let config = test_config();
+    let schema = format!("cell_command_{}", Uuid::new_v4().simple());
+    let mut db = config.connect(NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    db.batch_execute(
+        "CREATE TABLE accounts(id uuid PRIMARY KEY, username text NOT NULL,
+         email text NOT NULL, role text NOT NULL, active boolean NOT NULL)",
+    )
+    .unwrap();
+    let board = BoardId::new(Uuid::from_u128(301)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(302)).unwrap();
+    let other = ItemId::new(Uuid::from_u128(303)).unwrap();
+    let actor = Uuid::from_u128(304);
+    let notes = Uuid::from_u128(305);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Ink").unwrap();
+    seed.add_item(other, "Other").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    db.execute(
+        "INSERT INTO accounts(id,username,email,role,active)
+         VALUES($1,'Owner','owner@example.test','owner',true)",
+        &[&actor],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_columns(board_id,id,title,kind,position,width)
+         VALUES($1,$2,'Notes','text',100,180)",
+        &[&board.as_uuid(), &notes],
+    )
+    .unwrap();
+    let catalog = automation::catalog(&mut db, board.as_uuid()).unwrap();
+    let status = catalog
+        .columns
+        .iter()
+        .find(|column| column.kind == "status")
+        .unwrap()
+        .clone();
+    let status_id = Uuid::parse_str(&status.id).unwrap();
+    automation::save(
+        &mut db,
+        board.as_uuid(),
+        &SaveInput {
+            id: format!("custom-{}", Uuid::from_u128(306).simple()),
+            expected_revision: 0,
+            name: "Finish shipped work".into(),
+            enabled: true,
+            definition: Definition {
+                trigger: Trigger {
+                    kind: TriggerKind::ColumnChanged,
+                    column_id: Some(notes.to_string()),
+                    value: Some("ship".into()),
+                    previous_value: None,
+                },
+                conditions: Vec::new(),
+                actions: vec![Action {
+                    kind: ActionKind::ChangeStatus,
+                    column_id: Some(status.id.clone()),
+                    value: Some("done".into()),
+                    person_ids: Vec::new(),
+                    days: 0,
+                    recipient: None,
+                    title: None,
+                    message: None,
+                    date_basis: None,
+                }],
+                conditions_mode: ConditionMode::All,
+                action_groups: Vec::new(),
+            },
+        },
+        actor,
+    )
+    .unwrap();
+    let status_value = |tx: &mut postgres::Transaction<'_>, item: ItemId| -> Option<String> {
+        tx.query_opt(
+            "SELECT value FROM item_cells
+             WHERE board_id=$1 AND item_id=$2 AND column_id=$3",
+            &[&board.as_uuid(), &item.as_uuid(), &status_id],
+        )
+        .unwrap()
+        .and_then(|row| row.get(0))
+    };
+    let save = |tx: &mut postgres::Transaction<'_>,
+                item: ItemId,
+                revision: i64,
+                text: Option<&str>,
+                mode: history::CellSaveMode| {
+        history::save_cell(
+            tx,
+            board,
+            notes,
+            item,
+            revision,
+            store::CellValue::Text(text.map(str::to_owned)),
+            actor,
+            "Owner",
+            mode,
+        )
+    };
+
+    let mut tx = db.transaction().unwrap();
+    let first = save(
+        &mut tx,
+        item,
+        1,
+        Some("draft"),
+        history::CellSaveMode::Apply,
+    )
+    .unwrap();
+    assert!(first.changed);
+    assert_eq!(first.previous, store::CellValue::Text(None));
+    assert_eq!(first.cell.revision, 2);
+    assert!(status_value(&mut tx, item).is_none());
+    let entries = history::entries(&mut tx, board, item).unwrap();
+    assert_eq!(entries.len(), 3);
+    let value_rows: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.field == "Notes" && entry.after == "draft")
+        .collect();
+    assert_eq!(value_rows.len(), 1);
+    assert_eq!(
+        (
+            value_rows[0].before.as_str(),
+            value_rows[0].revision,
+            value_rows[0].column_id
+        ),
+        ("", 2, Some(notes))
+    );
+    assert_eq!(
+        entries.iter().filter(|entry| entry.after == "[]").count(),
+        2
+    );
+
+    let noop = save(
+        &mut tx,
+        item,
+        2,
+        Some("draft"),
+        history::CellSaveMode::Apply,
+    )
+    .unwrap();
+    assert!(!noop.changed);
+    assert_eq!(noop.cell.revision, 2);
+    assert_eq!(history::entries(&mut tx, board, item).unwrap().len(), 3);
+    assert!(status_value(&mut tx, item).is_none());
+
+    let changed = save(&mut tx, item, 2, Some("ship"), history::CellSaveMode::Apply).unwrap();
+    assert!(changed.changed);
+    assert_eq!(
+        changed.previous,
+        store::CellValue::Text(Some("draft".into()))
+    );
+    assert_eq!(changed.cell.revision, 3);
+    assert_eq!(
+        changed.cell.value,
+        store::CellValue::Text(Some("ship".into()))
+    );
+    assert_eq!(status_value(&mut tx, item).as_deref(), Some("done"));
+    let entries = history::entries(&mut tx, board, item).unwrap();
+    assert_eq!(entries.len(), 5);
+    let status_rows: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.field == "Status")
+        .collect();
+    assert_eq!(status_rows.len(), 1);
+    assert_eq!(
+        (
+            status_rows[0].before.as_str(),
+            status_rows[0].after.as_str(),
+            status_rows[0].revision,
+            status_rows[0].column_id
+        ),
+        ("", "Done", 3, Some(status_id))
+    );
+    let final_rows: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.field == "Notes" && entry.after == "ship")
+        .collect();
+    assert_eq!(final_rows.len(), 1);
+    assert_eq!(
+        (
+            final_rows[0].before.as_str(),
+            final_rows[0].revision,
+            final_rows[0].column_id
+        ),
+        ("draft", 3, Some(notes))
+    );
+
+    // Revisions are known-positive baselines: an absent or future baseline is
+    // rejected, while a positive earlier baseline is honest concurrency.
+    for baseline in [0, 4] {
+        let stale = save(
+            &mut tx,
+            item,
+            baseline,
+            Some("later"),
+            history::CellSaveMode::Apply,
+        );
+        assert!(matches!(
+            stale,
+            Err(history::CellSaveError::Cell(store::ColumnError::Conflict))
+        ));
+    }
+    assert_eq!(history::entries(&mut tx, board, item).unwrap().len(), 5);
+    assert_eq!(
+        store::current_cell(&mut tx, board, notes, item)
+            .unwrap()
+            .value,
+        store::CellValue::Text(Some("ship".into()))
+    );
+
+    // A creation path records the initial cell activity but leaves automation
+    // to the enclosing ItemCreated event that evaluates the full snapshot.
+    let created = save(
+        &mut tx,
+        other,
+        1,
+        Some("ship"),
+        history::CellSaveMode::Create { history: true },
+    )
+    .unwrap();
+    assert!(created.changed);
+    assert_eq!(created.cell.revision, 2);
+    assert!(status_value(&mut tx, other).is_none());
+    let entries = history::entries(&mut tx, board, other).unwrap();
+    assert_eq!(entries.len(), 3);
+    let created_rows: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.field == "Notes" && entry.after == "ship")
+        .collect();
+    assert_eq!(created_rows.len(), 1);
+    assert_eq!(
+        (created_rows[0].before.as_str(), created_rows[0].revision),
+        ("", 2)
+    );
+    assert_eq!(
+        entries.iter().filter(|entry| entry.after == "[]").count(),
+        2
+    );
+    tx.commit().unwrap();
+
+    let runs = automation::history(&mut db, board.as_uuid(), None, 0).unwrap();
+    assert_eq!(runs.runs.len(), 1);
+    assert_eq!(runs.runs[0].outcome, Outcome::Succeeded);
+    assert_eq!(runs.runs[0].item_id, item.as_uuid().to_string());
+    assert_eq!(runs.runs[0].item_revision, 3);
+
+    // A rejected history write leaves the accepted value, automation and
+    // activity untouched in the caller's rolled-back transaction.
+    db.batch_execute(
+        "ALTER TABLE item_activity ADD CONSTRAINT reject_cell_history
+         CHECK (after_value <> 'rollback') NOT VALID",
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    let rejected = save(
+        &mut tx,
+        item,
+        3,
+        Some("rollback"),
+        history::CellSaveMode::Apply,
+    );
+    assert!(matches!(rejected, Err(history::CellSaveError::Database(_))));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert_eq!(
+        store::current_cell(&mut tx, board, notes, item)
+            .unwrap()
+            .value,
+        store::CellValue::Text(Some("ship".into()))
+    );
+    assert_eq!(
+        store::current_item(&mut tx, board, item).unwrap().revision,
+        3
+    );
+    assert_eq!(history::entries(&mut tx, board, item).unwrap().len(), 5);
+    tx.rollback().unwrap();
+    assert_eq!(
+        automation::history(&mut db, board.as_uuid(), None, 0)
+            .unwrap()
+            .runs
+            .len(),
+        1
+    );
+    db.batch_execute("ALTER TABLE item_activity DROP CONSTRAINT reject_cell_history")
+        .unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn automation_rule_selection_and_run_are_transactional() {
     use automation::{
         Action, ActionKind, Condition, ConditionMode, ConditionOperator, Definition, Event,
@@ -12722,6 +13021,183 @@ fn account_status_default_template_is_revisioned_and_validated() {
     tx.commit().unwrap();
 }
 
+#[test]
+fn move_command_settles_automation_with_group_history_and_rolls_back() {
+    use automation::{
+        Action, ActionKind, ConditionMode, Definition, Outcome, SaveInput, Trigger, TriggerKind,
+    };
+
+    let schema = format!("move_command_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&test_config(), "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    db.batch_execute(
+        "CREATE TABLE accounts(id uuid PRIMARY KEY, username text NOT NULL,
+         email text NOT NULL, role text NOT NULL, active boolean NOT NULL)",
+    )
+    .unwrap();
+    let board = BoardId::new(Uuid::from_u128(401)).unwrap();
+    let item = ItemId::new(Uuid::from_u128(402)).unwrap();
+    let actor = Uuid::from_u128(403);
+    let mut seed = Board::new(board);
+    seed.add_item(item, "Ink").unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    db.execute(
+        "INSERT INTO accounts(id,username,email,role,active)
+         VALUES($1,'Owner','owner@example.test','owner',true)",
+        &[&actor],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_groups(board_id,id,name,position,active)
+         VALUES($1,'target','Target group',1,true),($1,'next','Next group',2,true)",
+        &[&board.as_uuid()],
+    )
+    .unwrap();
+    let catalog = automation::catalog(&mut db, board.as_uuid()).unwrap();
+    let status = catalog
+        .columns
+        .iter()
+        .find(|column| column.kind == "status")
+        .unwrap()
+        .clone();
+    let status_id = Uuid::parse_str(&status.id).unwrap();
+    automation::save(
+        &mut db,
+        board.as_uuid(),
+        &SaveInput {
+            id: format!("custom-{}", Uuid::from_u128(404).simple()),
+            expected_revision: 0,
+            name: "Finish moved work".into(),
+            enabled: true,
+            definition: Definition {
+                trigger: Trigger {
+                    kind: TriggerKind::ColumnChanged,
+                    column_id: Some("Group".into()),
+                    value: Some("target".into()),
+                    previous_value: None,
+                },
+                conditions: Vec::new(),
+                actions: vec![Action {
+                    kind: ActionKind::ChangeStatus,
+                    column_id: Some(status.id.clone()),
+                    value: Some("done".into()),
+                    person_ids: Vec::new(),
+                    days: 0,
+                    recipient: None,
+                    title: None,
+                    message: None,
+                    date_basis: None,
+                }],
+                conditions_mode: ConditionMode::All,
+                action_groups: Vec::new(),
+            },
+        },
+        actor,
+    )
+    .unwrap();
+    let status_value = |tx: &mut postgres::Transaction<'_>| -> Option<String> {
+        tx.query_opt(
+            "SELECT value FROM item_cells
+             WHERE board_id=$1 AND item_id=$2 AND column_id=$3",
+            &[&board.as_uuid(), &item.as_uuid(), &status_id],
+        )
+        .unwrap()
+        .and_then(|row| row.get(0))
+    };
+
+    let mut tx = db.transaction().unwrap();
+    let noop = history::move_item(&mut tx, board, item, "main", 1, actor, "Owner").unwrap();
+    assert!(!noop.changed);
+    assert_eq!(noop.item.item.revision, 1);
+    assert_eq!(noop.previous_group, "main");
+    assert!(status_value(&mut tx).is_none());
+    assert!(history::entries(&mut tx, board, item).unwrap().is_empty());
+
+    let moved = history::move_item(&mut tx, board, item, "target", 1, actor, "Owner").unwrap();
+    assert!(moved.changed);
+    assert_eq!(moved.previous_group, "main");
+    assert_eq!(moved.item.group_id, "target");
+    assert_eq!(moved.item.item.revision, 2);
+    assert_eq!(status_value(&mut tx).as_deref(), Some("done"));
+    let entries = history::entries(&mut tx, board, item).unwrap();
+    let group_rows: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.field == "GroupId")
+        .collect();
+    assert_eq!(group_rows.len(), 1);
+    assert_eq!(
+        (
+            group_rows[0].before.as_str(),
+            group_rows[0].after.as_str(),
+            group_rows[0].revision
+        ),
+        ("main", "target", 2)
+    );
+    let status_rows: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.field == "Status")
+        .collect();
+    assert_eq!(status_rows.len(), 1);
+    assert_eq!(
+        (status_rows[0].after.as_str(), status_rows[0].revision),
+        ("Done", 2)
+    );
+
+    let stale = history::move_item(&mut tx, board, item, "next", 1, actor, "Owner");
+    assert!(matches!(
+        stale,
+        Err(history::MoveError::Store(store::MoveError::Conflict))
+    ));
+    tx.commit().unwrap();
+
+    let runs = automation::history(&mut db, board.as_uuid(), None, 0).unwrap();
+    assert_eq!(runs.runs.len(), 1);
+    assert_eq!(runs.runs[0].outcome, Outcome::Succeeded);
+    assert_eq!(runs.runs[0].item_id, item.as_uuid().to_string());
+
+    // A rejected history insert rolls back the move and its automation.
+    db.batch_execute(
+        "ALTER TABLE item_activity ADD CONSTRAINT reject_group_history
+         CHECK (after_value <> 'next') NOT VALID",
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    let rejected = history::move_item(&mut tx, board, item, "next", 2, actor, "Owner");
+    assert!(matches!(rejected, Err(history::MoveError::Database(_))));
+    tx.rollback().unwrap();
+    let row = db
+        .query_one(
+            "SELECT group_id,revision FROM board_items WHERE board_id=$1 AND id=$2",
+            &[&board.as_uuid(), &item.as_uuid()],
+        )
+        .unwrap();
+    assert_eq!(
+        (row.get::<_, String>(0), row.get::<_, i64>(1)),
+        ("target".into(), 2)
+    );
+    assert_eq!(
+        db.query_one("SELECT count(*) FROM item_activity", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        2
+    );
+    assert_eq!(
+        automation::history(&mut db, board.as_uuid(), None, 0)
+            .unwrap()
+            .runs
+            .len(),
+        1
+    );
+    db.batch_execute("ALTER TABLE item_activity DROP CONSTRAINT reject_group_history")
+        .unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
 /// A same-board parent move relocates its direct children in the same accepted
 /// command, keeping their parent link, lifecycle and cells, and a retry cannot
 /// bump them twice.
@@ -13780,6 +14256,815 @@ fn board_integrations_save_enable_and_reject_stale_revisions() {
         .get::<_, i32>(0),
         32,
         "the token is stored as a SHA-256 digest"
+    );
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+fn organization_database() -> (Client, String) {
+    let schema = format!("organization_{}", Uuid::new_v4().simple());
+    let mut db = reconnect(&test_config(), "public");
+    db.batch_execute(&format!(
+        "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+    ))
+    .unwrap();
+    store::migrate(&mut db).unwrap();
+    db.batch_execute(
+        "CREATE TABLE accounts(id uuid PRIMARY KEY,username text NOT NULL,email text NOT NULL,role text NOT NULL,active boolean NOT NULL);
+         CREATE TABLE workspaces(id uuid PRIMARY KEY,creator_id uuid NOT NULL,name text NOT NULL,position integer NOT NULL DEFAULT 0,active boolean NOT NULL,is_open boolean NOT NULL);
+         CREATE TABLE board_policies(
+             board_id uuid PRIMARY KEY,
+             workspace_id uuid,
+             name text,
+             position integer,
+             kind text NOT NULL DEFAULT 'private',
+             creator_id uuid NOT NULL,
+             active boolean NOT NULL DEFAULT true,
+             state text NOT NULL DEFAULT 'active',
+             folder text,
+             is_template boolean NOT NULL DEFAULT false,
+             created_at timestamptz,
+             modified_at timestamptz
+         );
+         CREATE TABLE board_subscribers(board_id uuid NOT NULL,account_id uuid NOT NULL,PRIMARY KEY(board_id,account_id));
+         CREATE TABLE board_favorites(account_id uuid NOT NULL,board_id uuid NOT NULL,PRIMARY KEY(account_id,board_id));",
+    )
+    .unwrap();
+    (db, schema)
+}
+
+fn organization_history_count(db: &mut Client, board: Uuid, field: &str) -> i64 {
+    db.query_one(
+        "SELECT count(*) FROM board_structure_activity WHERE board_id=$1 AND field=$2",
+        &[&board, &field],
+    )
+    .unwrap()
+    .get(0)
+}
+
+#[test]
+fn board_organization_metadata_owns_revision_history_and_rollback() {
+    use boardcraft_board::organization::{self, OrganizationError};
+    let (mut db, schema) = organization_database();
+    let actor = Uuid::new_v4();
+    let peer = Uuid::new_v4();
+    let workspace = Uuid::new_v4();
+    let other_workspace = Uuid::new_v4();
+    let board = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO accounts(id,username,email,role,active)
+         VALUES($1,'owner','owner@example.test','owner',true),($2,'peer','peer@example.test','member',true)",
+        &[&actor, &peer],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open)
+         VALUES($1,$2,'Review',0,true,true),($3,$2,'Other',1,true,true)",
+        &[&workspace, &actor, &other_workspace],
+    )
+    .unwrap();
+    {
+        let mut tx = db.transaction().unwrap();
+        store::create_empty_board(&mut tx, BoardId::new(board).unwrap()).unwrap();
+        tx.execute(
+            "INSERT INTO board_policies
+             (board_id,workspace_id,name,position,kind,creator_id,active,state,folder,is_template,created_at,modified_at)
+             VALUES($1,$2,'Review',1,'private',$3,true,'active',NULL,false,now(),now())",
+            &[&board, &workspace, &actor],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO board_favorites(account_id,board_id) VALUES($1,$2)",
+            &[&actor, &board],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    let mut tx = db.transaction().unwrap();
+    let renamed = organization::rename_board(
+        &mut tx,
+        board,
+        actor,
+        1,
+        Some(workspace),
+        "  Portfolio  ",
+        Some(4),
+    )
+    .unwrap();
+    assert_eq!(renamed.name, "Portfolio");
+    assert_eq!(renamed.position, 4);
+    assert_eq!(renamed.revision, 2);
+    assert!(renamed.favorite);
+    assert_eq!(renamed.kind, "private");
+    tx.commit().unwrap();
+    assert_eq!(organization_history_count(&mut db, board, "Name"), 1);
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM board_structure_activity
+             WHERE board_id=$1 AND actor_id=$2 AND field='Name'
+               AND before_value='Review' AND after_value='Portfolio'",
+            &[&board, &actor],
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
+
+    // Storing the same name still advances the accepted revision, but the
+    // structure snapshot records no changed field.
+    let mut tx = db.transaction().unwrap();
+    let same =
+        organization::rename_board(&mut tx, board, actor, 2, None, "Portfolio", None).unwrap();
+    assert_eq!(same.revision, 3);
+    tx.commit().unwrap();
+    assert_eq!(organization_history_count(&mut db, board, "Name"), 1);
+
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::rename_board(&mut tx, board, actor, 2, None, "Stale", None),
+        Err(OrganizationError::Conflict)
+    ));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::rename_board(&mut tx, board, actor, 3, None, "  ", None),
+        Err(OrganizationError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::rename_board(
+            &mut tx,
+            board,
+            actor,
+            3,
+            Some(other_workspace),
+            "Elsewhere",
+            None
+        ),
+        Err(OrganizationError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let discarded =
+        organization::rename_board(&mut tx, board, actor, 3, None, "Discarded", None).unwrap();
+    assert_eq!(discarded.revision, 4);
+    tx.rollback().unwrap();
+    let stored: String = db
+        .query_one(
+            "SELECT name FROM board_policies WHERE board_id=$1",
+            &[&board],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(stored, "Portfolio");
+    assert_eq!(
+        db.query_one("SELECT revision FROM boards WHERE id=$1", &[&board])
+            .unwrap()
+            .get::<_, i64>(0),
+        3
+    );
+
+    let mut tx = db.transaction().unwrap();
+    let archived = organization::set_board_state(&mut tx, board, actor, 3, "archived").unwrap();
+    assert_eq!(archived.state, "archived");
+    assert_eq!(archived.revision, 4);
+    tx.commit().unwrap();
+    assert!(
+        !db.query_one(
+            "SELECT active FROM board_policies WHERE board_id=$1",
+            &[&board]
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    );
+    assert_eq!(organization_history_count(&mut db, board, "State"), 1);
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::set_board_state(&mut tx, board, actor, 4, "staging"),
+        Err(OrganizationError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let active = organization::set_board_state(&mut tx, board, actor, 4, "active").unwrap();
+    assert_eq!(active.state, "active");
+    assert_eq!(active.revision, 5);
+    tx.commit().unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    let folder =
+        organization::set_board_folder(&mut tx, board, actor, 5, Some("  Planning  ")).unwrap();
+    assert_eq!(folder.folder.as_deref(), Some("Planning"));
+    assert_eq!(folder.revision, 6);
+    tx.commit().unwrap();
+    // Folder is not part of the board structure snapshot, so it records no
+    // structure history entry.
+    assert_eq!(organization_history_count(&mut db, board, "Folder"), 0);
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::set_board_folder(&mut tx, board, actor, 6, Some("   ")),
+        Err(OrganizationError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let same_folder =
+        organization::set_board_folder(&mut tx, board, actor, 6, Some("Planning")).unwrap();
+    assert_eq!(same_folder.revision, 7);
+    tx.commit().unwrap();
+    assert_eq!(organization_history_count(&mut db, board, "Folder"), 0);
+    let mut tx = db.transaction().unwrap();
+    let cleared = organization::set_board_folder(&mut tx, board, actor, 7, None).unwrap();
+    assert_eq!(cleared.folder, None);
+    assert_eq!(cleared.revision, 8);
+    tx.commit().unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    let template = organization::set_board_template(&mut tx, board, actor, 8, true).unwrap();
+    assert!(template.is_template);
+    assert_eq!(template.revision, 9);
+    tx.commit().unwrap();
+
+    let mut expected_subscribers = vec![actor, peer];
+    expected_subscribers.sort_unstable();
+    let mut seen = None;
+    let mut tx = db.transaction().unwrap();
+    let shared = organization::set_board_access(
+        &mut tx,
+        board,
+        actor,
+        9,
+        "shareable",
+        &[peer, actor, peer],
+        |_, kind, ids| {
+            seen = Some((kind.to_owned(), ids.to_vec()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(shared.kind, "shareable");
+    assert_eq!(shared.subscriber_ids, expected_subscribers);
+    assert_eq!(shared.revision, 10);
+    assert_eq!(
+        seen,
+        Some(("shareable".to_owned(), expected_subscribers.clone()))
+    );
+    tx.commit().unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM board_subscribers WHERE board_id=$1",
+            &[&board]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::set_board_access(
+            &mut tx,
+            board,
+            actor,
+            10,
+            "secret",
+            &[],
+            |_, _, _| -> Result<(), OrganizationError> { panic!("validation must not run") },
+        ),
+        Err(OrganizationError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::set_board_access(
+            &mut tx,
+            board,
+            actor,
+            10,
+            "private",
+            &[Uuid::nil()],
+            |_, _, _| -> Result<(), OrganizationError> { panic!("validation must not run") },
+        ),
+        Err(OrganizationError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let main = organization::set_board_access(
+        &mut tx,
+        board,
+        actor,
+        10,
+        "main",
+        &[peer, actor],
+        |_, _, _| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(main.kind, "main");
+    assert!(main.subscriber_ids.is_empty());
+    assert_eq!(main.revision, 11);
+    tx.commit().unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM board_subscribers WHERE board_id=$1",
+            &[&board]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        0
+    );
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::set_board_access(&mut tx, board, actor, 11, "private", &[peer], |_, _, _| {
+            Err(OrganizationError::Invalid)
+        },),
+        Err(OrganizationError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT kind FROM board_policies WHERE board_id=$1",
+            &[&board]
+        )
+        .unwrap()
+        .get::<_, String>(0),
+        "main"
+    );
+    // The revision check precedes value and policy validation.
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::set_board_access(
+            &mut tx,
+            board,
+            actor,
+            10,
+            "secret",
+            &[],
+            |_, _, _| -> Result<(), OrganizationError> { panic!("validation must not run") },
+        ),
+        Err(OrganizationError::Conflict)
+    ));
+    tx.rollback().unwrap();
+
+    let mut checked = false;
+    let mut tx = db.transaction().unwrap();
+    let moved =
+        organization::move_board_to_workspace(&mut tx, board, actor, 11, other_workspace, |_| {
+            checked = true;
+            Ok(())
+        })
+        .unwrap();
+    assert!(checked);
+    assert_eq!(moved.workspace_id, other_workspace);
+    assert_eq!(moved.folder, None);
+    assert_eq!(moved.revision, 12);
+    tx.commit().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::move_board_to_workspace(
+            &mut tx,
+            board,
+            actor,
+            12,
+            Uuid::nil(),
+            |_| -> Result<(), OrganizationError> { panic!("authorization must not run") },
+        ),
+        Err(OrganizationError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::move_board_to_workspace(&mut tx, board, actor, 12, workspace, |_| Err(
+            OrganizationError::Missing
+        )),
+        Err(OrganizationError::Missing)
+    ));
+    tx.rollback().unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT workspace_id FROM board_policies WHERE board_id=$1",
+            &[&board]
+        )
+        .unwrap()
+        .get::<_, Uuid>(0),
+        other_workspace
+    );
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::move_board_to_workspace(&mut tx, board, actor, 11, workspace, |_| Err(
+            OrganizationError::Missing
+        )),
+        Err(OrganizationError::Conflict)
+    ));
+    tx.rollback().unwrap();
+    let mut tx = db.transaction().unwrap();
+    let restored =
+        organization::move_board_to_workspace(&mut tx, board, actor, 12, workspace, |_| Ok(()))
+            .unwrap();
+    assert_eq!(restored.workspace_id, workspace);
+    assert_eq!(restored.revision, 13);
+    tx.commit().unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::rename_board(&mut tx, Uuid::new_v4(), actor, 1, None, "Missing", None),
+        Err(OrganizationError::Missing)
+    ));
+    tx.rollback().unwrap();
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn board_organization_duplicate_and_create_own_metadata_rows() {
+    use boardcraft_board::organization::{self, DuplicateContent, OrganizationError};
+    let (mut db, schema) = organization_database();
+    let actor = Uuid::new_v4();
+    let peer = Uuid::new_v4();
+    let workspace = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO accounts(id,username,email,role,active)
+         VALUES($1,'owner','owner@example.test','owner',true),($2,'peer','peer@example.test','member',true)",
+        &[&actor, &peer],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO workspaces(id,creator_id,name,position,active,is_open)
+         VALUES($1,$2,'Review',0,true,true)",
+        &[&workspace, &actor],
+    )
+    .unwrap();
+    let source = BoardId::new(Uuid::new_v4()).unwrap();
+    let mut seed = Board::new(source);
+    seed.add_item(ItemId::new(Uuid::new_v4()).unwrap(), "Alpha")
+        .unwrap();
+    store::create_board(&mut db, &seed).unwrap();
+    let source_id = source.as_uuid();
+    db.execute(
+        "INSERT INTO board_policies
+         (board_id,workspace_id,name,position,kind,creator_id,active,state,folder,is_template,created_at,modified_at)
+         VALUES($1,$2,'Source',2,'private',$3,true,'active','Design',false,now(),now())",
+        &[&source_id, &workspace, &actor],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO board_subscribers(board_id,account_id) VALUES($1,$2),($1,$3)",
+        &[&source_id, &actor, &peer],
+    )
+    .unwrap();
+    let revision: i64 = db
+        .query_one("SELECT revision FROM boards WHERE id=$1", &[&source_id])
+        .unwrap()
+        .get(0);
+
+    let copy = Uuid::new_v4();
+    let mut tx = db.transaction().unwrap();
+    let copied = organization::duplicate_board(
+        &mut tx,
+        source_id,
+        actor,
+        revision,
+        copy,
+        "  Portfolio copy  ",
+        DuplicateContent::Items,
+        true,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let mut expected_subscribers = vec![actor, peer];
+    expected_subscribers.sort_unstable();
+    assert_eq!(copied.id, copy);
+    assert_eq!(copied.name, "Portfolio copy");
+    assert_eq!(copied.workspace_id, workspace);
+    assert_eq!(copied.kind, "private");
+    assert_eq!(copied.folder.as_deref(), Some("Design"));
+    assert!(copied.is_template);
+    assert_eq!(copied.revision, 1);
+    assert_eq!(copied.subscriber_ids, expected_subscribers);
+    assert!(!copied.favorite);
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM board_items WHERE board_id=$1",
+            &[&copy]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM board_groups WHERE board_id=$1",
+            &[&copy]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM board_subscribers WHERE board_id=$1",
+            &[&copy]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        2
+    );
+    assert_eq!(
+        db.query_one("SELECT revision FROM boards WHERE id=$1", &[&source_id])
+            .unwrap()
+            .get::<_, i64>(0),
+        revision
+    );
+
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::duplicate_board(
+            &mut tx,
+            source_id,
+            actor,
+            revision,
+            copy,
+            "Again",
+            DuplicateContent::Items,
+            false
+        ),
+        Err(OrganizationError::Conflict)
+    ));
+    tx.rollback().unwrap();
+    let fresh = Uuid::new_v4();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::duplicate_board(
+            &mut tx,
+            source_id,
+            actor,
+            revision - 1,
+            fresh,
+            "Stale",
+            DuplicateContent::Structure,
+            false
+        ),
+        Err(OrganizationError::Conflict)
+    ));
+    tx.rollback().unwrap();
+    assert!(
+        db.query_opt("SELECT 1 FROM boards WHERE id=$1", &[&fresh])
+            .unwrap()
+            .is_none()
+    );
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::duplicate_board(
+            &mut tx,
+            source_id,
+            actor,
+            revision,
+            fresh,
+            "  ",
+            DuplicateContent::Structure,
+            false
+        ),
+        Err(OrganizationError::Invalid)
+    ));
+    assert!(matches!(
+        organization::duplicate_board(
+            &mut tx,
+            source_id,
+            actor,
+            revision,
+            Uuid::nil(),
+            "Fine",
+            DuplicateContent::Structure,
+            false
+        ),
+        Err(OrganizationError::Invalid)
+    ));
+    tx.rollback().unwrap();
+
+    db.execute(
+        "UPDATE board_policies SET state='archived',active=false WHERE board_id=$1",
+        &[&source_id],
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::duplicate_board(
+            &mut tx,
+            source_id,
+            actor,
+            revision,
+            fresh,
+            "Archived source",
+            DuplicateContent::Structure,
+            false
+        ),
+        Err(OrganizationError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    db.execute(
+        "UPDATE board_policies SET state='active',active=true WHERE board_id=$1",
+        &[&source_id],
+    )
+    .unwrap();
+
+    let discarded = Uuid::new_v4();
+    let mut tx = db.transaction().unwrap();
+    let pending = organization::duplicate_board(
+        &mut tx,
+        source_id,
+        actor,
+        revision,
+        discarded,
+        "Discarded",
+        DuplicateContent::Items,
+        false,
+    )
+    .unwrap();
+    assert_eq!(pending.revision, 1);
+    tx.rollback().unwrap();
+    assert!(
+        db.query_opt("SELECT 1 FROM boards WHERE id=$1", &[&discarded])
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        db.query_opt(
+            "SELECT 1 FROM board_policies WHERE board_id=$1",
+            &[&discarded]
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM board_groups WHERE board_id=$1",
+            &[&discarded]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        0
+    );
+
+    let structure_copy = Uuid::new_v4();
+    let mut tx = db.transaction().unwrap();
+    let structured = organization::duplicate_board(
+        &mut tx,
+        source_id,
+        actor,
+        revision,
+        structure_copy,
+        "Structure",
+        DuplicateContent::Structure,
+        false,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(structured.revision, 1);
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM board_items WHERE board_id=$1",
+            &[&structure_copy]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        0
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM board_groups WHERE board_id=$1",
+            &[&structure_copy]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
+
+    let created = Uuid::new_v4();
+    let mut tx = db.transaction().unwrap();
+    let outcome =
+        organization::create_board(&mut tx, created, workspace, "  Design review  ", 3, actor)
+            .unwrap();
+    assert!(outcome.created);
+    assert_eq!(outcome.id, created);
+    assert_eq!(outcome.workspace_id, workspace);
+    assert_eq!(outcome.name, "Design review");
+    tx.commit().unwrap();
+    let policy = db
+        .query_one(
+            "SELECT name,kind,position,creator_id,active,state FROM board_policies WHERE board_id=$1",
+            &[&created],
+        )
+        .unwrap();
+    assert_eq!(policy.get::<_, String>(0), "Design review");
+    assert_eq!(policy.get::<_, String>(1), "main");
+    assert_eq!(policy.get::<_, i32>(2), 3);
+    assert_eq!(policy.get::<_, Uuid>(3), actor);
+    assert!(policy.get::<_, bool>(4));
+    assert_eq!(policy.get::<_, String>(5), "active");
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM board_groups WHERE board_id=$1",
+            &[&created]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
+    let mut tx = db.transaction().unwrap();
+    let retry =
+        organization::create_board(&mut tx, created, workspace, "Ignored", 9, actor).unwrap();
+    assert!(!retry.created);
+    assert_eq!(retry.name, "Design review");
+    assert_eq!(retry.id, created);
+    tx.commit().unwrap();
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM board_policies WHERE board_id=$1",
+            &[&created]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM board_groups WHERE board_id=$1",
+            &[&created]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        1
+    );
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::create_board(&mut tx, created, workspace, "Other creator", 5, peer),
+        Err(OrganizationError::Conflict)
+    ));
+    tx.rollback().unwrap();
+    db.execute(
+        "UPDATE board_policies SET active=false WHERE board_id=$1",
+        &[&created],
+    )
+    .unwrap();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::create_board(&mut tx, created, workspace, "Archived", 5, actor),
+        Err(OrganizationError::Conflict)
+    ));
+    tx.rollback().unwrap();
+    db.execute(
+        "UPDATE board_policies SET active=true WHERE board_id=$1",
+        &[&created],
+    )
+    .unwrap();
+
+    let invalid = Uuid::new_v4();
+    let mut tx = db.transaction().unwrap();
+    assert!(matches!(
+        organization::create_board(&mut tx, invalid, workspace, "   ", 0, actor),
+        Err(OrganizationError::Invalid)
+    ));
+    assert!(matches!(
+        organization::create_board(&mut tx, Uuid::nil(), workspace, "Fine", 0, actor),
+        Err(OrganizationError::Invalid)
+    ));
+    assert!(matches!(
+        organization::create_board(&mut tx, invalid, workspace, "Bad\0name", 0, actor),
+        Err(OrganizationError::Invalid)
+    ));
+    tx.rollback().unwrap();
+    assert!(
+        db.query_opt("SELECT 1 FROM boards WHERE id=$1", &[&invalid])
+            .unwrap()
+            .is_none()
+    );
+    let rolled_back = Uuid::new_v4();
+    let mut tx = db.transaction().unwrap();
+    let pending =
+        organization::create_board(&mut tx, rolled_back, workspace, "Rolled back", 0, actor)
+            .unwrap();
+    assert!(pending.created);
+    tx.rollback().unwrap();
+    assert!(
+        db.query_opt("SELECT 1 FROM boards WHERE id=$1", &[&rolled_back])
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        db.query_opt(
+            "SELECT 1 FROM board_policies WHERE board_id=$1",
+            &[&rolled_back]
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM board_groups WHERE board_id=$1",
+            &[&rolled_back]
+        )
+        .unwrap()
+        .get::<_, i64>(0),
+        0
     );
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();

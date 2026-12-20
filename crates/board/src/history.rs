@@ -3,8 +3,15 @@ pub use item::{
     Entry, board_entries, entries, record_cell_change, record_group_moves, record_status_change,
     set_status,
 };
+mod cell;
+pub use cell::{
+    CellSaveError, CellSaveMode, CellSaveOutcome, ExtractionSaveError, StatusSaveError,
+    StatusSaveOutcome, save_cell, save_extracted_cell, save_status_cell,
+};
 mod operations;
 pub use operations::{RenameAutomation, RenameError, RenameOutcome, rename_item};
+mod move_item;
+pub use move_item::{MoveError, MoveOutcome, move_item};
 mod workbook;
 pub use workbook::{search_workbook, workbook};
 

@@ -48,6 +48,13 @@ pub enum DeliveryState {
     Suppressed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetryOutcome {
+    Missing,
+    NotFailed,
+    Retried,
+}
+
 impl DeliveryState {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -167,6 +174,93 @@ pub fn fail_delivery(
     )? == 1)
 }
 
+/// Reset relay submissions whose outcome stayed ambiguous for long enough,
+/// updating the delivery receipt and its inbox projection together.
+pub fn reset_interrupted_email_statuses(
+    db: &mut impl GenericClient,
+) -> Result<(), postgres::Error> {
+    db.execute(
+        "WITH interrupted AS (UPDATE notification_deliveries SET email_status='unconfirmed'
+         WHERE email_status='submitting' AND delivered_at < now() - interval '10 minutes' RETURNING id)
+         UPDATE inbox_notifications SET email_status='unconfirmed' WHERE delivery_id IN (SELECT id FROM interrupted)",
+        &[],
+    )?;
+    Ok(())
+}
+
+/// Materialize the visible inbox receipt for a delivery. The delivery identity
+/// is also the inbox identity, so replay returns `false` without changing an
+/// existing row. The caller decides eligibility and channel policy.
+pub fn materialize_inbox_notification(
+    db: &mut impl GenericClient,
+    delivery: &Delivery,
+    email_status: &str,
+    push_eligible: bool,
+) -> Result<bool, postgres::Error> {
+    Ok(db.execute(
+        "INSERT INTO inbox_notifications(
+             id,board_id,item_id,automation_id,recipient_id,kind,title,message,
+             delivery_id,email_status,push_eligible)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$1,$9,$10)
+         ON CONFLICT (id) DO NOTHING",
+        &[
+            &delivery.id,
+            &delivery.board_id,
+            &delivery.item_id,
+            &delivery.automation_id,
+            &delivery.recipient_id,
+            &delivery.kind,
+            &delivery.title,
+            &delivery.message,
+            &email_status,
+            &push_eligible,
+        ],
+    )? == 1)
+}
+
+/// Record the post-commit relay outcome only while both the delivery and its
+/// inbox projection are still submitting. A stale report changes nothing.
+pub fn record_relay_email_status(
+    db: &mut impl GenericClient,
+    delivery_id: Uuid,
+    status: &str,
+) -> Result<(), postgres::Error> {
+    db.execute(
+        "WITH sent AS (UPDATE notification_deliveries SET email_status=$2
+         WHERE id=$1 AND email_status='submitting' RETURNING id)
+         UPDATE inbox_notifications SET email_status=$2
+         WHERE delivery_id IN (SELECT id FROM sent) AND email_status='submitting'",
+        &[&delivery_id, &status],
+    )?;
+    Ok(())
+}
+
+/// Requeue failed delivery work while holding its row lock. Pending, delivered
+/// and suppressed work stays unchanged.
+pub fn retry_failed_delivery(
+    db: &mut impl GenericClient,
+    id: Uuid,
+) -> Result<RetryOutcome, postgres::Error> {
+    let Some(row) = db.query_opt(
+        "SELECT state FROM notification_deliveries WHERE id=$1 FOR UPDATE",
+        &[&id],
+    )?
+    else {
+        return Ok(RetryOutcome::Missing);
+    };
+    if row.get::<_, String>(0) != "failed" {
+        return Ok(RetryOutcome::NotFailed);
+    }
+    db.execute(
+        "UPDATE notification_deliveries
+         SET state='pending',error=NULL,next_attempt_at=now(),automatic_attempts=0,
+             manual_retries=manual_retries+1,revision=revision+1
+         WHERE id=$1",
+        &[&id],
+    )?;
+    Ok(RetryOutcome::Retried)
+}
+
 /// `None` means the automatic attempt budget is spent.
 pub fn backoff_seconds(automatic_attempt: i32) -> Option<f64> {
     if automatic_attempt >= MAXIMUM_AUTOMATIC_ATTEMPTS {
@@ -210,6 +304,12 @@ pub enum NotificationError {
     Invalid,
     Missing,
     Database(postgres::Error),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadAtChange {
+    pub ids: Vec<Uuid>,
+    pub read_at: String,
 }
 
 /// Newest first. The unread count covers the whole inbox, not just the page.
@@ -276,6 +376,37 @@ pub fn set_read(
     )
     .map_err(NotificationError::Database)?;
     fetch(db, recipient, id)
+}
+
+/// Compare and set a batch of recipient-owned, undeleted inbox rows. `undo`
+/// names the accepted read timestamp to undo; without it only unread rows are
+/// marked at the newly accepted timestamp. Returns the ids that changed and the
+/// accepted timestamp, even when no row matched.
+pub fn set_read_at(
+    db: &mut impl GenericClient,
+    recipient: Uuid,
+    ids: &[Uuid],
+    undo: Option<&str>,
+) -> Result<ReadAtChange, NotificationError> {
+    let accepted: String = db
+        .query_one(
+            r#"SELECT to_char(coalesce($1::text::timestamptz,now()) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#,
+            &[&undo],
+        )
+        .map_err(|_| NotificationError::Invalid)?
+        .get(0);
+    let changed = db
+        .query(
+            "UPDATE inbox_notifications SET read_at=CASE WHEN $3::boolean THEN NULL ELSE $4::text::timestamptz END
+             WHERE recipient_id=$1 AND id=ANY($2) AND deleted_at IS NULL
+             AND read_at IS NOT DISTINCT FROM CASE WHEN $3 THEN $4::text::timestamptz ELSE NULL END RETURNING id",
+            &[&recipient, &ids, &undo.is_some(), &accepted],
+        )
+        .map_err(NotificationError::Database)?;
+    Ok(ReadAtChange {
+        ids: changed.iter().map(|row| row.get(0)).collect(),
+        read_at: accepted,
+    })
 }
 
 /// Use the exact database timestamp as an undo token so that a later read
