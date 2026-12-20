@@ -280,6 +280,19 @@ impl SignIn {
         cx.notify();
     }
 
+    fn replacement_error(&self, cx: &App) -> Option<&'static str> {
+        let value = self.replacement.read(cx).value();
+        if value == self.password.read(cx).value() {
+            Some("Choose a password different from your temporary password.")
+        } else if value.chars().count() < 8 {
+            Some("Use at least 8 characters.")
+        } else if value.encode_utf16().count() > 1024 {
+            Some("That password is too long. Try a shorter one.")
+        } else {
+            None
+        }
+    }
+
     fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending {
             return;
@@ -313,13 +326,10 @@ impl SignIn {
                 self.message = SharedString::default();
                 self.focus_first(window, cx);
             }
-        } else if self.step == SignInStep::ChangePassword && {
-            let value = self.replacement.read(cx).value();
-            !(15..=1024).contains(&value.chars().count())
-                || value.encode_utf16().count() > 1024
-                || value == self.password.read(cx).value()
-        } {
-            self.message = "Choose a different password of 15 to 1,024 characters.".into();
+        } else if self.step == SignInStep::ChangePassword
+            && let Some(message) = self.replacement_error(cx)
+        {
+            self.message = message.into();
             self.focus_first(window, cx);
         } else if self.password.read(cx).value().is_empty() {
             self.message = "Enter your password".into();
@@ -366,11 +376,7 @@ impl Render for SignIn {
         }
         if self.step != SignInStep::Sent {
             let (input, id, label) = if self.step == SignInStep::ChangePassword {
-                (
-                    &self.replacement,
-                    "new-password",
-                    "Choose a new password (at least 15 characters)",
-                )
+                (&self.replacement, "new-password", "Choose a new password")
             } else if self.step == SignInStep::Password {
                 (&self.password, "password", "Enter your password")
             } else {
@@ -801,21 +807,22 @@ mod tests {
             });
             window.render_frame(cx);
             assert_eq!(window.find("new-password").focused(), Some(true));
-            window.input("short", cx);
+            window.input("1234567", cx);
             window.press("enter", cx);
         })
         .unwrap();
         cx.run_until_parked();
         assert_eq!(requests.borrow().len(), 1);
         cx.update_window(handle, |_, window, cx| {
-            window.input("-but-now-long-enough", cx);
+            assert_eq!(view.read(cx).message.as_ref(), "Use at least 8 characters.");
+            window.input("8", cx);
             window.press("enter", cx);
         })
         .unwrap();
         cx.run_until_parked();
         assert_eq!(
             requests.borrow()[1].new_password.as_deref(),
-            Some("short-but-now-long-enough")
+            Some("12345678")
         );
         cx.update_window(handle, |_, window, cx| {
             view.update(cx, |view, cx| {

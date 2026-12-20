@@ -262,7 +262,7 @@ pub fn sign_in_with_replacement(
         let Some(new) = replacement else {
             return Ok(None);
         };
-        if new == password || new.chars().count() < 15 || new.encode_utf16().count() > 1024 {
+        if new == password || new.chars().count() < 8 || new.encode_utf16().count() > 1024 {
             return Err(Error::Rejected);
         }
         let (salt, verifier) = hash_password(new)?;

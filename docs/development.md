@@ -40,7 +40,7 @@ In ignored `.private/dev.json`, point `postgresBin` at the PostgreSQL bin direct
 
 Start against an empty dedicated PostgreSQL database with schema creation privileges. First startup creates `admin` with the Owner role, My Workspace and Welcome to Boardcraft. Save the one-time password from the interactive terminal. For unattended setup, pass `--credentials-file PATH` with a **new** filename in an operator-only directory outside the web bundle. Windows inherits the directory ACL. Unix creates a mode 0600 file. Remove it after use. Redirected stdout alone cannot receive a password.
 
-Sign in with the temporary password and choose a different one of at least 15 characters. No session is issued until the change commits. For local recovery, run `boardcraft-server reset-password USERNAME` with the same database configuration and optional file argument. This replaces an active owner's password and revokes existing sessions. Restarting never resets credentials or recreates removed content.
+Sign in with the temporary password and choose a different one of at least 8 characters. No session is issued until the change commits. For local recovery, run `boardcraft-server reset-password USERNAME` with the same database configuration and optional file argument. This replaces an active owner's password and revokes existing sessions. Restarting never resets credentials or recreates removed content.
 
 ## Database migration policy
 

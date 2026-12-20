@@ -2694,13 +2694,13 @@ fn first_install_retries_atomically_and_requires_a_new_password() {
         )
     };
     assert_eq!(login(&temporary, None).status, 409);
-    assert_eq!(login(&temporary, Some("short")).status, 401);
+    assert_eq!(login(&temporary, Some("seven77")).status, 401);
     assert!(
         db.query("SELECT 1 FROM account_sessions", &[])
             .unwrap()
             .is_empty()
     );
-    let chosen = "a fresh password for the test";
+    let chosen = "eight888";
     assert_eq!(login(&temporary, Some(chosen)).status, 200);
     assert_eq!(login(&temporary, None).status, 401);
     let token = boardcraft_account::sign_in(config, "admin", chosen).unwrap();
