@@ -65,7 +65,7 @@ pub use views::form_submission_multipart;
 #[cfg(not(target_family = "wasm"))]
 mod workspace;
 #[cfg(not(target_family = "wasm"))]
-pub use realtime::ChangeFeed;
+pub use realtime::{ChangeFeed, Reconnect, ReconnectAction, follow_changes};
 
 /// A numeric IPv4 HTTP origin, carried over loopback or a private tailnet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

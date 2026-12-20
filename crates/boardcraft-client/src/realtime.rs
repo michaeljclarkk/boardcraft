@@ -1,6 +1,167 @@
 use crate::{ChangeDecoder, ChangeEvent};
 
 #[cfg(not(target_family = "wasm"))]
+mod reconnect {
+    use crate::{ChangeEvent, EditClient, EditError};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    /// What happens after a failed connection or a dropped change stream.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ReconnectAction {
+        /// Wait, then subscribe again from the last applied sequence.
+        Retry(Duration),
+        /// The host rejected the session: stop and ask for sign-in.
+        SignIn,
+    }
+
+    /// Reconnect state for one change-feed worker. The shell owns the thread,
+    /// its stop signal and event delivery; this state owns where to resume and
+    /// what a failed connection or dropped stream means.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Reconnect {
+        after: Option<u64>,
+    }
+
+    impl Reconnect {
+        /// Pause after a failed connection or dropped stream before retrying.
+        pub const RETRY_DELAY: Duration = Duration::from_secs(1);
+
+        pub const fn new() -> Self {
+            Self { after: None }
+        }
+
+        /// The sequence the next subscription resumes after, if any.
+        pub const fn after(&self) -> Option<u64> {
+            self.after
+        }
+
+        /// Record an accepted event before handing it to the UI. A later
+        /// reconnect asks the host to replay everything after this sequence.
+        pub fn applied(&mut self, seq: u64) {
+            self.after = Some(seq);
+        }
+
+        /// Decide the outcome of a failed connection or dropped stream.
+        pub fn failed(&self, error: &EditError) -> ReconnectAction {
+            if matches!(error, EditError::SessionRejected) {
+                ReconnectAction::SignIn
+            } else {
+                ReconnectAction::Retry(Self::RETRY_DELAY)
+            }
+        }
+    }
+
+    /// Follow `client`'s change feed on the calling worker thread.
+    ///
+    /// Each subscription resumes after the last applied sequence. A dropped
+    /// stream or failed connection retries after [`Reconnect::RETRY_DELAY`];
+    /// a rejected session calls `rejected` once and returns. `on_event`
+    /// returning `false`, or the shell raising `stop`, ends the worker without
+    /// reporting a rejection.
+    pub fn follow_changes(
+        client: &EditClient,
+        stop: &AtomicBool,
+        mut on_event: impl FnMut(ChangeEvent) -> bool,
+        mut rejected: impl FnMut(),
+    ) {
+        let mut reconnect = Reconnect::new();
+        while !stop.load(Ordering::Relaxed) {
+            let action = match client.subscribe_changes_from(reconnect.after()) {
+                Ok(mut feed) => loop {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    match feed.next_event() {
+                        Ok(event) => {
+                            reconnect.applied(event.seq);
+                            if !on_event(event) {
+                                return;
+                            }
+                        }
+                        Err(error) => break reconnect.failed(&error),
+                    }
+                },
+                Err(error) => reconnect.failed(&error),
+            };
+            match action {
+                ReconnectAction::SignIn => {
+                    rejected();
+                    return;
+                }
+                ReconnectAction::Retry(delay) => std::thread::sleep(delay),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn reconnect_resumes_after_the_last_applied_event() {
+            let mut reconnect = Reconnect::new();
+            assert_eq!(reconnect.after(), None);
+            reconnect.applied(7);
+            assert_eq!(reconnect.after(), Some(7));
+            reconnect.applied(9);
+            assert_eq!(reconnect.after(), Some(9));
+        }
+
+        #[test]
+        fn only_a_rejected_session_stops_for_sign_in() {
+            let reconnect = Reconnect::new();
+            assert_eq!(
+                reconnect.failed(&EditError::SessionRejected),
+                ReconnectAction::SignIn
+            );
+            for error in [
+                EditError::Transport,
+                EditError::Network,
+                EditError::AccessUnavailable,
+                EditError::HostFault,
+            ] {
+                assert_eq!(
+                    reconnect.failed(&error),
+                    ReconnectAction::Retry(Duration::from_secs(1))
+                );
+            }
+        }
+
+        #[test]
+        fn reconnect_keeps_the_last_applied_sequence_across_failures() {
+            let mut reconnect = Reconnect::new();
+            reconnect.applied(12);
+            for error in [EditError::Transport, EditError::Network] {
+                assert_eq!(
+                    reconnect.failed(&error),
+                    ReconnectAction::Retry(Duration::from_secs(1))
+                );
+                assert_eq!(reconnect.after(), Some(12));
+            }
+        }
+
+        #[test]
+        fn a_stopped_worker_does_not_connect_or_report_rejection() {
+            let stop = AtomicBool::new(true);
+            let client = EditClient::new(0);
+            let mut events = 0;
+            let mut rejected = 0;
+            follow_changes(
+                &client,
+                &stop,
+                |_| {
+                    events += 1;
+                    true
+                },
+                || rejected += 1,
+            );
+            assert_eq!((events, rejected), (0, 0));
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 mod feed {
     use super::{ChangeDecoder, ChangeEvent};
     use crate::{EditClient, EditError, request_error};
@@ -142,3 +303,6 @@ mod feed {
 
 #[cfg(not(target_family = "wasm"))]
 pub use feed::ChangeFeed;
+
+#[cfg(not(target_family = "wasm"))]
+pub use reconnect::{Reconnect, ReconnectAction, follow_changes};

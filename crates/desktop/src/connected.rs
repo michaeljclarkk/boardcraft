@@ -1039,35 +1039,14 @@ impl Connected {
         std::thread::spawn(move || {
             // A dropped feed reconnects from the last applied sequence. The
             // retained history closes the gap; a rejected session stops.
-            let mut last = None;
-            while !worker_stop.load(Ordering::Relaxed) {
-                match client.subscribe_changes_from(last) {
-                    Ok(mut feed) => loop {
-                        if worker_stop.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        match feed.next_event() {
-                            Ok(event) => {
-                                last = Some(event.seq);
-                                if sender.send(Ok(event)).is_err() {
-                                    return;
-                                }
-                            }
-                            Err(EditError::SessionRejected) => {
-                                let _ = sender.send(Err(EditError::SessionRejected));
-                                return;
-                            }
-                            Err(_) => break,
-                        }
-                    },
-                    Err(EditError::SessionRejected) => {
-                        let _ = sender.send(Err(EditError::SessionRejected));
-                        return;
-                    }
-                    Err(_) => (),
-                }
-                std::thread::sleep(std::time::Duration::from_secs(1));
-            }
+            boardcraft_client::follow_changes(
+                &client,
+                &worker_stop,
+                |event| sender.send(Ok(event)).is_ok(),
+                || {
+                    let _ = sender.send(Err(EditError::SessionRejected));
+                },
+            );
         });
         cx.spawn_in(w, async move |view, cx| {
             loop {

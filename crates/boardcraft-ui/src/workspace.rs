@@ -3804,11 +3804,11 @@ impl Workspace {
                     .await;
                 result = Self::fetch_inbox(&*services, depth, all).await;
             }
-            let enabled = !candidates.is_empty()
-                && services
-                    .notification_settings()
-                    .await
-                    .is_ok_and(|settings| settings.push_enabled);
+            let settings = if candidates.is_empty() {
+                None
+            } else {
+                services.notification_settings().await.ok()
+            };
             let Ok(ids) = view.update_in(cx, |v, w, cx| {
                 v.alert_candidates.clear();
                 let inbox = match result {
@@ -3824,15 +3824,19 @@ impl Workspace {
                         return Vec::new();
                     }
                 };
-                if enabled && !w.is_window_active() {
-                    for row in inbox
-                        .notifications
-                        .iter()
-                        .filter(|r| candidates.contains(&r.id))
-                    {
-                        if row.push_eligible && row.read_at.is_none() && row.seen_at.is_none() {
-                            services.connected_alert(row);
-                        }
+                if let Some(settings) = &settings {
+                    let visibility = if w.is_window_active() {
+                        crate::notification_policy::AppVisibility::Foreground
+                    } else {
+                        crate::notification_policy::AppVisibility::Background
+                    };
+                    for row in crate::notification_policy::alert_rows(
+                        &inbox,
+                        &candidates,
+                        settings,
+                        visibility,
+                    ) {
+                        services.connected_alert(row);
                     }
                 }
                 if v.write_pending

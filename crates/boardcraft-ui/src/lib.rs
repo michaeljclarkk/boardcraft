@@ -27,6 +27,7 @@ pub mod media;
 mod my_work;
 mod name_failure_notice;
 mod navigation;
+pub mod notification_policy;
 mod presentation;
 mod quick_search;
 pub mod session;

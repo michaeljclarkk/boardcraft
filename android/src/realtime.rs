@@ -1,6 +1,8 @@
-//! Android's blocking event feed. Shared Workspace applies the accepted change.
+//! Android's blocking event feed adapter. The shared client reconnects and
+//! the shared UI policy decides which delivered notifications may alert.
 use crate::BoardView;
-use boardcraft_client::{ChangeEvent, EditClient, EditError};
+use boardcraft_client::{ChangeEvent, ChangeKind, EditClient, EditError};
+use boardcraft_ui::notification_policy::{self, AppVisibility};
 use gpui_kit::*;
 use std::{
     sync::{
@@ -28,57 +30,43 @@ fn open(client: EditClient) -> (Receiver<Result<ChangeEvent, EditError>>, Change
     std::thread::spawn(move || {
         // Reconnect from the last applied sequence; retained history closes
         // the gap. A rejected session stops the feed and asks for sign-in.
-        let mut last = None;
-        while !worker_stop.load(Ordering::Relaxed) {
-            match client.subscribe_changes_from(last) {
-                Ok(mut feed) => loop {
-                    if worker_stop.load(Ordering::Relaxed) {
-                        return;
+        boardcraft_client::follow_changes(
+            &client,
+            &worker_stop,
+            |mut event| {
+                // Android suspends GPUI frames when the activity is stopped.
+                // Post from the connected feed and let the shared UI refresh
+                // its inbox on resume without issuing a second OS alert.
+                if let ChangeKind::NotificationDelivered(id) = event.kind {
+                    event.kind = ChangeKind::NotificationsChanged;
+                    if !worker_stop.load(Ordering::Relaxed)
+                        && visibility() == AppVisibility::Background
+                        && let Ok(page) = client.list_notifications(true)
+                        && let Some(row) = page.notifications.iter().find(|row| row.id == id)
+                        && notification_policy::push_eligible(row)
+                        && let Ok(settings) = client.notification_settings()
+                        && !worker_stop.load(Ordering::Relaxed)
+                        && notification_policy::should_alert(row, &settings, visibility())
+                    {
+                        crate::notification_alert::show(row);
                     }
-                    match feed.next_event() {
-                        Ok(mut event) => {
-                            last = Some(event.seq);
-                            // Android suspends GPUI frames when the activity is stopped.
-                            // Post from the connected feed and let the shared UI refresh
-                            // its inbox on resume without issuing a second OS alert.
-                            use boardcraft_client::ChangeKind;
-                            if let ChangeKind::NotificationDelivered(id) = event.kind {
-                                event.kind = ChangeKind::NotificationsChanged;
-                                if !worker_stop.load(Ordering::Relaxed)
-                                    && crate::notification_alert::backgrounded()
-                                    && let Ok(page) = client.list_notifications(true)
-                                    && let Some(row) =
-                                        page.notifications.iter().find(|row| row.id == id)
-                                    && row.push_eligible
-                                    && row.seen_at.is_none()
-                                    && client.notification_settings().is_ok_and(|s| s.push_enabled)
-                                    && !worker_stop.load(Ordering::Relaxed)
-                                    && crate::notification_alert::backgrounded()
-                                {
-                                    crate::notification_alert::show(row);
-                                }
-                            }
-                            if sender.send(Ok(event)).is_err() {
-                                return;
-                            }
-                        }
-                        Err(EditError::SessionRejected) => {
-                            let _ = sender.send(Err(EditError::SessionRejected));
-                            return;
-                        }
-                        Err(_) => break,
-                    }
-                },
-                Err(EditError::SessionRejected) => {
-                    let _ = sender.send(Err(EditError::SessionRejected));
-                    return;
                 }
-                Err(_) => (),
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
+                sender.send(Ok(event)).is_ok()
+            },
+            || {
+                let _ = sender.send(Err(EditError::SessionRejected));
+            },
+        );
     });
     (events, Changes { stop })
+}
+
+fn visibility() -> AppVisibility {
+    if crate::notification_alert::backgrounded() {
+        AppVisibility::Background
+    } else {
+        AppVisibility::Foreground
+    }
 }
 
 impl BoardView {
