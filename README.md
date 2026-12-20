@@ -29,7 +29,7 @@ For a new installation, [build and run Boardcraft on Windows](docs/development.m
 The first start creates an `admin` account and prints a temporary password in the
 server terminal. Open [the local workspace](http://127.0.0.1:5085/) and change it to sign in.
 
-With Windows open and signed in, use the [desktop CLI](docs/configuration.md#desktop-cli)
+With Windows open and signed in, use the [desktop CLI](docs/cli.md)
 to search items, change statuses, post updates and list boards or notifications from PowerShell.
 
 ## Supported platforms
@@ -47,7 +47,7 @@ The Rust server handles access, files and live updates. PostgreSQL stores the wo
 
 ## Documentation
 
-- **Run** · [Development](docs/development.md) · [Configuration](docs/configuration.md) · [Troubleshooting](docs/troubleshooting.md)
+- **Run** · [Development](docs/development.md) · [Configuration](docs/configuration.md) · [Desktop CLI](docs/cli.md) · [Troubleshooting](docs/troubleshooting.md)
 - **Operate** · [Deployment](docs/deployment.md) · [Database and recovery](docs/database.md) · [Security](SECURITY.md)
 - **Contribute** · [Contributing](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Dependencies](docs/dependencies.md) · [Testing](docs/testing.md)
 - **Follow the project** · [Known issues](docs/troubleshooting.md#known-issues) · [Changelog](CHANGELOG.md) · [Roadmap](docs/roadmap.md) · [Release checklist](docs/testing.md#release-verification-checklist)
