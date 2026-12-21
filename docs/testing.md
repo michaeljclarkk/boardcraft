@@ -17,8 +17,10 @@ Fix warnings before review. If a lint does not fit a particular function, use
 a local `#[expect(..., reason = "...")]` and explain the constraint.
 
 `cargo bc prepare-web` and `cargo bc-android prepare-mobile` prepare the patched
-dependencies on a fresh checkout. [GitHub Actions](../.github/workflows/checks.yml)
-runs the following checks on Windows for pull requests and pushes to `develop`, `release` and `main`.
+dependencies on a fresh checkout. To run the Windows checks manually, open
+[Actions → Rust checks](https://github.com/michaeljclarkk/boardcraft/actions/workflows/checks.yml),
+choose **Run workflow**, select the branch and confirm. Pushes and pull requests
+do not start these checks.
 
 ```powershell
 cargo fmt --all --check
@@ -107,12 +109,13 @@ Reproduce these reports before treating them as current defects.
    with the workspace.
 4. Move shipped entries from Unreleased into a dated section such as
    `## [0.1.0] - YYYY-MM-DD`. Keep deferred changes on develop. Complete the
-   checklist below on the exact release tip and wait for its Rust checks to pass.
+   checklist below on the exact release tip. Run **Rust checks** manually on
+   `release` and wait for that commit to pass.
 5. After owner approval, tag that commit with an annotated `vMAJOR.MINOR.PATCH`
    tag, push the tag and publish a stable GitHub Release for it. Keep the branch
    at that commit until [sync](../.github/workflows/publish-sync.yml) finishes.
-   The workflow checks the tag, version, changelog and successful release push
-   run before fast-forwarding protected `main`. Drafts and prereleases do not sync.
+   The workflow checks the tag, version, changelog and latest manual Rust checks
+   run on that release commit before fast-forwarding protected `main`. Drafts and prereleases do not sync.
    Verify that main and the tag resolve to the same SHA. Investigate failures
    before retrying. Never force-push or move a published tag.
 
