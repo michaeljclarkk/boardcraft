@@ -7975,6 +7975,7 @@ mod tests {
             let map = table.read(cx).map_view.clone().unwrap();
             let generation = map.read(cx).generation;
             map.update(cx, |map, cx| {
+                let accepted = map.report.clone().unwrap();
                 map.set_query(
                     "Customer".into(),
                     Default::default(),
@@ -7984,9 +7985,9 @@ mod tests {
                 );
                 assert!(map.generation > generation);
                 map.accept_report(generation, Ok(report(vec![])), w, cx);
-                assert_eq!(map.points().len(), 1);
-                assert!(map.loading);
-                map.request = None;
+                assert_eq!(map.report.as_ref(), Some(&accepted));
+                assert!(map.request.is_some());
+                assert!(!map.loading);
                 map.accept_report(
                     map.generation,
                     Err(boardcraft_client::EditError::Transport),
