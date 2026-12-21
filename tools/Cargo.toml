@@ -21,6 +21,7 @@ tempfile = "3"
 [target.'cfg(windows)'.dependencies]
 getrandom = "0.4"
 hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["bmp", "png"] }
 windows-dpapi = "0.2"
 zeroize = "1"
 

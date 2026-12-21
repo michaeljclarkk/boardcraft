@@ -71,8 +71,10 @@ $env:VC_CRT = 'C:\tools\Microsoft.VC143.CRT'
 cargo bc installer
 ```
 
-The tool tests a disposable cluster twice against the staged files, then builds
-`out/Boardcraft-<version>-x64.msi`. This is unsigned. Confirm redistribution terms
+The tool generates the WiX artwork from the 192px Boardcraft launcher icon,
+tests a disposable cluster twice and builds `out/Boardcraft-<version>-x64.msi`.
+Use `cargo bc installer --output out/preview.msi` to keep a test build separate.
+This is unsigned. Confirm redistribution terms
 and sign the final artifacts before publishing. For installation and first sign-in
 see [Windows setup](deployment.md#windows-installer).
 

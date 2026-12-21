@@ -7,6 +7,8 @@
                   DowngradeErrorMessage="A newer version of Boardcraft is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
     <Icon Id="Boardcraft.ico" SourceFile="Boardcraft.ico" />
+    <WixVariable Id="WixUIBannerBmp" Value="Banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="Dialog.bmp" />
     <Property Id="ARPPRODUCTICON" Value="Boardcraft.ico" />
     <Property Id="ARPNOMODIFY" Value="1" />
 
@@ -78,8 +80,9 @@
       <DialogRef Id="ResumeDlg" />
       <DialogRef Id="UserExit" />
       <Dialog Id="ChooseSetup" Width="370" Height="270" Title="Boardcraft Setup">
-        <Control Id="Title" Type="Text" X="20" Y="12" Width="330" Height="25" Text="{\Heading}Install Boardcraft [ProductVersion]" />
-        <Control Id="Intro" Type="Text" X="20" Y="42" Width="330" Height="18" Text="How will you use Boardcraft on this PC?" />
+        <Control Id="Banner" Type="Bitmap" X="0" Y="0" Width="370" Height="44" Text="WixUI_Bmp_Banner" TabSkip="yes" />
+        <Control Id="Title" Type="Text" X="20" Y="12" Width="295" Height="25" Transparent="yes" Text="{\Heading}Install Boardcraft [ProductVersion]" />
+        <Control Id="Intro" Type="Text" X="20" Y="49" Width="330" Height="14" Text="How will you use Boardcraft on this PC?" />
         <Control Id="Options" Type="RadioButtonGroup" X="20" Y="64" Width="330" Height="126" Property="SETUPTYPE">
           <RadioButtonGroup Property="SETUPTYPE">
             <RadioButton Value="Complete" X="0" Y="0" Width="326" Height="16" Text="Complete (recommended)" />
@@ -107,7 +110,8 @@
         </Control>
       </Dialog>
       <Dialog Id="Maintenance" Width="370" Height="170" Title="Boardcraft Setup">
-        <Control Id="Title" Type="Text" X="20" Y="16" Width="330" Height="24" Text="{\Heading}Boardcraft is installed" />
+        <Control Id="Banner" Type="Bitmap" X="0" Y="0" Width="370" Height="44" Text="WixUI_Bmp_Banner" TabSkip="yes" />
+        <Control Id="Title" Type="Text" X="20" Y="12" Width="295" Height="25" Transparent="yes" Text="{\Heading}Boardcraft is installed" />
         <Control Id="Note" Type="Text" X="20" Y="52" Width="330" Height="52" Text="Repair the installed components or remove Boardcraft from this PC. Removing Boardcraft stops the local service and keeps your workspace data." />
         <Control Id="Repair" Type="PushButton" X="116" Y="136" Width="72" Height="18" ElevationShield="yes" Text="Repair">
           <Publish Event="ReinstallMode" Value="omus" Order="1">1</Publish>

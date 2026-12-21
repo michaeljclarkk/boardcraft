@@ -1,5 +1,6 @@
 //! Assemble only release payloads. Keep development settings and data out of the MSI.
 use anyhow::{Context, Result, ensure};
+use image::{Rgba, RgbaImage, imageops};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -43,7 +44,33 @@ fn tree(src: &Path, dest: &Path, include: fn(&str) -> bool) -> Result<()> {
     Ok(())
 }
 
-pub fn build(root: &Path) -> Result<()> {
+fn wizard_artwork(stage: &Path, png: &[u8]) -> Result<()> {
+    let logo = image::load_from_memory_with_format(png, image::ImageFormat::Png)?.into_rgba8();
+    // WiX's standard 370-dialog-unit banner and full-page background. Keep
+    // the title area and the right-hand text column clear for MSI controls.
+    for (name, height, size, x, y) in [
+        ("Banner.bmp", 58, 44, 435, 7),
+        ("Dialog.bmp", 312, 120, 22, 96),
+    ] {
+        let mut canvas = RgbaImage::from_pixel(493, height, Rgba([255; 4]));
+        if height == 312 {
+            imageops::replace(
+                &mut canvas,
+                &RgbaImage::from_pixel(164, height, Rgba([23, 48, 73, 255])),
+                0,
+                0,
+            );
+        }
+        let mark = imageops::resize(&logo, size, size, imageops::FilterType::Lanczos3);
+        imageops::overlay(&mut canvas, &mark, x, y);
+        image::DynamicImage::ImageRgba8(canvas)
+            .into_rgb8()
+            .save(stage.join(name))?;
+    }
+    Ok(())
+}
+
+pub fn build(root: &Path, output: Option<&Path>) -> Result<()> {
     let wix = directory("WIX_BIN")?;
     let pg = directory("PG_ROOT")?;
     let crt = directory("VC_CRT")?;
@@ -157,6 +184,7 @@ pub fn build(root: &Path) -> Result<()> {
     ensure!(status.success(), "staged workspace test failed");
     // Wrap the existing 192px PNG as an ICO for Windows shortcuts and Apps.
     let png = fs::read(root.join("android/res/mipmap-xxxhdpi/boardcraft.png"))?;
+    wizard_artwork(stage, &png)?;
     let mut icon = vec![0, 0, 1, 0, 1, 0, png[19], png[23], 0, 0, 1, 0, 32, 0];
     icon.extend((png.len() as u32).to_le_bytes());
     icon.extend(22u32.to_le_bytes());
@@ -206,7 +234,13 @@ pub fn build(root: &Path) -> Result<()> {
         .find(|pkg| pkg["name"] == "boardcraft-server")
         .and_then(|pkg| pkg["version"].as_str())
         .context("server version")?;
-    let output = out.join(format!("Boardcraft-{version}-x64.msi"));
+    let output = output
+        .map(|path| root.join(path))
+        .unwrap_or_else(|| out.join(format!("Boardcraft-{version}-x64.msi")));
+    ensure!(
+        output.extension().is_some_and(|ext| ext == "msi"),
+        "expected an .msi output"
+    );
     run(
         "candle.exe",
         &[
