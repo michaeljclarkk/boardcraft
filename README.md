@@ -1,5 +1,7 @@
 # Boardcraft
 
+[![Scanned by SonarQube Cloud](https://img.shields.io/badge/Scanned_by-SonarQube_Cloud-126ED3?logo=sonarqubecloud&logoColor=white)](https://sonarcloud.io/dashboard?id=michaeljclarkk_boardcraft)
+
 Boardcraft is a shared workspace for teams to plan work, assign tasks and follow progress.
 Each row on a board is an item with its own updates, files and history. Change its status
 in the table and the same item appears in its new column in Kanban.
