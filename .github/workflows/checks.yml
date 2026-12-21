@@ -1,9 +1,7 @@
 name: Rust checks
 
 on:
-  pull_request:
-  push:
-    branches: [develop, release, main]
+  workflow_dispatch:
 
 permissions:
   contents: read

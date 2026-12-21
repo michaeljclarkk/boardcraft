@@ -32,7 +32,7 @@ jobs:
           version=$(file Cargo.toml | sed -n '/^\[workspace.package\]$/,/^$/s/^version = "\(.*\)"$/\1/p')
           test "$TAG" = "v$version"
           file CHANGELOG.md | grep -F "## [$version] - "
-          result=$(gh api "$repo/actions/workflows/checks.yml/runs?branch=release&event=push&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].conclusion')
+          result=$(gh api "$repo/actions/workflows/checks.yml/runs?branch=release&event=workflow_dispatch&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].conclusion')
           test "$result" = success
 
   sync:
