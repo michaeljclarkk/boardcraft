@@ -13,6 +13,10 @@ Start the server in a trusted, persistent directory. The default web path is
 root preserves existing paths. If relocating, preserve both folders with the database
 and pass `--web` if the bundle lives elsewhere. Keep private files outside the web root.
 
+For [private Rust plugins](plugins.md), keep `custom_plugins/` and `plugin_grants/`
+in that trusted working directory. Restart to discover manifests. Grant changes
+take effect without restarting the server.
+
 | Setting | Effect |
 |---|---|
 | `--database` | Overrides `BOARDCRAFT_DATABASE_URL`. One of these is required. `BOARDCRAFT_TEST_DATABASE_URL` is reserved for tests. |

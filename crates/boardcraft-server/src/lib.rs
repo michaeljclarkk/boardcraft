@@ -24,6 +24,7 @@ mod my_work;
 pub mod notification_delivery;
 mod notifications;
 mod pal;
+mod plugins;
 mod quick_search;
 mod realtime;
 mod scheduled_updates;
@@ -328,6 +329,9 @@ impl Host {
             Self::migrate(config)?;
         }
         let mut hub = realtime::Hub::new();
+        if !require_test_database {
+            hub.plugins = Arc::new(plugins::Registry::discover());
+        }
         let jobs = if run_jobs {
             let client = config
                 .connect(NoTls)
@@ -421,6 +425,9 @@ impl Host {
                         || (h.field.equiv("Sec-Fetch-Mode") && path == "/session")
                 }) {
                     Err(ApiError::Status(403))
+                } else if !require_test_database && path.starts_with("/extensions/") {
+                    hub.plugins.route(&config, &mut db, req);
+                    continue;
                 } else if navigation && path == "/api/imports/account-file" && req.method() == &Method::Post {
                     item_import::stream_account_file(&mut db, req);
                     continue;

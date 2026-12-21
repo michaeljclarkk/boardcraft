@@ -10,6 +10,7 @@ mod columns;
 mod conversations;
 mod directory;
 mod files;
+pub mod plugins;
 pub use conversations::{
     ChangePost, ConversationPage, ConversationPost, ConversationReplies, LinkedUpdate,
     MAX_POST_ATTACHMENTS, POST_ATTACHMENTS_LIMIT, POST_BODY_LIMIT, POST_PAGE_SIZE, PostAction,

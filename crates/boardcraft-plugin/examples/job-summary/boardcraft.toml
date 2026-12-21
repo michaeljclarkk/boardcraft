@@ -1,0 +1,3 @@
+id = "job-summary"
+api_version = 1
+permissions = ["read_titles", "watch_titles"]

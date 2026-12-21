@@ -51,6 +51,7 @@ The Rust server handles access, files and live updates. PostgreSQL stores the wo
 
 ## Documentation
 
+- **Private Rust plugins** · [Installation and permissions](docs/plugins.md) · [SDK and examples](docs/plugin-sdk.md) · [Plugin development skill](plugin-skill/SKILL.md)
 - **Run** · [Development](docs/development.md) · [Configuration](docs/configuration.md) · [Desktop CLI](docs/cli.md) · [Troubleshooting](docs/troubleshooting.md)
 - **Operate** · [Deployment](docs/deployment.md) · [Database and recovery](docs/database.md) · [Security](SECURITY.md)
 - **Contribute** · [Contributing](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Dependencies](docs/dependencies.md) · [Testing](docs/testing.md)

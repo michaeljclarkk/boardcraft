@@ -8,6 +8,7 @@ members = [
     "crates/desktop",
     "crates/jobs",
     "crates/boardcraft-client",
+    "crates/boardcraft-plugin",
     "crates/boardcraft-server",
     "crates/web",
 ]

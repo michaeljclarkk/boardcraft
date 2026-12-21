@@ -868,6 +868,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "boardcraft-plugin"
+version = "0.1.0"
+dependencies = [
+ "boardcraft-api",
+ "serde_json",
+ "ureq",
+ "uuid",
+]
+
+[[package]]
 name = "boardcraft-server"
 version = "0.1.0"
 dependencies = [
@@ -890,6 +900,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tiny_http",
+ "toml 1.2.3+spec-1.1.0",
  "ureq",
  "uuid",
  "windows-service",

@@ -1,0 +1,3 @@
+id = "myplugin"
+api_version = 1
+permissions = ["read_titles"]

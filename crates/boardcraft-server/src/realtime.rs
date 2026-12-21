@@ -15,7 +15,7 @@ use tiny_http::{Header, Method, Request, Response, StatusCode};
 use uuid::Uuid;
 
 const HISTORY: usize = 256;
-const HEARTBEAT: Duration = Duration::from_secs(10);
+pub(super) const HEARTBEAT: Duration = Duration::from_secs(10);
 /// tiny_http's chunked encoder buffers 8 KiB before it writes. A padded
 /// comment line after the event pushes the data line through immediately;
 /// SSE readers ignore comment lines.
@@ -42,6 +42,7 @@ fn receives(account: Uuid, board_changes: bool, recipient: Option<Uuid>) -> bool
 
 #[derive(Clone)]
 pub(super) struct Hub {
+    pub(super) plugins: Arc<crate::plugins::Registry>,
     pub(super) mail: Option<Arc<crate::conversations::mail::Addresses>>,
     pub(super) table_reads: Arc<boardcraft_board::views::TableReadCache>,
     /// Requests may read concurrently; accepted writes keep one execution lane.
@@ -52,6 +53,7 @@ pub(super) struct Hub {
 impl Hub {
     pub(super) fn new() -> Self {
         Self {
+            plugins: Arc::default(),
             mail: None,
             table_reads: Arc::default(),
             mutations: Arc::new(Mutex::new(())),
@@ -124,6 +126,11 @@ impl Hub {
         cell: Option<TypedCell>,
     ) {
         let audience = access::board_audience(db, board).ok();
+        if kind == ChangeKind::ItemRenamed
+            && let Some(readers) = &audience
+        {
+            self.plugins.renamed(board, readers);
+        }
         let sessions = self.session_digests();
         let live = access::live_session_digests(db, &sessions).ok();
         self.publish(
@@ -317,25 +324,16 @@ pub(super) fn route(
     };
     let status = match subscribe(db, req.method(), path, query, actor) {
         Ok(account) => {
-            let (history, changes) = hub.subscribe(account, session, board_changes, after);
-            let stream = EventStream {
-                changes,
-                history,
-                buffer: comment_frame("connected"),
-                position: 0,
-            };
-            let response = Response::new(
-                StatusCode(200),
-                vec![
-                    Header::from_bytes("Content-Type", "text/event-stream").expect("header"),
-                    Header::from_bytes("Cache-Control", "no-store").expect("header"),
-                ],
-                stream,
-                None,
-                None,
-            );
-            std::thread::spawn(move || {
-                let _ = req.respond(response);
+            let (mut history, changes) = hub.subscribe(account, session, board_changes, after);
+            stream(req, move || {
+                if let Some(event) = history.pop_front() {
+                    return Some(event_frame(&event));
+                }
+                match changes.recv_timeout(HEARTBEAT) {
+                    Ok(event) => Some(event_frame(&event)),
+                    Err(RecvTimeoutError::Timeout) => Some(comment_frame("keep-alive")),
+                    Err(RecvTimeoutError::Disconnected) => None,
+                }
             });
             return;
         }
@@ -436,30 +434,43 @@ fn unavailable(_: postgres::Error) -> u16 {
     503
 }
 
-struct EventStream {
-    changes: Receiver<ChangeEvent>,
-    history: VecDeque<ChangeEvent>,
+pub(super) fn stream(req: Request, next: impl FnMut() -> Option<Vec<u8>> + Send + 'static) {
+    let response = Response::new(
+        StatusCode(200),
+        vec![
+            Header::from_bytes("Content-Type", "text/event-stream").expect("header"),
+            Header::from_bytes("Cache-Control", "no-store").expect("header"),
+        ],
+        EventStream {
+            next,
+            buffer: comment_frame("connected"),
+            position: 0,
+        },
+        None,
+        None,
+    );
+    std::thread::spawn(move || {
+        let _ = req.respond(response);
+    });
+}
+
+struct EventStream<F> {
+    next: F,
     buffer: Vec<u8>,
     position: usize,
 }
 
-impl Read for EventStream {
+impl<F: FnMut() -> Option<Vec<u8>>> Read for EventStream<F> {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         if out.is_empty() {
             return Ok(0);
         }
-        while self.position == self.buffer.len() {
-            self.buffer.clear();
-            self.position = 0;
-            self.buffer = if let Some(event) = self.history.pop_front() {
-                event_frame(&event)
-            } else {
-                match self.changes.recv_timeout(HEARTBEAT) {
-                    Ok(event) => event_frame(&event),
-                    Err(RecvTimeoutError::Timeout) => comment_frame("keep-alive"),
-                    Err(RecvTimeoutError::Disconnected) => return Ok(0),
-                }
+        if self.position == self.buffer.len() {
+            let Some(frame) = (self.next)() else {
+                return Ok(0);
             };
+            self.buffer = frame;
+            self.position = 0;
         }
         let count = (self.buffer.len() - self.position).min(out.len());
         out[..count].copy_from_slice(&self.buffer[self.position..self.position + count]);
@@ -479,14 +490,14 @@ fn event_frame(event: &ChangeEvent) -> Vec<u8> {
     frame
 }
 
-fn comment_frame(text: &str) -> Vec<u8> {
+pub(super) fn comment_frame(text: &str) -> Vec<u8> {
     let mut frame = format!(": {text}\n:").into_bytes();
     pad(&mut frame);
     frame.extend_from_slice(b"\n");
     frame
 }
 
-fn pad(frame: &mut Vec<u8>) {
+pub(super) fn pad(frame: &mut Vec<u8>) {
     if frame.len() < FLUSH {
         frame.resize(FLUSH, b' ');
     }

@@ -79,6 +79,13 @@ to notify the user. Verify both the [visible result and stored revision](testing
 
 ## Production dependencies
 
+Independent Rust processes use [boardcraft-plugin](../crates/boardcraft-plugin)
+and the [versioned API contracts](../crates/api/src/plugins.rs). The
+[server](../crates/boardcraft-server/src/plugins.rs) checks each installation's
+grant and the named account's current access. A committed rename wakes the
+authorised subscriber through the realtime hub. The hint contains only a
+board ID. Reading titles requires a separate authorised request.
+
 The UI uses core types through the client’s re-exports. Frontends never import backend storage
 or include another crate’s source with `#[path]`. The server may use the client
 in tests and examples only.

@@ -2,6 +2,8 @@ target/
 /target-*/
 /.boardcraft/
 /.private/
+/custom_plugins/
+/plugin_grants/
 .local/
 /plan/
 /LOCAL-REFERENCE.md
