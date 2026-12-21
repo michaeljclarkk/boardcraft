@@ -478,7 +478,11 @@ impl Render for SignIn {
         }
         login_page(
             form,
-            matches!(self.step, SignInStep::Forgot | SignInStep::Sent),
+            if matches!(self.step, SignInStep::Forgot | SignInStep::Sent) {
+                "Reset your password"
+            } else {
+                "Log in to your account"
+            },
             window,
             cx,
         )
@@ -510,14 +514,139 @@ impl Render for SignIn {
     }
 }
 
-fn login_page(form: Div, reset: bool, window: &Window, cx: &App) -> Div {
+pub struct SetupSubmitted(pub RefCell<Option<boardcraft_client::WorkspaceSetup>>);
+
+pub struct SetupForm {
+    token: String,
+    fields: [Entity<InputState>; 5],
+    pending: bool,
+    message: &'static str,
+    _events: Vec<Subscription>,
+}
+
+impl EventEmitter<SetupSubmitted> for SetupForm {}
+
+impl SetupForm {
+    pub fn new(token: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let fields: [_; 5] = std::array::from_fn(|i| {
+            cx.new(|cx| InputState::new(window, cx).masked(matches!(i, 2 | 3)))
+        });
+        let events = fields
+            .iter()
+            .enumerate()
+            .map(|(i, field)| {
+                cx.subscribe_in(field, window, move |form, _, event, window, cx| {
+                    if form.pending {
+                        return;
+                    }
+                    match event {
+                        InputEvent::PressEnter { .. } => {
+                            if let Some(next) = form.fields.get(i + 1) {
+                                next.update(cx, |input, cx| input.focus(window, cx));
+                            } else {
+                                form.submit(cx);
+                            }
+                        }
+                        InputEvent::Change if !form.message.is_empty() => {
+                            form.message = "";
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
+                })
+            })
+            .collect();
+        fields[0].update(cx, |input, cx| input.focus(window, cx));
+        Self {
+            token,
+            fields,
+            pending: false,
+            message: "",
+            _events: events,
+        }
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        let [name, email, password, confirm, workspace] = self
+            .fields
+            .each_ref()
+            .map(|f| f.read(cx).value().to_string());
+        let request = boardcraft_client::WorkspaceSetup {
+            token: self.token.clone(),
+            name: name.trim().into(),
+            email: email.trim().into(),
+            password,
+            workspace: workspace.trim().into(),
+        };
+        if let Err(message) = request.validate() {
+            self.message = message;
+        } else if request.password != confirm {
+            self.message = "The passwords do not match.";
+        } else {
+            self.pending = true;
+            self.message = "";
+            cx.emit(SetupSubmitted(RefCell::new(Some(request))));
+        }
+        cx.notify();
+    }
+
+    pub fn fail(&mut self, failure: SignInFailure, cx: &mut Context<Self>) {
+        self.pending = false;
+        self.message = match failure {
+            SignInFailure::Rejected | SignInFailure::ChangePassword => {
+                "This setup link is invalid or expired. Open Finish setup again or request a new link from the server administrator."
+            }
+            SignInFailure::Storage => {
+                "Workspace created. Enable browser storage and sign in with your email."
+            }
+            SignInFailure::Unavailable => {
+                "Could not confirm setup. Check your connection and try again."
+            }
+        };
+        cx.notify();
+    }
+}
+
+impl Render for SetupForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut form = div().flex().flex_col().gap_2().w_full();
+        for (field, (id, label)) in self.fields.iter().zip([
+            ("owner-name", "Your name"),
+            ("owner-email", "Email address"),
+            ("owner-password", "Password (at least 8 characters)"),
+            ("owner-confirm", "Confirm password"),
+            ("workspace-name", "Workspace name"),
+        ]) {
+            form = form
+                .child(div().text_sm().child(label))
+                .child(Input::new(field).id(id).large().disabled(self.pending));
+        }
+        if !self.message.is_empty() {
+            form = form.child(div().text_color(cx.theme().danger).child(self.message));
+        }
+        form = form.child(
+            Button::new("create-workspace")
+                .primary()
+                .large()
+                .w_full()
+                .disabled(self.pending)
+                .label(if self.pending {
+                    "Creating workspace…"
+                } else {
+                    "Create workspace"
+                })
+                .on_click(cx.listener(|form, _, _, cx| form.submit(cx))),
+        );
+        login_page(form, "Welcome to Boardcraft", window, cx)
+    }
+}
+
+fn login_page(form: Div, title: &'static str, window: &Window, cx: &App) -> Div {
     let wide = window.viewport_size().width > px(760.);
     let theme = cx.theme();
-    let title = if reset {
-        "Reset your password"
-    } else {
-        "Log in to your account"
-    };
     let brand = div()
         .flex()
         .items_center()
@@ -689,7 +818,7 @@ impl RenderOnce for LoginForm {
                     .child(self.message),
             )
             .children(self.action);
-        login_page(form, false, window, cx)
+        login_page(form, "Log in to your account", window, cx)
     }
 }
 
@@ -700,6 +829,61 @@ mod tests {
         Bounds, TestAppContext, WindowBounds, WindowOptions, px, size, test::TestWindowExt,
     };
     use std::rc::Rc;
+
+    #[gpui_kit::test]
+    fn workspace_setup_checks_confirmation_and_submits_once(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (handle, view) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+                cx.new(|cx| SetupForm::new("test-link".into(), w, cx))
+            })
+            .unwrap()
+        });
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let emitted = requests.clone();
+        let _events = cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &SetupSubmitted, _| {
+                emitted
+                    .borrow_mut()
+                    .push(event.0.borrow_mut().take().unwrap());
+            })
+        });
+        for (id, value) in [
+            ("owner-name", "Alex"),
+            ("owner-email", "alex@example.test"),
+            ("owner-password", "password1"),
+            ("owner-confirm", "password"),
+            ("workspace-name", "Development"),
+        ] {
+            cx.update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                assert_eq!(w.find(id).focused(), Some(true), "{id}");
+                w.input(value, cx);
+                w.press("enter", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        cx.update_window(handle, |_, w, cx| {
+            assert_eq!(view.read(cx).message, "The passwords do not match.");
+            view.read(cx).fields[3].clone().update(cx, |field, cx| {
+                field.set_value("password1", w, cx);
+            });
+            w.render_frame(cx);
+            w.click("create-workspace", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("create-workspace").disabled(), Some(true));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let requests = requests.borrow();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].workspace, "Development");
+    }
 
     fn sign_in_flow(cx: &mut TestAppContext, presentation: UiPresentation) {
         cx.update(gpui_kit::init);

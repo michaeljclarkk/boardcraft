@@ -2639,7 +2639,7 @@ fn accounts_sharing_permissions_and_personal_key_lifecycle() {
 }
 
 #[test]
-fn first_install_retries_atomically_and_requires_a_new_password() {
+fn first_install_retries_atomically_and_consumes_the_link_once() {
     let schema = fixture::Schema::new();
     let config = &schema.config;
     let mut db = config.connect(postgres::NoTls).unwrap();
@@ -2655,9 +2655,29 @@ fn first_install_retries_atomically_and_requires_a_new_password() {
     })
     .unwrap();
     assert_eq!(temporary.len(), 32);
+    let host = Host::start_web_api(config, BoardId::new(Uuid::new_v4()).unwrap()).unwrap();
+    let origin = format!("http://127.0.0.1:{}", host.port);
+    let submit = |token: &str, password: &str, source: &str| {
+        send(host.port, "POST", "/web/api/session/setup",
+            &[("Origin", source), ("Boardcraft-Web", "login")],
+            &json!({"name":"Alice","email":"alice@example.test","workspace":"Testing","token":token,"password":password}).to_string())
+    };
+    let chosen = "eight888";
+    assert_eq!(submit(&temporary, chosen, "http://other.test").status, 403);
+    assert_eq!(submit(&temporary, "short", &origin).status, 400);
+    db.batch_execute("UPDATE boardcraft_installation SET setup_expires=now()-interval '1 second'")
+        .unwrap();
+    assert_eq!(submit(&temporary, chosen, &origin).status, 401);
+    assert!(db.query("SELECT id FROM accounts", &[]).unwrap().is_empty());
+    let fresh = Host::random_password().unwrap();
+    assert!(Host::authorize_setup(config, &Host::setup_digest(&fresh), || Ok(())).unwrap());
+    let response = submit(&fresh, chosen, &origin);
+    assert_eq!(response.status, 200);
+    assert_eq!(submit(&fresh, chosen, &origin).status, 401);
+    let (_, welcome): (String, Uuid) = serde_json::from_str(&response.body).unwrap();
     let owner: Uuid = db
         .query_one(
-            "SELECT id FROM accounts WHERE username='admin' AND role='owner'",
+            "SELECT id FROM accounts WHERE username='Alice' AND role='owner'",
             &[],
         )
         .unwrap()
@@ -2672,6 +2692,7 @@ fn first_install_retries_atomically_and_requires_a_new_password() {
     )
     .unwrap();
     let mut tx = db.transaction().unwrap();
+    assert_eq!(welcome, board.as_uuid());
     let catalog = boardcraft_board::views::read_catalog(&mut tx, board, owner).unwrap();
     assert_eq!(catalog.views.len(), 8);
     for view in catalog.views {
@@ -2682,36 +2703,15 @@ fn first_install_retries_atomically_and_requires_a_new_password() {
     assert!(columns.hidden_columns.is_empty());
     assert!(columns.cells.iter().any(|cell|matches!(&cell.value,store::CellValue::Formula(f) if f.number_text.as_deref()==Some("60"))));
     tx.commit().unwrap();
-    let host = Host::start_web_api(config, board).unwrap();
-    let origin = format!("http://127.0.0.1:{}", host.port);
-    let login = |password: &str, new: Option<&str>| {
-        send(
-            host.port,
-            "POST",
-            "/web/api/session",
-            &[("Origin", &origin), ("Boardcraft-Web", "login")],
-            &json!({"identifier":"admin","password":password,"new_password":new}).to_string(),
-        )
-    };
-    assert_eq!(login(&temporary, None).status, 409);
-    assert_eq!(login(&temporary, Some("seven77")).status, 401);
-    assert!(
-        db.query("SELECT 1 FROM account_sessions", &[])
-            .unwrap()
-            .is_empty()
-    );
-    let chosen = "eight888";
-    assert_eq!(login(&temporary, Some(chosen)).status, 200);
-    assert_eq!(login(&temporary, None).status, 401);
-    let token = boardcraft_account::sign_in(config, "admin", chosen).unwrap();
+    let token = boardcraft_account::sign_in(config, "Alice", chosen).unwrap();
     drop(host);
     let mut tx = db.transaction().unwrap();
-    boardcraft_account::reset_owner(&mut tx, "admin", &temporary).unwrap();
+    boardcraft_account::reset_owner(&mut tx, "Alice", &temporary).unwrap();
     tx.commit().unwrap();
     assert!(boardcraft_account::resolve(config, &token).is_err());
-    assert!(boardcraft_account::sign_in(config, "admin", chosen).is_err());
+    assert!(boardcraft_account::sign_in(config, "Alice", chosen).is_err());
     assert!(
-        boardcraft_account::sign_in_with_replacement(config, "admin", &temporary, None)
+        boardcraft_account::sign_in_with_replacement(config, "Alice", &temporary, None)
             .unwrap()
             .is_none()
     );

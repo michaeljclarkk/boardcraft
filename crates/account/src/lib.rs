@@ -175,16 +175,24 @@ pub(crate) fn hash_password(password: &str) -> Result<([u8; 16], [u8; 32]), Erro
 /// Only called inside the server's locked, first-install transaction.
 pub fn create_initial_owner(
     tx: &mut postgres::Transaction<'_>,
+    name: &str,
+    email: &str,
     password: &str,
+    session: &Token,
 ) -> Result<Uuid, Error> {
     let (salt, verifier) = hash_password(password)?;
     let id = Uuid::new_v4();
     tx.execute(
         "INSERT INTO accounts(id,username,email,role,active,password_salt,password_verifier,must_change_password)
-        VALUES ($1,'admin','','owner',true,$2,$3,true)",
-        &[&id, &&salt[..], &&verifier[..]],
+        VALUES ($1,$2,$3,'owner',true,$4,$5,false)",
+        &[&id, &identifier(name)?, &identifier(email)?, &&salt[..], &&verifier[..]],
     )
     .map_err(unavailable("create initial owner"))?;
+    tx.execute(
+        "INSERT INTO account_sessions(account_id,token_digest) VALUES ($1,$2)",
+        &[&id, &session.digest().as_ref()],
+    )
+    .map_err(unavailable("start owner session"))?;
     Ok(id)
 }
 

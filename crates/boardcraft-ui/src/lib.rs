@@ -43,6 +43,7 @@ pub use heading_drag::{HeadingDrag, SectionBounds};
 pub use inbox::{InboxContent, InboxEvent, InboxSwipe, NotificationAction, NotificationFilter};
 pub use item_name::{ItemNameAction, ItemNameEditor};
 pub use login::{LoginForm, SignIn, SignInFailure, SignInSubmitted};
+pub use login::{SetupForm, SetupSubmitted};
 pub(crate) use name_failure_notice::NameFailureNotice;
 pub use presentation::UiPresentation;
 pub use status_labels::{LabelEntry, STATUS_LABEL_COLORS, StatusLabelEditor, StatusLabelEvent};

@@ -21,7 +21,11 @@
             </File>
           </Component>
           <Component Id="Host" Guid="*">
-            <File Id="ServerExe" Source="$(var.Release)\boardcraft-server.exe" KeyPath="yes" />
+            <File Id="ServerExe" Source="$(var.Release)\boardcraft-server.exe" KeyPath="yes">
+              <Shortcut Id="FinishSetup" Name="Boardcraft - Finish setup" Directory="ProgramMenuFolder"
+                        Advertise="yes" Icon="Boardcraft.ico" WorkingDirectory="INSTALLDIR"
+                        Arguments="finish-setup" />
+            </File>
             <ServiceInstall Id="Register" Name="Boardcraft" DisplayName="Boardcraft"
               Description="Hosts the Boardcraft workspace and browser app."
               Type="ownProcess" Start="auto" ErrorControl="normal" Vital="yes"
@@ -54,6 +58,9 @@
     </Feature>
 
     <Property Id="SETUPTYPE" Value="Complete" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <CustomAction Id="OpenSetup" FileKey="ServerExe" ExeCommand="finish-setup" Return="asyncNoWait" />
+    <CustomAction Id="OpenClient" FileKey="ClientExe" ExeCommand="" Return="asyncNoWait" />
     <SetProperty Id="SETUPTYPE" Action="KeepClientOnly" Value="Client" After="MigrateFeatureStates" Sequence="ui">WIX_UPGRADE_DETECTED AND &amp;Server = 2</SetProperty>
     <SetProperty Id="SETUPTYPE" Action="KeepServerOnly" Value="Server" After="KeepClientOnly" Sequence="ui">WIX_UPGRADE_DETECTED AND &amp;Client = 2</SetProperty>
     <UI>
@@ -90,8 +97,10 @@
           <Publish Event="Remove" Value="Client" Order="2">SETUPTYPE = "Server"</Publish>
           <Publish Event="Remove" Value="Server" Order="3">SETUPTYPE = "Client"</Publish>
           <Publish Property="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Open Boardcraft from Start and enter your server address." Order="4">SETUPTYPE = "Client"</Publish>
-          <Publish Property="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Open http://127.0.0.1:5085/ on this PC. For a new workspace, sign in as admin. Open [WORKSPACE]first-login.txt as an administrator for the temporary password. Delete it after changing the password." Order="5">SETUPTYPE &lt;&gt; "Client"</Publish>
-          <Publish Event="EndDialog" Value="Return" Order="6">1</Publish>
+          <Publish Property="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Approve the Windows prompt to open your workspace in the browser. To return later, choose Boardcraft - Finish setup from Start." Order="5">SETUPTYPE &lt;&gt; "Client"</Publish>
+          <Publish Property="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open Boardcraft and finish setup" Order="6">SETUPTYPE &lt;&gt; "Client"</Publish>
+          <Publish Property="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open Boardcraft" Order="7">SETUPTYPE = "Client"</Publish>
+          <Publish Event="EndDialog" Value="Return" Order="8">1</Publish>
         </Control>
         <Control Id="Cancel" Type="PushButton" X="296" Y="241" Width="56" Height="18" Cancel="yes" Text="Cancel">
           <Publish Event="EndDialog" Value="Exit">1</Publish>
@@ -117,7 +126,9 @@
         <Show Dialog="ChooseSetup" Before="ExecuteAction">NOT Installed AND NOT RESUME</Show>
         <Show Dialog="Maintenance" Before="ChooseSetup">Installed AND NOT (RESUME OR Preselected OR REMOVE)</Show>
       </InstallUISequence>
-      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return">1</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="OpenSetup" Order="1">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed AND &amp;Server = 3</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="OpenClient" Order="2">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed AND &amp;Server &lt;&gt; 3 AND &amp;Client = 3</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="3">1</Publish>
     </UI>
     <UIRef Id="WixUI_Common" />
   </Product>

@@ -29,6 +29,7 @@ mod realtime;
 mod scheduled_updates;
 mod selection;
 mod settings;
+mod setup;
 mod teams;
 mod theme;
 mod web_assets;
@@ -205,26 +206,10 @@ impl Host {
         db.batch_execute(include_str!("../migrations/0030_installation.sql"))
             .map_err(|_| "cannot record installation state")?;
         Host::migrate(config)?;
-        let mut tx = db.transaction().map_err(|_| "cannot start installation")?;
-        if tx
-            .query_one(
-                "SELECT provisioned FROM boardcraft_installation FOR UPDATE",
-                &[],
-            )
-            .map_err(|_| "cannot read installation state")?
-            .get::<_, bool>(0)
-        {
-            return Ok(());
-        }
-        let password = Self::random_password()?;
-        let owner = boardcraft_account::create_initial_owner(&mut tx, &password)
-            .map_err(|_| "cannot create initial owner")?;
-        boardcraft_board::welcome::create(&mut tx, owner)?;
-        tx.execute("UPDATE boardcraft_installation SET provisioned=true", &[])
-            .map_err(|_| "cannot record installation")?;
-        deliver(&password)?;
-        tx.commit()
-            .map_err(|_| "installation commit failed; verify credentials before use")?;
+        db.batch_execute(include_str!("../migrations/0031_setup_link.sql"))
+            .map_err(|_| "cannot prepare setup links")?;
+        let secret = Self::random_password()?;
+        setup::grant(&mut db, &Self::setup_digest(&secret), || deliver(&secret))?;
         Ok(())
     }
 

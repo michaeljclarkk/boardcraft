@@ -7,12 +7,15 @@ for a personal workspace. **Client only** installs the desktop app and Start men
 shortcut for an existing server. **Server only** installs the Windows service,
 browser app and PostgreSQL without the desktop app. Complete installs both features.
 
-1. On the server PC open PowerShell **as Administrator**. In private, run
-   `Get-Content "$env:ProgramData\Boardcraft\first-login.txt"`.
-2. Open [Boardcraft](http://127.0.0.1:5085/) or choose `127.0.0.1:5085` in the
-   desktop app. Sign in as `admin` with that password and replace it.
-3. Delete `first-login.txt` after signing in. Reinstalling keeps existing accounts.
-   Development uses a separate database and `cargo bc-start` listens on 5086.
+1. Leave **Open Boardcraft and finish setup** checked and click **Finish**.
+   Approve the administrator prompt to authorise setup on this PC.
+2. In the browser enter your name, email, password and workspace name.
+   **Create workspace** signs you in and opens the Welcome board.
+3. For another link, choose **Boardcraft - Finish setup** from Start. Each link
+   expires after 15 minutes. Only the newest works. Once setup is complete the
+   shortcut opens [Boardcraft](http://127.0.0.1:5085/) without creating another owner.
+   Reinstalling preserves accounts. Sign in to the desktop app separately using
+   your email and password at `127.0.0.1:5085`. Development uses port 5086.
 
 The automatic **Boardcraft** service runs as `NT SERVICE\Boardcraft`. It reads
 the restricted `%ProgramData%\Boardcraft` directory. Check `startup-error.txt`
@@ -49,14 +52,23 @@ The following setup listens on the local machine.
 .\target\release\boardcraft-server.exe serve --bind 127.0.0.1:5085 --web crates/web/dist
 ```
 
-On a fresh database the server applies migrations and issues a temporary password for
-`admin`. For unattended startup add `--credentials-file PATH` with a new file in a
-private directory outside the web bundle. Windows inherits directory permissions.
-Unix creates the file with mode 0600. Redirected stdout cannot receive credentials.
-Remove the file after changing the password.
+On first start open the single-use link printed in the private server terminal.
+Enter your owner details and workspace name. The link expires after 15 minutes.
+Anyone with the link and access to the listener can claim the workspace.
 
-Open [the server root](http://127.0.0.1:5085/), sign in and confirm the Welcome board
-opens. Clients connect to the application listener. Keep PostgreSQL private.
+On Linux or in a container, run `boardcraft-server setup-link` in a private
+interactive terminal with the same database configuration to issue a new link.
+Pass the same `--bind` for a non-default listener. You can also use a private
+SSH tunnel to reach the loopback port. For a container, map the application port
+to host loopback on the same port. The wildcard bind address produces a loopback link.
+
+Redirected output omits setup links. For unattended startup or link renewal add
+`--credentials-file PATH` with a new file in a private directory outside the web
+bundle. Windows inherits directory permissions. Unix creates the file with mode
+0600. Delete it after use. Restarting a pending server or issuing a new link
+invalidates the previous one. Completed installations reject link issuance.
+
+Clients connect to the application listener. Keep PostgreSQL private.
 The server uses HTTP and connects to PostgreSQL without TLS. Keep this setup isolated.
 
 ## Recover an active owner account
@@ -71,7 +83,7 @@ From the checkout root, use the server’s database configuration in a private
 interactive terminal. Replace `admin` if the owner has a different username.
 
 ```powershell
-.\target\debug\boardcraft-server.exe reset-password admin
+.\target\debug\boardcraft-server.exe reset-password "Alex Lee"
 ```
 
 The reset revokes that owner’s existing sessions. Deliver the temporary password

@@ -88,10 +88,10 @@ cargo bc-start
 Keep the terminal open. The helper starts a persistent local development cluster.
 For your own database use [direct startup](deployment.md) instead.
 
-1. On first start, save the temporary password printed for `admin`.
-2. Open [Boardcraft](http://127.0.0.1:5086/). Choose a different password of at least
-   eight characters. The server creates a session only after the change commits.
-3. Open **My Workspace → Welcome to Boardcraft**. In another terminal launch Windows
+1. On first start, open the private setup link printed in the terminal within 15 minutes.
+2. Enter your name, email, password and workspace name. Choose **Create workspace**.
+   Return to [Boardcraft](http://127.0.0.1:5086/) to sign in again.
+3. Check **Welcome to Boardcraft**. In another terminal launch Windows
    with `.\target\debug\boardcraft.exe browse 127.0.0.1:5086` and sign in to the same board.
 
 For subsequent runs, reuse the database. To stop, exit the clients and press Ctrl+C

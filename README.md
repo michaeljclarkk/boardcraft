@@ -10,7 +10,7 @@ in the table and the same item appears in its new column in Kanban.
 
 ## Try the Welcome board
 
-Open **My Workspace → Welcome to Boardcraft** on a fresh installation.
+Open **Welcome to Boardcraft** in the workspace you named during setup.
 Find **Choose a launch date** in **Plan your first project**. Switch to **Kanban**
 and look for the same item under **Stuck**. Open its speech bubble to ask a teammate
 what’s blocking the launch.
@@ -30,8 +30,8 @@ Already have a server? Open its address in a browser or enter it in the native c
 With the Windows MSI, follow [Windows setup](docs/deployment.md#windows-installer).
 
 To run from source, [build and run Boardcraft on Windows](docs/development.md).
-The first start creates an `admin` account and prints a temporary password in the
-server terminal. Open [the local workspace](http://127.0.0.1:5086/) and change it to sign in.
+Open the private link in the server terminal to create your owner account and workspace.
+Return to [the local development workspace](http://127.0.0.1:5086/) with your email and password.
 
 With Windows open and signed in, use the [desktop CLI](docs/cli.md)
 to manage items, updates, files and views, inspect the schema and run GraphQL queries or mutations from PowerShell.

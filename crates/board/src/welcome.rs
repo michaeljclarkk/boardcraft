@@ -3,9 +3,9 @@ use crate::{BoardId, organization, store::*, views::*, workspaces};
 use postgres::Transaction;
 use uuid::Uuid;
 
-pub fn create(tx: &mut Transaction<'_>, owner: Uuid) -> Result<(), String> {
+pub fn create(tx: &mut Transaction<'_>, owner: Uuid, name: &str) -> Result<Uuid, String> {
     let workspace = Uuid::new_v4();
-    workspaces::create_workspace(tx, workspace, owner, "My Workspace", None)
+    workspaces::create_workspace(tx, workspace, owner, name, None)
         .map_err(|_| "Cannot create workspace")?
         .ok_or("Workspace already exists")?;
     let board = BoardId::new(Uuid::new_v4()).unwrap();
@@ -306,5 +306,5 @@ pub fn create(tx: &mut Transaction<'_>, owner: Uuid) -> Result<(), String> {
         )
         .map_err(|e| format!("Cannot create {name}: {e:?}"))?;
     }
-    Ok(())
+    Ok(id)
 }

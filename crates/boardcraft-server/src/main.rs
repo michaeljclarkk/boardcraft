@@ -24,8 +24,15 @@ fn main() -> Result<(), String> {
             print_usage();
             Ok(())
         }
-        [command, rest @ ..] if command == "serve" => run(rest, None),
-        [command, login, rest @ ..] if command == "reset-password" => run(rest, Some(login)),
+        #[cfg(windows)]
+        [command] if command == "finish-setup" => service::open_setup(),
+        #[cfg(windows)]
+        [command, digest] if command == "authorize-setup" => service::authorize(digest),
+        [command, rest @ ..] if command == "serve" => run(rest, Action::Serve),
+        [command, rest @ ..] if command == "setup-link" => run(rest, Action::SetupLink),
+        [command, login, rest @ ..] if command == "reset-password" => {
+            run(rest, Action::Reset(login))
+        }
         _ => usage(),
     }
 }
@@ -37,7 +44,7 @@ fn usage() -> Result<(), String> {
 
 fn print_usage() {
     eprintln!(
-        "Boardcraft server {}\nUsage:\n  boardcraft-server serve [--database URL] [--bind IP:PORT] [--web DIR] [--credentials-file PATH]\n  boardcraft-server reset-password USERNAME [--database URL] [--credentials-file PATH]",
+        "Boardcraft server {}\nUsage:\n  boardcraft-server serve [--database URL] [--bind IP:PORT] [--web DIR] [--credentials-file PATH]\n  boardcraft-server setup-link [--database URL] [--bind IP:PORT] [--credentials-file PATH]\n  boardcraft-server reset-password USERNAME [--database URL] [--credentials-file PATH]",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -83,7 +90,13 @@ impl DotEnv {
     }
 }
 
-fn run(args: &[String], reset: Option<&str>) -> Result<(), String> {
+enum Action<'a> {
+    Serve,
+    SetupLink,
+    Reset(&'a str),
+}
+
+fn run(args: &[String], action: Action<'_>) -> Result<(), String> {
     let env = DotEnv::load();
     if let Some(key) = env.setting("BOARDCRAFT_API_KEY_PROTECTION") {
         boardcraft_server::configure_protection(&key)?;
@@ -133,7 +146,7 @@ fn run(args: &[String], reset: Option<&str>) -> Result<(), String> {
             return Err("credentials must be outside the web directory".into());
         }
     }
-    if let Some(login) = reset {
+    if let Action::Reset(login) = action {
         let mut db = config
             .connect(NoTls)
             .map_err(|_| "database connection failed")?;
@@ -143,13 +156,35 @@ fn run(args: &[String], reset: Option<&str>) -> Result<(), String> {
         let password = Host::random_password()?;
         boardcraft_account::reset_owner(&mut tx, login, &password)
             .map_err(|_| "cannot reset active owner")?;
-        deliver(login, &password, file.as_deref())?;
+        deliver(Some(login), &password, file.as_deref())?;
         tx.commit().map_err(|_| "password reset commit failed")?;
         return Ok(());
     }
 
-    let _host = Host::start_application(&config, bind, &web, |password| {
-        deliver("admin", password, file.as_deref())
+    let link = |secret: &str| {
+        let mut address = bind;
+        if address.ip().is_unspecified() {
+            address.set_ip(std::net::Ipv4Addr::LOCALHOST);
+        }
+        deliver(
+            None,
+            &format!("http://{address}/web/#setup={secret}"),
+            file.as_deref(),
+        )
+    };
+    if matches!(action, Action::SetupLink) {
+        let secret = Host::random_password()?;
+        if !Host::authorize_setup(&config, &Host::setup_digest(&secret), || link(&secret))? {
+            return Err("workspace setup is already complete".into());
+        }
+        return Ok(());
+    }
+    let _host = Host::start_application(&config, bind, &web, |secret| {
+        if file.is_none() && !std::io::stdout().is_terminal() {
+            println!("Setup pending. Run boardcraft-server setup-link in a private terminal.");
+            return Ok(());
+        }
+        link(secret)
     })?;
     println!("Boardcraft server {}", env!("CARGO_PKG_VERSION"));
     println!("  browser  http://{bind}/");
@@ -160,7 +195,7 @@ fn run(args: &[String], reset: Option<&str>) -> Result<(), String> {
     }
 }
 
-fn deliver(login: &str, password: &str, path: Option<&Path>) -> Result<(), String> {
+fn deliver(login: Option<&str>, value: &str, path: Option<&Path>) -> Result<(), String> {
     if let Some(path) = path {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -172,11 +207,11 @@ fn deliver(login: &str, password: &str, path: Option<&Path>) -> Result<(), Strin
         let mut file = options.open(path).map_err(
             |_| "cannot create credentials file; supply a new path in a private directory",
         )?;
-        writeln!(file, "{password}")
+        writeln!(file, "{value}")
             .and_then(|_| file.sync_all())
             .map_err(|_| "cannot write credentials file")?;
         println!(
-            "Password for {login} written to {}. Delete it after use.",
+            "Private credentials written to {}. Delete the file after use.",
             path.display()
         );
     } else {
@@ -187,9 +222,13 @@ fn deliver(login: &str, password: &str, path: Option<&Path>) -> Result<(), Strin
                     .into(),
             );
         }
-        writeln!(console,
-            "Username: {login}\nPassword: {password}\nSave this temporary password. You will change it at sign-in."
-        )
+        match login {
+            Some(login) => writeln!(console, "Username: {login}\nTemporary password: {value}"),
+            None => writeln!(
+                console,
+                "Open this private setup link within 15 minutes:\n{value}"
+            ),
+        }
         .and_then(|_| console.flush())
         .map_err(|_| "cannot display credentials")?;
     }

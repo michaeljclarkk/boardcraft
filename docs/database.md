@@ -4,8 +4,9 @@
 
 Server migration 0030 records installation state **before** schema creation. An existing
 schema counts as provisioned even if empty. A fresh install stays pending through
-migrations. After credential delivery, the owner, workspace, Welcome board and completion
-flag commit together. Retry interrupted setup with a new credentials path. Missing users
+migrations. Migration 0031 stores the latest link digest and expiration. Redemption
+commits the owner, session, workspace, Welcome board and completion flag together.
+Retry interrupted setup with a fresh link. Missing users
 or boards never trigger a new installation.
 
 ## Migrations

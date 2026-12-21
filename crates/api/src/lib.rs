@@ -333,6 +333,49 @@ pub struct Credentials {
     pub password: String,
 }
 
+/// The one-time capability and password must never appear in diagnostics.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSetup {
+    pub token: String,
+    pub name: String,
+    pub email: String,
+    pub password: String,
+    pub workspace: String,
+}
+
+impl WorkspaceSetup {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let text = |s: &str, max| {
+            !s.trim().is_empty()
+                && !s.chars().any(char::is_control)
+                && s.encode_utf16().count() <= max
+        };
+        if !text(&self.name, 100) {
+            return Err("Enter your name (up to 100 characters).");
+        }
+        if !text(&self.email, 320)
+            || self.email.contains(char::is_whitespace)
+            || !self.email.split_once('@').is_some_and(|(user, host)| {
+                !user.is_empty()
+                    && !host.is_empty()
+                    && !host.contains('@')
+                    && !host.starts_with('.')
+                    && !host.ends_with('.')
+            })
+        {
+            return Err("Enter a valid email address.");
+        }
+        if self.password.chars().count() < 8 || self.password.encode_utf16().count() > 1024 {
+            return Err("Use a password of 8 to 1024 characters.");
+        }
+        if !text(&self.workspace, 100) {
+            return Err("Enter a workspace name (up to 100 characters).");
+        }
+        Ok(())
+    }
+}
+
 pub mod teams;
 
 pub use boardcraft_core as core;

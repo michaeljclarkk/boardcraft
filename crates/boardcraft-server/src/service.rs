@@ -1,8 +1,10 @@
-use super::{Config, DotEnv, Host, NoTls, deliver};
+use super::{Config, DotEnv, Host, NoTls};
+mod launch;
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
+pub use launch::{authorize, open_setup};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::{
     env,
@@ -99,10 +101,7 @@ fn run(root: &Path) -> Result<(), Error> {
             local = Some(cluster);
             config
         };
-        let host =
-            Host::start_application(&config, bind.parse()?, &home.join("web"), |password| {
-                deliver("admin", password, Some(&root.join("first-login.txt")))
-            })?;
+        let host = Host::start_application(&config, bind.parse()?, &home.join("web"), |_| Ok(()))?;
         let _ = fs::remove_file(root.join("startup-error.txt"));
         report(ServiceState::Running, 0)?;
         rx.recv()?;
@@ -228,11 +227,18 @@ fn start_postgres(home: &Path, root: &Path, port: u16) -> Result<(Cluster, Confi
     {
         db.batch_execute("CREATE DATABASE boardcraft OWNER boardcraft")?;
     }
+    Ok((guard, application_config(port, &password)))
+}
+
+fn application_config(port: u16, password: &str) -> Config {
+    let mut config = Config::new();
     config
+        .host("127.0.0.1")
+        .port(port)
         .user("boardcraft")
         .password(password)
         .dbname("boardcraft");
-    Ok((guard, config))
+    config
 }
 
 #[test]
@@ -245,23 +251,73 @@ fn fresh_workspace_and_restart() {
         .local_addr()
         .unwrap()
         .port();
-    let mut deliveries = 0;
-    for _ in 0..2 {
+    for first in [true, false] {
         let (_cluster, config) = start_postgres(&home, tmp.path(), port).unwrap();
         let mut db = config.connect(NoTls).unwrap();
         let privilege: String = db.query_one("SHOW is_superuser", &[]).unwrap().get(0);
         assert_eq!(privilege, "off");
-        let _host = Host::start_application(
+        let mut secret = None;
+        let host = Host::start_application(
             &config,
             "127.0.0.1:0".parse().unwrap(),
             &home.join("web"),
-            |password| {
-                deliveries += 1;
-                deliver("admin", password, Some(&tmp.path().join("first-login.txt")))
+            |token| {
+                secret = Some(token.to_owned());
+                Ok(())
             },
         )
         .unwrap();
+        assert_eq!(secret.is_some(), first);
+        if first {
+            assert!(db.query("SELECT id FROM accounts", &[]).unwrap().is_empty());
+            let origin = format!("http://127.0.0.1:{}", host.port);
+            let submit = |token: &str| {
+                let body = serde_json::json!({
+                    "token":token,"name":"New Owner","email":"owner@example.test",
+                    "password":"a test password","workspace":"Development"
+                });
+                ureq::post(format!("{origin}/web/api/session/setup"))
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
+                    .header("Origin", &origin)
+                    .header("Boardcraft-Web", "login")
+                    .header("Content-Type", "application/json")
+                    .send(body.to_string())
+                    .unwrap()
+            };
+            let replacement = Host::random_password().unwrap();
+            assert!(
+                Host::authorize_setup(&config, &Host::setup_digest(&replacement), || Ok(()))
+                    .unwrap()
+            );
+            assert_eq!(submit(&secret.unwrap()).status(), 401);
+            let mut response = submit(&replacement);
+            assert_eq!(response.status(), 200);
+            let cookie = response.headers()["set-cookie"]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned();
+            let (binding, board): (String, uuid::Uuid) =
+                serde_json::from_str(&response.body_mut().read_to_string().unwrap()).unwrap();
+            let session = ureq::get(format!("{origin}/web/api/session"))
+                .header("Boardcraft-Web", &binding)
+                .header("Cookie", &cookie)
+                .call()
+                .unwrap();
+            assert_eq!(session.status(), 200);
+            assert_eq!(submit(&replacement).status(), 401);
+            assert!(db.query_one("SELECT 1 FROM board_policies WHERE board_id=$1 AND name='Welcome to Boardcraft'", &[&board]).is_ok());
+        }
+        assert!(db.query_one("SELECT 1 FROM accounts WHERE username='New Owner' AND email='owner@example.test' AND role='owner' AND NOT must_change_password", &[]).is_ok());
+        assert!(
+            db.query_one("SELECT 1 FROM workspaces WHERE name='Development'", &[])
+                .is_ok()
+        );
+        assert!(!Host::authorize_setup(&config, &[0; 32], || panic!("reissued link")).unwrap());
     }
-    assert_eq!(deliveries, 1);
     tmp.close().unwrap();
 }

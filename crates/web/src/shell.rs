@@ -1,11 +1,12 @@
 //! Browser binding, history and transport adapter. Product screens live in boardcraft-ui.
 use crate::{binding, board_transport::BrowserSessionTransport, session};
-use boardcraft_client::{CellValue, Credentials, EditError, MY_WORK_WEB_PATH, UserTimeFormat};
+use boardcraft_client::{CellValue, EditError, MY_WORK_WEB_PATH, UserTimeFormat};
 use boardcraft_ui::{
     LoginForm, SignIn, SignInFailure, SignInSubmitted, UiPresentation,
     session::{DateFieldOrder, ExternalUrlTarget, Session},
     workspace::{BoardDestination, ItemPanelFocus, ItemPanelTab, Workspace, WorkspaceEvent},
 };
+use boardcraft_ui::{SetupForm, SetupSubmitted};
 use gpui_kit::{component::button::Button, *};
 use std::rc::Rc;
 use uuid::Uuid;
@@ -161,6 +162,7 @@ pub(super) struct Shell {
     screen: Screen,
     binding: Option<String>,
     sign_in: Entity<SignIn>,
+    setup: Option<(Entity<SetupForm>, Subscription)>,
     workspace: Option<Entity<Workspace>>,
     directory_return: Option<String>,
     logging_out: bool,
@@ -178,7 +180,7 @@ impl Shell {
             vec![
                 cx.subscribe_in(&sign_in, w, |shell, _, event: &SignInSubmitted, w, cx| {
                     if let Some(credentials) = event.take_credentials() {
-                        shell.submit(credentials, w, cx);
+                        shell.submit(session::Login::Account(credentials), w, cx);
                     } else if let Some(login) = event.take_reset_login() {
                         let executor = cx.background_executor().clone();
                         shell.request = Some(cx.spawn_in(w, async move |view, cx| {
@@ -266,6 +268,7 @@ impl Shell {
             screen: Screen::Checking,
             binding: None,
             sign_in,
+            setup: None,
             workspace: None,
             directory_return: None,
             logging_out: false,
@@ -276,7 +279,21 @@ impl Shell {
             _changed: changed,
             _history: history,
         };
-        shell.check(w, cx);
+        if let Some(hash) = web_sys::window().and_then(|w| w.location().hash().ok())
+            && let Some(token) = hash.strip_prefix("#setup=")
+        {
+            replace_address("/web/");
+            let form = cx.new(|cx| SetupForm::new(token.to_owned(), w, cx));
+            let subscription =
+                cx.subscribe_in(&form, w, |shell, _, event: &SetupSubmitted, w, cx| {
+                    if let Some(setup) = event.0.borrow_mut().take() {
+                        shell.submit(session::Login::Setup(setup), w, cx);
+                    }
+                });
+            shell.setup = Some((form, subscription));
+        } else {
+            shell.check(w, cx);
+        }
         shell
     }
     fn signed_out(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -336,18 +353,18 @@ impl Shell {
         cx.notify();
     }
 
-    fn submit(&mut self, credentials: Credentials, w: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, credentials: session::Login, w: &mut Window, cx: &mut Context<Self>) {
         let executor = cx.background_executor().clone();
         self.request = Some(cx.spawn_in(w, async move |view, cx| {
             let result = session::sign_in(&credentials, &executor).await;
             drop(credentials);
             let result = match result {
-                Ok(binding) => {
+                Ok((binding, board)) => {
                     if binding::save(&binding).await.is_err() {
                         let _ = session::logout(&binding, &executor).await;
                         Err(SignInFailure::Storage)
                     } else {
-                        Ok(binding)
+                        Ok(board)
                     }
                 }
                 Err(error) => Err(if error == EditError::Conflict {
@@ -360,10 +377,19 @@ impl Shell {
             };
             let _ = view.update_in(cx, |view, w, cx| {
                 match result {
-                    Ok(_) => {
+                    Ok(board) => {
+                        view.setup = None;
+                        if let Some(id) = board {
+                            replace_address(&format!("/web/boards/{id}"));
+                        }
                         view.sign_in
                             .update(cx, |sign_in, cx| sign_in.clear_password(w, cx));
                         view.check(w, cx);
+                    }
+                    Err(failure) if view.setup.is_some() => {
+                        if let Some((form, _)) = &view.setup {
+                            form.update(cx, |form, cx| form.fail(failure, cx));
+                        }
                     }
                     Err(failure) => {
                         view.screen = Screen::SignIn;
@@ -1073,6 +1099,9 @@ fn push_address(path: &str) {
 }
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((form, _)) = &self.setup {
+            return form.clone().into_any_element();
+        }
         if let Some(workspace) = &self.workspace {
             return workspace.clone().into_any_element();
         }

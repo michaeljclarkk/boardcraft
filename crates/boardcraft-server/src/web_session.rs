@@ -159,12 +159,24 @@ impl Sessions {
         if path == "/session/forgot-password" && binding == "login" {
             return crate::teams::forgot(db, req).map_err(ApiError::from);
         }
-        if path == "/session" && *req.method() == Method::Post {
+        if matches!(path, "/session" | "/session/setup") && *req.method() == Method::Post {
             if binding != "login" {
                 return Err(403.into());
             }
             let pair = (Uuid::new_v4(), Uuid::new_v4());
             let token = self.token(pair, &origin)?;
+            if path == "/session/setup" {
+                if one(req, "Content-Type")?.and_then(|v| v.split(';').next())
+                    != Some("application/json")
+                {
+                    return Err(415.into());
+                }
+                let setup = serde_json::from_slice(&crate::read_body(req, 64 * 1024)?)
+                    .map_err(|_| 400u16)?;
+                let board = crate::setup::complete(db, setup, &token)?;
+                *cookie_out = Some(self.set_cookie(&pair.0.to_string()));
+                return Ok((serde_json::to_vec(&(pair.1, board)).unwrap(), None));
+            }
             let issued = login(config, req)?;
             if !boardcraft_account::rotate_token(&mut *db, &issued, &token)
                 .map_err(access::account_status)?

@@ -570,7 +570,7 @@ async fn request_with_decoder<T: DeserializeOwned, E: From<EditError>>(
     // every product operation is GraphQL.
     let plain = matches!(
         path,
-        "/session" | "/session/logout" | "/session/forgot-password"
+        "/session" | "/session/setup" | "/session/logout" | "/session/forgot-password"
     );
     let translated = if plain {
         None
@@ -1505,14 +1505,36 @@ pub(super) async fn request_password_reset(
     .map(|(sent, _)| sent)
 }
 #[cfg(target_family = "wasm")]
+pub(super) enum Login {
+    Account(Credentials),
+    Setup(boardcraft_client::WorkspaceSetup),
+}
+#[cfg(target_family = "wasm")]
 pub(super) async fn sign_in(
-    credentials: &Credentials,
+    credentials: &Login,
     executor: &gpui_kit::BackgroundExecutor,
-) -> Result<String, EditError> {
-    let (binding, _) =
-        request::<String>("login", "POST", "/session", body(credentials)?, executor).await?;
+) -> Result<(String, Option<Uuid>), EditError> {
+    let (binding, board) = match credentials {
+        Login::Account(login) => (
+            request::<String>("login", "POST", "/session", body(login)?, executor)
+                .await?
+                .0,
+            None,
+        ),
+        Login::Setup(setup) => {
+            let ((binding, board), _) = request::<(String, Uuid)>(
+                "login",
+                "POST",
+                "/session/setup",
+                body(setup)?,
+                executor,
+            )
+            .await?;
+            (binding, Some(board))
+        }
+    };
     Uuid::parse_str(&binding).map_err(|_| EditError::Transport)?;
-    Ok(binding)
+    Ok((binding, board))
 }
 #[cfg(target_family = "wasm")]
 pub(super) async fn logout(
