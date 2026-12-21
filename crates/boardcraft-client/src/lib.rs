@@ -4,9 +4,9 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 pub use boardcraft_api::core;
 pub use boardcraft_api::*;
 #[cfg(not(target_family = "wasm"))]
-use serde::de::DeserializeOwned;
+use serde::Serialize;
 #[cfg(not(target_family = "wasm"))]
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
 use std::net::Ipv4Addr;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
@@ -244,6 +244,11 @@ impl EditClient {
         self.address.port()
     }
 
+    /// Compare mounted windows without exposing credentials to the shell.
+    pub fn same_session(&self, other: &Self) -> bool {
+        self.address == other.address && self.authorization == other.authorization
+    }
+
     pub fn address(&self) -> ServerAddress {
         self.address
     }
@@ -280,6 +285,32 @@ impl EditClient {
     #[cfg(test)]
     fn board_url(&self, board: Uuid) -> String {
         format!("{}/boards/{board}", self.origin())
+    }
+
+    /// Preserve the GraphQL envelope, including errors and partial data. The
+    /// server checks the selected operation kind before executing the request.
+    pub fn graphql_operation(
+        &self,
+        mutation: bool,
+        document: &str,
+        variables: &serde_json::Value,
+        operation_name: Option<&str>,
+    ) -> Result<serde_json::Value, EditError> {
+        let kind = if mutation { "mutation" } else { "query" };
+        let request = self
+            .http
+            .post(format!("{}/graphql", self.origin()))
+            .header("Boardcraft-Operation", kind);
+        self.authorize(request)
+            .send_json(serde_json::json!({
+                "query":document, "variables":variables, "operationName":operation_name
+            }))
+            .map_err(request_error)?
+            .body_mut()
+            .with_config()
+            .limit(16 * 1024 * 1024)
+            .read_json()
+            .map_err(|_| EditError::Transport)
     }
 
     /// POST one GraphQL operation and decode its JSON payload.

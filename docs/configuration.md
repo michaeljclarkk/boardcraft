@@ -45,3 +45,7 @@ Before starting the server, compare the chosen host, port and database name with
 - **Android** stores the chosen URL, session and drafts in app-private no-backup storage.
   `BOARDCRAFT_ANDROID_SERVER` sets a build-time default. See [Android setup](../android/README.md)
   for device selection and signing.
+
+## Desktop CLI
+
+See the [Desktop CLI guide](cli.md) for PowerShell examples, JSON output and session access.

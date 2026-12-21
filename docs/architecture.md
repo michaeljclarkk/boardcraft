@@ -60,6 +60,20 @@ provider settings and outbound requests stay on the server.
 The server maps outcomes to wire records, commits and only then publishes.
 The shared [change feed](../crates/boardcraft-client/src/realtime.rs) resumes from
 the last sequence after a disconnect. A rejected session returns to sign-in.
+
+On a saved table, a status write reserves its row while the other rows stay editable.
+Creating an item reserves its group’s entry field. Users can keep working in another
+group while the draft is persisted and the server confirms the new item.
+The client shows the accepted value and checks placement and totals in the background.
+Bursts share a refresh of loaded pages. When the layout and row IDs still match, the
+table merges changed values into the existing editors. A sort, filter or group change
+can move rows, so the client stages the visible pages before replacing the layout.
+Visual reports keep their cards or points visible while catching up.
+
+The [table cache](../crates/board/src/views/query/table.rs) shares committed snapshots.
+Readers release the cache lock before database work. On a miss, PostgreSQL computes
+the ordered rows and their snapshot token together.
+
 [Alert policy](../crates/boardcraft-ui/src/notification_policy.rs) decides whether
 to notify the user. Verify both the [visible result and stored revision](testing.md#live-workflows).
 

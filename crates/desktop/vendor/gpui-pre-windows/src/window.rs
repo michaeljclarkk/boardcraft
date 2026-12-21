@@ -35,6 +35,20 @@ use crate::frame_timing::{
 use crate::*;
 use gpui::*;
 
+type FrameCallback = Box<dyn FnOnce(anyhow::Result<image::RgbaImage>)>;
+
+thread_local! {
+    static CAPTURE: RefCell<Option<(WindowId, FrameCallback)>> = const { RefCell::new(None) };
+}
+
+/// Read the next frame of this window on its UI thread, before composition.
+pub fn capture_next_frame(
+    handle: AnyWindowHandle,
+    callback: impl FnOnce(anyhow::Result<image::RgbaImage>) + 'static,
+) {
+    CAPTURE.with(|slot| slot.replace(Some((handle.window_id(), Box::new(callback)))));
+}
+
 pub(crate) struct WindowsWindow(pub Rc<WindowsWindowInner>);
 
 impl std::ops::Deref for WindowsWindow {
@@ -1086,6 +1100,18 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn draw(&self, scene: &Scene) {
+        let capture = CAPTURE.with(|slot| {
+            slot.borrow_mut()
+                .take_if(|(id, _)| *id == self.handle.window_id())
+        });
+        if let Some((_, callback)) = capture {
+            let frame = self
+                .state
+                .renderer
+                .borrow_mut()
+                .render_to_image(scene, self.state.background_appearance.get());
+            callback(frame);
+        }
         self.state
             .renderer
             .borrow_mut()

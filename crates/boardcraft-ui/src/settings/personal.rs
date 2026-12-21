@@ -262,7 +262,7 @@ impl SettingsSection {
         Some(match self {
             Self::Profile => "profile",
             Self::Language => "language-region",
-            Self::Pal => "sidekick",
+            Self::Cli => "cli",
             Self::Schedule => "schedule",
             Self::WorkingStatus => "working-status",
             Self::Notifications => "notifications",

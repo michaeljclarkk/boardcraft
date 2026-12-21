@@ -170,7 +170,7 @@ fn is_app_route(path: &str) -> bool {
                 | "/web/settings/working-status"
                 | "/web/settings/notifications"
                 | "/web/settings/language-region"
-                | "/web/settings/sidekick"
+                | "/web/settings/cli"
                 | "/web/settings/password"
                 | "/web/settings/sessions"
                 | "/web/settings/api-keys"

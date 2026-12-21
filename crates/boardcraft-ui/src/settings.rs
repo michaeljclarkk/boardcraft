@@ -49,7 +49,7 @@ pub(crate) enum SettingsSection {
     Sessions,
     Account,
     Language,
-    Pal,
+    Cli,
     Notifications,
     Password,
     StatusDefaults,
@@ -128,7 +128,6 @@ impl NotificationDraft {
 pub(crate) struct Settings {
     pub section: SettingsSection,
     pub personal: Personal,
-    pub pal: Option<Entity<crate::workspace::pal::Pal>>,
     pub profile: Option<PersonalProfile>,
     pub profile_loading: bool,
     pub profile_message: String,
@@ -157,7 +156,6 @@ impl Default for Settings {
         Self {
             section: SettingsSection::Main,
             personal: Personal::default(),
-            pal: None,
             profile: None,
             profile_loading: false,
             profile_message: String::new(),
@@ -272,7 +270,7 @@ pub(crate) enum SettingsEvent {
     Personal(PersonalEvent),
     OpenAccount,
     OpenLanguage,
-    OpenPal,
+    OpenCli,
     OpenNotifications,
     AllowDeviceNotifications,
     OpenPassword,
@@ -394,11 +392,9 @@ impl RenderOnce for SettingsContent {
                 scroll_page(self.scroll.clone(), session_history()).into_any_element()
             }
             SettingsSection::Account => self.account().into_any_element(),
-            SettingsSection::Pal => scroll_page(
-                self.scroll.clone(),
-                div().p_4().children(self.settings.pal.clone()),
-            )
-            .into_any_element(),
+            SettingsSection::Cli => {
+                scroll_page(self.scroll.clone(), cli_guide().p_4()).into_any_element()
+            }
             SettingsSection::Language => {
                 scroll_page(self.scroll.clone(), self.regional(cx.theme()).p_4()).into_any_element()
             }
@@ -426,7 +422,7 @@ impl SettingsContent {
         let content = match section {
             SettingsSection::Notifications => self.desktop_notifications(&theme).into_any_element(),
             SettingsSection::Language => self.regional(&theme).into_any_element(),
-            SettingsSection::Pal => div().children(self.settings.pal.clone()).into_any_element(),
+            SettingsSection::Cli => cli_guide().p_4().into_any_element(),
             SettingsSection::Schedule => self.schedule().into_any_element(),
             SettingsSection::WorkingStatus => self.working(width).into_any_element(),
             SettingsSection::Sessions => session_history().into_any_element(),
@@ -604,11 +600,11 @@ impl SettingsContent {
                 IconName::Globe,
             ),
             (
-                SettingsSection::Pal,
-                SettingsEvent::OpenPal,
-                "desktop-profile-pal",
-                "My Pal",
-                IconName::Sparkles,
+                SettingsSection::Cli,
+                SettingsEvent::OpenCli,
+                "desktop-profile-cli",
+                "Desktop CLI",
+                IconName::Monitor,
             ),
             (
                 SettingsSection::Password,
@@ -2018,7 +2014,7 @@ fn header(
         SettingsSection::Profile => "Profile",
         SettingsSection::Account => "Account settings",
         SettingsSection::Language => "Language & region",
-        SettingsSection::Pal => "My Pal",
+        SettingsSection::Cli => "Desktop CLI",
         SettingsSection::Schedule => "Schedule",
         SettingsSection::WorkingStatus => "Working status",
         SettingsSection::Sessions => "Session history",
@@ -2065,6 +2061,16 @@ fn header(
                 .child(title),
         )
         .child(div().w(px(48.)).h(px(48.)))
+}
+
+fn cli_guide() -> gpui_kit::Div {
+    div().flex().flex_col().gap_3().text_sm()
+        .child(div().font_weight(FontWeight::SEMIBOLD).child("Control Boardcraft from PowerShell"))
+        .child("Sign in to the Windows app and leave it running. Open PowerShell in the folder containing boardcraft.exe.")
+        .child(r#".\boardcraft.exe boards list"#)
+        .child(r#".\boardcraft.exe items search "Replace router""#)
+        .child(r#".\boardcraft.exe --help"#)
+        .child("Add --json for scripts. Programs running as your Windows user can read and edit boards with your account’s permissions. Sign out or quit to stop access.")
 }
 
 fn connection_card(p: Palette, server: &str) -> impl IntoElement {
@@ -2198,11 +2204,11 @@ fn settings_card(content: &SettingsContent, _cx: &mut App) -> impl IntoElement {
             SettingsEvent::OpenLanguage,
         ),
         (
-            "mobile-app-pal",
-            "My Pal",
+            "mobile-app-cli",
+            "Desktop CLI",
             None,
-            IconName::Sparkles,
-            SettingsEvent::OpenPal,
+            IconName::Monitor,
+            SettingsEvent::OpenCli,
         ),
     ] {
         if matches!(event, SettingsEvent::ApiKeys | SettingsEvent::Teams)
@@ -2761,7 +2767,7 @@ mod tests {
                 "desktop-profile-working",
                 "desktop-profile-notifications",
                 "desktop-profile-language",
-                "desktop-profile-pal",
+                "desktop-profile-cli",
                 "desktop-profile-password",
                 "desktop-profile-sessions",
                 "desktop-profile-status-defaults",
@@ -2783,7 +2789,7 @@ mod tests {
                 "desktop-profile-working",
                 "desktop-profile-notifications",
                 "desktop-profile-language",
-                "desktop-profile-pal",
+                "desktop-profile-cli",
                 "desktop-profile-password",
                 "desktop-profile-sessions",
                 "desktop-profile-status-defaults",

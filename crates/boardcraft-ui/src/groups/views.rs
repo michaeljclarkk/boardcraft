@@ -6,7 +6,7 @@ use gpui_kit::{AnyElement, base::StyledExt, component::button::ButtonVariants};
 mod catalogue;
 pub(super) use catalogue::ViewsDialog;
 
-fn new_visual_settings(
+pub fn new_visual_settings(
     kind: boardcraft_client::ViewKind,
     view: Uuid,
     columns: &[boardcraft_client::BoardColumn],
@@ -232,7 +232,8 @@ impl Table {
             });
             ViewsDialog::new(owner, binding, board, writable, search, events)
         });
-        cx.observe(&dialog, |_, _, cx| cx.notify()).detach();
+        cx.observe(&dialog, |table, _, cx| table.notify_chrome(cx))
+            .detach();
         self.saved_views = Some(dialog.clone());
         dialog
     }

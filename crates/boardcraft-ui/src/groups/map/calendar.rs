@@ -2414,7 +2414,8 @@ impl ViewScreen {
             )
             .await;
             let _ = screen.update_in(cx, |screen, w, cx| {
-                screen.accept_calendar_report(generation, report, w, cx)
+                screen.accept_calendar_report(generation, report, w, cx);
+                screen.catch_up_items(generation, w, cx);
             });
         }));
         cx.notify();

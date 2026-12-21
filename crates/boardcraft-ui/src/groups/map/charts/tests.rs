@@ -525,9 +525,11 @@ async fn charts_peer_revision_requires_explicit_adoption_and_retry_keeps_accepte
             w.render_frame(cx);
             assert!(w.find("charts-error").visible());
             assert!(w.find("chart-widget-w").visible());
+            let accepted = screen.read(cx).charts.report.clone().unwrap();
             w.click("charts-retry", cx);
-            assert!(screen.read(cx).loading);
-            assert!(screen.read(cx).charts.report.is_some());
+            assert!(screen.read(cx).request.is_some());
+            assert!(!screen.read(cx).loading);
+            assert_eq!(screen.read(cx).charts.report.as_ref(), Some(&accepted));
             screen.update(cx, |s, cx| {
                 let mut saved = s.view.clone();
                 saved.revision = 3;

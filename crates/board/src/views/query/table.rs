@@ -4,7 +4,7 @@ use postgres::Transaction;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,7 +71,7 @@ pub struct TableRangeSelection {
 /// Entries are published only after the transaction that built them commits.
 #[derive(Default)]
 pub struct TableReadCache {
-    entries: VecDeque<PreparedTableRead>,
+    entries: Mutex<VecDeque<PreparedTableRead>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -142,17 +142,22 @@ impl TableReadCache {
             today: metadata.get(1),
             items,
         };
-        if let Some(entry) = self.entries.iter().find(|entry| entry.key.as_ref() == &key) {
-            return Ok(entry.clone());
+        // Snapshot only the bounded list of Arc handles. Database reads and
+        // comparisons of large inventories must not hold the host-wide lock.
+        let entries = self.entries.lock().expect("table cache").clone();
+        if let Some(entry) = entries.into_iter().find(|entry| entry.key.as_ref() == &key) {
+            return Ok(entry);
         }
-        let plan = plan(db, board, actor, input)?;
+        let mut records = Vec::new();
+        let plan = plan_for_page(
+            db,
+            board,
+            actor,
+            input,
+            (false, false, ""),
+            Some(&mut records),
+        )?;
         let reusable = plan.reusable;
-        let records = db
-            .query(
-                &format!("{} SELECT * FROM ordered ORDER BY ordinal", plan.cte),
-                &plan.params(),
-            )
-            .map_err(ViewError::Database)?;
         let mut roots = Vec::<Uuid>::new();
         let mut display_ids = Vec::<String>::new();
         for record in &records {
@@ -205,26 +210,32 @@ impl TableReadCache {
     }
 
     /// Call only after a successful commit. A rollback must never publish its rows.
-    pub fn accept(&mut self, read: PreparedTableRead) {
+    pub fn accept(&self, read: PreparedTableRead) {
         if !read.accepted.reusable {
             return;
         }
-        self.entries.retain(|entry| entry.key != read.key);
+        let mut entries = self.entries.lock().expect("table cache");
+        // Keep only one snapshot per visit. Comparing the entire inventory here
+        // would make a cache hit block unrelated readers again.
+        entries.retain(|entry| {
+            entry.key.board != read.key.board
+                || entry.key.actor != read.key.actor
+                || entry.key.input != read.key.input
+        });
         // Bound both the number of retained views and total row memory.
         let rows = read.accepted.rows.len();
-        while !self.entries.is_empty()
-            && (self.entries.len() >= 8
-                || self
-                    .entries
+        while !entries.is_empty()
+            && (entries.len() >= 8
+                || entries
                     .iter()
                     .map(|entry| entry.accepted.rows.len())
                     .sum::<usize>()
                     + rows
                     > 100_000)
         {
-            self.entries.pop_front();
+            entries.pop_front();
         }
-        self.entries.push_back(read);
+        entries.push_back(read);
     }
 }
 
@@ -335,7 +346,7 @@ fn plan(
     actor: Uuid,
     input: &TableViewQuery,
 ) -> Result<Plan, ViewError> {
-    plan_for_page(db, board, actor, input, false, false, "")
+    plan_for_page(db, board, actor, input, (false, false, ""), None)
 }
 
 fn plan_for_page(
@@ -343,9 +354,8 @@ fn plan_for_page(
     board: BoardId,
     actor: Uuid,
     input: &TableViewQuery,
-    mine: bool,
-    include_inactive: bool,
-    search: &str,
+    (mine, include_inactive, search): (bool, bool, &str),
+    records: Option<&mut Vec<postgres::Row>>,
 ) -> Result<Plan, ViewError> {
     let catalog = super::super::catalog::read_catalog(db, board, actor)?;
     let todo = super::super::catalog::preset_identity(board.as_uuid(), "TODO for me");
@@ -616,7 +626,26 @@ fn plan_for_page(
         ))
         .map_err(|_| ViewError::Invalid)?,
     );
-    let fingerprint=db.query_one(&format!("{cte} SELECT md5({identity}::text||coalesce(string_agg(jsonb_build_array(id,revision,group_id,parent_item_id,display_id)::text,'' ORDER BY ordinal),''))::uuid FROM ordered"),&query.parameters()).map_err(ViewError::Database)?.get(0);
+    let digest = format!(
+        "SELECT md5({identity}::text||coalesce(string_agg(jsonb_build_array(id,revision,group_id,parent_item_id,display_id)::text,'' ORDER BY ordinal),''))::uuid AS token FROM ordered"
+    );
+    let fingerprint = if let Some(records) = records {
+        // Both consumers share one materialized ordering. Keep a token even
+        // when the filter matches nothing, without creating a phantom row.
+        *records = db.query(
+            &format!("{cte}, snapshot AS ({digest}) SELECT snapshot.token, ordered.* FROM snapshot LEFT JOIN ordered ON true ORDER BY ordinal"),
+            &query.parameters(),
+        ).map_err(ViewError::Database)?;
+        let token = records[0].get("token");
+        if records[0].get::<_, Option<Uuid>>("id").is_none() {
+            records.clear();
+        }
+        token
+    } else {
+        db.query_one(&format!("{cte} {digest}"), &query.parameters())
+            .map_err(ViewError::Database)?
+            .get(0)
+    };
     // Every statement uses all bound parameters, including the accepted projection identity.
     let cte = format!("{cte}, identity AS(SELECT {identity}::text AS value)");
     let mut issues = query.issues.clone();
@@ -825,7 +854,14 @@ pub fn parent_item_page(
     limit: i64,
 ) -> Result<(TablePage, i32, Vec<String>), ViewError> {
     validate_window(offset, limit, None)?;
-    let mut plan = plan_for_page(db, board, actor, input, mine, include_inactive, search)?;
+    let mut plan = plan_for_page(
+        db,
+        board,
+        actor,
+        input,
+        (mine, include_inactive, search),
+        None,
+    )?;
     let group = plan.parameter(group.map(str::to_owned), "text");
     let predicate = format!("parent_item_id IS NULL AND ({group} IS NULL OR display_id={group})");
     let count = db

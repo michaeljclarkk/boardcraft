@@ -1,7 +1,7 @@
 # Working on Boardcraft
 
 The Owner’s conversation instructions take precedence. Ask before publishing, deploying,
-using secrets, spending, force-pushing, deleting branches, merging, making licence decisions
+spending, force-pushing, deleting branches, merging, making licence decisions
 or taking other actions a commit cannot undo. Ask the Owner when scope is unclear.
 
 ## Build the product

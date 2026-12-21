@@ -327,7 +327,6 @@ impl Workspace {
         self.desktop.theme_menu_open = false;
         self.desktop.settings_open = true;
         self.settings.section = section;
-        self.sync_pal(window, cx);
         cx.emit(WorkspaceEvent::PersonalSettingsChanged(
             section.path().map(str::to_owned),
         ));
@@ -851,7 +850,6 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .child(label("Explore"))
-                            .child(row("desktop-pal", "Pal", IconName::Sparkles).disabled(true))
                             .child(
                                 row("desktop-chats", "Chats", IconName::MessageCircle).on_click(
                                     cx.listener(|view, _, w, cx| {

@@ -255,7 +255,7 @@ impl ViewScreen {
         self.preview_chart(w, cx);
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        self.loading = true;
+        self.loading = self.charts.report.is_none();
         self.error = None;
         self.request = None;
         let (binding, board, view) = (self.binding.clone(), self.board, self.view.id);
@@ -274,7 +274,8 @@ impl ViewScreen {
                 session::read_chart_report(&binding, board, view, &query, cx.background_executor())
                     .await;
             let _ = screen.update_in(cx, |screen, w, cx| {
-                screen.accept_charts(generation, report, w, cx)
+                screen.accept_charts(generation, report, w, cx);
+                screen.catch_up_items(generation, w, cx);
             });
         }));
         cx.notify();

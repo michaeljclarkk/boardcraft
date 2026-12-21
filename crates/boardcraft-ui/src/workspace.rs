@@ -59,7 +59,6 @@ pub(crate) mod directory;
 mod item_import;
 mod mobile_browse;
 mod new_board;
-pub(crate) mod pal;
 mod personal;
 mod sharing;
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -306,12 +305,6 @@ pub trait WorkspaceTransport {
     fn request_browser_notification_permission(&self) -> WorkspaceFuture<String> {
         Box::pin(async { Ok("unavailable".into()) })
     }
-    fn pal_settings(
-        &self,
-        _: boardcraft_client::PalEdit,
-    ) -> WorkspaceFuture<boardcraft_client::PalSettings> {
-        Box::pin(async { Err(EditError::Transport) })
-    }
     fn personal_settings(
         &self,
         _: Option<boardcraft_client::PersonalEdit>,
@@ -498,6 +491,8 @@ struct ItemSearchOrigin {
 }
 
 pub struct Workspace {
+    #[cfg(windows)]
+    board_bounds: Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     session: Session,
     services: Rc<dyn WorkspaceTransport>,
     presentation: UiPresentation,
@@ -790,6 +785,8 @@ impl Workspace {
             navigation,
             boards: Vec::new(),
             destination,
+            #[cfg(windows)]
+            board_bounds: Rc::default(),
             table: None,
             item_import: None,
             new_board: None,
@@ -941,6 +938,14 @@ impl Workspace {
     pub fn destination(&self) -> Option<BoardDestination> {
         self.destination
     }
+    #[cfg(windows)]
+    pub fn board_bounds(&self, cx: &App) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        if self.table.as_ref()?.read(cx).visual_view_loading(cx) {
+            return None;
+        }
+        self.board_bounds.get()
+    }
+
     pub fn displayed_board(&self) -> Option<Uuid> {
         if matches!(self.page, Page::Board) {
             self.destination.map(|destination| destination.board_id)
@@ -1133,7 +1138,15 @@ impl Workspace {
             });
         }
         self.events.clear();
-        self.events.push(cx.observe(table, |_, _, cx| cx.notify()));
+        // A cell repaint should not invalidate navigation and the workspace.
+        let mut controls = table.read(cx).workspace_controls(cx);
+        self.events.push(cx.observe(table, move |view, table, cx| {
+            let next = table.read(cx).workspace_controls(cx);
+            if next != controls || view.pending_board_import_wait > 0 {
+                controls = next;
+                cx.notify();
+            }
+        }));
         self.events.push(
             cx.subscribe_in(table, w, |view, _, event: &AccessLost, w, cx| {
                 view.table_access_lost(event.0, w, cx)
@@ -2814,7 +2827,7 @@ impl Workspace {
         if matches!(
             event,
             SettingsEvent::OpenAccount
-                | SettingsEvent::OpenPal
+                | SettingsEvent::OpenCli
                 | SettingsEvent::OpenLanguage
                 | SettingsEvent::OpenPassword
                 | SettingsEvent::OpenNotifications
@@ -2825,7 +2838,7 @@ impl Workspace {
             SettingsEvent::Back => self.settings_back(window, cx),
             SettingsEvent::Personal(command) => self.personal_event(command.clone(), window, cx),
             SettingsEvent::OpenSchedule => self.settings.section = SettingsSection::Schedule,
-            SettingsEvent::OpenPal => self.settings.section = SettingsSection::Pal,
+            SettingsEvent::OpenCli => self.settings.section = SettingsSection::Cli,
             SettingsEvent::OpenWorkingStatus => {
                 self.settings.section = SettingsSection::WorkingStatus
             }
@@ -2923,7 +2936,7 @@ impl Workspace {
         if matches!(
             event,
             SettingsEvent::OpenProfile
-                | SettingsEvent::OpenPal
+                | SettingsEvent::OpenCli
                 | SettingsEvent::OpenSchedule
                 | SettingsEvent::OpenWorkingStatus
                 | SettingsEvent::OpenSessions
@@ -2931,7 +2944,6 @@ impl Workspace {
                 | SettingsEvent::OpenLanguage
                 | SettingsEvent::OpenPassword
         ) {
-            self.sync_pal(window, cx);
             self.settings_scroll.set_offset(Default::default());
             self.auxiliary_scroll.set_offset(Default::default());
             self.settings.personal.link.clear();
@@ -3145,7 +3157,6 @@ impl Workspace {
             }
             _ => {
                 self.settings.section = SettingsSection::Main;
-                self.settings.pal = None;
                 cx.notify();
             }
         }
@@ -4861,6 +4872,14 @@ impl Render for Workspace {
             .or_else(|| self.home.as_ref().map(|home| &home.theme))
             .map(home::Palette::from_server)
             .unwrap_or_else(|| home::Palette::from_theme(cx));
+        #[cfg(windows)]
+        {
+            self.board_bounds.set(None);
+            if !touch && matches!(self.page, Page::Board) && self.table.is_some() {
+                let area = self.board_bounds.clone();
+                content = content.on_prepaint(move |bounds, _, _| area.set(Some(bounds)));
+            }
+        }
         match self.page {
             Page::Board => {
                 let title = self

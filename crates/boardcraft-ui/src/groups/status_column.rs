@@ -31,6 +31,7 @@ pub(super) struct StatusColumn {
     pending: Option<Target>,
     // While a write is pending, None is the user's explicit Empty choice.
     pending_value: Option<String>,
+    row_writes: HashMap<Uuid, (Target, Option<String>)>,
     row_review: Option<StatusRowReview>,
     request: Option<Task<()>>,
     bulk: bulk::BulkStatus,
@@ -111,6 +112,7 @@ impl StatusColumn {
             notice: None,
             pending: None,
             pending_value: None,
+            row_writes: HashMap::new(),
             row_review: None,
             request: None,
             bulk: bulk::BulkStatus::new(cx),
@@ -155,7 +157,50 @@ impl StatusColumn {
     }
 
     pub(super) fn is_saving(&self) -> bool {
-        self.pending.is_some() || self.bulk.active()
+        !self.row_writes.is_empty() || self.bulk.active() || self.blocks_view_changes()
+    }
+
+    pub(super) fn blocks_view_changes(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn writing_row(&self, item: Uuid) -> bool {
+        self.row_writes.contains_key(&item) || self.bulk.pending.contains(&item)
+    }
+
+    pub(super) fn begin_card_write(
+        &mut self,
+        card: &boardcraft_client::VisualItem,
+        column: Uuid,
+        value: Option<String>,
+    ) -> bool {
+        if self.writing_row(card.id) {
+            return false;
+        }
+        let target = Target {
+            generation: self.generation,
+            column,
+            item: card.id,
+            revision: card.revision,
+        };
+        self.row_writes.insert(card.id, (target, value));
+        true
+    }
+
+    pub(super) fn finish_card_write(&mut self, item: Uuid) {
+        self.row_writes.remove(&item);
+    }
+
+    pub(super) fn expects_cell(&self, cell: &boardcraft_client::TypedCell) -> bool {
+        (self.bulk.pending.contains(&cell.item_id) && matches!(cell.value, CellValue::Status(_)))
+            || self
+                .row_writes
+                .get(&cell.item_id)
+                .is_some_and(|(target, value)| {
+                    target.column == cell.column_id
+                        && target.revision.checked_add(1) == Some(cell.revision)
+                        && matches!(&cell.value, CellValue::Status(saved) if saved == value)
+                })
     }
 
     pub(super) fn replace_snapshot(
@@ -164,8 +209,12 @@ impl StatusColumn {
         table_pending: &mut bool,
         cx: &mut App,
     ) {
-        self.generation = Uuid::new_v4();
-        self.request = None;
+        // The batch owns its write task until all targets have been reviewed.
+        // Replacing a page (including the batch's own readback) must not cancel it.
+        if !self.bulk.active() {
+            self.generation = Uuid::new_v4();
+            self.request = None;
+        }
         // Cancelling the request also cancels the completion that unlocks the table.
         if self.pending.take().is_some() {
             self.pending_value = None;
@@ -240,6 +289,12 @@ impl StatusColumn {
         revision: i64,
         accepted: &'a Option<String>,
     ) -> &'a Option<String> {
+        if let Some((target, value)) = self.row_writes.get(&item)
+            && target.column == column
+            && target.revision == revision
+        {
+            return value;
+        }
         if self.row_review.is_none()
             && self.pending.is_some_and(|target| {
                 target.column == column && target.item == item && target.revision == revision
@@ -521,7 +576,7 @@ impl Table {
         let label = label.as_str();
         let bg = color(selected, cx);
 
-        let disabled = self.busy() || !self.read.is_editable();
+        let disabled = self.busy() || self.status.writing_row(item) || !self.read.is_editable();
         let accessible = format!(
             "{} for {name}: {}",
             column.title,
@@ -776,6 +831,7 @@ impl Table {
         let label_picker = LabelPicker::Item(item);
         let editing_here = self.status.labels.picker == Some(label_picker);
         let disabled = (self.busy() && !editing_here)
+            || self.status.writing_row(item)
             || !self.read.is_editable()
             || self.status.loading
             || self.status.failed;
@@ -1069,6 +1125,9 @@ impl Table {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.status.writing_row(target.item) {
+            return;
+        }
         let Some((ordinal, search)) = self.status_row_query(target.item) else {
             self.finish_windowed_status(
                 StatusRowReview {
@@ -1083,8 +1142,10 @@ impl Table {
             );
             return;
         };
-        self.pending = true;
-        self.status.begin_write(target, &value);
+        self.status
+            .row_writes
+            .insert(target.item, (target, value.clone()));
+        self.status.notice = None;
         let filters = self.view_filters.clone();
         let query = self.accepted_table_query.clone();
         let (binding, board, executor) = (
@@ -1092,7 +1153,9 @@ impl Table {
             self.board,
             cx.background_executor().clone(),
         );
-        self.status.request = Some(cx.spawn_in(w, async move |table, cx| {
+        // Navigating away may drop this visit. Finish the submitted write
+        // anyway and only deliver the result to a still-mounted table.
+        cx.spawn_in(w, async move |table, cx| {
             let saved = if primary {
                 session::set_status(
                     &binding,
@@ -1107,7 +1170,12 @@ impl Table {
                     &executor,
                 )
                 .await
-                .map(|cell| cell.revision)
+                .map(|cell| boardcraft_client::TypedCell {
+                    item_id: cell.item_id,
+                    column_id: target.column,
+                    revision: cell.revision,
+                    value: CellValue::Status(cell.value),
+                })
             } else {
                 session::save_cell(
                     &binding,
@@ -1121,8 +1189,39 @@ impl Table {
                     &executor,
                 )
                 .await
-                .map(|cell| cell.revision)
             };
+            // Publish the acknowledged value immediately. The ordinary row
+            // refresh also checks sorting, filters, summaries and automation.
+            if query.is_some()
+                && let Ok(cell) = &saved
+            {
+                let _ = table.update_in(cx, |table, w, cx| {
+                    table.status.row_writes.remove(&target.item);
+                    if target.generation != table.status.generation {
+                        table.refresh_projection(w, cx);
+                        return;
+                    }
+                    table.status.bulk.clear_failure(target.column, target.item);
+                    table.status.accept_external_cell(cell);
+                    if table
+                        .accepted_value(cell.column_id, cell.item_id)
+                        .is_some_and(|old| old.revision < cell.revision)
+                    {
+                        table.accept_cell_save(cell.clone(), w, cx);
+                    } else {
+                        table.refresh_item_derived(
+                            target.item,
+                            cell.revision,
+                            Some(ColumnKind::Status),
+                            w,
+                            cx,
+                        );
+                    }
+                    cx.notify();
+                });
+                return;
+            }
+            let saved = saved.map(|cell| cell.revision);
             let reread = match saved {
                 Err(error @ (EditError::SessionRejected | EditError::PermissionDenied)) => {
                     Err(error)
@@ -1141,6 +1240,7 @@ impl Table {
                 }
             };
             let _ = table.update_in(cx, |table, w, cx| {
+                table.status.row_writes.remove(&target.item);
                 table.finish_windowed_status(
                     StatusRowReview {
                         target,
@@ -1153,7 +1253,8 @@ impl Table {
                     cx,
                 );
             });
-        }));
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1202,9 +1303,31 @@ impl Table {
         if target.generation != self.status.generation {
             return;
         }
-        self.pending = false;
-        self.status.pending = None;
-        self.status.pending_value = None;
+        if self
+            .status
+            .pending
+            .is_some_and(|pending| pending.item == target.item)
+        {
+            self.pending = false;
+            self.status.pending = None;
+            self.status.pending_value = None;
+        }
+        if self
+            .status
+            .row_review
+            .as_ref()
+            .is_some_and(|other| other.target.item != target.item)
+            && review.saved.is_ok()
+        {
+            self.refresh_item_derived(
+                target.item,
+                review.saved.unwrap_or(target.revision),
+                Some(ColumnKind::Status),
+                w,
+                cx,
+            );
+            return;
+        }
         self.status.row_review = None;
         let minimum = review.saved.unwrap_or(target.revision);
         let accepted = reread.and_then(|read| {
@@ -1613,6 +1736,9 @@ mod tests {
                 w.click(format!("status-{item}"), cx);
                 w.click("status-choice-done", cx);
                 assert!(table.read(cx).status.is_saving());
+                assert!(!table.read(cx).busy());
+                assert!(!table.read(cx).status.blocks_view_changes());
+                assert!(!table.read(cx).status.writing_row(other));
                 original
             })
             .unwrap();

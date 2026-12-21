@@ -70,6 +70,7 @@ and retry. Record the build, action, observed result and any untested platforms.
 |---|---|
 | Interrupt initial credential delivery, retry and change the temporary password | A single owner and Welcome board exist. No session precedes the change. Restart doesn’t reseed deleted content. |
 | Open all eight Welcome views on a fresh install | The board has 35 typed columns. Kanban and Charts agree on seven items and Map shows seven locations. |
+| Change a Map filter or retry a failed Charts refresh with results already visible | The previous results stay visible without a loading screen while the request runs. A stale response or failed refresh leaves those results intact. |
 | Rename one of two identically titled items, edit a cell, change status and move the parent | Selection follows the edited item. Its descendants move with it. The other item keeps its values. After reload, all clients show the saved order and status. Each change produces its intended activity and automation effects once. |
 | Retry a stale edit, reconnect and repeat as a viewer | Conflicts retain recoverable input. Denied writes leave stored data unchanged. Reconnect resumes without duplicate effects. |
 | Filter, sort, group and save a view, then reopen it | The saved settings return. Archive and restore an item within its board. |

@@ -326,8 +326,6 @@ impl GraphqlContext {
         let accepted_table = self
             .hub
             .table_reads
-            .lock()
-            .map_err(|_| internal())?
             .read(&mut tx, board, self.account.id, &input)
             .map_err(table_error)?;
         let projection = accepted_table.structure();
@@ -507,11 +505,7 @@ impl GraphqlContext {
             }
         }
         tx.commit().map_err(|_| internal())?;
-        self.hub
-            .table_reads
-            .lock()
-            .map_err(|_| internal())?
-            .accept(accepted_table);
+        self.hub.table_reads.accept(accepted_table);
         if let Ok(mut metadata) = self.metadata.lock() {
             *metadata = Some(ReadMetadata {
                 can_edit,
@@ -1431,8 +1425,6 @@ impl Query {
             let table = context
                 .hub
                 .table_reads
-                .lock()
-                .map_err(|_| internal())?
                 .read(&mut tx, board, context.account.id, &input)
                 .map_err(table_error)?;
             let page = table
@@ -1484,12 +1476,7 @@ impl Query {
         };
         tx.commit().map_err(|_| internal())?;
         if let Some(accepted_table) = accepted_table {
-            context
-                .hub
-                .table_reads
-                .lock()
-                .map_err(|_| internal())?
-                .accept(accepted_table);
+            context.hub.table_reads.accept(accepted_table);
         }
         let items = items
             .into_iter()
@@ -5004,6 +4991,21 @@ fn read_request(
                 400u16
             }
         })?;
+    if let Some(kind) = crate::web_session::one(req, "Boardcraft-Operation")? {
+        let write = match kind {
+            "query" => false,
+            "mutation" => true,
+            _ => return Err(422),
+        };
+        if !selected_operation_matches(
+            &request.query,
+            request.operation_name.as_deref(),
+            write,
+            schema,
+        ) {
+            return Err(422);
+        }
+    }
     let composer_request = is_composer_request(&request, schema);
     let zip_chunk = body.len() <= 2 * 1024 * 1024
         && root_fields_allowed(&request, schema, |field| {
@@ -5333,8 +5335,16 @@ fn guest_request(request: &GraphQLRequest<DefaultScalarValue>, schema: &Schema) 
 }
 
 pub(super) fn matches_operation(query: &str, name: Option<&str>, write: bool) -> bool {
+    selected_operation_matches(query, name, write, &schema())
+}
+
+fn selected_operation_matches(
+    query: &str,
+    name: Option<&str>,
+    write: bool,
+    schema: &Schema,
+) -> bool {
     use juniper::{Definition, OperationType};
-    let schema = schema();
     let Ok(doc) = juniper::parser::parse_document_source(query, &schema.schema) else {
         return false;
     };
@@ -5358,6 +5368,19 @@ pub(super) fn matches_operation(query: &str, name: Option<&str>, write: bool) ->
 #[cfg(test)]
 mod map_admission_tests {
     use super::*;
+
+    #[test]
+    fn selected_graphql_operation_controls_read_and_write_admission() {
+        let doc = "# comment\nquery Read { __typename } mutation Write { __typename }";
+        assert!(matches_operation(doc, Some("Read"), false));
+        assert!(matches_operation(doc, Some("Write"), true));
+        assert!(!matches_operation(doc, Some("Write"), false));
+        assert!(!matches_operation(doc, Some("Read"), true));
+        assert!(!matches_operation(doc, None, false));
+        assert!(!matches_operation(doc, Some("Unknown"), true));
+        assert!(!matches_operation("mutation { __typename }", None, false));
+        assert!(matches_operation("{ __typename }", None, false));
+    }
 
     #[test]
     fn account_import_progress_can_run_during_publication_but_mixed_writes_serialize() {

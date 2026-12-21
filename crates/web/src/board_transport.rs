@@ -1646,20 +1646,6 @@ impl boardcraft_ui::workspace::WorkspaceTransport for BrowserSessionTransport {
                 .ok_or(EditError::Transport)
         })
     }
-    fn pal_settings(
-        &self,
-        edit: boardcraft_client::PalEdit,
-    ) -> boardcraft_ui::workspace::WorkspaceFuture<boardcraft_client::PalSettings> {
-        let s = self.clone();
-        Box::pin(async move {
-            session::request_op_value(
-                &s.binding,
-                boardcraft_client::ops::account::pal_settings(&edit)?,
-                &s.executor,
-            )
-            .await
-        })
-    }
     fn personal_settings(
         &self,
         edit: Option<boardcraft_client::PersonalEdit>,

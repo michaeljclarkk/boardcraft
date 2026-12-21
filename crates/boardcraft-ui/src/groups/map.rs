@@ -294,6 +294,7 @@ pub(super) struct ViewScreen {
     error: Option<String>,
     generation: u64,
     request: Option<Task<()>>,
+    items_changed: bool,
     camera: Camera,
     viewport: Option<Bounds<Pixels>>,
     available_height: Option<Pixels>,
@@ -791,6 +792,7 @@ impl ViewScreen {
             error: None,
             generation: 0,
             request: None,
+            items_changed: false,
             camera: Camera::default(),
             viewport: None,
             available_height: None,
@@ -877,6 +879,25 @@ impl ViewScreen {
         self.read(Duration::ZERO, w, cx);
     }
 
+    // Item events don't change the view catalogue or form definition. Let an
+    // active report finish, then catch up once even if many edits arrived.
+    pub(super) fn refresh_items(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_form() {
+            return;
+        }
+        if self.request.is_some() {
+            self.items_changed = true;
+        } else {
+            self.reload(w, cx);
+        }
+    }
+
+    fn catch_up_items(&mut self, generation: u64, w: &mut Window, cx: &mut Context<Self>) {
+        if generation == self.generation && std::mem::take(&mut self.items_changed) {
+            self.refresh_items(w, cx);
+        }
+    }
+
     fn read(&mut self, delay: Duration, w: &mut Window, cx: &mut Context<Self>) {
         if self.embedded_map {
             return;
@@ -903,7 +924,7 @@ impl ViewScreen {
         }
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        self.loading = true;
+        self.loading = self.report.is_none();
         self.error = None;
         self.request = None;
         let (binding, board, view) = (self.binding.clone(), self.board, self.view.id);
@@ -920,6 +941,7 @@ impl ViewScreen {
                 session::map_report(&binding, board, view, &query, cx.background_executor()).await;
             let _ = map.update_in(cx, |map, w, cx| {
                 map.accept_report(generation, report, w, cx);
+                map.catch_up_items(generation, w, cx);
             });
         }));
         cx.notify();
@@ -4240,6 +4262,14 @@ impl Render for MapSettings {
 }
 
 impl Table {
+    #[cfg(windows)]
+    pub(crate) fn visual_view_loading(&self, cx: &App) -> bool {
+        self.map_view.as_ref().is_some_and(|view| {
+            let view = view.read(cx);
+            !view.is_table() && (view.loading || view.draft_loading || view.request.is_some())
+        })
+    }
+
     pub(super) fn render_map(
         &self,
         map: Entity<ViewScreen>,
@@ -7945,6 +7975,7 @@ mod tests {
             let map = table.read(cx).map_view.clone().unwrap();
             let generation = map.read(cx).generation;
             map.update(cx, |map, cx| {
+                let accepted = map.report.clone().unwrap();
                 map.set_query(
                     "Customer".into(),
                     Default::default(),
@@ -7954,9 +7985,9 @@ mod tests {
                 );
                 assert!(map.generation > generation);
                 map.accept_report(generation, Ok(report(vec![])), w, cx);
-                assert_eq!(map.points().len(), 1);
-                assert!(map.loading);
-                map.request = None;
+                assert_eq!(map.report.as_ref(), Some(&accepted));
+                assert!(map.request.is_some());
+                assert!(!map.loading);
                 map.accept_report(
                     map.generation,
                     Err(boardcraft_client::EditError::Transport),

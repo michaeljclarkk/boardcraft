@@ -458,11 +458,11 @@ pub(super) async fn read_projected_saved_row(
     query: Option<&boardcraft_client::TableViewQuery>,
 ) -> Result<StatusRowRead, EditError> {
     if let Some(query) = query {
-        let ((layout, columns), exact) = futures::try_join!(
-            session::read_table_structure(binding, board, query),
-            session::read_projected_table_item(binding, board, query, item)
-        )?;
+        // The host publishes its projection cache only after commit. Starting
+        // both requests together can build the same large projection twice.
+        let (layout, columns) = session::read_table_structure(binding, board, query).await?;
         let columns = columns.ok_or(EditError::PermissionDenied)?;
+        let exact = session::read_projected_table_item(binding, board, query, item).await?;
         if !same_snapshot(&layout, &columns, &exact) {
             return Err(EditError::Conflict);
         }
@@ -578,6 +578,18 @@ pub(super) struct RowWindows {
 }
 
 impl RowWindows {
+    pub(super) fn include_loaded_pages(&self, pages: &mut Vec<usize>) {
+        pages.extend(
+            self.slots
+                .chunks(WINDOW_ROWS)
+                .enumerate()
+                .filter(|(_, rows)| rows.iter().any(Option::is_some))
+                .map(|(page, _)| page * WINDOW_ROWS),
+        );
+        pages.sort_unstable();
+        pages.dedup();
+    }
+
     pub(super) fn visible_pages(&self) -> &[usize] {
         &self.visible_pages
     }
@@ -660,10 +672,14 @@ impl RowWindows {
         next
     }
 
-    pub(super) fn invalidate(&mut self) {
+    fn cancel_reads(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.requests.clear();
         self.failed.clear();
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.cancel_reads();
         self.visible = None;
         self.visible_pages.clear();
         self.scrolling_up = false;
@@ -789,18 +805,9 @@ impl Table {
         if !self.read.is_structure() {
             return None;
         }
-        let mut pages: Vec<_> = self
-            .row_windows
-            .slots
-            .chunks(WINDOW_ROWS)
-            .enumerate()
-            .filter(|(_, rows)| rows.iter().any(Option::is_some))
-            .map(|(page, _)| page * WINDOW_ROWS)
-            .collect();
-        pages.extend(self.row_windows.requests.keys().copied());
+        let mut pages: Vec<_> = self.row_windows.requests.keys().copied().collect();
         pages.extend(self.row_windows.visible_pages.iter().copied());
-        pages.sort_unstable();
-        pages.dedup();
+        self.row_windows.include_loaded_pages(&mut pages);
         Some(BulkStatusProjectionQuery {
             query: self.accepted_table_query.clone(),
             board_revision: self.read.revision(),
@@ -836,20 +843,23 @@ impl Table {
             query,
             mut layout,
             mut columns,
-            windows,
+            mut windows,
             groups,
             selected_rows,
             search,
             filters,
         } = projection;
         if let Some(query) = &query {
-            if self.accepted_table_query.as_ref() != Some(query)
-                || !self.accept_table_view(layout, columns, None, query, w, cx)
-            {
+            if self.accepted_table_query.as_ref() != Some(query) {
                 return false;
             }
-            for window in windows {
-                self.accept_row_window(window, w, cx);
+            if !self.merge_projected_pages(&layout, &columns, &mut windows, w, cx) {
+                if !self.accept_table_view(layout, columns, None, query, w, cx) {
+                    return false;
+                }
+                for window in windows {
+                    self.accept_row_window(window, w, cx);
+                }
             }
             self.selection_groups = groups
                 .iter()
@@ -1013,6 +1023,82 @@ impl Table {
         true
     }
 
+    // A new snapshot token need not mean new row positions. Validate the
+    // entire batch before touching an editor or discarding any cached page.
+    pub(super) fn merge_projected_pages(
+        &mut self,
+        layout: &MainTableRead,
+        columns: &ColumnTable,
+        windows: &mut Vec<TableWindow>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.read.view_groups() != layout.view_groups()
+            || self.read.saved_view() != layout.saved_view()
+            || !self.can_merge_column_page(columns)
+            || windows.iter().map(|page| page.items.len()).sum::<usize>()
+                != self.row_windows.slots.iter().flatten().count()
+            || windows.iter().any(|page| {
+                !self.can_merge_column_page(&page.columns)
+                    || page
+                        .items
+                        .iter()
+                        .enumerate()
+                        .any(|(i, row)| self.loaded_item(page.offset + i) != Some(row.id))
+            })
+            || !self.read.accept_item_update(layout)
+        {
+            return false;
+        }
+        self.row_windows.cancel_reads();
+        let current: HashMap<_, _> = self
+            .presented_groups()
+            .iter()
+            .flat_map(|g| g.items())
+            .map(|row| (row.id, row))
+            .collect();
+        let changed: Vec<_> = windows
+            .iter()
+            .flat_map(|page| &page.items)
+            .filter(|row| {
+                current
+                    .get(&row.id)
+                    .is_some_and(|old| old.revision <= row.revision && *old != *row)
+            })
+            .cloned()
+            .collect();
+        for row in changed {
+            self.sync_projected_row(&row, cx);
+        }
+        for mut page in windows.drain(..) {
+            page.columns
+                .cells
+                .retain(|cell| self.accepted_value(cell.column_id, cell.item_id) != Some(cell));
+            self.accept_page_cells(page.columns, page.status, w, cx);
+        }
+        true
+    }
+
+    fn sync_projected_row(&mut self, saved: &SavedItem, cx: &mut Context<Self>) {
+        if let Some(groups) = &mut self.presented_groups {
+            for group in groups {
+                if group.update_loaded_item(saved) {
+                    break;
+                }
+            }
+        } else {
+            self.read.accept_item_name(saved);
+        }
+        if let Some(editor) = self.rows.get(&saved.id) {
+            editor.update(cx, |editor, cx| {
+                editor.sync(saved, self.read.is_editable(), cx)
+            });
+        }
+        if let Some(record) = self.selection_records.get_mut(&saved.id) {
+            *record = saved.clone();
+        }
+    }
+
     pub(super) fn accept_changed_row(
         &mut self,
         item: Uuid,
@@ -1050,18 +1136,12 @@ impl Table {
                 && self.can_merge_column_page(&window.columns)
                 && self.read.accept_item_update(&layout);
             if in_place {
-                if let Some(groups) = &mut self.presented_groups {
-                    for group in groups {
-                        if group.update_loaded_item(saved) {
-                            break;
-                        }
-                    }
-                } else {
-                    self.read.accept_item_name(saved);
-                }
+                self.sync_projected_row(saved, cx);
                 if previous != self.read.search_revision() {
-                    self.row_windows.invalidate();
+                    self.row_windows.cancel_reads();
                 }
+                self.accept_page_cells(window.columns, window.status, w, cx);
+                return true;
             }
             if let Some(editor) = self.rows.get(&item) {
                 editor.update(cx, |editor, cx| {
@@ -1074,9 +1154,7 @@ impl Table {
                 *record = saved.clone();
             }
             self.accept_page_cells(window.columns, window.status, w, cx);
-            if !in_place {
-                self.project_table_view(w, cx);
-            }
+            self.refresh_projection(w, cx);
             return true;
         }
         let current = self
@@ -1221,7 +1299,7 @@ impl Table {
             if let Some(record) = self.selection_records.get_mut(&item) {
                 *record = saved;
             }
-            self.project_table_view(w, cx);
+            self.refresh_projection(w, cx);
             return true;
         }
         let Some(ordinal) = self.row_windows.item_ordinal(item) else {

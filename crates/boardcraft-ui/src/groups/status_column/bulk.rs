@@ -15,7 +15,7 @@ pub(super) struct BulkStatus {
     baseline: Rc<RefCell<Option<SelectionTarget>>>,
     active: Option<Uuid>,
     batch: Uuid,
-    pending: HashSet<Uuid>,
+    pub(super) pending: HashSet<Uuid>,
     failures: Vec<Failure>,
     journal_key: Option<String>,
     journal_raw: Option<String>,
@@ -2000,6 +2000,7 @@ impl Table {
             .map_or("Change label…", |(_, title)| title.as_str())
             .to_owned();
         let disabled = self.busy()
+            || self.status.bulk.active()
             || !self.read.is_editable()
             || self.status.loading
             || self.status.failed
@@ -2164,6 +2165,7 @@ impl Table {
     ) -> Option<(Uuid, Vec<Target>)> {
         if target.generation != self.status.generation
             || self.busy()
+            || self.status.is_saving()
             || !self.read.is_editable()
             || self.status.loading
             || self.status.failed
@@ -2204,7 +2206,6 @@ impl Table {
         self.status.bulk.active = Some(target.column);
         self.status.bulk.batch = Uuid::new_v4();
         self.status.bulk.pending = changed.iter().map(|target| target.item).collect();
-        self.pending = true;
         cx.notify();
         Some((self.status.bulk.batch, changed))
     }
@@ -2222,9 +2223,10 @@ impl Table {
         };
         let operation_id = target.operation_id.unwrap_or(batch);
         let primary = self.bulk_status_is_primary(target.column);
-        if changed
-            .iter()
-            .all(|target| self.status_row_query(target.item).is_some())
+        if self.accepted_table_query.is_none()
+            && changed
+                .iter()
+                .all(|target| self.status_row_query(target.item).is_some())
         {
             self.row_windows.invalidate();
             self.save_windowed_selection_status(batch, target, changed, value, w, cx);
@@ -2668,7 +2670,6 @@ impl Table {
         if !self.selection_status_is_current(batch, generation) {
             return;
         }
-        self.pending = false;
         self.status.bulk.active = None;
         self.status.bulk.pending.clear();
         match reread {

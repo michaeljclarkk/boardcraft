@@ -566,7 +566,7 @@ impl Table {
                         for cell in table.columns.text.values() {
                             cell.update(cx, |cell, cx| cell.set_people(&table.columns.people, cx));
                         }
-                        cx.notify();
+                        table.notify_chrome(cx);
                     });
                 }
             }));
@@ -1315,17 +1315,24 @@ impl Table {
         {
             return;
         }
-        let Some(ordinal) = self.loaded_item_ordinal(item) else {
-            if query.is_some() {
-                self.project_table_view(w, cx);
-            }
-            return;
-        };
         if query.is_some() {
             if let Some(queued) = self.columns.projected_reads.get_mut(&item) {
                 *queued = Some(queued.unwrap_or(1).max(revision));
                 return;
             }
+            // A bulk edit should not launch a structure and row read per item.
+            if self.search_task.is_some() || self.columns.projected_reads.len() >= 2 {
+                self.refresh_projection(w, cx);
+                return;
+            }
+        }
+        let Some(ordinal) = self.loaded_item_ordinal(item) else {
+            if query.is_some() {
+                self.refresh_projection(w, cx);
+            }
+            return;
+        };
+        if query.is_some() {
             self.columns.projected_reads.insert(item, None);
         }
         let (binding, board, actor, board_revision, view_revision) = (
@@ -1430,7 +1437,7 @@ impl Table {
                 if check_placement {
                     if !accepted {
                         if query.is_some() {
-                            table.project_table_view(w, cx);
+                            table.refresh_projection(w, cx);
                             return;
                         }
                         table.reconcile = true;
