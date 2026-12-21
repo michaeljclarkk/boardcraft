@@ -4,7 +4,7 @@ use std::{env, ffi::OsString, path::Path, process::Command};
 
 #[cfg(not(windows))]
 const URL: &str = "BOARDCRAFT_TEST_DATABASE_URL";
-const USAGE: &str = "boardcraft-tools prepare-web | dev -- PROGRAM [ARG...] | postgres start|stop|exec -- PROGRAM [ARG...] | viewer [--for-seconds N]";
+const USAGE: &str = "boardcraft-tools installer | prepare-web | dev -- PROGRAM [ARG...] | postgres start|stop|exec -- PROGRAM [ARG...] | viewer [--for-seconds N]";
 
 pub(crate) fn run() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -17,6 +17,8 @@ pub(crate) fn run() -> Result<()> {
     }
     let dev = Dev::load(root)?;
     match args.as_slice() {
+        #[cfg(windows)]
+        [op] if op == "installer" => crate::installer::build(root),
         [op] if op == "prepare-web" => {
             crate::web_platform::prepare(&dev.root, dev.cargo_home().as_deref())
         }

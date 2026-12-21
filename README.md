@@ -27,9 +27,11 @@ what’s blocking the launch.
 ## Get started
 
 Already have a server? Open its address in a browser or enter it in the native client.
-For a new installation, [build and run Boardcraft on Windows](docs/development.md).
+With the Windows MSI, follow [Windows setup](docs/deployment.md#windows-installer).
+
+To run from source, [build and run Boardcraft on Windows](docs/development.md).
 The first start creates an `admin` account and prints a temporary password in the
-server terminal. Open [the local workspace](http://127.0.0.1:5085/) and change it to sign in.
+server terminal. Open [the local workspace](http://127.0.0.1:5086/) and change it to sign in.
 
 With Windows open and signed in, use the [desktop CLI](docs/cli.md)
 to manage items, updates, files and views, inspect the schema and run GraphQL queries or mutations from PowerShell.

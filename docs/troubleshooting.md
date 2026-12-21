@@ -29,7 +29,7 @@ in `crates/web`. Only the latter should select nightly. Avoid editing generated 
 
 ## Old UI or rejected browser session
 
-Check which process owns port 5085. Rebuild the bundle, restart the matching Boardcraft
+Check which process owns port 5085 (5086 for `cargo bc-start`). Rebuild the bundle, restart the matching Boardcraft
 server with the correct `--web` directory and reload the same origin. Restart clears
 browser session bindings. Sign in again.
 

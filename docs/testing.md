@@ -128,6 +128,7 @@ Leave skipped or failed checks open and link the relevant issue.
 - [ ] Align root and Android versions, manifest version code and both Windows version resources. Rebuild the `.res` files.
 - [ ] Run the Rust checks above and the full workspace suite with a disposable PostgreSQL database, including GPUI Kit and loopback tests.
 - [ ] [Build](development.md) the server, Windows client, browser bundle and both Android APKs from the same commit. Check release settings and exclude private configuration and debug credentials.
+- [ ] Test the [Windows MSI](deployment.md#windows-installer) on clean machines. Verify all three options, first sign-in, service restart after reboot, repair, upgrade and data retention across uninstall and reinstall.
 - [ ] Check executable names and icons, browser title, sign-in artwork and [Android identity](../android/README.md#application-identity) in the built outputs.
 - [ ] Verify first sign-in on a fresh database. Rehearse an upgrade and [restore a backup](database.md#backup-and-restore) on a disposable copy.
 - [ ] Run the live workflows above on [supported platforms](../README.md#supported-platforms), including Android x86_64 and arm64. Record actual runtime coverage for each build.

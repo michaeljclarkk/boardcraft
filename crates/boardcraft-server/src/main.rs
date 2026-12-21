@@ -1,3 +1,6 @@
+#[cfg(windows)]
+mod service;
+
 use std::{
     collections::HashMap,
     net::SocketAddrV4,
@@ -14,6 +17,8 @@ const DEFAULT_WEB: &str = "crates/web/dist";
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        #[cfg(windows)]
+        [command] if command == "service" => service::dispatch(),
         [] => usage(),
         [flag] if flag == "--help" || flag == "-h" => {
             print_usage();

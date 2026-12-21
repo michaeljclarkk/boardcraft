@@ -57,6 +57,25 @@ Exclude PDBs, local settings, database files and keys. Follow the
 [Android signing instructions](../android/README.md#prepare-and-package) and
 [release checklist](testing.md#release-verification-checklist) before distribution.
 
+## Build the Windows installer
+
+Build the Windows, server and browser release outputs above first. Use the default
+`target/release` directory. Set these absolute paths to clean x64 inputs. Use
+WiX 3.14.1 binaries, the PostgreSQL 17 Windows binary archive with ICU 67 and
+the Visual Studio 2022 x64 CRT redistributable folder.
+
+```powershell
+$env:WIX_BIN = 'C:\tools\wix314'
+$env:PG_ROOT = 'C:\tools\pgsql'
+$env:VC_CRT = 'C:\tools\Microsoft.VC143.CRT'
+cargo bc installer
+```
+
+The tool tests a disposable cluster twice against the staged files, then builds
+`out/Boardcraft-<version>-x64.msi`. This is unsigned. Confirm redistribution terms
+and sign the final artifacts before publishing. For installation and first sign-in
+see [Windows setup](deployment.md#windows-installer).
+
 ## Start the workspace
 
 Install native PostgreSQL with server and client tools. Put its `bin` directory on PATH or
@@ -70,10 +89,10 @@ Keep the terminal open. The helper starts a persistent local development cluster
 For your own database use [direct startup](deployment.md) instead.
 
 1. On first start, save the temporary password printed for `admin`.
-2. Open [Boardcraft](http://127.0.0.1:5085/). Choose a different password of at least
+2. Open [Boardcraft](http://127.0.0.1:5086/). Choose a different password of at least
    eight characters. The server creates a session only after the change commits.
 3. Open **My Workspace → Welcome to Boardcraft**. In another terminal launch Windows
-   with `.\target\debug\boardcraft.exe browse 127.0.0.1:5085` and sign in to the same board.
+   with `.\target\debug\boardcraft.exe browse 127.0.0.1:5086` and sign in to the same board.
 
 For subsequent runs, reuse the database. To stop, exit the clients and press Ctrl+C
 in the server terminal. When no other process needs the helper cluster, run
@@ -94,11 +113,11 @@ if ($LASTEXITCODE) { throw "Check emulator settings" }
 $adb = if ($env:BOARDCRAFT_ADB) { $env:BOARDCRAFT_ADB } else { "adb" }
 $device = @("-H", "127.0.0.1", "-P", $env:ANDROID_ADB_SERVER_PORT, "-s", $env:BOARDCRAFT_ANDROID_SERIAL)
 & $adb @device install -r $apk
-& $adb @device reverse tcp:5085 tcp:5085
+& $adb @device reverse tcp:5086 tcp:5086
 & $adb @device shell am start -n com.mjc.boardcraft/dev.gpui.mobile.GpuiInputActivity
 ```
 
-Choose `http://127.0.0.1:5085` on the sign-in screen. Preserve app data and the development
+Choose `http://127.0.0.1:5086` on the sign-in screen. Preserve app data and the development
 signing key between builds. See [testing](testing.md) for live checks.
 
 ## Cargo disk cleanup

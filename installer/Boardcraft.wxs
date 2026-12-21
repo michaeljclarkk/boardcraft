@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Boardcraft" Manufacturer="Boardcraft contributors" Language="1033"
+           Version="$(var.Version)" UpgradeCode="7C1990B4-DC8A-4BD0-83B7-79924FC3E63D">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Boardcraft is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
+    <Icon Id="Boardcraft.ico" SourceFile="Boardcraft.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Boardcraft.ico" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="Boardcraft">
+          <Component Id="Desktop" Guid="*">
+            <File Id="ClientExe" Source="$(var.Release)\boardcraft.exe" KeyPath="yes">
+              <Shortcut Id="StartBoardcraft" Name="Boardcraft" Directory="ProgramMenuFolder"
+                        Advertise="yes" Icon="Boardcraft.ico" WorkingDirectory="INSTALLDIR" />
+            </File>
+          </Component>
+          <Component Id="Host" Guid="*">
+            <File Id="ServerExe" Source="$(var.Release)\boardcraft-server.exe" KeyPath="yes" />
+            <ServiceInstall Id="Register" Name="Boardcraft" DisplayName="Boardcraft"
+              Description="Hosts the Boardcraft workspace and browser app."
+              Type="ownProcess" Start="auto" ErrorControl="normal" Vital="yes"
+              Account="NT SERVICE\Boardcraft" Arguments="service" />
+            <ServiceControl Id="Manage" Name="Boardcraft" Start="install"
+                            Stop="both" Remove="uninstall" Wait="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="CommonAppDataFolder">
+        <Directory Id="WORKSPACE" Name="Boardcraft">
+          <Component Id="WorkspaceDirectory" Guid="C02AC5B9-06F0-4CCC-93FD-EB5D8C985BBB">
+            <CreateFolder>
+              <!-- SYSTEM, Administrators and the Boardcraft service SID (sc showsid Boardcraft). -->
+              <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-80-144795416-3716099979-1872815370-1856949485-3017433716)" />
+            </CreateFolder>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Client" Title="Desktop client" Level="1" AllowAdvertise="no">
+      <ComponentRef Id="Desktop" />
+      <ComponentGroupRef Id="Common" />
+    </Feature>
+    <Feature Id="Server" Title="Workspace server" Level="1" AllowAdvertise="no">
+      <ComponentRef Id="Host" />
+      <ComponentRef Id="WorkspaceDirectory" />
+      <ComponentGroupRef Id="Server" />
+      <ComponentGroupRef Id="Common" />
+    </Feature>
+
+    <Property Id="SETUPTYPE" Value="Complete" />
+    <SetProperty Id="SETUPTYPE" Action="KeepClientOnly" Value="Client" After="MigrateFeatureStates" Sequence="ui">WIX_UPGRADE_DETECTED AND &amp;Server = 2</SetProperty>
+    <SetProperty Id="SETUPTYPE" Action="KeepServerOnly" Value="Server" After="KeepClientOnly" Sequence="ui">WIX_UPGRADE_DETECTED AND &amp;Client = 2</SetProperty>
+    <UI>
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="9" Bold="yes" />
+      <TextStyle Id="Heading" FaceName="Segoe UI" Size="15" Bold="yes" Red="24" Green="60" Blue="107" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <Dialog Id="ChooseSetup" Width="370" Height="270" Title="Boardcraft Setup">
+        <Control Id="Title" Type="Text" X="20" Y="12" Width="330" Height="25" Text="{\Heading}Install Boardcraft [ProductVersion]" />
+        <Control Id="Intro" Type="Text" X="20" Y="42" Width="330" Height="18" Text="How will you use Boardcraft on this PC?" />
+        <Control Id="Options" Type="RadioButtonGroup" X="20" Y="64" Width="330" Height="126" Property="SETUPTYPE">
+          <RadioButtonGroup Property="SETUPTYPE">
+            <RadioButton Value="Complete" X="0" Y="0" Width="326" Height="16" Text="Complete (recommended)" />
+            <RadioButton Value="Client" X="0" Y="42" Width="326" Height="16" Text="Client only" />
+            <RadioButton Value="Server" X="0" Y="84" Width="326" Height="16" Text="Server only" />
+          </RadioButtonGroup>
+        </Control>
+        <Control Id="AllText" Type="Text" X="34" Y="81" Width="310" Height="21" Text="Create a workspace here and use it in the desktop app or browser." />
+        <Control Id="ClientText" Type="Text" X="34" Y="123" Width="310" Height="21" Text="Connect the desktop app to an existing Boardcraft server." />
+        <Control Id="ServerText" Type="Text" X="34" Y="165" Width="310" Height="21" Text="Host a workspace and browser app without the desktop client." />
+        <Control Id="Note" Type="Text" X="20" Y="194" Width="330" Height="32" Text="The server starts automatically with Windows and includes PostgreSQL 17. Only this PC can connect until you configure network access." />
+        <Control Id="Line" Type="Line" X="0" Y="232" Width="370" Height="0" />
+        <Control Id="Install" Type="PushButton" X="216" Y="241" Width="72" Height="18" Default="yes" ElevationShield="yes" Text="Install">
+          <Publish Event="AddLocal" Value="ALL" Order="1">1</Publish>
+          <Publish Event="Remove" Value="Client" Order="2">SETUPTYPE = "Server"</Publish>
+          <Publish Event="Remove" Value="Server" Order="3">SETUPTYPE = "Client"</Publish>
+          <Publish Property="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Open Boardcraft from Start and enter your server address." Order="4">SETUPTYPE = "Client"</Publish>
+          <Publish Property="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Open http://127.0.0.1:5085/ on this PC. For a new workspace, sign in as admin. Open [WORKSPACE]first-login.txt as an administrator for the temporary password. Delete it after changing the password." Order="5">SETUPTYPE &lt;&gt; "Client"</Publish>
+          <Publish Event="EndDialog" Value="Return" Order="6">1</Publish>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="296" Y="241" Width="56" Height="18" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit">1</Publish>
+        </Control>
+      </Dialog>
+      <Dialog Id="Maintenance" Width="370" Height="170" Title="Boardcraft Setup">
+        <Control Id="Title" Type="Text" X="20" Y="16" Width="330" Height="24" Text="{\Heading}Boardcraft is installed" />
+        <Control Id="Note" Type="Text" X="20" Y="52" Width="330" Height="52" Text="Repair the installed components or remove Boardcraft from this PC. Removing Boardcraft stops the local service and keeps your workspace data." />
+        <Control Id="Repair" Type="PushButton" X="116" Y="136" Width="72" Height="18" ElevationShield="yes" Text="Repair">
+          <Publish Event="ReinstallMode" Value="omus" Order="1">1</Publish>
+          <Publish Event="Reinstall" Value="ALL" Order="2">1</Publish>
+          <Publish Event="EndDialog" Value="Return" Order="3">1</Publish>
+        </Control>
+        <Control Id="Remove" Type="PushButton" X="198" Y="136" Width="72" Height="18" ElevationShield="yes" Text="Remove">
+          <Publish Event="Remove" Value="ALL" Order="1">1</Publish>
+          <Publish Event="EndDialog" Value="Return" Order="2">1</Publish>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="280" Y="136" Width="72" Height="18" Default="yes" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit">1</Publish>
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="ChooseSetup" Before="ExecuteAction">NOT Installed AND NOT RESUME</Show>
+        <Show Dialog="Maintenance" Before="ChooseSetup">Installed AND NOT (RESUME OR Preselected OR REMOVE)</Show>
+      </InstallUISequence>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return">1</Publish>
+    </UI>
+    <UIRef Id="WixUI_Common" />
+  </Product>
+</Wix>

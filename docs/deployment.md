@@ -1,7 +1,42 @@
 # Run a Boardcraft server
 
-The supported setup is a source-built server, its matching WebAssembly bundle and native
-PostgreSQL. The repository provides no production image, Compose stack or packaged service.
+## Windows installer
+
+Run the x64 MSI and approve the Windows administrator prompt. Choose **Complete**
+for a personal workspace. **Client only** installs the desktop app and Start menu
+shortcut for an existing server. **Server only** installs the Windows service,
+browser app and PostgreSQL without the desktop app. Complete installs both features.
+
+1. On the server PC open PowerShell **as Administrator**. In private, run
+   `Get-Content "$env:ProgramData\Boardcraft\first-login.txt"`.
+2. Open [Boardcraft](http://127.0.0.1:5085/) or choose `127.0.0.1:5085` in the
+   desktop app. Sign in as `admin` with that password and replace it.
+3. Delete `first-login.txt` after signing in. Reinstalling keeps existing accounts.
+   Development uses a separate database and `cargo bc-start` listens on 5086.
+
+The automatic **Boardcraft** service runs as `NT SERVICE\Boardcraft`. It reads
+the restricted `%ProgramData%\Boardcraft` directory. Check `startup-error.txt`
+and `postgres.log` there if startup fails. PostgreSQL 17 listens on loopback
+port 55439. The application connects as the non-superuser `boardcraft`.
+
+To use an existing database, stop the service, set `BOARDCRAFT_DATABASE_URL` in
+that directory's `.env` and restart the service. This switches databases without
+copying data. Supply the original `BOARDCRAFT_API_KEY_PROTECTION` when restoring.
+The service reads these settings from the file only. Keep the default loopback
+listener unless you have secured the network. Use `BOARDCRAFT_BIND` to override
+the application listener. The installer opens no firewall ports.
+
+Back up before upgrading. For a cold backup of the bundled workspace, stop
+**Boardcraft**, check that PostgreSQL has stopped, and copy the entire private
+directory to secure storage. Restart the service afterwards. For migration to
+another platform use a [logical dump](database.md#backup-and-restore) with host
+`127.0.0.1`, port `55439`, user and database `boardcraft` and the password in
+`boardcraft.key`. Preserve `protection.key` and `.local` separately.
+Uninstall via Windows Settings. Workspace files stay on disk.
+
+## Direct startup
+
+Use a source-built server, its matching WebAssembly bundle and native PostgreSQL.
 The following setup listens on the local machine.
 
 1. [Build the release artifacts](development.md#release-builds).
