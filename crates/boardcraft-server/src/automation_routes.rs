@@ -31,6 +31,7 @@ pub(super) fn route(
     req: &mut dyn crate::wire::WireRequest,
     path: &str,
     actor: Result<access::Actor, u16>,
+    plugins: &crate::plugins::Registry,
 ) -> ApiResult {
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
     let mut parts = route.trim_start_matches("/navigation/boards/").split('/');
@@ -56,7 +57,17 @@ pub(super) fn route(
     let body = match (req.method(), tail.as_slice()) {
         (&Method::Get, ["automation", "catalog"]) => {
             let catalog = automation::catalog(&mut tx, board.as_uuid()).map_err(store)?;
-            serde_json::to_vec(&catalog).map_err(|_| 500u16)?
+            #[derive(serde::Serialize)]
+            struct Catalog {
+                #[serde(flatten)]
+                catalog: automation::Catalog,
+                automations: Vec<boardcraft_api::plugins::automation::AutomationExtension>,
+            }
+            serde_json::to_vec(&Catalog {
+                catalog,
+                automations: plugins.automations(&mut tx, board.as_uuid()),
+            })
+            .map_err(|_| 500u16)?
         }
         (&Method::Get, ["automation", "rules"]) => {
             let archived = flag(query, "archived").unwrap_or(false);

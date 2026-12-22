@@ -3589,7 +3589,76 @@ impl ItemScreen {
             .into_any_element()
     }
 
-    fn item_card_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn has_item_panels(&self) -> bool {
+        self.preview.as_ref().is_some_and(|preview| {
+            preview
+                .extensions
+                .iter()
+                .any(|app| app.ui.item_panel.is_some())
+        })
+    }
+
+    fn item_card_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        use boardcraft_client::plugins::ui::{Component, Source};
+        if let Some(preview) = self.preview.as_ref().filter(|_| self.has_item_panels()) {
+            let mut card = div()
+                .id("mobile-item-card")
+                .flex()
+                .flex_col()
+                .gap_3()
+                .py_3();
+            for app in &preview.extensions {
+                let Some(panel) = &app.ui.item_panel else {
+                    continue;
+                };
+                let mut section = div()
+                    .id(SharedString::from(format!("item-panel-{}", app.id)))
+                    .test_support()
+                    .aria_label(panel.title.clone())
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("Plugin · {}", app.id)),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(panel.title.clone()),
+                    );
+                for component in &panel.components {
+                    section = section.child(match component {
+                        Component::Text { text } => div().child(text.clone()),
+                        Component::Field { label, source } => {
+                            let value = match source {
+                                Source::ItemTitle => &preview.item_name,
+                                Source::BoardName => &preview.board_name,
+                                Source::GroupName => &preview.group_name,
+                            };
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(label.clone()),
+                                )
+                                .child(value.clone())
+                        }
+                    });
+                }
+                card = card.child(section);
+            }
+            return card.into_any_element();
+        }
         div()
             .id("mobile-item-card")
             .test_support()
@@ -3608,6 +3677,7 @@ impl ItemScreen {
                     .text_center()
                     .child(ITEM_CARD_MESSAGE),
             )
+            .into_any_element()
     }
 
     fn tab_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -3615,7 +3685,7 @@ impl ItemScreen {
             ItemTab::Columns => self.columns_body(cx),
             ItemTab::Updates => self.updates.clone().into_any_element(),
             ItemTab::Files => self.files_body(cx).into_any_element(),
-            ItemTab::ItemCard => self.item_card_body(cx).into_any_element(),
+            ItemTab::ItemCard => self.item_card_body(cx),
             ItemTab::Activity => self.activity.clone().into_any_element(),
             ItemTab::Scheduled => self.scheduled.clone().into_any_element(),
         }
@@ -3632,23 +3702,17 @@ impl ItemScreen {
             || "Updates".to_owned(),
             |count| format!("Updates / {count}"),
         );
-        let updates_selected = if rich_mobile {
-            self.rich_tab == ItemTab::Updates
-        } else {
-            self.tab == ItemTab::Updates
-        };
+        let active_tab = if rich_mobile { self.rich_tab } else { self.tab };
+        let updates_selected = active_tab == ItemTab::Updates;
         let columns_direct = !rich_mobile && self.tab == ItemTab::Columns;
-        let files_selected = if rich_mobile {
-            self.rich_tab == ItemTab::Files
-        } else {
-            self.tab == ItemTab::Files
-        };
+        let files_selected = active_tab == ItemTab::Files;
         let files_direct = files_selected && self.files_list_direct(cx);
         let list_direct = columns_direct || files_direct;
         let body = if self.preview.is_none() {
             self.state_layer(cx).into_any_element()
         } else if rich_mobile {
             match self.rich_tab {
+                ItemTab::ItemCard => self.item_card_body(cx),
                 ItemTab::Files => self.files_body(cx).into_any_element(),
                 ItemTab::Activity => self.activity.clone().into_any_element(),
                 ItemTab::Scheduled => self.scheduled.clone().into_any_element(),
@@ -3693,11 +3757,7 @@ impl ItemScreen {
         let pane_actions = self.pane_actions(cx);
         let selected_color = cx.theme().primary;
         let tab = |id, label, kind| {
-            let selected = if rich_mobile {
-                self.rich_tab == kind
-            } else {
-                self.tab == kind
-            };
+            let selected = active_tab == kind;
             let button = Button::new(id)
                 .ghost()
                 .label(label)
@@ -3832,7 +3892,17 @@ impl ItemScreen {
                         },
                         "Scheduled".to_owned(),
                         ItemTab::Scheduled,
-                    )),
+                    ))
+                    .when(
+                        self.has_item_panels() || active_tab == ItemTab::ItemCard,
+                        |tabs| {
+                            tabs.child(tab(
+                                "item-plugin-panels",
+                                "Item Card".to_owned(),
+                                ItemTab::ItemCard,
+                            ))
+                        },
+                    ),
             )
             .children(
                 (self.preview.is_some() && !self.message.is_empty()).then(|| self.feedback(cx)),
@@ -4165,9 +4235,7 @@ impl Render for ItemScreen {
             && self.files_list_direct(cx);
         let native_direct = self.tab == ItemTab::Files && self.native_files_direct(cx);
         let list_direct = columns_direct || files_direct || native_direct;
-        let body = if self.tab == ItemTab::ItemCard {
-            self.item_card_body(cx).into_any_element()
-        } else if state_loading || state_error {
+        let body = if state_loading || state_error {
             self.state_layer(cx).into_any_element()
         } else {
             self.tab_body(cx)
@@ -8426,6 +8494,39 @@ mod tests {
             assert!(events.borrow().is_empty());
             assert!(!window.has_active_sheet(cx));
             assert_eq!(fixture.calls.get(), 2);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn plugin_panel_uses_the_authorized_item_card(cx: &mut TestAppContext) {
+        use boardcraft_client::plugins::ui::{Component, Contributions, Installed, Panel, Source};
+        let mut preview = snapshot();
+        preview.extensions.push(Installed {
+            id: "jobs".into(),
+            ui: Contributions {
+                workspace_sidebar: None,
+                item_panel: Some(Panel {
+                    title: "Job summary".into(),
+                    components: vec![Component::Field {
+                        label: "Job".into(),
+                        source: Source::ItemTitle,
+                    }],
+                }),
+            },
+        });
+        let (window, screen) = visit(cx, Fixture::new([Ok(preview)]));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.resize(size(px(1000.), px(820.)));
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+            window.click("mobile-item-tab-item-card", cx);
+            assert_eq!(window.find("item-panel-jobs").label(), Some("Job summary"));
+            screen.update(cx, |screen, cx| screen.use_desktop_drawer(cx));
+            window.render_frame(cx);
+            window.click("item-plugin-panels", cx);
+            assert_eq!(window.find("item-panel-jobs").label(), Some("Job summary"));
         })
         .unwrap();
     }

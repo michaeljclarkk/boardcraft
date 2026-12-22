@@ -28,6 +28,8 @@ pub struct BoardRecord {
     pub favorite: bool,
     #[serde(default)]
     pub subscriber_ids: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<crate::plugins::ui::Installed>,
 }
 
 /// The navigation read's board list, decoded as one payload.

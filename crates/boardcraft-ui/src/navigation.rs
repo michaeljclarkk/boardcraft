@@ -819,10 +819,10 @@ impl Navigation {
                             }),
                     );
                 } else {
-                    let ids: Vec<Uuid> = matches.iter().map(|board| board.id).collect();
                     let row_height = rems(2.5).to_pixels(w.rem_size());
                     let sizes = Rc::new(
-                        ids.iter()
+                        matches
+                            .iter()
                             .map(|_| Size {
                                 width: px(0.),
                                 height: row_height,
@@ -839,8 +839,40 @@ impl Navigation {
                             };
                             visible
                                 .filter_map(|index| {
-                                    let id = *ids.get(index)?;
+                                    let row = matches.get(index)?;
+                                    let id = row.id;
                                     let board = boards.iter().find(|board| board.id == id)?;
+                                    if let Some(plugin) = &row.plugin {
+                                        return Some(
+                                            div()
+                                                .py_0p5()
+                                                .child(
+                                                    Button::new(SharedString::from(format!(
+                                                        "plugin-{plugin}-{id}"
+                                                    )))
+                                                    .ghost()
+                                                    .disabled(disabled)
+                                                    .w_full()
+                                                    .accessibility_label(format!(
+                                                        "{}, open {}",
+                                                        row.name, board.name
+                                                    ))
+                                                    .tooltip(format!("Open {}", board.name))
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .child(row.name.clone()),
+                                                    )
+                                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                                        s.dismiss(w, cx);
+                                                        cx.emit(NavigationEvent::Open(Some(id)));
+                                                    })),
+                                                )
+                                                .into_any_element(),
+                                        );
+                                    }
                                     let active = nav.selected == Some(id);
                                     Some(
                                         div()

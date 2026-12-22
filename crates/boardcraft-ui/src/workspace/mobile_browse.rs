@@ -507,6 +507,7 @@ impl MobileBrowse {
                 {
                     entries.push(BrowseEntry::Board {
                         id: board.board_id,
+                        plugin: None,
                         name: board.name.clone(),
                         subtitle: Some(board.workspace_name.clone()),
                     });
@@ -531,7 +532,8 @@ impl MobileBrowse {
                 for board in filter_workspace_boards(boards, Some(*id), &query) {
                     entries.push(BrowseEntry::Board {
                         id: board.id,
-                        name: board.name.clone(),
+                        plugin: board.plugin,
+                        name: board.name,
                         subtitle: None,
                     });
                 }
@@ -578,10 +580,20 @@ impl MobileBrowse {
                             }))
                             .into_any_element()
                         }
-                        BrowseEntry::Board { id, name, subtitle } => {
-                            board_row(*id, name, subtitle.as_deref(), palette, cx)
-                                .into_any_element()
-                        }
+                        BrowseEntry::Board {
+                            id,
+                            name,
+                            subtitle,
+                            plugin,
+                        } => board_row(
+                            *id,
+                            name,
+                            subtitle.as_deref(),
+                            plugin.as_deref(),
+                            palette,
+                            cx,
+                        )
+                        .into_any_element(),
                     })
                     .collect::<Vec<_>>()
             },
@@ -600,6 +612,7 @@ enum BrowseEntry {
     },
     Board {
         id: Uuid,
+        plugin: Option<String>,
         name: String,
         subtitle: Option<String>,
     },
@@ -654,11 +667,15 @@ fn board_row(
     id: Uuid,
     name: &str,
     subtitle: Option<&str>,
+    plugin: Option<&str>,
     palette: Palette,
     cx: &Context<Workspace>,
 ) -> Button {
     browse_row(
-        format!("mobile-browse-board-{id}"),
+        match plugin {
+            Some(plugin) => format!("plugin-{plugin}-{id}"),
+            None => format!("mobile-browse-board-{id}"),
+        },
         name,
         subtitle,
         "▤",

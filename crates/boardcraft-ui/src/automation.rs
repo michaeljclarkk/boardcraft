@@ -7,12 +7,14 @@ use boardcraft_client::{
     AutomationDefinition, AutomationHistory, AutomationOutcome, AutomationRecipient,
     AutomationRule, AutomationRun, AutomationTrigger, AutomationTriggerKind, EditError,
     ResolveAutomationRule, RuleDisposition, SaveAutomationRule,
+    plugins::automation::AutomationExtension,
 };
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, ListSizingBehavior, ParentElement, Pixels,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt,
     Window,
+    assets::IconName,
     base::{Disableable, ElementExt as _, Selectable},
     component::{
         ActiveTheme, Sizable, Size, VirtualListScrollHandle,
@@ -613,6 +615,8 @@ pub struct AutomationPanel {
     history_row_heights: Rc<std::cell::RefCell<HashMap<(u64, u64), f32>>>,
     rules: Option<Vec<AutomationRule>>,
     rules_archived: bool,
+    enabled_only: bool,
+    compact: bool,
     rules_loading: bool,
     rules_has_more: bool,
     rules_error: String,
@@ -768,6 +772,8 @@ impl AutomationPanel {
             history_row_heights: Rc::new(std::cell::RefCell::new(HashMap::new())),
             rules: None,
             rules_archived: false,
+            enabled_only: false,
+            compact: false,
             rules_loading: true,
             rules_has_more: false,
             rules_error: String::new(),
@@ -1079,24 +1085,29 @@ impl AutomationPanel {
     fn pick(&mut self, pick: Pick, value: &str, w: &mut Window, cx: &mut Context<Self>) {
         match pick {
             Pick::TriggerKind => {
-                let Ok(kind) = serde_json::from_value::<AutomationTriggerKind>(
-                    serde_json::Value::String(value.to_owned()),
-                ) else {
-                    return;
-                };
+                let trigger =
+                    if let Some(trigger) = self.extension(value).and_then(|e| e.trigger.clone()) {
+                        trigger
+                    } else if let Ok(kind) =
+                        serde_json::from_value(serde_json::Value::String(value.to_owned()))
+                    {
+                        AutomationTrigger {
+                            kind,
+                            column_id: None,
+                            value: None,
+                            previous_value: None,
+                        }
+                    } else {
+                        return;
+                    };
                 if let Some(draft) = self.active_draft_mut() {
                     draft.trigger_chosen = true;
-                    draft.trigger = AutomationTrigger {
-                        kind,
-                        column_id: None,
-                        value: None,
-                        previous_value: None,
-                    };
+                    draft.trigger = trigger.clone();
                     self.trigger_previous.update(cx, |input, cx| {
-                        input.set_value("", w, cx);
+                        input.set_value(trigger.previous_value.unwrap_or_default(), w, cx);
                     });
                     self.trigger_value.update(cx, |input, cx| {
-                        input.set_value("", w, cx);
+                        input.set_value(trigger.value.unwrap_or_default(), w, cx);
                     });
                 }
             }
@@ -1124,11 +1135,19 @@ impl AutomationPanel {
                 }
             }
             Pick::ConditionColumn(slot) => {
+                let preset = self.extension(value).and_then(|e| e.condition.clone());
                 if let Some(draft) = self.active_draft_mut()
                     && let Some(condition) = draft.condition_mut(slot)
                 {
-                    condition.condition.column_id = value.to_owned();
-                    condition.condition.value = None;
+                    condition.condition = preset.unwrap_or_else(|| AutomationCondition {
+                        column_id: value.to_owned(),
+                        operator: condition.condition.operator,
+                        value: None,
+                    });
+                    let text = condition.condition.value.clone().unwrap_or_default();
+                    if let Some(input) = self.condition_inputs.get(&slot) {
+                        input.update(cx, |input, cx| input.set_value(text, w, cx));
+                    }
                 }
             }
             Pick::ConditionOperator(slot) => {
@@ -1157,18 +1176,18 @@ impl AutomationPanel {
                 }
             }
             Pick::ActionKind(slot) => {
-                let Ok(kind) = serde_json::from_value::<AutomationActionKind>(
-                    serde_json::Value::String(value.to_owned()),
-                ) else {
+                let Some(selected) = self.action_choice(value) else {
                     return;
                 };
-                let blank = blank_action(kind);
+                let days = selected.days;
                 if let Some(draft) = self.active_draft_mut()
                     && let Some(action) = draft.action_mut(slot)
                 {
-                    action.action = blank;
+                    action.action = selected;
                 }
-                self.ensure_days_input(slot, days_for(&kind), w, cx);
+                if let Some(input) = self.action_inputs.get(&slot) {
+                    input.update(cx, |input, cx| input.set_value(days.to_string(), w, cx));
+                }
             }
             Pick::ActionColumn(slot) => {
                 if let Some(draft) = self.active_draft_mut()
@@ -1295,10 +1314,6 @@ impl AutomationPanel {
 
 fn value_choice(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
-}
-
-fn days_for(_kind: &AutomationActionKind) -> i32 {
-    0
 }
 
 fn wire<T: serde::Serialize>(value: &T) -> String {
@@ -1779,6 +1794,7 @@ impl AutomationPanel {
             return;
         }
         self.rules_archived = archived;
+        self.enabled_only = false;
         self.rules = None;
         self.load_rules(false, w, cx);
         cx.notify();
@@ -2105,12 +2121,11 @@ impl AutomationPanel {
     fn add_action(
         &mut self,
         group: Option<u64>,
-        kind: AutomationActionKind,
+        action: AutomationAction,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let slot = self.slot();
-        let action = blank_action(kind);
         let days = action.days;
         let entry = DraftAction { slot, action };
         if let Some(draft) = self.active_draft_mut() {
@@ -2294,52 +2309,148 @@ impl Render for AutomationPanel {
             .border_color(cx.theme().border)
             .bg(cx.theme().popover)
             .overflow_hidden();
-        panel = panel.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .when(self.layout == AutomationLayout::Mobile, |row| {
-                    row.flex_wrap()
-                })
-                .gap_2()
-                .p_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(div().text_xl().child("Automations"))
-                        .child(div().text_sm().child(self.board_name.clone())),
+        let desktop = self.layout == AutomationLayout::Desktop;
+        let wide = desktop && _w.viewport_size().width >= px(820.);
+        let size = self.manage_size();
+        let manage = match &self.rules {
+            Some(rules) if !self.rules_archived => format!(
+                "Manage / {}{}",
+                rules.len(),
+                if self.rules_has_more { "+" } else { "" }
+            ),
+            _ => "Manage".into(),
+        };
+        let modes = div()
+            .flex()
+            .items_center()
+            .when(self.owner, |row| {
+                row.child(
+                    Button::new("automation-tab-create")
+                        .with_size(size)
+                        .when(wide, |b| b.w(px(136.)).h(px(40.)))
+                        .label("Create")
+                        .on_click(cx.listener(|panel, _, w, cx| panel.open_new_draft(w, cx))),
                 )
-                .child(
-                    Button::new("close-automation-panel")
-                        .with_size(control_size(self.layout))
-                        .label("Close")
-                        .on_click(cx.listener(|panel, _, _, cx| panel.close(cx))),
-                ),
+            })
+            .child(
+                Button::new("automation-tab-manage")
+                    .with_size(size)
+                    .when(wide, |b| b.w(px(136.)).h(px(40.)))
+                    .primary()
+                    .label(manage)
+                    .on_click(cx.listener(|panel, _, w, cx| {
+                        panel.set_tab(Tab::Manage, w, cx);
+                        panel.choose_archive_view(false, w, cx);
+                    })),
+            );
+        let mut header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .when(wide, |header| header.px_6().py_6())
+            .bg(cx.theme().background)
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .when(!wide, |row| row.flex_col().items_start())
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child("Automations"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w_full()
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(self.board_name.clone()),
+                    ),
+            );
+        let close = Button::new("close-automation-panel")
+            .ghost()
+            .with_size(size)
+            .icon(IconName::Close)
+            .accessibility_label("Close automations")
+            .tooltip("Close")
+            .on_click(cx.listener(|panel, _, _, cx| panel.close(cx)));
+        if wide {
+            header = header
+                .child(modes)
+                .child(div().flex_1().flex().justify_end().child(close));
+            panel = panel.child(header);
+        } else {
+            panel = panel
+                .child(header.child(close))
+                .child(div().px_4().pb_2().child(modes));
+        }
+        let mut heading = self.form_row().justify_between().child(
+            div()
+                .text_size(px(if wide { 24. } else { 18. }))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .child("Manage your board automations"),
         );
+        if self.owner {
+            heading = heading.child(
+                Button::new("create-automation")
+                    .primary()
+                    .with_size(size)
+                    .label("Create automation")
+                    .on_click(cx.listener(|panel, _, w, cx| panel.open_new_draft(w, cx))),
+            );
+        }
+        let mut tabs = div().flex().items_center().flex_wrap().gap_1();
+        for (id, label, tab, archived) in [
+            ("rules-current", "Automations", Tab::Manage, false),
+            ("automation-tab-history", "Run history", Tab::History, false),
+            ("rules-archived", "Archived", Tab::Manage, true),
+        ] {
+            let selected =
+                self.tab == tab && (tab == Tab::History || self.rules_archived == archived);
+            tabs = tabs.child(
+                div()
+                    .border_b_2()
+                    .border_color(if selected {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().border
+                    })
+                    .child(
+                        Button::new(id)
+                            .ghost()
+                            .with_size(size)
+                            .label(label)
+                            .on_click(cx.listener(move |panel, _, w, cx| {
+                                panel.set_tab(tab, w, cx);
+                                if tab == Tab::Manage {
+                                    panel.choose_archive_view(archived, w, cx);
+                                }
+                            })),
+                    ),
+            );
+        }
         panel = panel.child(
             div()
                 .flex()
-                .items_center()
-                .gap_2()
+                .flex_col()
+                .flex_shrink_0()
+                .gap_3()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().muted)
                 .px_4()
-                .child(
-                    Button::new("automation-tab-manage")
-                        .with_size(control_size(self.layout))
-                        .label("Manage")
-                        .selected(self.tab == Tab::Manage)
-                        .on_click(cx.listener(|panel, _, w, cx| panel.set_tab(Tab::Manage, w, cx))),
-                )
-                .child(
-                    Button::new("automation-tab-history")
-                        .with_size(control_size(self.layout))
-                        .label("Run history")
-                        .selected(self.tab == Tab::History)
-                        .on_click(
-                            cx.listener(|panel, _, w, cx| panel.set_tab(Tab::History, w, cx)),
-                        ),
-                ),
+                .pt_3()
+                .when(wide, |bar| bar.px(px(64.)).pt(px(32.)).gap_4())
+                .when(wide, |bar| bar.child(heading))
+                .child(tabs),
         );
         panel = panel.children(self.draft_notice(cx));
         if self.storage.as_ref().is_some_and(|s| s.loading) {
@@ -2364,6 +2475,8 @@ impl AutomationPanel {
         (self.layout == AutomationLayout::Desktop).hash(&mut h);
         self.search_query.hash(&mut h);
         self.rules_archived.hash(&mut h);
+        self.enabled_only.hash(&mut h);
+        self.compact.hash(&mut h);
         self.owner.hash(&mut h);
         self.rules_loading.hash(&mut h);
         self.rules_has_more.hash(&mut h);
@@ -2377,7 +2490,6 @@ impl AutomationPanel {
             .hash(&mut h);
         if let Some(rules) = self.rules.as_ref() {
             rules.len().hash(&mut h);
-            let needle = self.search_query.trim().to_lowercase();
             for rule in rules {
                 rule.id.hash(&mut h);
                 rule.revision.hash(&mut h);
@@ -2397,11 +2509,6 @@ impl AutomationPanel {
                     .as_ref()
                     .map_or(0, |definition| definition.action_groups.len())
                     .hash(&mut h);
-                let visible = needle.is_empty()
-                    || format!("{} {} {}", rule.name, rule.trigger, rule.actions.join(" "))
-                        .to_lowercase()
-                        .contains(&needle);
-                visible.hash(&mut h);
                 self.recipe_open
                     .get(&rule.id)
                     .copied()
@@ -2461,6 +2568,22 @@ impl AutomationPanel {
         h.finish()
     }
 
+    fn visible_rules(&self) -> impl Iterator<Item = usize> + '_ {
+        let needle = self.search_query.trim().to_lowercase();
+        self.rules
+            .iter()
+            .flatten()
+            .enumerate()
+            .filter_map(move |(index, rule)| {
+                ((!self.enabled_only || rule.enabled)
+                    && (needle.is_empty()
+                        || format!("{} {}", rule.name, rule_sentence(rule))
+                            .to_lowercase()
+                            .contains(&needle)))
+                .then_some(index)
+            })
+    }
+
     fn render_manage(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let mut body = div()
             .id("automation-manage")
@@ -2472,22 +2595,8 @@ impl AutomationPanel {
             .flex_col()
             .gap_2()
             .overflow_hidden();
-        let needle = self.search_query.trim().to_lowercase();
-        let visible: Vec<usize> = self.rules.as_ref().map_or_else(Vec::new, |rules| {
-            rules
-                .iter()
-                .enumerate()
-                .filter(|(_, rule)| {
-                    needle.is_empty()
-                        || format!("{} {} {}", rule.name, rule.trigger, rule.actions.join(" "))
-                            .to_lowercase()
-                            .contains(&needle)
-                })
-                .map(|(index, _)| index)
-                .collect()
-        });
-        let mut rows: Vec<AutomationManageRow> = vec![AutomationManageRow::Header];
-        rows.extend(visible.into_iter().map(AutomationManageRow::Rule));
+        let mut rows = vec![AutomationManageRow::Header];
+        rows.extend(self.visible_rules().map(AutomationManageRow::Rule));
         if self.rules_has_more {
             rows.push(AutomationManageRow::LoadMore);
         }
@@ -2504,7 +2613,7 @@ impl AutomationPanel {
                     .get(&(signature, row.code()))
                     .copied()
                     .unwrap_or_else(|| row.fallback())
-                    + 8.
+                    + if self.compact { 6. } else { 18. }
             })
             .collect();
         let sizes: Rc<Vec<gpui_kit::Size<Pixels>>> = Rc::new(
@@ -2572,73 +2681,116 @@ impl AutomationPanel {
         .with_sizing_behavior(ListSizingBehavior::Auto)
         .size_full()
         .p_4()
-        .when(self.layout == AutomationLayout::Desktop, |list| {
-            list.px(px(64.))
-                .pt(px(26.))
-                .pb(px(48.))
-                .bg(cx.theme().muted)
-        });
+        .bg(cx.theme().muted)
+        .when(
+            self.layout == AutomationLayout::Desktop && window.viewport_size().width >= px(820.),
+            |list| list.px(px(64.)).pt(px(26.)).pb(px(48.)),
+        );
         body = body.child(div().flex().flex_col().flex_1().min_h_0().child(list));
         body.into_any_element()
     }
 
-    fn render_manage_header(&self, cx: &Context<Self>) -> AnyElement {
-        let mut body = div().flex().flex_col().gap_2();
-        let mut tools = self.form_row();
-        if self.owner {
-            tools = tools.child(
-                Button::new("create-automation")
-                    .with_size(control_size(self.layout))
-                    .label("Create automation")
-                    .on_click(cx.listener(|panel, _, w, cx| panel.open_new_draft(w, cx))),
-            );
+    fn plugin_summary(catalog: &AutomationCatalog, cx: &App) -> impl IntoElement + use<> {
+        let mut plugins = std::collections::BTreeMap::new();
+        for block in &catalog.automations {
+            let counts = plugins
+                .entry(block.plugin_id.clone())
+                .or_insert([0usize; 3]);
+            counts[0] += usize::from(block.trigger.is_some());
+            counts[1] += usize::from(block.condition.is_some());
+            counts[2] += usize::from(block.action.is_some());
         }
-        let count = self.rules.as_ref().map_or_else(String::new, |rules| {
-            format!(
-                "{} enabled · {} rules",
-                rules.iter().filter(|rule| rule.enabled).count(),
-                rules.len()
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(
+                plugins
+                    .into_iter()
+                    .map(|(id, [triggers, conditions, actions])| {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .text_sm()
+                            .child(div().text_color(cx.theme().primary).child(id))
+                            .child(format!(
+                                "Triggers {triggers} · Conditions {conditions} · Actions {actions}"
+                            ))
+                    }),
             )
-        });
-        tools = tools
+    }
+
+    fn manage_size(&self) -> Size {
+        match self.layout {
+            AutomationLayout::Desktop => Size::Medium,
+            AutomationLayout::Mobile => Size::Large,
+        }
+    }
+
+    fn render_manage_header(&self, cx: &Context<Self>) -> AnyElement {
+        let size = self.manage_size();
+        let mut body = div().flex().flex_col().gap_3();
+        let tools = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
             .child(
-                Input::new(&self.search)
-                    .id("automation-search")
-                    .with_size(control_size(self.layout)),
+                div().w(px(300.)).max_w_full().child(
+                    Input::new(&self.search)
+                        .id("automation-search")
+                        .prefix(IconName::Search)
+                        .with_size(size),
+                ),
             )
-            .child(div().text_sm().child(count))
+            .when(!self.rules_archived, |row| {
+                row.child(
+                    Button::new("automation-enabled-only")
+                        .ghost()
+                        .with_size(size)
+                        .icon(IconName::ListFilter)
+                        .when(self.enabled_only, |button| button.primary())
+                        .label(if self.enabled_only {
+                            "Enabled only"
+                        } else {
+                            "Filter"
+                        })
+                        .tooltip("Show enabled automations only")
+                        .on_click(cx.listener(|panel, _, _, cx| {
+                            panel.enabled_only = !panel.enabled_only;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(div().flex_1())
             .child(
                 Button::new("reload-automation-rules")
-                    .with_size(control_size(self.layout))
-                    .label("Reload rules")
+                    .ghost()
+                    .with_size(size)
+                    .icon(IconName::RefreshCw)
+                    .accessibility_label("Refresh")
+                    .tooltip("Refresh automations")
                     .disabled(self.rules_loading || self.rule_busy.is_some())
                     .on_click(cx.listener(|panel, _, w, cx| panel.reload_latest(w, cx))),
+            )
+            .child(
+                Button::new("automation-compact")
+                    .with_size(size)
+                    .icon(IconName::Rows3)
+                    .when(self.compact, |button| button.primary())
+                    .accessibility_label("Compact view")
+                    .tooltip(if self.compact {
+                        "Show full cards"
+                    } else {
+                        "Compact view"
+                    })
+                    .on_click(cx.listener(|panel, _, _, cx| {
+                        panel.compact = !panel.compact;
+                        cx.notify();
+                    })),
             );
         body = body.child(tools);
-        body = body.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    Button::new("rules-current")
-                        .with_size(control_size(self.layout))
-                        .label("Board automations")
-                        .selected(!self.rules_archived)
-                        .on_click(
-                            cx.listener(|panel, _, w, cx| panel.choose_archive_view(false, w, cx)),
-                        ),
-                )
-                .child(
-                    Button::new("rules-archived")
-                        .with_size(control_size(self.layout))
-                        .label("Archived")
-                        .selected(self.rules_archived)
-                        .on_click(
-                            cx.listener(|panel, _, w, cx| panel.choose_archive_view(true, w, cx)),
-                        ),
-                ),
-        );
         if !self.owner {
             body = body
                 .child("Rules are read-only for this account. An Owner can change configuration.");
@@ -2681,50 +2833,100 @@ impl AutomationPanel {
         if self.rules_loading {
             body = body.child("Loading rules…");
         }
-        let needle = self.search_query.trim().to_lowercase();
-        let visible: Vec<usize> = self.rules.as_ref().map_or_else(Vec::new, |rules| {
-            rules
-                .iter()
-                .enumerate()
-                .filter(|(_, rule)| {
-                    needle.is_empty()
-                        || format!("{} {} {}", rule.name, rule.trigger, rule.actions.join(" "))
-                            .to_lowercase()
-                            .contains(&needle)
-                })
-                .map(|(index, _)| index)
-                .collect()
-        });
+        let no_matches = self.visible_rules().next().is_none();
         if !self.rules_loading
             && self.rules_error.is_empty()
             && self.rules.as_ref().is_some_and(Vec::is_empty)
         {
-            body = body.child(div().text_lg().child(if self.rules_archived {
-                "No archived automation rules"
+            let (title, hint) = if self.rules_archived {
+                (
+                    "No archived automations",
+                    "Rules you archive will appear here for later recovery.",
+                )
+            } else if self.owner {
+                (
+                    "Create your first automation",
+                    "Choose a trigger, add optional conditions and select what happens next.",
+                )
             } else {
-                "No automation rules"
-            }));
+                (
+                    "No automations yet",
+                    "An owner can create rules for this board.",
+                )
+            };
+            body = body.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .py(px(48.))
+                    .px_4()
+                    .bg(cx.theme().background)
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .text_center()
+                    .child(
+                        gpui_kit::component::Icon::new(IconName::Zap)
+                            .with_size(px(30.))
+                            .text_color(cx.theme().primary),
+                    )
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(hint),
+                    )
+                    .when(self.owner && !self.rules_archived, |empty| {
+                        let Some(catalog) =
+                            self.catalog.as_ref().filter(|c| !c.automations.is_empty())
+                        else {
+                            return empty;
+                        };
+                        empty.child(
+                            div()
+                                .mt_3()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .pt_3()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child("Available in the builder")
+                                .child(Self::plugin_summary(catalog, cx)),
+                        )
+                    }),
+            );
         }
         if !self.rules_loading
             && self.rules_error.is_empty()
             && self.rules.as_ref().is_some_and(|rules| !rules.is_empty())
-            && visible.is_empty()
+            && no_matches
         {
             body = body.child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child("No rules match this search.")
+                    .child("No matching automations.")
                     .child(
                         Button::new("clear-automation-search")
                             .with_size(control_size(self.layout))
-                            .label("Clear search")
+                            .label("Clear filters")
                             .on_click(cx.listener(|panel, _, w, cx| {
                                 panel
                                     .search
                                     .update(cx, |input, cx| input.set_value("", w, cx));
                                 panel.search_query.clear();
+                                panel.enabled_only = false;
                                 cx.notify();
                             })),
                     ),
@@ -2931,6 +3133,7 @@ impl AutomationPanel {
         let expanded = self.recipe_open.get(&rule.id).copied().unwrap_or(false);
         let mut title = div().flex().flex_col().gap_1().min_w_0().flex_1();
         let sentence = rule_sentence(rule);
+        title = title.when(!rule.enabled, |t| t.text_color(cx.theme().muted_foreground));
         if editable {
             title = title.child(
                 div()
@@ -2941,7 +3144,8 @@ impl AutomationPanel {
                     .cursor_pointer()
                     .w_full()
                     .min_w_0()
-                    .text_size(px(19.))
+                    .text_size(px(if self.compact { 15. } else { 19. }))
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
                     .line_height(px(30.))
                     .child(sentence)
                     .on_click(cx.listener({
@@ -2952,39 +3156,36 @@ impl AutomationPanel {
         } else {
             title = title.child(
                 div()
-                    .text_size(px(19.))
+                    .text_size(px(if self.compact { 15. } else { 19. }))
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
                     .line_height(px(30.))
                     .child(sentence),
             );
         }
-        title = title.child(div().text_xs().child(rule.name.clone()));
+
         if let Some(issue) = &rule.dependency_issue {
             title = title.child(div().text_sm().rounded_md().p_2().bg(cx.theme().muted).child(
                 format!("{issue} Review the referenced columns or groups, then enable the rule when it is ready.")
             ));
         }
-        title = title.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .px_2()
-                        .rounded_full()
-                        .bg(if rule.enabled {
-                            cx.theme().selection
-                        } else {
-                            cx.theme().muted
-                        })
-                        .child(if rule.enabled { "Enabled" } else { "Disabled" }),
-                )
-                .when(rule.disposition != RuleDisposition::Ready, |row| {
-                    row.child(div().text_xs().child(disposition_phrase(rule.disposition)))
-                })
-                .child(div().text_xs().child(format!("Revision {}", rule.revision))),
-        );
+        if !self.compact || expanded {
+            title = title.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(rule.name.clone())
+                    .child("·")
+                    .child(format!("Revision {}", rule.revision))
+                    .when(rule.disposition != RuleDisposition::Ready, |row| {
+                        row.child(disposition_phrase(rule.disposition))
+                    })
+                    .when(busy, |row| row.child("Saving…")),
+            );
+        }
         let mut card = div()
             .id(ui_key(format!("automation-rule-{}", rule.id)))
             .flex_shrink_0()
@@ -2992,52 +3193,47 @@ impl AutomationPanel {
             .flex()
             .flex_col()
             .gap_2()
-            .rounded_md()
+            .rounded_xl()
             .border_1()
             .border_color(cx.theme().border)
             .p_3()
+            .when(
+                !self.compact && self.layout == AutomationLayout::Desktop,
+                |card| card.px(px(30.)).py(px(26.)),
+            )
             .child(
                 div()
                     .flex()
-                    .items_start()
+                    .items_center()
                     .justify_between()
                     .gap_2()
                     .child(title)
                     .child(
-                        Button::new(ui_key(format!("automation-toggle-{}", rule.id)))
+                        gpui_kit::component::switch::Switch::new(ui_key(format!(
+                            "automation-toggle-{}",
+                            rule.id
+                        )))
+                        .checked(rule.enabled)
+                        .accessibility_label(format!("Enable {}", rule.name))
+                        .disabled(!editable || self.rule_busy.is_some() || self.rules_loading)
+                        .on_change(cx.listener({
+                            let rule = rule.clone();
+                            move |panel, _, w, cx| panel.toggle_rule(rule.clone(), w, cx)
+                        })),
+                    )
+                    .child(
+                        Button::new(ui_key(format!("automation-details-{}", rule.id)))
+                            .ghost()
                             .with_size(control_size(self.layout))
-                            .label(if busy {
-                                "Saving…"
-                            } else if rule.enabled {
-                                "On"
-                            } else {
-                                "Off"
-                            })
-                            .disabled(
-                                !self.owner
-                                    || self.rule_busy.is_some()
-                                    || self.rules_loading
-                                    || rule.disposition != RuleDisposition::Ready
-                                    || rule.archived,
-                            )
+                            .selected(expanded)
+                            .icon(IconName::Ellipsis)
+                            .accessibility_label("Recipe details and actions")
+                            .tooltip("Recipe details and actions")
                             .on_click(cx.listener({
-                                let rule = rule.clone();
-                                move |panel, _, w, cx| panel.toggle_rule(rule.clone(), w, cx)
+                                let id = rule.id.clone();
+                                move |panel, _, _, cx| panel.toggle_recipe(&id, cx)
                             })),
                     ),
-            )
-            .child(
-                Button::new(ui_key(format!("automation-details-{}", rule.id)))
-                    .with_size(control_size(self.layout))
-                    .label(if expanded {
-                        "Hide recipe details"
-                    } else {
-                        "Recipe details"
-                    })
-                    .on_click(cx.listener({
-                        let id = rule.id.clone();
-                        move |panel, _, _, cx| panel.toggle_recipe(&id, cx)
-                    })),
             );
         if expanded {
             let mut details = div()
@@ -3070,6 +3266,9 @@ impl AutomationPanel {
         }
         if rule.disposition == RuleDisposition::ReviewRequired {
             card = card.child(self.render_resolution(rule, cx));
+        }
+        if !expanded {
+            return card.into_any_element();
         }
         let mut footer = self.form_row();
         if editable {
@@ -3440,11 +3639,47 @@ impl AutomationPanel {
 // Rendering: the rule wizard
 // ---------------------------------------------------------------------------
 
-fn action_kind(value: &str) -> Option<AutomationActionKind> {
-    serde_json::from_value(serde_json::Value::String(value.to_owned())).ok()
-}
-
 impl AutomationPanel {
+    fn extension(&self, value: &str) -> Option<&AutomationExtension> {
+        let index = value.strip_prefix("plugin-")?.parse::<usize>().ok()?;
+        self.catalog.as_ref()?.automations.get(index)
+    }
+
+    fn action_choice(&self, value: &str) -> Option<AutomationAction> {
+        self.extension(value)
+            .and_then(|e| e.action.clone())
+            .or_else(|| {
+                serde_json::from_value(serde_json::Value::String(value.to_owned()))
+                    .ok()
+                    .map(blank_action)
+            })
+    }
+
+    fn with_extensions(
+        &self,
+        mut choices: Vec<(String, String)>,
+        matches: impl Fn(&AutomationExtension) -> bool,
+    ) -> Vec<(String, String)> {
+        if let Some(catalog) = &self.catalog {
+            for (index, extension) in catalog.automations.iter().enumerate() {
+                if matches(extension) {
+                    choices.push((format!("plugin-{index}"), extension.name.clone()));
+                }
+            }
+        }
+        choices
+    }
+
+    fn action_choices(&self) -> Vec<(String, String)> {
+        let choices = self
+            .catalog
+            .iter()
+            .flat_map(|catalog| &catalog.actions)
+            .map(|kind| (wire(kind), action_phrase(*kind).to_owned()))
+            .collect();
+        self.with_extensions(choices, |e| e.action.is_some())
+    }
+
     fn choice_picker(
         &self,
         cx: &mut Context<Self>,
@@ -3666,6 +3901,9 @@ impl AutomationPanel {
             return layer.child(sheet.child(body)).into_any_element();
         }
 
+        if let Some(catalog) = catalog.filter(|c| !c.automations.is_empty()) {
+            body = body.child(Self::plugin_summary(catalog, cx));
+        }
         let trigger_kinds: Vec<(String, String)> = catalog
             .map(|catalog| {
                 catalog
@@ -3690,7 +3928,7 @@ impl AutomationPanel {
                 cx,
                 "automation-trigger-kind".to_owned(),
                 trigger_label,
-                trigger_kinds,
+                self.with_extensions(trigger_kinds, |e| e.trigger.is_some()),
                 Pick::TriggerKind,
             ));
         if draft.trigger_chosen {
@@ -3823,15 +4061,7 @@ impl AutomationPanel {
         for (index, action) in draft.actions.iter().enumerate() {
             body = body.child(self.render_action(index, action, catalog, draft.trigger.kind, cx));
         }
-        let action_choices: Vec<(String, String)> = catalog
-            .map(|catalog| {
-                catalog
-                    .actions
-                    .iter()
-                    .map(|kind| (wire(kind), action_phrase(*kind).to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let action_choices = self.action_choices();
         {
             let empty = draft.actions.is_empty();
             body = body.child(
@@ -3850,8 +4080,8 @@ impl AutomationPanel {
                         },
                         action_choices.clone(),
                         Rc::new(move |panel, value, w, cx| {
-                            if let Some(kind) = action_kind(&value) {
-                                panel.add_action(None, kind, w, cx);
+                            if let Some(action) = panel.action_choice(&value) {
+                                panel.add_action(None, action, w, cx);
                             }
                         }),
                     )),
@@ -3941,8 +4171,8 @@ impl AutomationPanel {
                     "Add action",
                     action_choices.clone(),
                     Rc::new(move |panel, value, w, cx| {
-                        if let Some(kind) = action_kind(&value) {
-                            panel.add_action(Some(group_slot), kind, w, cx);
+                        if let Some(action) = panel.action_choice(&value) {
+                            panel.add_action(Some(group_slot), action, w, cx);
                         }
                     }),
                 ));
@@ -4030,7 +4260,7 @@ impl AutomationPanel {
                 cx,
                 format!("condition-column-{slot}"),
                 choice_name(columns, Some(condition.condition.column_id.as_str())),
-                columns.to_vec(),
+                self.with_extensions(columns.to_vec(), |e| e.condition.is_some()),
                 Pick::ConditionColumn(slot),
             ))
             .child(self.choice_picker(
@@ -4093,15 +4323,6 @@ impl AutomationPanel {
     ) -> AnyElement {
         let slot = action.slot;
         let kind = action.action.kind;
-        let kinds: Vec<(String, String)> = catalog
-            .map(|catalog| {
-                catalog
-                    .actions
-                    .iter()
-                    .map(|kind| (wire(kind), action_phrase(*kind).to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default();
         let mut line = self
             .recipe_row(23.)
             .when(self.layout == AutomationLayout::Desktop, |row| {
@@ -4112,7 +4333,7 @@ impl AutomationPanel {
                 cx,
                 format!("action-kind-{slot}"),
                 action_phrase(kind).to_owned(),
-                kinds,
+                self.action_choices(),
                 Pick::ActionKind(slot),
             ));
         match kind {

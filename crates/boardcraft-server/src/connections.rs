@@ -168,6 +168,8 @@ pub(super) fn route(
             let people = access::connection_people(&mut tx, board)?;
             let mut preview = ConnectionPreview::new(board.as_uuid(), item.as_uuid(),
                 row.get(0), row.get(1), row.get(2), row.get(3), row.get(4), columns, status_labels, people);
+            preview.extensions = hub.plugins.ui(&mut tx, |id| id == board.as_uuid())
+                .remove(&board.as_uuid()).unwrap_or_default();
             preview.can_edit = can_edit;
             preview.can_approve = can_edit && account.role == boardcraft_account::Role::Owner;
             // Only resolve principals present on this authorized item, including retained

@@ -428,6 +428,7 @@ impl GraphqlContext {
             is_template: record.get(8),
             favorite: record.get(9),
             subscriber_ids: record.get(10),
+            plugin_ui_json: None,
         };
         let mut subitem_counts = HashMap::<String, Vec<GqlSubitemCount>>::new();
         for (item_id, group_id, count) in
@@ -542,6 +543,10 @@ impl GraphqlContext {
             },
         )
         .map_err(|status| status_error(ApiError::from(status)))?;
+        let mut extensions = self
+            .hub
+            .plugins
+            .ui(&mut tx, |id| summaries.iter().any(|b| b.id == id));
         let mut boards = Vec::with_capacity(summaries.len());
         for summary in summaries {
             let row = tx
@@ -569,6 +574,9 @@ impl GraphqlContext {
                 is_template: row.get(5),
                 favorite: row.get(6),
                 subscriber_ids: row.get(7),
+                plugin_ui_json: extensions
+                    .remove(&summary.id)
+                    .map(|ui| serde_json::to_string(&ui).expect("serializable UI")),
             });
         }
         let account = self

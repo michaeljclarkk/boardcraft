@@ -5,6 +5,13 @@ use serde::{Deserialize, Deserializer, Serialize, de, de::DeserializeOwned};
 use serde_json::Value;
 use uuid::Uuid;
 
+fn plugin_ui_json<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let entries = Vec::<boardcraft_api::plugins::ui::Installed>::deserialize(d)?;
+    serde_json::to_string(&entries)
+        .map(Some)
+        .map_err(de::Error::custom)
+}
+
 #[derive(Clone, Debug, Deserialize, GraphQLEnum)]
 #[graphql(name = "ColumnKind")]
 #[serde(rename_all = "snake_case")]
@@ -112,6 +119,8 @@ pub(crate) enum GqlResourceState {
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "BoardRecord")]
 pub(crate) struct GqlBoardRecord {
+    #[serde(default)]
+    pub plugin_ui_json: Option<String>,
     pub id: Uuid,
     pub workspace_id: Uuid,
     pub name: String,
@@ -1849,6 +1858,8 @@ pub(crate) struct GqlTeamName {
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "ConnectionPreview")]
 pub(crate) struct GqlConnectionPreview {
+    #[serde(default, rename = "extensions", deserialize_with = "plugin_ui_json")]
+    pub plugin_ui_json: Option<String>,
     pub board_id: Uuid,
     pub item_id: Uuid,
     pub board_name: String,
@@ -2071,8 +2082,19 @@ pub(crate) struct GqlAutomationItem {
 }
 
 #[derive(Clone, Debug, Deserialize, GraphQLObject)]
+#[graphql(name = "AutomationExtension")]
+pub(crate) struct GqlAutomationExtension {
+    pub plugin_id: String,
+    pub name: String,
+    pub trigger: Option<GqlAutomationTrigger>,
+    pub condition: Option<GqlAutomationCondition>,
+    pub action: Option<GqlAutomationAction>,
+}
+
+#[derive(Clone, Debug, Deserialize, GraphQLObject)]
 #[graphql(name = "AutomationCatalog")]
 pub(crate) struct GqlAutomationCatalog {
+    pub automations: Vec<GqlAutomationExtension>,
     pub board_name: String,
     pub columns: Vec<GqlAutomationColumn>,
     pub triggers: Vec<GqlAutomationTriggerKind>,

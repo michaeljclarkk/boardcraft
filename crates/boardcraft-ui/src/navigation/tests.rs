@@ -92,6 +92,33 @@ fn board(id: u128) -> String {
 }
 
 #[gpui_kit::test]
+fn plugin_shortcut_opens_the_granted_board(cx: &mut TestAppContext) {
+    use boardcraft_client::plugins::ui::{Contributions, Entry, Installed};
+    let (handle, visit) = visit(cx);
+    let mut records = boards();
+    let target = records[1].id;
+    records[1].extensions.push(Installed {
+        id: "jobs".into(),
+        ui: Contributions {
+            workspace_sidebar: Some(Entry {
+                label: "Job register".into(),
+            }),
+            item_panel: None,
+        },
+    });
+    cx.update_window(handle, |_, w, cx| {
+        visit.read(cx).navigation.clone().update(cx, |nav, cx| {
+            nav.loaded(Some(&records), Some(records[0].id), false, w, cx)
+        });
+        w.render_frame(cx);
+        w.click(format!("plugin-jobs-{target}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(visit.read(cx).opened, [Some(target)]));
+}
+
+#[gpui_kit::test]
 fn search_filters_current_workspace_and_escape_clears_and_restores_toggle(cx: &mut TestAppContext) {
     let (handle, visit) = visit(cx);
     cx.update_window(handle, |_, w, cx| {

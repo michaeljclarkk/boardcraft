@@ -1,9 +1,21 @@
 ---
 name: plugin-skill
-description: Build and verify a private read-only Boardcraft Rust plugin through the public SDK.
+description: Build and verify private Boardcraft UI, automation and title-reader plugins through the public SDK.
 ---
 
 # Build a Boardcraft plugin
+
+For native extensions, start with [review-tools](../crates/boardcraft-plugin/examples/review-tools/boardcraft.toml).
+Choose the approved board and the minimum scopes from
+[installation and discovery](../docs/plugins.md#native-contributions-on-one-board).
+Declare [UI components](../docs/plugin-sdk.md#native-ui) or
+[automation blocks](../docs/plugin-sdk.md#automation-extensions) in the manifest.
+Coordinate the grant and restart with the operator. Check the intended
+board and a second board. In the builder verify each block by installation
+ID, inspect the expanded draft and discard it unless saving is approved.
+Manifest-only extensions need no executable, title access or token.
+
+## External title readers
 
 1. Identify the approved board, required output and who can see it. Use the
    [SDK guide](../docs/plugin-sdk.md) for exact build and run commands.

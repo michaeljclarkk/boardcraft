@@ -173,6 +173,8 @@ pub struct AutomationItem {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationCatalog {
+    #[serde(default)]
+    pub automations: Vec<crate::plugins::automation::AutomationExtension>,
     pub board_name: String,
     pub columns: Vec<AutomationColumn>,
     pub triggers: Vec<AutomationTriggerKind>,

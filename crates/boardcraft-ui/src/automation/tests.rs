@@ -43,6 +43,7 @@ impl AutomationTransport for Responses {
     fn catalog(&self, _: Uuid) -> AutomationFuture<AutomationCatalog> {
         Box::pin(async {
             Ok(AutomationCatalog {
+                automations: vec![],
                 board_name: "Review".into(),
                 columns: vec![],
                 triggers: vec![AutomationTriggerKind::ItemCreated],
@@ -170,6 +171,7 @@ impl AutomationTransport for PagedButtonResponses {
     fn catalog(&self, _: Uuid) -> AutomationFuture<AutomationCatalog> {
         Box::pin(async {
             Ok(AutomationCatalog {
+                automations: vec![],
                 board_name: "Review".into(),
                 columns: vec![],
                 triggers: vec![AutomationTriggerKind::ButtonClicked],
@@ -333,6 +335,7 @@ fn review_decision_retains_text_after_revision_conflict(cx: &mut TestAppContext)
 fn filtered_empty_history_returns_to_all_rules(cx: &mut TestAppContext) {
     let (window, panel, _) = visit(cx, AutomationLayout::Desktop);
     cx.update_window(window, |_, w, cx| {
+        w.click("automation-details-rule", cx);
         w.click("automation-evidence-rule", cx);
         w.render_frame(cx);
         assert_eq!(
@@ -372,7 +375,13 @@ fn shared_manage_search_toggle_and_history_use_the_screen(cx: &mut TestAppContex
     cx.run_until_parked();
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
-        assert_eq!(w.find("automation-toggle-rule").label(), Some("Off"));
+        w.click("automation-enabled-only", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("automation-toggle-rule").is_none());
+        w.click("clear-automation-search", cx);
+        w.click("automation-compact", cx);
+        w.render_frame(cx);
+        assert!(w.find("automation-toggle-rule").visible());
         w.click("automation-tab-history", cx);
     })
     .unwrap();
@@ -399,7 +408,7 @@ fn searchable_trigger_picker_reopens_unfiltered_and_accepts_keyboard_choice(
             ]);
             cx.notify();
         });
-        w.click("automation-edit-rule", cx);
+        w.click("automation-sentence-rule", cx);
         w.click("automation-trigger-kind", cx);
     })
     .unwrap();
@@ -433,10 +442,57 @@ fn searchable_trigger_picker_reopens_unfiltered_and_accepts_keyboard_choice(
 }
 
 #[gpui_kit::test]
+fn plugin_choices_expand_into_editable_native_blocks(cx: &mut TestAppContext) {
+    for layout in [AutomationLayout::Desktop, AutomationLayout::Mobile] {
+        let (window, panel, _) = visit(cx, layout);
+        cx.update_window(window, |_, w, cx| {
+            panel.update(cx, |panel, cx| {
+                let catalog = panel.catalog.as_mut().unwrap();
+                catalog.automations = serde_json::from_value(serde_json::json!([
+                    {"name":"jobs · Submitted", "trigger":{"kind":"update_posted"}},
+                    {"name":"jobs · Unassigned", "condition":{"column_id":"Assigned","operator":"is_empty"}},
+                    {"name":"jobs · Alert", "action":{"kind":"notify","recipient":"creator","title":"Review","message":"New update"}}
+                ])).unwrap();
+                cx.notify();
+            });
+            w.click("automation-sentence-rule", cx);
+            w.click("automation-trigger-kind", cx);
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("automation-option-plugin-0", cx);
+            panel.update(cx, |panel, cx| {
+                panel.add_condition(None, w, cx);
+                let slot = panel.active_draft().unwrap().conditions[0].slot;
+                panel.pick(Pick::ConditionColumn(slot), "plugin-1", w, cx);
+                panel.pick(Pick::ActionKind(1), "plugin-2", w, cx);
+                panel.catalog.as_mut().unwrap().automations.clear();
+                let draft = panel.active_draft().unwrap();
+                assert_eq!(draft.trigger.kind, AutomationTriggerKind::UpdatePosted);
+                assert_eq!(
+                    draft.conditions[0].condition.operator,
+                    AutomationConditionOperator::IsEmpty
+                );
+                assert_eq!(draft.actions[0].action.title.as_deref(), Some("Review"));
+                panel.pick(Pick::ConditionOperator(slot), "is_not_empty", w, cx);
+                assert_eq!(
+                    panel.active_draft().unwrap().conditions[0]
+                        .condition
+                        .operator,
+                    AutomationConditionOperator::IsNotEmpty
+                );
+            });
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn team_picker_searches_beyond_visible_people(cx: &mut TestAppContext) {
     let (window, panel, _) = visit(cx, AutomationLayout::Desktop);
     cx.update_window(window, |_, w, cx| {
-        w.click("automation-edit-rule", cx);
+        w.click("automation-sentence-rule", cx);
         panel.update(cx, |panel, cx| {
             let catalog = panel.catalog.as_mut().unwrap();
             catalog.people = (0..50)
@@ -481,7 +537,7 @@ fn assigned_notification_saves_the_selected_people_column(cx: &mut TestAppContex
         let (window, panel, responses) = visit(cx, layout);
         let id = Uuid::from_u128(81).to_string();
         cx.update_window(window, |_, w, cx| {
-            w.click("automation-edit-rule", cx);
+            w.click("automation-sentence-rule", cx);
             panel.update(cx, |panel, cx| {
                 panel
                     .catalog
@@ -519,7 +575,7 @@ fn mobile_shared_wizard_retains_composer_and_conflict_draft(cx: &mut TestAppCont
     let (window, panel, responses) = visit(cx, AutomationLayout::Mobile);
     cx.update_window(window, |_, w, cx| {
         assert_eq!(w.find("automation-panel").bounds().size.width, px(390.));
-        w.click("automation-edit-rule", cx);
+        w.click("automation-sentence-rule", cx);
         assert_eq!(w.find("automation-editor").bounds().size.width, px(390.));
         w.click("action-message-1", cx);
         assert!(w.find("automation-composer").bounds().size.width <= px(390.));
@@ -535,7 +591,7 @@ fn mobile_shared_wizard_retains_composer_and_conflict_draft(cx: &mut TestAppCont
         assert!(w.try_find("automation-editor").is_some());
         w.press("escape", cx);
         assert!(w.try_find("automation-editor").is_none());
-        w.click("automation-edit-rule", cx);
+        w.click("automation-sentence-rule", cx);
         w.click("save-automation", cx);
     })
     .unwrap();
@@ -577,7 +633,7 @@ fn adding_to_an_existing_rule_keeps_distinct_controls_and_removes_only_the_new_a
 ) {
     let (window, panel, _) = visit(cx, AutomationLayout::Desktop);
     cx.update_window(window, |_, window, cx| {
-        window.click("automation-edit-rule", cx);
+        window.click("automation-sentence-rule", cx);
         window.click("add-automation-action", cx);
         window.render_frame(cx);
         window.click("automation-option-notify", cx);
@@ -731,7 +787,7 @@ fn mobile_date_offset_is_readable_in_a_wrapped_sentence(cx: &mut TestAppContext)
     cx.simulate_window_resize(window, gpui_kit::size(px(390.), px(844.)));
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
-        w.click("automation-edit-rule", cx);
+        w.click("automation-sentence-rule", cx);
         panel.update(cx, |panel, cx| {
             panel.pick(Pick::ActionKind(1), "set_date", w, cx);
         });

@@ -1,6 +1,10 @@
 # Write a private Rust plugin
 
-A plugin is an ordinary Rust executable. Boardcraft registers its manifest at
+For [native UI](#native-ui) and [automation choices](#automation-extensions),
+install a [manifest and board grant](plugins.md#native-contributions-on-one-board).
+The following setup applies to external title readers and watchers.
+
+An external plugin is an ordinary Rust executable. Boardcraft registers its manifest at
 startup. You start the executable separately, with the credentials of that
 installation. Use a development board with non-sensitive titles.
 
@@ -81,3 +85,121 @@ Stop the plugin with Ctrl+C and verify normal editing continues.
 | `TooManyTitles` | Choose a board with at most 1,000 active titles including subitems. |
 | `Connection` or `Http(503)` | Server availability, TLS trust and direct connectivity. |
 | `Disconnected` | Check revocation, another instance, and proxy buffering or timeouts before restarting. |
+
+## Native UI
+
+Use [boardcraft_plugin::ui](../crates/api/src/plugins/ui.rs) to construct
+`Manifest.ui` in Rust. You can also write the same declarations directly in
+`boardcraft.toml`. Include `contribute_ui` in both the manifest and the
+operator grant. Restart the server after changing the manifest.
+
+```toml
+[ui.workspace_sidebar]
+label = "Job register"
+
+[ui.item_panel]
+title = "Job summary"
+components = [
+  { kind = "field", label = "Job", source = "item_title" },
+  { kind = "field", label = "Stage", source = "group_name" },
+  { kind = "text", text = "Confirm the stage before scheduling a visit." },
+]
+```
+
+The equivalent Rust value uses the same validation as registration.
+
+```rust
+use boardcraft_plugin::ui::{Component, Contributions, Entry, Panel, Source};
+
+let ui = Contributions {
+    workspace_sidebar: Some(Entry { label: "Job register".into() }),
+    item_panel: Some(Panel {
+        title: "Job summary".into(),
+        components: vec![
+            Component::Field { label: "Job".into(), source: Source::ItemTitle },
+            Component::Field { label: "Stage".into(), source: Source::GroupName },
+            Component::Text { text: "Confirm the stage before scheduling a visit.".into() },
+        ],
+    }),
+};
+assert!(ui.is_valid());
+```
+
+Either point can be omitted. The workspace entry is a searchable shortcut
+to the granted board, also available in the mobile workspace list. Open an
+item and choose **Item Card** to see the panel. Fields resolve from the
+current item snapshot on the device. The other supported source is
+`board_name` (`Source::BoardName`). No item data goes to a plugin through
+these controls. All members with board access can read the supplied text,
+so keep credentials out of it.
+
+Use 1–16 components per panel. Titles and labels allow 64 characters,
+text allows 512. Empty, whitespace-only or control-containing values fail
+validation. Components cannot embed scripts, links or markup.
+
+## Automation extensions
+
+To offer a custom choice in **Automations**, declare a named block in
+`boardcraft.toml`. The server discovers it at startup. Grant
+`contribute_automations` on the intended board in both files. No separate
+process or access to item titles is needed. A complete example follows.
+
+```toml
+id = "review"
+api_version = 1
+permissions = ["contribute_automations"]
+
+[[automations]]
+name = "Submitted for review"
+trigger = { kind = "column_changed", column_id = "Name", value = "Review" }
+
+[[automations]]
+name = "Has a title"
+condition = { column_id = "Name", operator = "is_not_empty" }
+
+[[automations]]
+name = "Ask creator to review"
+action = { kind = "notify", recipient = "creator", title = "Review requested", message = "Please review this item." }
+```
+
+Rust authors can populate `Manifest.automations` using
+[boardcraft_plugin::automation](../crates/api/src/plugins/automation.rs).
+Use at most 32 entries. Each needs a name of 1–80 characters without control
+characters or surrounding whitespace, and exactly one of `trigger`,
+`condition` or `action`. Use the [native fields and kinds](../crates/api/src/automation.rs)
+in snake case. For board-specific columns, supply the column ID from the
+board's automation catalog. Never put secrets in a block. Board readers
+can see the definitions.
+
+For programmatic discovery, read `automationCatalog(boardId: …)` using
+the signed-in board client. Each `automations` entry identifies the
+installation in `pluginId` and contains the populated block. Omit
+`plugin_id` from manifests. Boardcraft supplies it after checking grants.
+
+1. As a board owner, choose **Automate** on the board toolbar. On an empty
+   board, **Available in the builder** lists each contributing installation.
+   Choose **Create**. The editor shows per-plugin counts of triggers,
+   conditions and actions. Search for the installation
+   ID in the trigger picker, the column picker under **Add condition** and
+   the action picker. Select the three entries above.
+2. Check the expanded fields, edit as needed and save. Rename an item to
+   `Review` and inspect automation history for one successful run. A rename
+   to a different title should not match.
+3. To withdraw the choices, revoke the grant and reload the board. Drafts
+   and saved rules contain copies. Disable or archive saved rules separately
+   to stop their effects.
+
+Under **Manage**, search by rule name or recipe text. **Filter** shows
+enabled rules only. Use the compact view button for shorter rows. Click
+a recipe to edit it, use its switch to enable or disable it, or open the
+three-dot control for details, duplication, archiving and **View runs**.
+**Run history** shows execution results. **Archived** lets an owner
+restore a rule.
+
+Blocks compose Boardcraft operations. The server validates the complete
+rule and executes it with the same permissions as a manually authored rule.
+It never calls plugin code during a board write. Each rule is evaluated at
+most once per accepted change, including effects that would trigger it
+again. The database records a unique key per item, event source (or item
+revision) and rule before applying effects. A duplicate key skips the
+effects. Separate saved rules have separate keys.

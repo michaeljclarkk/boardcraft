@@ -156,6 +156,8 @@ pub struct ConnectionPreview {
     pub people: Vec<DirectoryUser>,
     #[serde(default)]
     pub team_names: Vec<TeamName>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<crate::plugins::ui::Installed>,
 }
 impl ConnectionPreview {
     #[expect(
@@ -188,6 +190,7 @@ impl ConnectionPreview {
             status_labels,
             people,
             team_names: Vec::new(),
+            extensions: Vec::new(),
         }
     }
 

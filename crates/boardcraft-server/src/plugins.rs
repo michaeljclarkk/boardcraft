@@ -3,11 +3,12 @@ use crate::{access, realtime, web_session};
 use boardcraft_api::plugins::{
     API_VERSION, BoardTitles, Manifest, Permission, TitlesChanged, events_path, titles_path,
 };
-use postgres::{Client, Config, NoTls};
+use boardcraft_api::plugins::{automation::AutomationExtension, ui::Installed};
+use postgres::{Client, Config, GenericClient, NoTls};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     fs,
     path::Path,
     sync::{
@@ -20,7 +21,7 @@ use uuid::Uuid;
 
 #[derive(Default)]
 pub(super) struct Registry {
-    installations: HashMap<String, Installation>,
+    installations: BTreeMap<String, Installation>,
 }
 
 struct Installation {
@@ -37,6 +38,8 @@ struct Watcher {
 #[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Grant {
+    // A manifest-only installation needs no external process or bearer token.
+    #[serde(default)]
     token_sha256: String,
     workspace_id: Uuid,
     account_id: Uuid,
@@ -46,10 +49,12 @@ struct Grant {
 
 fn valid_permissions(scopes: &[Permission]) -> bool {
     use Permission::*;
-    matches!(
-        scopes,
-        [ReadTitles] | [ReadTitles, WatchTitles] | [WatchTitles, ReadTitles]
-    )
+    !scopes.is_empty()
+        && (!scopes.contains(&WatchTitles) || scopes.contains(&ReadTitles))
+        && scopes
+            .iter()
+            .enumerate()
+            .all(|(i, scope)| !scopes[..i].contains(scope))
 }
 
 fn manifest(path: &Path) -> Result<Manifest, &'static str> {
@@ -70,6 +75,20 @@ fn manifest(path: &Path) -> Result<Manifest, &'static str> {
     }
     if !valid_permissions(&manifest.permissions) {
         return Err("invalid permissions");
+    }
+    if !manifest.ui.is_valid()
+        || (!manifest.ui.is_empty() && !manifest.permissions.contains(&Permission::ContributeUi))
+    {
+        return Err("invalid UI contribution or missing contribute_ui");
+    }
+    if manifest.automations.len() > 32
+        || manifest.automations.iter().any(|block| !block.is_valid())
+        || (!manifest.automations.is_empty()
+            && !manifest
+                .permissions
+                .contains(&Permission::ContributeAutomations))
+    {
+        return Err("invalid automation contribution or missing contribute_automations");
     }
     Ok(manifest)
 }
@@ -114,6 +133,65 @@ impl Registry {
             }
         }
         registry
+    }
+
+    // Callers have already authorized the requesting user. Independently enforce
+    // the installation account ceiling, including workspace moves and revocation.
+    fn approved<'a>(
+        &'a self,
+        db: &mut impl GenericClient,
+        scope: Permission,
+        visible: impl Fn(Uuid) -> bool,
+    ) -> Vec<(Uuid, &'a Manifest)> {
+        self.installations
+            .values()
+            .filter_map(|app| {
+                let manifest = &app.manifest;
+                if !manifest.permissions.contains(&scope) {
+                    return None;
+                }
+                let grant = read_grant(&manifest.id)?;
+                if !visible(grant.board_id) || !grant.allows(manifest, grant.board_id, scope) {
+                    return None;
+                }
+                grant.snapshot(db, false).ok()?;
+                Some((grant.board_id, manifest))
+            })
+            .collect()
+    }
+
+    pub(super) fn ui(
+        &self,
+        db: &mut impl GenericClient,
+        visible: impl Fn(Uuid) -> bool,
+    ) -> BTreeMap<Uuid, Vec<Installed>> {
+        let mut boards = BTreeMap::<Uuid, Vec<Installed>>::new();
+        for (board, manifest) in self.approved(db, Permission::ContributeUi, visible) {
+            if !manifest.ui.is_empty() {
+                boards.entry(board).or_default().push(Installed {
+                    id: manifest.id.clone(),
+                    ui: manifest.ui.clone(),
+                });
+            }
+        }
+        boards
+    }
+
+    pub(super) fn automations(
+        &self,
+        db: &mut impl GenericClient,
+        board: Uuid,
+    ) -> Vec<AutomationExtension> {
+        self.approved(db, Permission::ContributeAutomations, |id| id == board)
+            .into_iter()
+            .flat_map(|(_, manifest)| {
+                manifest.automations.iter().cloned().map(|mut block| {
+                    block.plugin_id.clone_from(&manifest.id);
+                    block.name = format!("{} · {}", manifest.id, block.name);
+                    block
+                })
+            })
+            .collect()
     }
 
     // Never wait for an app in the publish path. One hint covers all pending renames.
@@ -237,7 +315,7 @@ impl Grant {
     }
 
     // Evaluate the account ceiling and projection at one PostgreSQL snapshot.
-    fn snapshot(&self, db: &mut Client, titles: bool) -> Result<Vec<u8>, u16> {
+    fn snapshot(&self, db: &mut impl GenericClient, titles: bool) -> Result<Vec<u8>, u16> {
         let sql = format!(
             "SELECT i.title FROM board_policies b JOIN workspaces w ON w.id=b.workspace_id
              JOIN accounts a ON a.id=$1 AND a.active
@@ -296,6 +374,8 @@ mod tests {
             id: "jobs".into(),
             api_version: API_VERSION,
             permissions: vec![ReadTitles],
+            ui: Default::default(),
+            automations: Vec::new(),
         };
         let mut grant = Grant {
             token_sha256: String::new(),
@@ -313,6 +393,28 @@ mod tests {
         assert!(!grant.allows(&app, board, WatchTitles));
         grant.permissions.clear();
         assert!(!grant.allows(&app, board, ReadTitles));
+    }
+
+    #[test]
+    fn native_manifest_requires_separate_capabilities_and_host_attribution() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../boardcraft-plugin/examples/review-tools");
+        let app = manifest(&dir).unwrap();
+        assert!(app.ui.workspace_sidebar.is_some() && app.ui.item_panel.is_some());
+        assert_eq!(app.automations.len(), 3);
+        let raw = fs::read_to_string(dir.join("boardcraft.toml")).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("review-tools");
+        fs::create_dir(&dir).unwrap();
+        for invalid in [
+            raw.replace("\"contribute_ui\", ", ""),
+            raw.replace(", \"contribute_automations\"", ""),
+            raw.replace("[[automations]]", "[[automations]]\nplugin_id = 'other'"),
+            raw.replace("Has a title", " "),
+        ] {
+            fs::write(dir.join("boardcraft.toml"), invalid).unwrap();
+            assert!(manifest(&dir).is_err());
+        }
     }
 
     #[test]

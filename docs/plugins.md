@@ -1,5 +1,67 @@
 # Private plugins
 
+## Native contributions on one board
+
+Install [review-tools](../crates/boardcraft-plugin/examples/review-tools/boardcraft.toml)
+to try both native UI and automation. This example needs no token, executable
+or title access. It supplies a workspace shortcut, an Item Card panel and
+three choices in the native automation builder.
+
+1. Copy the example to `custom_plugins/review-tools/boardcraft.toml` under
+   the server working directory. Restart the application server and look
+   for `Registered required plugin review-tools`.
+2. Use the [board and account queries](#grant-access) below. Create
+   `plugin_grants/review-tools.toml` with these values.
+
+```toml
+workspace_id = "WORKSPACE_UUID"
+board_id = "BOARD_UUID"
+account_id = "ACCOUNT_UUID"
+permissions = ["contribute_ui", "contribute_automations"]
+```
+
+3. Reload the workspace. Look for **Review board** in its sidebar and
+   **Review details** on an item's **Item Card**. As an owner, open
+   **Automations** and start a rule. Check for one plugin trigger, one
+   condition and one action. Search for `review-tools` in the respective
+   pickers. Another board should offer none of these choices.
+
+### How Boardcraft discovers automation capabilities
+
+Boardcraft scans manifests at startup. Each `[[automations]]` entry declares
+one trigger, condition or action. The board's automation catalog lists
+the approved entries automatically. There is no separate registration
+command. A signed-in board reader can inspect the same catalog with GraphQL.
+
+```graphql
+query PluginChoices($board: UUID!) {
+  automationCatalog(boardId: $board) {
+    automations {
+      pluginId
+      name
+      trigger { kind }
+      condition { operator }
+      action { kind }
+    }
+  }
+}
+```
+
+Group entries by `pluginId` and check which fields are populated. An
+empty list means no automation blocks are available on this board.
+Check the server's startup messages, the two permission lists, the
+workspace and board IDs and the grant account's current read access.
+The server checks grants again on each catalog request. After a grant
+change, reopen the builder. After a manifest change, restart the server
+first. UI contributions refresh with navigation and item reads.
+
+Selecting a block copies it into an editable draft. Only an owner can
+save a rule. **Revoking the grant removes future choices.** To stop a
+saved rule, disable or archive it in Automations. See the
+[Rust components](plugin-sdk.md#native-ui) and
+[automation example](plugin-sdk.md#automation-extensions) for authoring,
+duplicate handling and loop prevention.
+
 ## For workspace members
 
 Your operator can require a private app for a board. Ask them which apps are
@@ -50,7 +112,8 @@ WHERE b.active AND w.active;
 SELECT username, id AS account_id FROM accounts WHERE active;
 ```
 
-Generate a fresh token for each installation. This PowerShell 7.4+ example
+For an external title reader or watcher, generate a fresh token for each
+installation. This PowerShell 7.4+ example
 sets the token in a private shell and prints only its digest. Supply the token
 only to the trusted plugin process, via a secret store or its environment.
 Keep it out of command arguments, manifests, logs and source control.

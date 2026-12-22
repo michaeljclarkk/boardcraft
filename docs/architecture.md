@@ -79,6 +79,11 @@ to notify the user. Verify both the [visible result and stored revision](testing
 
 ## Production dependencies
 
+The server projects approved [manifest contributions](plugins.md) into
+navigation, item previews and automation catalogs. The shared GPUI client
+renders fixed components and copies selected automation blocks into native
+drafts. Saved rules use the existing transactional automation engine.
+
 Independent Rust processes use [boardcraft-plugin](../crates/boardcraft-plugin)
 and the [versioned API contracts](../crates/api/src/plugins.rs). The
 [server](../crates/boardcraft-server/src/plugins.rs) checks each installation's

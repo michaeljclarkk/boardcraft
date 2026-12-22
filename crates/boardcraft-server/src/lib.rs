@@ -873,7 +873,7 @@ fn operation(
             && path.starts_with("/navigation/boards/")
             && path.contains("/automation/") =>
         {
-            automation_routes::route(db, req, &path, actor()).map_err(ApiError::from)
+            automation_routes::route(db, req, &path, actor(), &hub.plugins).map_err(ApiError::from)
         }
         _ if navigation
             && path

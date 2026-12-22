@@ -1,0 +1,26 @@
+id = "review-tools"
+api_version = 1
+permissions = ["contribute_ui", "contribute_automations"]
+
+[ui.workspace_sidebar]
+label = "Review board"
+
+[ui.item_panel]
+title = "Review details"
+components = [
+    { kind = "field", label = "Item", source = "item_title" },
+    { kind = "field", label = "Stage", source = "group_name" },
+    { kind = "text", text = "Check the item and stage before requesting review." },
+]
+
+[[automations]]
+name = "Submitted for review"
+trigger = { kind = "column_changed", column_id = "Name", value = "Review" }
+
+[[automations]]
+name = "Has a title"
+condition = { column_id = "Name", operator = "is_not_empty" }
+
+[[automations]]
+name = "Ask creator to review"
+action = { kind = "notify", recipient = "creator", title = "Review requested", message = "Please review this item." }

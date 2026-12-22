@@ -19,7 +19,9 @@
 use std::io::{BufRead, BufReader, Read};
 use std::time::Duration;
 
-pub use boardcraft_api::plugins::{API_VERSION, BoardTitles, Manifest, Permission, TitlesChanged};
+pub use boardcraft_api::plugins::{
+    API_VERSION, BoardTitles, Manifest, Permission, TitlesChanged, automation, ui,
+};
 use boardcraft_api::plugins::{events_path, titles_path};
 use ureq::http::{HeaderValue, Uri};
 pub use uuid::Uuid;

@@ -6332,6 +6332,51 @@ fn date_automation_cascades_persist_only_final_values_and_rollback_together() {
     let entries = history::entries(&mut db.transaction().unwrap(), board, item).unwrap();
     assert_eq!(entries.len(), 7);
     assert_eq!(entries.iter().filter(|e| e.field == "Date").count(), 3);
+
+    // A block can target its own trigger column. Its effect must not trigger
+    // it again, and a repeated delivery must not advance the date a second time.
+    let mut tx = db.transaction().unwrap();
+    let definition = serde_json::from_value(serde_json::json!({
+        "trigger": {"kind":"column_changed", "column_id":clock.to_string()},
+        "actions": [{"kind":"push_date", "column_id":clock.to_string(), "days":1}]
+    }))
+    .unwrap();
+    automation::save(
+        &mut tx,
+        board.as_uuid(),
+        &automation::SaveInput {
+            id: automation::rule_id(Uuid::new_v4()),
+            expected_revision: 0,
+            name: "Push Clock when Clock changes".into(),
+            enabled: true,
+            definition,
+        },
+        actor,
+    )
+    .unwrap();
+    for expected_runs in [1, 0] {
+        let event = automation::Event::column_changed(
+            actor,
+            &clock.to_string(),
+            Some("2023-07-02".into()),
+            Some("2023-07-03".into()),
+            Some("clock:3".into()),
+        );
+        assert_eq!(
+            automation::apply(&mut tx, board, item, event).unwrap(),
+            expected_runs
+        );
+    }
+    assert_eq!(
+        store::current_cell(&mut tx, board, clock, item)
+            .unwrap()
+            .value,
+        CellValue::Date(Some(DateValue::new(
+            "2023-07-04".into(),
+            Some("09:15:07".into())
+        )))
+    );
+    tx.rollback().unwrap();
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }

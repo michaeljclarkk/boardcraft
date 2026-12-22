@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod automation;
+pub mod ui;
+
 /// Supported boardcraft.toml and HTTP protocol version.
 pub const API_VERSION: u32 = 1;
 
@@ -16,6 +19,12 @@ pub struct Manifest {
     pub api_version: u32,
     /// Requested capabilities, independently approved by the operator.
     pub permissions: Vec<Permission>,
+    /// Native contributions rendered only on the granted board.
+    #[serde(default)]
+    pub ui: ui::Contributions,
+    /// Templates offered in the board's automation builder.
+    #[serde(default)]
+    pub automations: Vec<automation::AutomationExtension>,
 }
 
 /// Independently grantable scopes on one board.
@@ -26,6 +35,10 @@ pub enum Permission {
     ReadTitles,
     /// Receive rename hints. Also requires [Permission::ReadTitles].
     WatchTitles,
+    /// Present approved UI components.
+    ContributeUi,
+    /// Offer named blocks for host-executed automation rules.
+    ContributeAutomations,
 }
 
 /// The title projection for a single authorised board.
